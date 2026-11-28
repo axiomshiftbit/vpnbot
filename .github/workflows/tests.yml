@@ -61,12 +61,14 @@ jobs:
       - name: Версия PHP
         run: php -v
 
-      - name: YAML для проверки подписок
+      - name: Зависимости для проверки подписок
         run: |
           php_version=$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')
           sh scripts/ci_retry.sh sudo apt-get update -qq
-          sh scripts/ci_retry.sh sudo apt-get install -y "php${php_version}-yaml" python3-yaml curl jq
+          sh scripts/ci_retry.sh sudo apt-get install -y "php${php_version}-yaml" python3-yaml curl jq age
           php -r 'exit(extension_loaded("yaml") ? 0 : 1);'
+          age --version
+          age-keygen --version
 
       - name: Xray для проверки конфигураций
         run: |
