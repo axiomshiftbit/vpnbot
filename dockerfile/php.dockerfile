@@ -64,6 +64,9 @@ RUN --mount=type=bind,from=freeunit_apk,source=/out,target=/backport \
     curl \
     git \
     py3-qt5 \
+    # Бот шифрует для публичного ключа клиента. Ключ создаётся на устройстве.
+    && rm -f /usr/bin/age-keygen \
+    && age --version \
     # Скрипты бота вызывают php; обновляем ссылку и при её наличии в APK.
     && for key in /backport/*.pub; do rm "/etc/apk/keys/${key##*/}"; done \
     && ln -sf /usr/bin/php85 /usr/bin/php \
