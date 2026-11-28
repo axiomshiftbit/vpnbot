@@ -45,6 +45,7 @@ class ExtLinksBot extends Bot
     public array $fetched = [];
     public array $prompts = [];
     public int $saves = 0;
+    public int $cacheReads = 0;
     public array $screen = ['', []];
     public function __construct(array $strings, string $lang = 'ru')
     {
@@ -63,8 +64,9 @@ class ExtLinksBot extends Bot
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function getXray() { return $this->xr; }
     public function saveXray(array $c): void { $this->saves++; $this->xr = $c; }
-    public function readExtSubCache(): array { return $this->cache; }
-    public function refreshExtSubOne(string $url): void { $this->fetched[] = $url; }
+    public function readExtSubCache(): array { $this->cacheReads++; return $this->cache; }
+    public function refreshExtSubOne(string $url): void { $this->fetched[] = $url; $this->cache[$url]['at'] = time(); }
+    public function pruneExtSubCache(array $keep): void { $this->cache = array_intersect_key($this->cache, $keep); }
     public function stashReply($r, array $state) { $this->prompts[] = $state; }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML')
     {
@@ -215,5 +217,37 @@ foreach (['ru', 'en'] as $lang) {
         "$lang: своя ссылка, затем узлы внешней подписки; выключенная строка не попала");
     $_GET = [];
 }
+
+$large = new ExtLinksBot($i, 'ru');
+$rows = [];
+$expected = [];
+for ($n = 0; $n < 128; $n++) {
+    $url = 'https://feeds.example.test/list/' . $n;
+    $rows[] = ['kind' => 'sub', 'value' => $url, 'off' => 0];
+    $links = [];
+    for ($j = 0; $j < 2; $j++) $links[] = $expected[] = "vless://fixture@node-$n-$j.example.test:443";
+    $large->cache[$url] = ['links' => $links, 'at' => time() - 600];
+}
+$large->xr['inbounds'][0]['settings']['clients'][0]['ext'] = $rows;
+$large->xr['inbounds'][0]['settings']['clients'][1]['ext'][0]['off'] = 1;
+elCheck($large->expandClientExt(['ext' => $rows]) === array_slice($expected, 0, 200), 'many feeds retain order and the 200-node limit');
+elCheck($large->cacheReads === 1, 'read one cache snapshot for all sources');
+$large->click('/extUser 0');
+elScreen($large, 'first full page');
+elCheck(in_array($large->fresh('/extUser 0_1'), $large->callbacks(), true), 'next page available');
+$large->click('/extUser 0_15');
+elScreen($large, 'last full page');
+elCheck(str_contains($large->screen[0], '128.') && !str_contains($large->screen[0], '/list/'), 'last page shows rows without their URL paths');
+for ($tick = 0; $tick < 32; $tick++) {
+    $large->time_extsub = 0;
+    $large->refreshExtSubCache();
+}
+elCheck($large->fetched === array_column($rows, 'value'), 'each enabled provider refreshes exactly once, inactive providers stay idle');
+$large->fetched = [];
+$large->extAddSave("https://feeds.example.test/list/0\nhttps://feeds.example.test/new-a\nhttps://feeds.example.test/new-b", 0, 'sub');
+elCheck($large->fetched === ['https://feeds.example.test/new-a'] && count($large->ext()) === 130, 'mixed batch persists both new sources and warms only the first');
+$body = implode("\n", array_merge($expected, $expected));
+elCheck($large->decodeExtSubBody($body) === array_slice($expected, 0, 200), 'limit individual sources before writing the cache');
+elCheck(!$large->isKnownShareLink('vless://') && !$large->isKnownShareLink("vless://fixture@example.test\nsecond line"), 'only a single complete share link is accepted');
 
 echo "ext_links_test OK ($checks проверок)\n";

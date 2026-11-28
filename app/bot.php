@@ -2230,6 +2230,9 @@ class Bot
             case preg_match('~^/extUser (\d+)$~', $this->input['callback'], $m):
                 $this->extUser($m[1]);
                 break;
+            case preg_match('~^/extUser (\d+)_(\d+)$~D', $this->input['callback'], $m):
+                $this->extUserPage($m[1], (int) $m[2]);
+                break;
             case preg_match('~^/extAdd (\d+) (link|sub)$~', $this->input['callback'], $m):
                 $this->extAddPrompt($m[1], $m[2]);
                 break;
@@ -27105,9 +27108,12 @@ DNS-over-HTTPS with IP:
     // Expand a client's ext rows into a flat list of concrete share links.
     // Never throws: a dead/slow remote sub yields nothing (or its stale cache),
     // so the client's own link is always served.
+    private const EXT_NODE_LIMIT = 200;
+    private const EXT_CACHE_MAX_AGE = 86400;
+
     public function expandClientExt(array $client): array
     {
-        $max  = 200; // hard cap so a hostile/broken remote can't inflate a sub
+        $cache = null;
         $seen = [];
         foreach ($client['ext'] ?? [] as $e) {
             if (!empty($e['off'])) {
@@ -27120,17 +27126,19 @@ DNS-over-HTTPS with IP:
             }
             if ($kind === 'sub') {
                 // Remote subscription: keep each fetched link's own name.
-                foreach ($this->fetchExtSubLinks($value) as $l) {
+                $cache ??= $this->readExtSubCache();
+                foreach ($this->fetchExtSubLinks($value, $cache) as $l) {
                     $seen[$l] = true;
+                    if (count($seen) >= self::EXT_NODE_LIMIT) break 2;
                 }
             } elseif ($this->isKnownShareLink($value)) {
                 $seen[$this->applyExtRemark($value, (string) ($e['remark'] ?? ''))] = true;
             }
-            if (count($seen) >= $max) {
+            if (count($seen) >= self::EXT_NODE_LIMIT) {
                 break;
             }
         }
-        return array_slice(array_keys($seen), 0, $max);
+        return array_keys($seen);
     }
 
     // Rewrite a share link's display name to $remark (when set), leaving the rest
@@ -27491,14 +27499,27 @@ DNS-over-HTTPS with IP:
     // and once at add-time, so a client's subscription request never triggers a
     // server-side outbound call (no request-time SSRF surface, no added latency)
     // and always renders instantly from the last good snapshot.
-    public function fetchExtSubLinks(string $url): array
+    public function fetchExtSubLinks(string $url, ?array $cache = null): array
     {
         $url = trim($url);
-        if (strtolower((string) parse_url($url, PHP_URL_SCHEME)) !== 'https' || !parse_url($url, PHP_URL_HOST)) {
-            return [];
-        }
-        $cache = $this->readExtSubCache();
-        return array_values(array_filter($cache[$url]['links'] ?? [], fn($link) => is_string($link) && $this->isKnownShareLink($link)));
+        if (!self::validExtSubscriptionUrl($url)) return [];
+        $cache ??= $this->readExtSubCache();
+        $row = $cache[$url] ?? [];
+        if (!self::extCacheUsable($row)) return [];
+        return array_values(array_filter($row['links'] ?? [], fn($link) => is_string($link) && $this->isKnownShareLink($link)));
+    }
+
+    private static function extCacheUsable(array $row): bool
+    {
+        return !in_array($row['err'] ?? '', ['http 401', 'http 403', 'http 404', 'http 410'], true)
+            && (int) ($row['ts'] ?? (empty($row['err']) ? ($row['at'] ?? 0) : 0)) >= time() - self::EXT_CACHE_MAX_AGE;
+    }
+
+    private static function validExtSubscriptionUrl(string $url): bool
+    {
+        return strlen($url) <= 2048 && strncasecmp($url, 'https://', 8) === 0
+            && !str_contains($url, '\\') && !preg_match('~[\x00-\x20\x7f]~', $url)
+            && (bool) parse_url($url, PHP_URL_HOST);
     }
 
     // One fetch attempt. Returns the decoded link list on success, or a short
@@ -27508,7 +27529,9 @@ DNS-over-HTTPS with IP:
     public function doFetchExtSub(string $url): array|string
     {
         $max = 2 << 20; // 2 MiB
+        $deadline = microtime(true) + 6;
         for ($redir = 0; $redir < 4; $redir++) {
+            if (!self::validExtSubscriptionUrl($url)) return 'blocked: non-https or private/unresolvable host';
             $ips = $this->safeExtUrlIps($url);
             if ($ips === []) {
                 return 'blocked: non-https or private/unresolvable host';
@@ -27521,6 +27544,8 @@ DNS-over-HTTPS with IP:
             $resolve = $this->curlResolveEntries($p['host'], $port, $ips);
             $buf      = '';
             $location = '';
+            $remaining = (int) (($deadline - microtime(true)) * 1000);
+            if ($remaining < 1) return 'connection/timeout error';
             $ch       = curl_init();
             curl_setopt_array($ch, [
                 CURLOPT_URL            => $url,
@@ -27529,7 +27554,7 @@ DNS-over-HTTPS with IP:
                 // validated IPs above. These guarded fetches must connect directly.
                 CURLOPT_PROXY          => '',
                 CURLOPT_CONNECTTIMEOUT => 4,
-                CURLOPT_TIMEOUT        => 6,
+                CURLOPT_TIMEOUT_MS     => $remaining,
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_USERAGENT      => $this->extSubUserAgent(),
                 CURLOPT_SSL_VERIFYPEER => true,
@@ -27595,34 +27620,37 @@ DNS-over-HTTPS with IP:
         }
     }
 
-    // Cron step: refresh every distinct remote-sub URL referenced by any client,
-    // then drop cache entries no longer referenced. Interval-gated so the 10 s
-    // cron loop actually fetches at most every 5 min.
+    // Service the oldest due sources first. Slow providers must leave time for
+    // other maintenance tasks. New and failed attempts both advance the queue.
     public function refreshExtSubCache(): void
     {
-        if (!empty($this->time_extsub) && time() - $this->time_extsub < 300) {
-            return;
-        }
+        $now = time();
+        if ($now < (int) $this->time_extsub) return;
         $xr = $this->getXray();
-        // Bail on an unreadable/corrupt config: don't let a transient read failure
-        // prune the whole cache (pruneExtSubCache with an empty keep-set would
-        // drop every entry).
-        if (!is_array($xr)) {
-            return;
-        }
-        $this->time_extsub = time();
+        if (!is_array($xr['inbounds'][0]['settings']['clients'] ?? null)) return;
+        $cache = $this->readExtSubCache();
         $urls = [];
-        foreach ($xr['inbounds'][0]['settings']['clients'] ?? [] as $c) {
+        $due = [];
+        foreach ($xr['inbounds'][0]['settings']['clients'] as $c) {
+            if (!empty($c['off'])) continue;
             foreach ($c['ext'] ?? [] as $e) {
-                if (($e['kind'] ?? '') === 'sub' && !empty($e['value'])) {
-                    $urls[trim($e['value'])] = true;
-                }
+                if (($e['kind'] ?? '') !== 'sub' || !empty($e['off']) || !is_string($e['value'] ?? null)) continue;
+                $url = trim($e['value']);
+                if (isset($urls[$url]) || !self::validExtSubscriptionUrl($url)) continue;
+                $urls[$url] = true;
+                $at = (int) ($cache[$url]['at'] ?? 0);
+                if ($at <= $now - 300) $due[$url] = $at;
             }
         }
-        foreach (array_keys($urls) as $u) {
-            $this->refreshExtSubOne($u);
+        if (array_diff_key($cache, $urls)) $this->pruneExtSubCache($urls);
+        asort($due, SORT_NUMERIC);
+        $deadline = microtime(true) + 7;
+        $count = 0;
+        foreach (array_keys($due) as $url) {
+            $this->refreshExtSubOne($url);
+            if (++$count >= 4 || microtime(true) >= $deadline) break;
         }
-        $this->pruneExtSubCache($urls);
+        $this->time_extsub = $now + ($count < count($due) ? 10 : 30);
     }
 
     // Known share-link schemes we accept for external 'link' rows and when
@@ -27631,7 +27659,8 @@ DNS-over-HTTPS with IP:
     // dropped, so only real node links ever reach a client's subscription.
     public function isKnownShareLink(string $s): bool
     {
-        return (bool) preg_match('~^(vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|anytls|snell|socks)://~i', trim($s));
+        return strlen($s) <= 8192 && !preg_match('~[\x00-\x1f\x7f\x{0085}\x{2028}\x{2029}]~u', $s)
+            && (bool) preg_match('~^(vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|anytls|snell|socks)://[^\s#]+(?:#[^\r\n]*)?$~iuD', $s);
     }
 
     // isSafeExtUrl() удалён (аудит 2026-08-18): тонкая обёртка над рабочим
@@ -27745,6 +27774,7 @@ DNS-over-HTTPS with IP:
                 continue;
             }
             $seen[$ln] = true;
+            if (count($seen) >= self::EXT_NODE_LIMIT) break;
         }
         return array_keys($seen);
     }
@@ -27811,6 +27841,9 @@ DNS-over-HTTPS with IP:
     {
         $this->mutateExtSubCache(function ($cache) use ($url, $fields) {
             $cache[$url] = array_merge($cache[$url] ?? [], $fields);
+            if (isset($fields['err']) && $fields['err'] !== '' && !self::extCacheUsable($cache[$url])) {
+                $cache[$url]['links'] = [];
+            }
             return $cache;
         });
     }
@@ -31869,7 +31902,15 @@ DNS-over-HTTPS with IP:
 
     public function extUser($i, string $notice = '')
     {
-        if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
+        $this->extUserPage($i, 0, $notice);
+    }
+
+    private function extUserPage($i, int $page, string $notice = ''): void
+    {
+        if (!$this->xrayClientMatches((int) $i)) {
+            $this->staleXrayAction();
+            return;
+        }
         $xray = $this->getXray();
         $c    = $xray['inbounds'][0]['settings']['clients'][$i] ?? null;
         if ($c === null) {
@@ -31886,14 +31927,17 @@ DNS-over-HTTPS with IP:
         }
         $text[] = $this->i18n('external hint');
         $text[] = $this->t(
-            'Попадают только в подписку v2rayNG (base64) — её берут кнопки импорта Happ, Shadowrocket, Streisand и Hiddify. В Xray JSON, sing-box и Mihomo их нет. Удалённые подписки бот обновляет раз в 5 минут.',
-            'They go only into the v2rayNG (base64) subscription, which the Happ, Shadowrocket, Streisand and Hiddify import buttons use. Xray JSON, sing-box and Mihomo do not get them. The bot refreshes remote subscriptions every 5 minutes.') . "\n";
+            'До 200 разных внешних узлов попадают в обычную подписку v2rayNG (base64) в порядке списка. Она подходит для импорта в Happ, Shadowrocket, Streisand и Hiddify. Xray JSON, sing-box, Mihomo и персональные профили устройств получают свои собственные настройки. Включённые источники обновляются по очереди.',
+            'The regular v2rayNG (base64) subscription includes up to 200 distinct external nodes in list order. Happ, Shadowrocket, Streisand and Hiddify can import it. Xray JSON, sing-box, Mihomo and individual device profiles receive their own settings. Enabled sources refresh in turn.') . "\n";
         if (!$ext) {
             $text[] = $this->t('Внешних ссылок пока нет.', 'No external links yet.');
         }
 
         $data = [];
-        foreach ($ext as $k => $e) {
+        $perPage = 8;
+        $pages = max(1, (int) ceil(count($ext) / $perPage));
+        $page = min(max(0, $page), $pages - 1);
+        foreach (array_slice($ext, $page * $perPage, $perPage, true) as $k => $e) {
             $icon  = ($e['kind'] ?? 'link') === 'sub' ? '📥' : '🔗';
             // The path of a subscription and the authority of a share link can both contain credentials.
             $value = (string) ($e['value'] ?? '');
@@ -31909,7 +31953,7 @@ DNS-over-HTTPS with IP:
                 if ($st === null) {
                     $line .= ' — ' . $this->i18n('ext status pending');
                 } else {
-                    $n    = count($st['links'] ?? []);
+                    $n    = self::extCacheUsable($st) ? count($st['links'] ?? []) : 0;
                     $secs = !empty($st['ts']) ? max(0, time() - (int) $st['ts']) : null;
                     $age  = $secs === null ? '' : ' · ' . ($secs < 3600 ? floor($secs / 60) . 'm' : floor($secs / 3600) . 'h');
                     if (!empty($st['err'])) {
@@ -31937,6 +31981,13 @@ DNS-over-HTTPS with IP:
                     'callback_data' => "/extDel {$i}_{$k}_$h",
                 ],
             ];
+        }
+        if ($pages > 1) {
+            $nav = [];
+            if ($page > 0) $nav[] = ['text' => '‹', 'callback_data' => "/extUser {$i}_" . ($page - 1)];
+            $nav[] = ['text' => ($page + 1) . '/' . $pages, 'callback_data' => "/extUser {$i}_$page"];
+            if ($page + 1 < $pages) $nav[] = ['text' => '›', 'callback_data' => "/extUser {$i}_" . ($page + 1)];
+            $data[] = $nav;
         }
         $data[] = [
             [
@@ -32075,14 +32126,13 @@ DNS-over-HTTPS with IP:
             $this->extUser($i, '⚠️ ' . $this->i18n('ext user agent invalid'));
             return;
         }
-        // С новым User-Agent провайдер может отдать другой состав узлов:
-        // сразу перечитываем подписки этого пользователя, чтобы результат был
-        // виден в меню (остальные обновит cron в течение 5 минут).
+        // Обновить один источник сразу; остальные обслужит общая очередь.
         $client = $this->getXray()['inbounds'][0]['settings']['clients'][$i] ?? [];
         foreach (array_unique(array_map(fn($e) => trim((string) ($e['value'] ?? '')),
             array_filter($client['ext'] ?? [], fn($e) => ($e['kind'] ?? '') === 'sub' && empty($e['off'])))) as $url) {
             if ($url !== '') {
                 $this->refreshExtSubOne($url);
+                break;
             }
         }
         $this->extUser($i, '✅ User-Agent: <code>' . self::esc($this->extSubUserAgent()) . '</code>');
@@ -32102,8 +32152,8 @@ DNS-over-HTTPS with IP:
             // http, so the remote provider's configs never traverse the network
             // in clear) with a host and without spaces.
             $valid = $kind === 'sub'
-                ? (bool) preg_match('~^https://[^\s/?#]+[^\s]*$~iD', $value) && strlen($value) <= 2048
-                : $this->isKnownShareLink($value) && strlen($value) <= 8192;
+                ? self::validExtSubscriptionUrl($value)
+                : $this->isKnownShareLink($value);
             if ($valid) {
                 $add[$value] = true;
             } else {
@@ -32118,7 +32168,7 @@ DNS-over-HTTPS with IP:
             foreach ($c['inbounds'][0]['settings']['clients'][$i]['ext'] ?? [] as $e) {
                 $have[($e['kind'] ?? 'link') . "\n" . trim((string) ($e['value'] ?? ''))] = true;
             }
-            $added = 0;
+            $new = [];
             foreach (array_keys($add) as $value) {
                 if (isset($have["$kind\n$value"])) {
                     continue; // дубль уже есть в списке
@@ -32129,17 +32179,14 @@ DNS-over-HTTPS with IP:
                     'remark' => '',
                     'off'    => 0,
                 ];
-                $added++;
+                $new[] = $value;
             }
-            return $added ?: null;
+            return $new ?: null;
         }) : null;
-        $added = (int) $result;
-        // Populate the cache now so the node shows up on the next
-        // subscription request without waiting for the cron tick.
+        $added = is_array($result) ? count($result) : 0;
+        // Multi-line input must not hold the Telegram webhook open for the whole batch.
         if ($kind === 'sub' && $added) {
-            foreach (array_keys($add) as $value) {
-                $this->refreshExtSubOne($value);
-            }
+            $this->refreshExtSubOne($result[0]);
         }
         $notice = [];
         if ($added) {

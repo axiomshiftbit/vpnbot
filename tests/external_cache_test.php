@@ -4,6 +4,8 @@ require_once __DIR__ . '/../app/bot.php';
 class ExternalCacheFixture extends Bot
 {
     public bool $storageAvailable = true;
+    public array|string $response = [];
+    public function doFetchExtSub(string $url): array|string { return $this->response; }
     public function __construct(string $dir) {
         $this->lockDir = $dir . '/';
         $this->extSubCachePath = $dir . '/extsub.cache';
@@ -48,6 +50,25 @@ try {
     }
     $bot->pruneExtSubCache([$url => true]);
     $check($bot->readExtSubCache() === [$url => $row], 'removed sources are pruned');
+    foreach ([401, 403, 404, 410] as $status) {
+        $bot->response = [$link];
+        $bot->refreshExtSubOne($url);
+        $check($bot->fetchExtSubLinks($url) === [$link], 'restored provider is included again');
+        $bot->response = 'http ' . $status;
+        $bot->refreshExtSubOne($url);
+        $check($bot->fetchExtSubLinks($url) === [] && $bot->readExtSubCache()[$url]['links'] === [], 'withdrawn provider data is removed');
+        $legacy = [$url => ['ts' => time(), 'err' => 'http ' . $status, 'links' => [$link]]];
+        $check($bot->fetchExtSubLinks($url, $legacy) === [], 'legacy cache respects provider withdrawal immediately');
+    }
+    $bot->response = [$link];
+    $bot->refreshExtSubOne($url);
+    $bot->response = 'http 503';
+    $bot->refreshExtSubOne($url);
+    $check($bot->fetchExtSubLinks($url) === [$link], 'transient outage preserves a recent successful response');
+    $bot->updateExtSubCache($url, ['ts' => time()-172800]);
+    $check($bot->fetchExtSubLinks($url) === [], 'repeated attempts do not extend the life of old credentials');
+    $bot->refreshExtSubOne($url);
+    $check($bot->readExtSubCache()[$url]['links'] === [], 'stale credentials are removed on refresh');
 } finally {
     foreach ([$file, $dir . '/.lock.extsub_cache'] as $path) if (is_file($path)) unlink($path);
     rmdir($dir);
