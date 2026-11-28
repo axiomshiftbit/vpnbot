@@ -43,6 +43,15 @@ try {
     $other = array_replace($client, ['id' => Bot::xrayUuid(), 'subtoken' => bin2hex(random_bytes(16))]);
     sharedCheck(ManagedProtocol::xrayCredential($client + ['off'=>false]) !== ManagedProtocol::xrayCredential($other + ['off'=>false]), 'Пустой старый флаг off не скрывает ротацию UUID');
     $bot->xr = ['inbounds' => [['settings' => ['clients' => [$client, $other]], 'streamSettings' => ['realitySettings' => ['serverNames' => ['example.com'], 'shortIds' => ['abcd']]]]]];
+    $protected = $client;
+    $protected['id'] = Bot::xrayUuid();
+    $protected['device_slot'] = bin2hex(random_bytes(8));
+    $bot->xr['inbounds'][0]['settings']['clients'][] = $protected;
+    $_GET = ['t'=>'s'];
+    $deviceConfig = json_decode($bot->subscription(['approved_device'=>$protected['device_slot']]), true, flags: JSON_THROW_ON_ERROR);
+    sharedCheck(count($deviceConfig['outbounds'])===1 && $deviceConfig['outbounds'][0]['settings']['vnext'][0]['users'][0]['id']===$protected['id'],
+        'Protected Happ profile renders the bound Xray client using its own outbound template');
+    array_pop($bot->xr['inbounds'][0]['settings']['clients']);
     $modules = new ProtocolModules($bot->protocolModulesFile); $legacy = [];
     foreach (ManagedProtocol::NAMES as $protocol => $_) {
         $store = $bot->protocolStore($protocol);

@@ -4,6 +4,8 @@ require_once __DIR__ . '/managed_protocol_fixture.php';
 
 class MasqueTestBot extends Bot
 {
+    public array $xray = [], $checkedAccount = [];
+    public function getXray() { return $this->xray; }
     public array $screens = [], $conf = [], $prompts = [], $answers = [];
     public function __construct(string $root) {
         $this->admin = true; $this->language = 'ru';
@@ -20,7 +22,10 @@ class MasqueTestBot extends Bot
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function subSecurityHeaders(): void {}
     public function subRateLimit($key, $bucket = '') {}
-    public function processHwidRequest(array $token, bool $htmlPreview = false): bool { return true; }
+    public function processHwidRequest(array $token, bool $htmlPreview = false): bool {
+        $this->checkedAccount = $token;
+        return true;
+    }
     public function protocolError(string $message, string $back, string $retry = ''): void { throw new RuntimeException($message); }
 }
 
@@ -124,6 +129,23 @@ try {
     $snapshot = $store->snapshot(); $store->user($id, [], 'rotate');
     masqueCheck($store->read()['users'][$id]['password'] !== $snapshot['state']['users'][$id]['password'], 'Ротация пароля');
     $store->restore($snapshot); masqueCheck($store->read()['users'] === $snapshot['state']['users'], 'Восстановление доступа из backup');
+    $parent = ['id' => Bot::xrayUuid(), 'email' => 'parent', 'hwid_limit' => 1];
+    $source = ManagedProtocol::xraySource($parent);
+    $bot->xray = ['inbounds' => [['settings' => ['clients' => [$parent]]]]];
+    $store->syncXrayUsers([$source => ['enabled' => true, 'name' => 'parent', 'expires' => null, 'quota' => null,
+        'xray_credential' => ManagedProtocol::xrayCredential($parent)]]);
+    $state = $store->read();
+    $linked = array_values(array_filter($state['users'], fn($u) => ($u['xray_source'] ?? '') === $source))[0];
+    ManagedProtocol::writeJson($store->directory() . '/runtime/status.json',
+        ['revision' => $state['revision'], 'running' => true, 'time' => time()]);
+    [$code, $body] = $response($linked['token']);
+    masqueCheck($code === 200 && $bot->checkedAccount === $parent, 'Linked download shares the parent subscription HWID policy and device count');
+    $bot->xray['inbounds'][0]['settings']['clients'][0]['device_slot'] = 'protected';
+    [$code, $body] = $response($linked['token']);
+    masqueCheck($code === 404 && $body === '', 'Protected slot has no independent protocol download');
+    $bot->xray = [];
+    [$code, $body] = $response($linked['token']);
+    masqueCheck($code === 404 && $body === '', 'Orphaned protocol has no access');
     ob_end_clean(); echo "masque_test: $checks OK\n";
 } finally {
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

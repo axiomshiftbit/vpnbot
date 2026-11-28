@@ -65,7 +65,7 @@ def indexed(items, field='tag'):
 BOT_FIELDS = frozenset({
     'subtoken', 'time', 'traffic', 'traffic_off', 'off', 'off_pwd', 'protocol_source', 'managed_protocols',
     'ext', 'exit', 'exit_full', 'exit_main', 'node_policy_identity', 'exit_warp', 'exit_ipv6', 'exit_transport_ipv6', 'exit_relay', 'awg', 'hwid_limit', 'hwid_disabled',
-    'v2raytemplate', 'singtemplate', 'clashtemplate',
+    'v2raytemplate', 'singtemplate', 'clashtemplate', 'age_recipient', 'device_slot',
 })
 LOOPBACK = ('127.0.0.1', '::1', 'localhost')
 
@@ -86,6 +86,9 @@ def online_tracked(config, user):
 def plan(previous, target):
     """New users/outbounds, routing, user revocation; never replace handlers."""
     old, new = copy.deepcopy(previous), copy.deepcopy(target)
+    # Approval records change independently of the credentials loaded by Xray.
+    old.pop('vpnbot_devices', None)
+    new.pop('vpnbot_devices', None)
     old_in, new_in = indexed(old.pop('inbounds')), indexed(new.pop('inbounds'))
     old_out, new_out = old.pop('outbounds'), new.pop('outbounds')
     if not old_out or not new_out or old_out[0] != new_out[0]:

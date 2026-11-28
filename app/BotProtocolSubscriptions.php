@@ -105,7 +105,7 @@ trait BotProtocolSubscriptions
                 $previous = [];
                 foreach ($state['users'] as $id => $user) if (isset($user['xray_source'])) $previous[$user['xray_source']] = [$id, $user];
                 foreach ($xray['inbounds'][0]['settings']['clients'] as $index => $client) {
-                    if (empty($client['id'])) continue;
+                    if (empty($client['id']) || isset($client['device_slot'])) continue;
                     $source = ManagedProtocol::xraySource($client);
                     if (!$active && !isset($previous[$source])) continue;
                     $known = !$unknownAll && !isset($unknown[$source]);

@@ -1031,7 +1031,17 @@ trait BotProtocols
                     http_response_code(404); return;
                 }
             }
-            if (!$this->processHwidRequest(['id' => $protocol . ':' . $id, 'hwid_limit' => 0])) return;
+            $account = ['id' => $protocol . ':' . $id];
+            if (isset($s['users'][$id]['xray_source'])) {
+                $parent = $this->xrayProtocolClient($s['users'][$id]['xray_source']);
+                if (!$parent || isset($parent[1]['device_slot'])
+                    || !hash_equals($s['users'][$id]['xray_credential'], ManagedProtocol::xrayCredential($parent[1]))
+                    || !$this->deviceClientUsable($parent[1], $parent[0])) {
+                    http_response_code(404); return;
+                }
+                $account = $parent[1];
+            }
+            if (!$this->allowSubscriptionFetch($account)) return;
             $status = $store->status();
             if ($status['stale'] || empty($status['running']) || ($status['revision'] ?? null) !== $s['revision']
                 || !$this->protocolPortApplied($protocol, $s)) {

@@ -123,7 +123,20 @@ foreach (['json', 'sqlite'] as $mode) {
 }
 stCheck($results['json'] === $results['sqlite'], 'HWID: JSON и SQLite дают одинаковые ответы и данные');
 stCheck($results['sqlite'][0] === true && $results['sqlite'][1] === false && $results['sqlite'][2] === true, 'HWID: лимит 1 — второе устройство отклонено, повтор первого принят');
-stCheck($results['sqlite'][6] === ['devC' => ['time' => 5]], 'HWID: удаление одного устройства');
+stCheck($results['sqlite'][6] === ['devC' => ['time' => 5, 'first_seen' => 5, 'requests' => 1]], 'HWID: удаление одного устройства');
+
+foreach (['json', 'sqlite'] as $mode) {
+    $root = stRoot();
+    try {
+        $b = new StoreBot($root); $b->json = $mode === 'json';
+        stCheck($b->hwidRegister('policy','a',2,['time'=>10,'device_os'=>'QA']) && $b->hwidRegister('policy','b',2,['time'=>20]), 'two available slots');
+        stCheck(!$b->hwidRegister('policy','b',1,['time'=>30]) && $b->hwidRegister('policy','a',1,['time'=>31,'device_os'=>'']), 'lowered limit enforces enrollment order');
+        $record=$b->getHwidDevicesByUser('policy')['a'];
+        stCheck($record['device_os']==='QA' && $record['requests']===2 && $record['first_seen']===10 && $record['time']===31, 'history and last known metadata');
+        $record['blocked']=true; $b->setHwidDevice('policy','a',$record);
+        stCheck(!$b->hwidRegister('policy','a',3,['time'=>40]) && $b->hwidRegister('policy','b',1,['time'=>41]), 'blocked device cannot enroll again or occupy a slot');
+    } finally { stClean($root); }
+}
 
 // Порядок устройств сохраняется при обновлении сведений (как у JSON).
 $root = stRoot();
@@ -133,7 +146,7 @@ try {
     $b->hwidRegister('u', 'second', 5, ['time' => 2]);
     $b->hwidRegister('u', 'first', 5, ['time' => 3]);
     stCheck(array_keys($b->getHwidDevicesByUser('u')) === ['first', 'second'], 'HWID: обновление не меняет порядок');
-    stCheck($b->getHwidDevicesByUser('u')['first'] === ['time' => 3], 'HWID: сведения обновлены');
+    stCheck($b->getHwidDevicesByUser('u')['first'] === ['time' => 3, 'first_seen' => 1, 'requests' => 2], 'HWID: сведения обновлены');
     // Ненадёжный ввод: имя устройства и сведения с битым UTF-8 не роняют запись.
     stCheck($b->hwidRegister('u', "x'); DROP TABLE hwid;--", 5, ['user_agent' => "bad\xff"]) && count($b->getHwidDevicesByUser('u')) === 3, 'HWID: параметры запроса, не склейка SQL');
 } finally {

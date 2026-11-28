@@ -128,7 +128,8 @@ try {
     // ── 3. Точки входа подписок ─────────────────────────────────────────────
     $src = (string) file_get_contents(__DIR__ . '/../app/bot.php');
     foreach (['subscription($return = false)', 'subVless()'] as $fn) {
-        $body = substr($src, strpos($src, "public function $fn"), 1500);
+        $start = strpos($src, "public function $fn");
+        $body = substr($src, $start, strpos($src, "\n    }", $start) - $start);
         nsCheck(strpos($body, '$this->useCachedXrayCoreProbe();') !== false
             && strpos($body, '$this->useCachedXrayCoreProbe();') < strpos($body, '$this->getXray()'), "$fn подключает кеш пробы в начале");
     }

@@ -87,12 +87,22 @@ foreach ([['off', false], ['x25519', false], ['mlkem768', false], ['off', true],
     cardAssert(count($capture->calls) === 1 && $capture->calls[0][0] === 'editMessageText',
         "$auth/mldsa=$mldsa: карточка не рассыпается на сообщения вокруг кнопок");
     $card = $capture->calls[0][1];
+    cardAssert(json_decode($card['link_preview_options'], true)['is_disabled'] === true, 'Telegram не запрашивает предпросмотр карточки');
+    if ($n === 0) {
+        $capture->calls = [];
+        $bot->send(1, 'https://vpn.example.test/pacfixture');
+        $bot->send(1, str_repeat("https://vpn.example.test/pacfixture\n", 140));
+        cardAssert(count($capture->calls) >= 3, 'проверены одиночная и разбитая отправки');
+        foreach ($capture->calls as [$method, $message]) {
+            cardAssert($method === 'sendMessage' && json_decode($message['link_preview_options'], true)['is_disabled'] === true, 'предпросмотр отключён для каждого фрагмента');
+        }
+    }
     $visible = html_entity_decode(strip_tags($card['text']), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     cardAssert(mb_strlen($visible, 'UTF-8') <= 4096, 'карточка укладывается в лимит Telegram');
     foreach (['xray config:', 'sing-box config:', 'mihomo config:', 'Happ / v2rayNG (base64):'] as $label) {
         cardAssert(str_contains($card['text'], $label), "$label остаётся над клавиатурой в том же сообщении");
     }
-    cardAssert(substr_count($card['text'], 'import://') === 10 && str_contains($card['text'], 'import://Happ'), 'все ссылки импорта сохранены, включая INCY');
+    cardAssert(substr_count($card['text'], 'import://') === 12 && str_contains($card['text'], 'import://INCY') && str_contains($card['text'], 'import://Happ · crypt4') && str_contains($card['text'], 'import://Prizrak-Box'), 'все ссылки импорта сохранены, включая INCY');
     $buttons = json_decode($card['reply_markup'], true)['inline_keyboard'];
     cardAssert(end($buttons)[0]['callback_data'] === '/xray', 'кнопка возврата сохранена');
     $plainLink = $bot->linkXray(0);

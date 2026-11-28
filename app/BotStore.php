@@ -125,28 +125,44 @@ trait BotStore
         }
     }
 
-    // Проверка лимита и запись устройства одной транзакцией.
+    /** Keep the earliest observed time and count only successful requests observed by this version. */
+    private static function hwidVisit(array $old, array $info): array
+    {
+        $seen = (int) ($info['time'] ?? time());
+        $first = (int) ($old['first_seen'] ?? $old['time'] ?? $seen);
+        $record = array_replace($old, array_filter($info, static fn($v) => $v !== ''));
+        $record['time'] = max($seen, (int) ($old['time'] ?? 0));
+        $record['first_seen'] = min($first, $seen);
+        $record['requests'] = min(PHP_INT_MAX - 1, max(0, (int) ($old['requests'] ?? 0))) + 1;
+        return $record;
+    }
+
     public function hwidRegister(string $uid, string $hwid, int $limit, array $info): bool
     {
         $info = self::subscriptionHwidInfo($info);
         if (!$this->store()) {
             return $this->hwidUpdate(function (array &$storage) use ($uid, $hwid, $limit, $info) {
                 $devices = $storage[$uid] ?? [];
-                if (!isset($devices[$hwid]) && count($devices) >= $limit) return false;
-                $storage[$uid][$hwid] = $info;
+                if (!empty($devices[$hwid]['blocked'])) return false;
+                $active = array_filter($devices, static fn($row) => empty($row['blocked']));
+                if (count($active) >= $limit && !array_key_exists($hwid, array_slice($active, 0, $limit, true))) return false;
+                $storage[$uid][$hwid] = self::hwidVisit($devices[$hwid] ?? [], $info);
                 return true;
             });
         }
         return $this->storeTransaction(function (PDO $pdo) use ($uid, $hwid, $limit, $info) {
-            $known = $pdo->prepare('SELECT 1 FROM hwid WHERE uid = ? AND hwid = ?');
+            $known = $pdo->prepare('SELECT rowid, info FROM hwid WHERE uid = ? AND hwid = ?');
             $known->execute([$uid, $hwid]);
-            if (!$known->fetchColumn()) {
-                $count = $pdo->prepare('SELECT COUNT(*) FROM hwid WHERE uid = ?');
-                $count->execute([$uid]);
-                if ((int) $count->fetchColumn() >= $limit) return false;
-            }
+            $row = $known->fetch(PDO::FETCH_ASSOC);
+            $old = $row ? json_decode($row['info'], true, flags: JSON_THROW_ON_ERROR) : [];
+            if (!empty($old['blocked'])) return false;
+            // rowid preserves enrollment order across refreshes, including after the limit is lowered.
+            $count = $pdo->prepare("SELECT COUNT(*) FROM hwid WHERE uid = ? AND rowid < ? AND COALESCE(json_extract(info, '$.blocked'), 0) = 0");
+            $count->execute([$uid, $row['rowid'] ?? PHP_INT_MAX]);
+            if ((int) $count->fetchColumn() >= $limit) return false;
+            $record = self::hwidVisit($old, $info);
             $pdo->prepare('INSERT INTO hwid (uid, hwid, info) VALUES (?, ?, ?) ON CONFLICT (uid, hwid) DO UPDATE SET info = excluded.info')
-                ->execute([$uid, $hwid, json_encode($info, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
+                ->execute([$uid, $hwid, json_encode($record, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
             return true;
         });
     }

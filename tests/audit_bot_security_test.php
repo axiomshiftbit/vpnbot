@@ -141,10 +141,11 @@ secAssert(str_contains($fake, 'isHostname($domain)'), 'setFakeDomain() пров�
 secAssert(strpos($fake, 'isHostname($domain)') < strpos($fake, 'getXray()'),
     'проверка домена стоит до записи конфигов');
 
-// HWID-заголовки публичного эндпоинта: ключ массива в общем hwid.json, который
-// переписывается целиком под LOCK_EX на каждую выдачу подписки.
-secAssert((bool) preg_match("~HTTP_X_HWID.*?\), 0, 128\)~s", $src),
-    'X-HWID нормализуется и режется по длине');
+// Malformed IDs must never collapse onto another device's storage key.
+$hwid = new ReflectionMethod(Bot::class, 'validSubscriptionHwid');
+secAssert($hwid->invoke(null, str_repeat('a', 128)) && !$hwid->invoke(null, str_repeat('a', 129))
+    && !$hwid->invoke(null, 'device one') && !$hwid->invoke(null, "device\n"),
+    'X-HWID rejects invalid and oversized values before registration');
 secAssert((bool) preg_match('~\[\[:cntrl:\]\]~', $src),
     'управляющие символы вырезаются из остальных HWID-заголовков');
 
@@ -203,7 +204,7 @@ secAssert(!preg_match("~\(\\\$v\['id'\] \?\? ''\) == \\\$sid~", $src),
 // Поблажка браузерному UA — только на странице предпросмотра.
 secAssert(str_contains($src, 'bool $htmlPreview = false'),
     'processHwidRequest различает страницу предпросмотра и выдачу конфига');
-secAssert(str_contains($src, '$isBrowser = $htmlPreview && $this->isBrowserRequest();'),
+secAssert(str_contains($src, 'if ($htmlPreview && $this->isBrowserRequest()) return true;'),
     'браузерный UA обходит лимит устройств только на HTML-пути');
 
 if ($failed) {

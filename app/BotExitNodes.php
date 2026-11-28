@@ -3538,7 +3538,7 @@ trait BotExitNodes
         if ($link !== '') {
             $pac = $this->getPacConf();
             $hash = $this->getHashBot();
-            $sub = (empty($this->nginxGetTypeCert()) ? 'http' : 'https') . '://' . $this->getDomain(($pac['transport'] ?? '') != 'Reality') . "/pac$hash/"
+            $sub = 'https://' . $this->getDomain(($pac['transport'] ?? '') != 'Reality') . "/pac$hash/"
                 . base64_encode(serialize(['h' => $hash, 't' => 'vl', 's' => $this->sidOf($client)]));
             $text[] = $this->t("Подписка для автообновления (основной сервер: карточка узла → «🔄 Подписка узла»; после «Новых ключей» или смены транспорта он сам возьмёт новую ссылку):\n<pre><code>", "Subscription for auto-update (main server: node card → 🔄 Node subscription; after New keys or a transport change it takes the new link itself):\n<pre><code>")
                 . self::esc($sub) . '</code></pre>';

@@ -1454,8 +1454,8 @@ $i = [
         'ru' => 'нет устройств',
     ],
     'hwid notice' => [
-        'en' => 'HWID limit works only when subscription is refreshed or added',
-        'ru' => 'HWID лимит срабатывает только в момент обновления и добавления подписки',
+        'ru' => 'При обязательном HWID обычные ссылки на конфигурацию закрыты. В /devices подтвердите устройство. Happ получает ссылку crypt4 и профиль по HTTPS. Prizrak-Box получает профиль, зашифрованный age.',
+        'en' => 'Mandatory HWID closes ordinary profile links. Approve the device in /devices. Happ uses a crypt4 link and downloads over HTTPS. Prizrak-Box receives an age-encrypted profile.',
     ],
     'on'  => [
         'en' => '🟢',

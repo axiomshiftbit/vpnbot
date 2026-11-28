@@ -58,6 +58,7 @@ RUN --mount=type=bind,from=freeunit_apk,source=/out,target=/backport \
     xxd \
     certbot \
     libqrencode-tools \
+    age \
     openssh \
     openssl \
     curl \

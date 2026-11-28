@@ -59,7 +59,7 @@ trait BotManagedNodeSubscriptions
             if (ManagedNodeProfile::credential($parsed['outbound']) !== $peer['id']) throw new RuntimeException('Wrong peer');
             $after = $this->managedNodeRpc($id, ['action' => 'status']);
             if (!empty($after['pending']) || ($after['generation'] ?? '') !== $status['generation']) throw new RuntimeException('Node changed during export');
-            $document = ['mime' => $format === 'sub' ? 'text/plain' : 'application/json', 'name' => $peer['name'],
+            $document = ['hwid_user' => 'node:' . $id . ':' . self::exitEntryKey($peer['id']), 'mime' => $format === 'sub' ? 'text/plain' : 'application/json', 'name' => $peer['name'],
                 'body' => $format === 'sub' ? base64_encode($profile['link'] . "\n")
                     : json_encode($parsed['managed_outbound'] + ['tag' => $peer['name']], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)];
         });
@@ -73,6 +73,7 @@ trait BotManagedNodeSubscriptions
             if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) { http_response_code(405); return; }
             $document = $this->managedNodeSubscriptionDocument($id, $token, $format);
             if ($document === null) { $this->subRateLimit('', 'miss'); http_response_code(404); return; }
+            if (!$this->allowSubscriptionFetch(['id' => $document['hwid_user']])) return;
             header('Content-Type: ' . $document['mime'] . '; charset=utf-8');
             header('Profile-Title: base64:' . base64_encode($document['name']));
             header('Profile-Update-Interval: 12');

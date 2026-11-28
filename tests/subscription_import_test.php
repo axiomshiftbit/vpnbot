@@ -46,9 +46,9 @@ $bot = (new ReflectionClass(Bot::class))->newInstanceWithoutConstructor();
 $name = "🇷🇺 Тест & # + ' \" <имя>\r\n";
 $relay = "Москва / 🇷🇺 & # + '";
 $base = 'https://example.test/pactesthash';
-$formats = ['v' => 's', 'sr' => 'vl', 'si' => 'si', 'st' => 'vl', 'h' => 'vl', 'happ' => 'vl', 'k' => 'si', 'c' => 'cl', 'rh' => 'cl', 'incy' => 's'];
+$formats = ['v' => 's', 'sr' => 'vl', 'si' => 'si', 'st' => 'vl', 'h' => 'vl', 'happ' => 'vl', 'happcrypt' => 'vl', 'pb' => 'vl', 'happjson' => 'hj', 'k' => 'si', 'c' => 'cl', 'rh' => 'cl', 'incy' => 's'];
 $schemes = ['v' => 'v2rayng', 'sr' => 'shadowrocket', 'si' => 'sing-box', 'st' => 'streisand',
-    'h' => 'hiddify', 'happ' => 'happ', 'k' => 'karing', 'c' => 'clash', 'rh' => 'rabbithole', 'incy' => 'incy'];
+    'h' => 'hiddify', 'happ' => 'happ', 'happcrypt' => 'happ', 'pb' => 'prizrak-box', 'happjson' => 'happ', 'k' => 'karing', 'c' => 'clash', 'rh' => 'rabbithole', 'incy' => 'incy'];
 foreach (['', $relay] as $via) {
     $token = ['h' => 'testhash', 's' => 'subscription-token'];
     if ($via !== '') $token['relay'] = $via;
@@ -56,8 +56,13 @@ foreach (['', $relay] as $via) {
         $link = $bot->subscriptionImportUrl($code, $base, $token, $name);
         importAssert(parse_url($link, PHP_URL_SCHEME) === $schemes[$code], "$code: registered client scheme");
         importAssert(!preg_match('/[\r\n<>"\x00]/', $link), "$code: no header/HTML injection");
+        if (in_array($code, ['happ','happcrypt','happjson'], true)) {
+            $sealed = str_starts_with($link, 'happ://crypt4/') ? base64_decode(substr($link, strlen('happ://crypt4/')), true) : false;
+            importAssert(is_string($sealed) && strlen($sealed) === 512 && !str_contains($link, $base), 'Happ: local RSA-4096 envelope');
+            continue;
+        }
         parse_str((string) parse_url($link, PHP_URL_QUERY), $query);
-        if (in_array($code, ['v', 'si', 'k', 'c'], true)) {
+        if (in_array($code, ['v', 'si', 'k', 'c', 'pb'], true)) {
             $url = $query['url'] ?? '';
         } elseif ($code === 'sr') {
             $url = base64_decode(explode('?', substr($link, strlen('shadowrocket://add/sub://')))[0], true);
@@ -66,8 +71,6 @@ foreach (['', $relay] as $via) {
             $url = rawurldecode(explode('#', substr($link, strlen('streisand://import/')))[0]);
         } elseif ($code === 'h') {
             $url = explode('#', substr($link, strlen('hiddify://import/')))[0];
-        } elseif ($code === 'happ') {
-            $url = substr($link, strlen('happ://add/'));
         } elseif ($code === 'incy') {
             $url = substr($link, strlen('incy://import/'));
         } else {
@@ -93,7 +96,7 @@ foreach (['', $relay] as $via) {
         }
     }
     $links = $bot->subscriptionImportLinks($base, 'subscription-token', $name, $via);
-    importAssert(count($links) === count($formats), 'all supported clients are offered');
+    importAssert(count($links) === count(array_diff_key($formats, ['happcrypt'=>true])), 'one button per format; legacy crypt4 alias still resolves');
     foreach ($links as $link) {
         preg_match('/href="([^"]+)"/', $link, $match);
         $url = html_entity_decode($match[1] ?? '', ENT_QUOTES, 'UTF-8');

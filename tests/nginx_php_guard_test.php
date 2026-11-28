@@ -111,6 +111,18 @@ log_format nopath '$remote_addr [$time_local] "$request_method" '
 NGX;
 $sample = $oldLogs . "\n" . $sample;
 $guarded = str_replace('$body_bytes_sent "$http_user_agent"', '$body_bytes_sent', $oldLogs) . "\n" . $guarded;
+$guarded = Bot::nginxSubscriptionTls($guarded);
+guardAssert(str_contains($guarded, 'proxy_set_header X-Forwarded-Proto $scheme;'), 'nginx передаёт в Unit собственную схему запроса');
+$oldScheme = "    listen 80 default_server;\n    location /pac01ab23cd {\n        proxy_set_header Host \$host;\n        proxy_set_header X-Forwarded-Proto http;\n        proxy_pass http://php;\n    }\n";
+$deviceEdge = Bot::nginxSubscriptionTls("http {\n    server_names_hash_bucket_size 64;\n}\n");
+guardAssert(str_contains($deviceEdge, 'zone=vpnbot_device_fetch:2m rate=30r/s') && str_contains($deviceEdge,'limit_req_status 429;')
+    && str_contains($deviceEdge, 'default "";') && Bot::nginxSubscriptionTls($deviceEdge) === $deviceEdge,
+    'ограничение новых публичных маршрутов до PHP применяется к существующей конфигурации один раз');
+$fixedScheme = Bot::nginxSubscriptionTls($oldScheme);
+guardAssert(substr_count($fixedScheme, 'proxy_set_header X-Forwarded-Proto') === 1 && str_contains($fixedScheme, 'X-Forwarded-Proto $scheme;'), 'миграция исправляет ранее заданный X-Forwarded-Proto на месте');
+guardAssert(str_contains($fixedScheme, '^(/pac01ab23cd|/+pac[0-9a-f]{8})'), 'HTTP закрыт для текущего и прежнего хэшей подписки');
+guardAssert(Bot::nginxSubscriptionTls($fixedScheme) === $fixedScheme, 'новая схема остаётся неизменной при повторном запуске');
+guardAssert(Bot::nginxSubscriptionTls($guarded) === $guarded, 'повторная миграция TLS не дублирует заголовки');
 file_put_contents("$dir/nginx_default.conf", $sample);
 file_put_contents("$dir/nginx.conf", $sample);
 $bot->xrayConf = "$dir/xray.json";

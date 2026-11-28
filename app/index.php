@@ -49,6 +49,13 @@ if (Panel::isPanelListener()) {
 $webapp = $bot->webappAuth($_GET, $c['key'], (array) ($c['admin'] ?? []));
 
 switch (true) {
+    case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash")
+        && !Bot::subscriptionHttps($_SERVER):
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: no-referrer');
+        http_response_code(404);
+        exit;
+
     // Пропуск в веб-панель AdGuard: подзапрос nginx (auth_request) перед
     // каждым запросом к /adguard<hash>/. 204 — пускать, 401 — в мини-приложение.
     case parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) === "/adguard$hash-gate":
@@ -138,6 +145,14 @@ switch (true) {
         echo "/adguard$hash/";
         break;
 
+    case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash/happ-geo/"):
+        $bot->happGeoHttp(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen("/pac$hash/happ-geo/")));
+        exit;
+
+    case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash/device/"):
+        $bot->deviceHttp(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen("/pac$hash/device/")));
+        exit;
+
     case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash/node/"):
         if (preg_match('~^' . preg_quote("/pac$hash/node/", '~') . '([a-f0-9]{8})/([a-f0-9]{64})/(sub|json)$~D',
             (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), $m)) $bot->managedNodeSubscription($m[1], $m[2], $m[3]);
@@ -154,7 +169,7 @@ switch (true) {
         }
         exit;
 
-    case preg_match('~^' . preg_quote("/pac$hash/sub") . '~', $_SERVER['REQUEST_URI']) && file_exists(__DIR__ . '/subscription.php'):
+    case parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) === "/pac$hash/sub":
         $bot->sub();
         exit;
 
@@ -196,6 +211,8 @@ switch (true) {
             case 'si':
             case 'cl':
             case 'clj':
+            case 'cla':
+            case 'hj':
                 $bot->subscription();
                 exit;
 

@@ -7,6 +7,8 @@ class SubscriptionPageFixture extends Bot
     public array $settings = ['hwid_limit_enabled' => true, 'hwid_device_count' => 1, 'subtoken_strict' => true];
     public array $account = ['id' => 'page-credential', 'email' => 'test', 'subtoken' => 'page-locator'];
     public bool $storageAvailable = true;
+    public bool $customPage = true;
+    protected function subscriptionPageTemplate(): string { return $this->customPage ? __FILE__ : __DIR__ . '/absent-subscription-template'; }
     public int $reads = 0;
 
     public function getXray() { return ['inbounds' => [['settings' => ['clients' => [$this->account]]]]]; }
@@ -45,14 +47,28 @@ unset($bot->account['time']);
 $bot->settings['access_groups'] = ['groups' => ['aabbccddee'=>['name'=>'private-report-label','bytes'=>76543210]],'members'=>[]];
 $preview = $view();
 $check(!str_contains($preview, 'private-report-label') && !str_contains($preview, '76543210'), 'admin group labels and group usage stay out of the subscription page');
-$check(str_contains($preview, 'import://Happ') && !str_contains($preview, 'page-credential'), 'browser without HWID receives import links without connection profiles');
+$check(str_contains($preview, 'import://Prizrak-Box') && !str_contains($preview, 'import://Happ') && !str_contains($preview, 'page-credential'), 'browser without HWID receives import links without connection profiles');
 $_SERVER['HTTP_X_HWID'] = 'device-one';
-$check($view() === 'profile', 'registered device reaches the personal template');
+$check($view() === $preview, 'identified browser still receives only imports for encrypted profiles');
+$_COOKIE['hwid'] = 'device-one';
+foreach (['', 'device one', 'device-one,device-two', str_repeat('a', 129)] as $invalid) {
+    $_SERVER['HTTP_X_HWID'] = $invalid;
+    $check(!$bot->processHwidRequest($bot->account) && http_response_code() === 429, 'cookie and malformed HWID cannot authorize a profile');
+}
+unset($_COOKIE['hwid'], $_SERVER['HTTP_X_HWID']);
+$bot->settings['hwid_device_count'] = 0;
+$check(!$bot->processHwidRequest($bot->account), 'enabled legacy setting with missing count enforces the displayed minimum');
+$bot->settings['hwid_device_count'] = 1;
+$_SERVER['HTTP_X_HWID'] = 'device-one';
 $bot->storageAvailable = false;
 $check(!$bot->processHwidRequest($bot->account) && http_response_code() === 503, 'HWID storage failure prevents profile delivery');
 $bot->settings['hwid_limit_enabled'] = false;
 unset($_SERVER['HTTP_X_HWID']);
 $check($view() === 'profile', 'ordinary account can still open the personal template');
+$bot->customPage = false;
+$defaultPage = $view();
+$check(str_contains($defaultPage, 'https://vpn.example.test/') && str_contains($defaultPage, 'Happ')
+    && !str_contains($defaultPage, 'page-credential'), 'built-in subscription page offers only HTTPS imports');
 
 $legacy = new class extends Bot {
     public bool $failWrite = false;

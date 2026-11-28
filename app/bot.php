@@ -29,6 +29,7 @@ require_once __DIR__ . '/TelegramApi.php';
 require_once __DIR__ . '/BotTelegramApi.php';
 require_once __DIR__ . '/BotWireguardState.php';
 require_once __DIR__ . '/BotXrayStats.php';
+require_once __DIR__ . '/BotDeviceSubscriptions.php';
 
 class Bot
 {
@@ -56,6 +57,7 @@ class Bot
     use BotTelegramApi;
     use BotWireguardState;
     use BotXrayStats;
+    use BotDeviceSubscriptions;
     private const OC_CAMOUFLAGE_SECRET = 'ocserv_camouflage_secret';
     private const OC_USERS = 'ocserv_users';
     // Совместимость патчей и суммы исходников проверены для этой пары.
@@ -362,6 +364,10 @@ class Bot
             'new_member_status' => $input['my_chat_member']['new_chat_member']['status'] ?? false,
         ];
         $this->auth();
+        if ($this->deviceTelegramUpdate()) {
+            $this->callbackCheck();
+            return;
+        }
         if ($this->admin) {
             $this->session();
             // Отпускаем session lock ДО диспатча: PHP сериализует запросы
@@ -671,7 +677,7 @@ class Bot
     private static function xrayCallbackIndex(string $command): ?int
     {
         $command = preg_replace('~^wg[01]:~', '', $command);
-        if (preg_match('~^/(?:userXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
+        if (preg_match('~^/(?:userXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/templateUser \w+ ([0-9]+)$~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/choiceTemplate [a-z]+_([0-9]+)(?:_|$)~D', $command, $m)) return (int) $m[1];
         return null;
@@ -1359,6 +1365,9 @@ class Bot
                 break;
             case preg_match('~^/setTrafficXr (\d+)$~', $this->input['callback'], $m):
                 $this->setTrafficXr($m[1]);
+                break;
+            case preg_match('~^/hwid(Block|Allow) (\d+)_(\d+) ([a-f0-9]+)$~D', $this->input['callback'], $m):
+                $this->hwidUserDel($m[2], $m[3], $m[4], $m[1] === 'Block' ? 'block' : 'allow');
                 break;
             case preg_match('~^/hwidUserDel (\d+)_(\d+) (.+)$~', $this->input['callback'], $m):
                 $this->hwidUserDel($m[1], $m[2], $m[3]);
@@ -16879,6 +16888,7 @@ DNS-over-HTTPS with IP:
             $text   = array_merge($text, $status);
         }
 
+        $text[] = $this->t('Для профиля Happ добавьте geoip.dat и geosite.dat. Если шаблон Xray использует ext:, Happ получает соответствующий файл. В одном профиле поддерживается по одной базе каждого типа.', 'For Happ profiles, add geoip.dat and geosite.dat. An Xray template using ext: selects that source file. One database of each type is supported per profile.');
         [$data, $tmp] = $this->listPac('datlist', $page, 'xtlsdat', 1);
         $text = array_merge($text, $tmp ?: []);
         $data[] = [
@@ -18541,7 +18551,7 @@ DNS-over-HTTPS with IP:
         $conf   = $this->getPacConf();
         $ip     = $this->getDomain();
         $hash   = $this->getHashBot();
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         // Параметры отделяются «?», а не «&»: без вопросительного знака строка
         // запроса не начинается вовсе, $_GET пуст, и index.php отдавал $type =
         // 'pac' — то есть кнопки «PAC ShadowSocks(Android)», «Reverse PAC» и
@@ -23977,6 +23987,7 @@ DNS-over-HTTPS with IP:
         foreach (['user_agent', 'device_os', 'os_version', 'device_model'] as $field) {
             if (isset($info[$field])) $info[$field] = self::subscriptionDeviceText(is_string($info[$field]) ? $info[$field] : '');
         }
+        if (isset($info['source_ip']) && (!is_string($info['source_ip']) || !filter_var($info['source_ip'], FILTER_VALIDATE_IP))) unset($info['source_ip']);
         return $info;
     }
 
@@ -24276,7 +24287,7 @@ DNS-over-HTTPS with IP:
         return $token;
     }
 
-    protected function resolveHwidToken($scope, $token)
+    protected function resolveHwidToken($scope, $token, bool $legacyDelete = false)
     {
         if (isset($_SESSION['hwidTokens'][$scope][$token])) {
             $hwid = $_SESSION['hwidTokens'][$scope][$token];
@@ -24287,91 +24298,75 @@ DNS-over-HTTPS with IP:
             return $hwid;
         }
 
+        if (!$legacyDelete || preg_match('~^[a-f0-9]{10}$~D', $token)) return '';
         $decoded = base64_decode($token, true);
-
-        return $decoded !== false ? $decoded : '';
+        return is_string($decoded) && self::validSubscriptionHwid($decoded) ? $decoded : '';
     }
 
     private function subscriptionDeviceLimit(array $client, array $pac): int
     {
         if (empty($pac['hwid_limit_enabled']) || !empty($client['hwid_disabled']) || !empty($client['exit_relay'])) return 0;
-        return (int) (($client['hwid_limit'] ?? 0) ?: ($pac['hwid_device_count'] ?? 0));
+        return max(1, (int) (($client['hwid_limit'] ?? 0) ?: ($pac['hwid_device_count'] ?? 1)));
+    }
+
+    private static function validSubscriptionHwid(string $hwid): bool
+    {
+        return preg_match('~^[A-Za-z0-9_.:-]{1,128}$~D', $hwid) === 1;
     }
 
     private function requestHwid(): string
     {
-        return substr(preg_replace('~[^\w.\-:]~', '', (string) ($_SERVER['HTTP_X_HWID'] ?? '')), 0, 128);
+        $hwid = $_SERVER['HTTP_X_HWID'] ?? '';
+        return is_string($hwid) && self::validSubscriptionHwid($hwid) ? $hwid : '';
     }
 
-    // $htmlPreview — вызов из sub(), то есть со страницы предпросмотра в
-    // браузере. Только там браузерный User-Agent имеет право обойти лимит
-    // устройств: раньше поблажка действовала на ВСЕХ путях, и `curl -A
-    // 'Mozilla/5.0'` качал конфиг мимо учёта устройств с любого эндпоинта.
-    public function processHwidRequest(array $client, bool $htmlPreview = false)
+    private static function subscriptionHwidHeaders(bool $active, bool $missing = false, bool $full = false): void
     {
-        // The app and device behind each subscription request, for the user's log.
-        $this->recordSubClient($client);
-        $pac = $this->getPacConf();
-        // Informational HWID headers (Remnawave/Hiddify convention): let clients
-        // display device-limit status instead of just getting a 429.
-        // Служебная учётка «Профиль для узла» — не устройство пользователя: её
-        // подписку скачивает бот основного сервера без X-HWID.
-        if (empty($pac['hwid_limit_enabled']) || !empty($client['hwid_disabled']) || !empty($client['exit_relay'])) {
-            header('x-hwid-active: false');
-            header('x-hwid-not-supported: false');
-            header('x-hwid-max-devices-reached: false');
-            header('x-hwid-limit: false');
-            return true;
-        }
+        header('X-Hwid-Active: ' . ($active ? 'true' : 'false'));
+        header('X-Hwid-Not-Supported: ' . ($missing ? 'true' : 'false'));
+        header('X-Hwid-Max-Devices-Reached: ' . ($full ? 'true' : 'false'));
+        header('X-Hwid-Limit: ' . ($full ? 'true' : 'false'));
+    }
 
-        $limit = $this->subscriptionDeviceLimit($client, $pac);
-        if ($limit <= 0) {
-            header('x-hwid-active: true');
-            header('x-hwid-not-supported: false');
-            header('x-hwid-max-devices-reached: false');
-            header('x-hwid-limit: false');
-            return true;
-        }
-
-        try {
-            $devices = $this->getHwidDevicesByUser($client['id']);
-        } catch (Throwable $e) {
-            // Этот список нужен для заголовков. Допуск устройства проверяется при атомарной регистрации ниже.
-            error_log('HWID device list unavailable');
-            $devices = [];
-        }
-        // Нормализуем: это НЕаутентифицированный путь выдачи подписки, а
-        // X-HWID становится ключом массива в hwid.json. nginx пропускает
-        // заголовок размером в килобайты, то есть один запрос раздувал общий
-        // файл, который читается и переписывается ЦЕЛИКОМ под LOCK_EX на
-        // каждую выдачу конфига — то есть замедлял выдачу всем остальным.
-        $hwid      = $this->requestHwid();
-        $isBrowser = $htmlPreview && $this->isBrowserRequest();
-
-        $hwidNotSupported = !$isBrowser && $hwid === '';
-        $hwidMaxReached   = count($devices) >= $limit;
-        header('x-hwid-active: true');
-        header('x-hwid-not-supported: ' . ($hwidNotSupported ? 'true' : 'false'));
-        header('x-hwid-max-devices-reached: ' . ($hwidMaxReached ? 'true' : 'false'));
-        header('x-hwid-limit: ' . ($hwidMaxReached ? 'true' : 'false'));
-
-        if ($hwid === '') {
-            if ($isBrowser) {
+    /** In mandatory HWID mode an identified downloader may receive only an encrypted profile. */
+    private function allowSubscriptionFetch(array $client, bool $encrypted = false, bool $preview = false): bool
+    {
+        if ($this->subscriptionDeviceLimit($client, $this->getPacConf()) > 0) {
+            if ($preview && $this->isBrowserRequest()) {
+                self::subscriptionHwidHeaders(true, $this->requestHwid() === '');
                 return true;
             }
+            if (!$encrypted && $this->requestHwid() !== '') {
+                $this->subSecurityHeaders();
+                self::subscriptionHwidHeaders(true);
+                header('X-HWID-Status: Encrypted profile required');
+                http_response_code(403);
+                return false;
+            }
+        }
+        return $this->processHwidRequest($client, $preview);
+    }
 
+    public function processHwidRequest(array $client, bool $htmlPreview = false)
+    {
+        $this->recordSubClient($client);
+        $limit = $this->subscriptionDeviceLimit($client, $this->getPacConf());
+        if ($limit === 0) {
+            self::subscriptionHwidHeaders(false);
+            return true;
+        }
+        $hwid = $this->requestHwid();
+        self::subscriptionHwidHeaders(true, $hwid === '');
+        if ($hwid === '') {
+            // The preview contains only guarded imports. Every profile fetch requires its own header.
+            if ($htmlPreview && $this->isBrowserRequest()) return true;
             $this->subSecurityHeaders();
-            $message = 'HWID device limit exceeded';
-            header('announce: base64:' . base64_encode($message));
-            header('X-HWID-Status: ' . $message);
-            header('HTTP/1.1 429 Too Many Requests', true, 429);
-
+            header('announce: base64:' . base64_encode('HWID required'));
+            header('X-HWID-Status: HWID required');
+            http_response_code(429);
             return false;
         }
 
-        // Те же соображения, что и для X-HWID: значения приходят с публичного
-        // эндпоинта и ложатся в общий файл. Режем управляющие символы (они
-        // ломают вывод карточки устройств) и длину.
         $cut = static fn(string $name): string => self::subscriptionDeviceText((string) ($_SERVER[$name] ?? ''));
         $info = [
             'time'         => time(),
@@ -24380,12 +24375,16 @@ DNS-over-HTTPS with IP:
             'os_version'   => $cut('HTTP_X_VER_OS'),
             'device_model' => $cut('HTTP_X_DEVICE_MODEL'),
         ];
+        $peer = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        $ip = in_array($peer, ['10.10.0.2','10.10.1.2'], true) ? ($_SERVER['HTTP_X_REAL_IP'] ?? '') : $peer;
+        if (is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP)) $info['source_ip'] = $ip;
         // Проверка лимита и запись — одной операцией под локом. Раздельно они
         // давали гонку: два новых устройства, пришедшие одновременно на разные
         // воркеры, оба видели свободное место и оба записывались.
         $uid = $client['id'];
         try {
             $allowed = $this->hwidRegister((string) $uid, $hwid, $limit, $info);
+            $blocked = !$allowed && !empty($this->getHwidDevicesByUser($uid)[$hwid]['blocked']);
         } catch (Throwable $e) {
             error_log('HWID registration unavailable');
             $this->subSecurityHeaders();
@@ -24395,11 +24394,12 @@ DNS-over-HTTPS with IP:
         }
 
         if (!$allowed) {
+            self::subscriptionHwidHeaders(true, false, !$blocked);
             $this->subSecurityHeaders();
-            $message = 'HWID device limit exceeded';
+            $message = $blocked ? 'Device blocked' : 'HWID device limit exceeded';
             header('announce: base64:' . base64_encode($message));
             header('X-HWID-Status: ' . $message);
-            header('HTTP/1.1 429 Too Many Requests', true, 429);
+            http_response_code($blocked ? 403 : 429);
             return false;
         }
 
@@ -26590,7 +26590,7 @@ DNS-over-HTTPS with IP:
         $encryption = VlessEncryption::client($c, $pac);
         $domain = $this->getDomain($pac['transport'] != 'Reality');
         $endpoint = filter_var($domain, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? "[$domain]" : $domain;
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash   = $this->getHashBot();
         $fp     = $this->fingerprint();
         // Share-link #remark shown as the node name in the client, prefixed with
@@ -26742,7 +26742,7 @@ DNS-over-HTTPS with IP:
         $pac = $this->getPacConf();
         $this->subRateLimit($_GET['s'] ?? '');
         // Resolve by subtoken (preferred) or id (pre-subtoken links).
-        $i      = $this->findClientBySid($xr, $_GET['s'] ?? '', !empty($pac['subtoken_strict']));
+        $i      = $this->findClientBySid($xr, $_GET['s'] ?? '', (!empty($pac['subtoken_strict']) || !empty($pac['hwid_limit_enabled'])));
         $client = $i === null ? null : $xr['inbounds'][0]['settings']['clients'][$i];
         // Срок и лимит — как в subscription(): cron выключает такого клиента
         // не мгновенно, а base64-подписка до этого выдавала ему ссылки.
@@ -26759,7 +26759,7 @@ DNS-over-HTTPS with IP:
         if ($relayRequested && (empty($_GET['relay']) || !isset($pac['relays'][$_GET['relay']]))) {
             $this->subNotFound('Relay not found.');
         }
-        if (!$this->processHwidRequest($client)) {
+        if (!$this->allowSubscriptionFetch($client)) {
             exit;
         }
 
@@ -27267,7 +27267,8 @@ DNS-over-HTTPS with IP:
         }
         $clients = $xr['inbounds'][0]['settings']['clients'] ?? [];
         foreach ($clients as $k => $v) {
-            if (($v['subtoken'] ?? '') === $sid) {
+            if (isset($v['device_slot'])) continue;
+            if (($v['subtoken'] ?? '') === $sid && (!$strict || ($v['id'] ?? '') !== $sid)) {
                 return $k;
             }
         }
@@ -27275,6 +27276,7 @@ DNS-over-HTTPS with IP:
             return null;
         }
         foreach ($clients as $k => $v) {
+            if (isset($v['device_slot'])) continue;
             // ===, как и в ветке subtoken выше: нестрогое сравнение здесь
             // превратилось бы в juggling-обход, если id когда-нибудь станут
             // числовыми.
@@ -27423,6 +27425,8 @@ DNS-over-HTTPS with IP:
         if (isset($c['inbounds'][0]['settings']['clients'][$i])) {
             $c['inbounds'][0]['settings']['clients'][$i]['protocol_source'] = ManagedProtocol::xraySource($c['inbounds'][0]['settings']['clients'][$i]);
             $c['inbounds'][0]['settings']['clients'][$i]['subtoken'] = bin2hex(random_bytes(16));
+            $slot = $c['inbounds'][0]['settings']['clients'][$i]['device_slot'] ?? '';
+            if (isset($c['vpnbot_devices'][$slot])) self::invalidateDeviceLink($c['vpnbot_devices'][$slot]);
             $this->saveXray($c);
             $done = true;
         }
@@ -27461,7 +27465,7 @@ DNS-over-HTTPS with IP:
     private function rotateAllSubTokensLocked()
     {
         $c = $this->getXray();
-        if (!is_array($c) || empty($c['inbounds'][0]['settings']['clients'])) {
+        if (!is_array($c) || (empty($c['inbounds'][0]['settings']['clients']) && empty($c['vpnbot_devices']))) {
             $this->xray();
             return;
         }
@@ -27469,6 +27473,7 @@ DNS-over-HTTPS with IP:
             $c['inbounds'][0]['settings']['clients'][$k]['protocol_source'] = ManagedProtocol::xraySource($v);
             $c['inbounds'][0]['settings']['clients'][$k]['subtoken'] = bin2hex(random_bytes(16));
         }
+        foreach (array_keys($c['vpnbot_devices'] ?? []) as $slot) self::invalidateDeviceLink($c['vpnbot_devices'][$slot]);
         $this->saveXray($c);
         if (!empty($this->input['callback_id'])) {
             $this->answer(
@@ -27489,7 +27494,7 @@ DNS-over-HTTPS with IP:
     public function fetchExtSubLinks(string $url): array
     {
         $url = trim($url);
-        if ($url === '') {
+        if (strtolower((string) parse_url($url, PHP_URL_SCHEME)) !== 'https' || !parse_url($url, PHP_URL_HOST)) {
             return [];
         }
         $cache = $this->readExtSubCache();
@@ -27527,6 +27532,8 @@ DNS-over-HTTPS with IP:
                 CURLOPT_TIMEOUT        => 6,
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_USERAGENT      => $this->extSubUserAgent(),
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
                 CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
                 CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
                 CURLOPT_WRITEFUNCTION  => function ($ch, $chunk) use (&$buf, $max) {
@@ -30826,6 +30833,7 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/listXr 1",
             ],
         ];
+        $data[] = [['text' => $this->t('Устройства с подтверждением', 'Owner-approved devices'), 'callback_data' => '/deviceAdmin']];
         $onlineCount = count($this->onlineClients());
         $data[] = [
             [
@@ -31554,8 +31562,18 @@ DNS-over-HTTPS with IP:
             return;
         }
         $pac    = $this->getPacConf();
+        if (isset($c['device_slot'])) {
+            $device = $xray['vpnbot_devices'][$c['device_slot']] ?? [];
+            $text = self::esc($device['name'] ?? $c['email']) . "\n" . $this->t('Владелец управляет этим устройством в личном чате через /devices.', 'The owner manages this device in private chat via /devices.');
+            $this->update($this->input['chat'], $this->input['message_id'], $text, [
+                [['text' => $this->i18n('traffic limit'), 'callback_data' => "/setTrafficXr $i"], ['text' => $this->i18n('timer'), 'callback_data' => "/timerXr $i"]],
+                [['text' => empty($c['off']) ? $this->i18n('off') : $this->i18n('on'), 'callback_data' => "/switchXr $i"]],
+                [['text' => $this->i18n('back'), 'callback_data' => '/xray 0']],
+            ]);
+            return;
+        }
         $domain = $this->getDomain($pac['transport'] != 'Reality');
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash   = $this->getHashBot();
 
         // Backfill the subscription token for clients created before this feature,
@@ -31576,13 +31594,11 @@ DNS-over-HTTPS with IP:
 
         $text[] = "Menu -> " . $this->i18n('xray') . " -> " . htmlspecialchars($c['email'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\n";
         array_push($text, ...$this->subscriptionCardSummary($c, $i));
-        if ($scheme === 'http') {
+        if (!$this->nginxGetTypeCert()) {
             $text[] = $this->subPlaintextWarning() . "\n";
         }
         $text[] = $this->t('<b>Подключение</b>', '<b>Connection</b>');
-        if (file_exists(__DIR__ . '/subscription.php')) {
-            $text[] = "<a href='$scheme://{$domain}/pac$hash/sub?id={$stok}'>subscription</a>";
-        }
+        $text[] = "<a href='$scheme://{$domain}/pac$hash/sub?id={$stok}'>subscription</a>";
         $linkIndex = count($text);
         $text[] = '<pre><code>' . self::esc($this->linkXray($i)) . "</code></pre>\n";
 
@@ -31616,6 +31632,9 @@ DNS-over-HTTPS with IP:
         $text[] = "\nxray config: <pre><code>$xr</code></pre>";
         $text[] = "sing-box config: <pre><code>$si</code></pre>";
         $text[] = "mihomo config: <pre><code>$cl</code></pre>";
+        if (!empty($c['age_recipient'])) {
+            $text[] = "MiHomo · age: <code>" . self::esc("$scheme://$domain/pac$hash?t=cla&s=$stok") . '</code>';
+        }
         $text[] = "Happ / v2rayNG (base64): <pre><code>$vl</code></pre>";
 
         $text[]   = $this->t('Файлы из кнопок загрузки временные: сохраните их до следующего нажатия в этом меню.', 'Files from the download buttons are temporary: save them before the next tap in this menu.');
@@ -31664,6 +31683,7 @@ DNS-over-HTTPS with IP:
                 ],
             ];
         }
+        $data[] = [['text' => 'MiHomo · age', 'callback_data' => 'dev:key:' . ManagedProtocol::xraySource($c)]];
         $extOn = count(array_filter($c['ext'] ?? [], fn($e) => empty($e['off'])));
         $data[] = [['text' => $this->t('Протоколы в готовой подписке', 'Protocols in the ready subscription'), 'callback_data' => '/xp ' . ManagedProtocol::xraySource($c)]];
         if (!empty($c['exit_relay'])) {
@@ -32258,13 +32278,19 @@ DNS-over-HTTPS with IP:
         );
     }
 
-    // Без сертификата бот выдаёт адреса подписок с http://: токен подписки и
-    // первый запрос идут открытым текстом (nginx на 80 только переадресует).
+    public static function subscriptionHttps(array $server): bool
+    {
+        if (in_array($server['HTTPS'] ?? '', ['on', '1'], true)) return true;
+        // Unit receives HTTP on a private link from nginx after TLS termination.
+        return in_array($server['REMOTE_ADDR'] ?? '', ['10.10.0.2', '10.10.1.2'], true)
+            && ($server['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    }
+
     public function subPlaintextWarning(): string
     {
         return '⚠️ ' . $this->t(
-            'Нет TLS-сертификата: адреса подписок начинаются с http://, и токен подписки уходит в сеть открытым текстом. Задайте домен и выпустите сертификат (меню SSL), затем выдайте пользователям новые ссылки.',
-            'No TLS certificate: subscription addresses start with http://, and the subscription token travels over the network in plain text. Set a domain and issue a certificate (SSL menu), then give users new links.');
+            'Для подписок нужен HTTPS. Задайте домен и выпустите доверенный сертификат в меню SSL перед выдачей ссылок.',
+            'Subscriptions require HTTPS. Set a domain and issue a trusted certificate in the SSL menu before distributing links.');
     }
 
     // Что именно пойдёт через relay в его подписке: по строке на канал.
@@ -32311,7 +32337,7 @@ DNS-over-HTTPS with IP:
             return;
         }
         $domain = $this->getDomain(($pac['transport'] ?? '') != 'Reality');
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash   = $this->getHashBot();
         $email  = $c['email'];
         $stok   = $this->sidOf($c); // subscription locator (not the credential)
@@ -32324,7 +32350,7 @@ DNS-over-HTTPS with IP:
             $text[] = $this->i18n('relay health') . ": $hl";
         }
         array_push($text, ...$this->relaySubscriptionRoutes($relay));
-        if ($scheme === 'http') {
+        if (!$this->nginxGetTypeCert()) {
             $text[] = $this->subPlaintextWarning();
         }
         $text[] = '';
@@ -32343,7 +32369,7 @@ DNS-over-HTTPS with IP:
             'si' => 'sing-box',
             'cl' => 'Mihomo YAML',
             'clj' => 'Mihomo JSON',
-        ] as $t => $label) {
+        ] + (!empty($c['age_recipient']) ? ['cla' => 'MiHomo · age'] : []) as $t => $label) {
             $url = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
                 'h'     => $hash,
                 't'     => $t,
@@ -32396,81 +32422,51 @@ DNS-over-HTTPS with IP:
             }
             $_SESSION['hwidTokens'][$scope] = [];
         });
-        uasort($devices, fn($a, $b) => ($b['time'] ?? 0) <=> ($a['time'] ?? 0));
-        $hwids        = array_keys($devices);
-        $perPage      = max(1, $this->limit ?: 5);
-        $total        = count($hwids);
-        $pages        = max(1, (int) ceil($total / $perPage));
-        $page         = min(max((int) $page, 0), $pages - 1);
-        $hwidsPage    = array_slice($hwids, $page * $perPage, $perPage);
-        $defaultHwid  = max(1, (int) (($pac['hwid_device_count'] ?? 0) ?: 1));
-
-        $text[] = "Menu -> " . $this->i18n('xray') . " -> {$client['email']} -> " . $this->i18n('hwid devices');
-        $text[] = $this->i18n('hwid notice');
-        if (empty($pac['hwid_limit_enabled'])) {
-            $status = $this->i18n('off');
-        } elseif (!empty($client['hwid_disabled'])) {
-            $status = $this->i18n('off');
-        } elseif (!empty($client['hwid_limit'])) {
-            $status = (int) $client['hwid_limit'];
+        $limit = $this->subscriptionDeviceLimit($client, $pac);
+        $active = array_filter($devices, static fn($row) => empty($row['blocked']));
+        $admitted = array_slice($active, 0, $limit, true);
+        $blocked = count($devices) - count($active);
+        uasort($devices, static fn($a, $b) => ($b['time'] ?? 0) <=> ($a['time'] ?? 0));
+        $perPage = min(3, max(1, $this->limit ?: 3));
+        $pages = max(1, (int) ceil(count($devices) / $perPage));
+        $page = min(max((int) $page, 0), $pages - 1);
+        $text = ['Menu → ' . $this->i18n('xray') . ' → ' . self::esc((string) $client['email']) . ' → ' . $this->i18n('hwid devices')];
+        if ($limit) {
+            $origin = empty($client['hwid_limit']) ? $this->t('общий', 'default') : $this->t('для клиента', 'per client');
+            $text[] = $this->t('Занято мест', 'Slots in use') . ' <b>' . count($admitted) . ' / ' . $limit . "</b> ($origin)";
+            $text[] = $this->t('Каждый импорт и обновление требуют X-HWID.', 'Every import and refresh requires X-HWID.');
+            if (count($active) > $limit) $text[] = $this->t('После снижения лимита доступ сохраняют первые зарегистрированные устройства.', 'After lowering the limit, the earliest enrolled devices retain access.');
         } else {
-            $status = "default($defaultHwid)";
+            $text[] = empty($pac['hwid_limit_enabled']) ? $this->t('Общий лимит HWID выключен.', 'The global HWID limit is off.')
+                : $this->t('Проверка HWID выключена для клиента.', 'HWID enforcement is off for this client.');
         }
-        $text[] = $this->i18n('hwid limit') . ': ' . $status;
-        $text[] = $this->i18n('hwid devices') . ': ' . $total;
-
-        $data[] = [
-            [
-                'text'          => $this->i18n(!empty($client['hwid_disabled']) ? 'off' : 'on'),
-                'callback_data' => "/hwidUserToggle $i",
-            ],
-        ];
-        $data[] = [
-            [
-                'text'          => $this->i18n('set hwid devices count'),
-                'callback_data' => "/setHwidUserLimit $i",
-            ],
-        ];
-        if (!empty($client['hwid_limit'])) {
-            $data[] = [
-                [
-                    'text'          => $this->i18n('use default hwid limit'),
-                    'callback_data' => "/hwidUserDefault $i",
-                ],
-            ];
+        if ($blocked) $text[] = $this->t('Заблокировано', 'Blocked') . ' · ' . $blocked;
+        $data = [[['text' => '↻ ' . $this->t('Обновить', 'Refresh'), 'callback_data' => "/hwidUser {$i}_$page"]]];
+        $data[] = [['text' => empty($client['hwid_disabled']) ? $this->t('Выключить для клиента', 'Disable for client') : $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i"],
+            ['text' => $this->i18n('set hwid devices count'), 'callback_data' => "/setHwidUserLimit $i"]];
+        if (!empty($client['hwid_limit'])) $data[] = [['text' => $this->i18n('use default hwid limit'), 'callback_data' => "/hwidUserDefault $i"]];
+        if (!$devices) $text[] = $this->i18n('no devices');
+        foreach (array_slice(array_keys($devices), $page * $perPage, $perPage) as $index => $hwid) {
+            $info = $devices[$hwid];
+            $number = $page * $perPage + $index + 1;
+            $device = self::connLogDevice(['ua'=>$info['user_agent'] ?? '', 'os'=>$info['device_os'] ?? '',
+                'osver'=>$info['os_version'] ?? '', 'model'=>$info['device_model'] ?? '']);
+            $label = $device['icon'] . ' ' . implode(' · ', array_filter([$device['app'], $device['browser'], $device['os'], $device['model']]));
+            $status = !empty($info['blocked']) ? $this->t('заблокировано', 'blocked') : ($limit && !isset($admitted[$hwid]) ? $this->t('сверх лимита', 'over limit') : $this->t('зарегистрировано', 'registered'));
+            $text[] = "\n<b>" . $number . '. ' . self::esc(mb_strcut($label, 0, 260, 'UTF-8')) . '</b> · ' . $status;
+            $text[] = 'HWID  <code>' . self::esc(mb_strcut((string) $hwid, 0, 128, 'UTF-8')) . '</code>';
+            if (!empty($info['first_seen'])) $text[] = $this->t('Первое известное обращение', 'First observed request') . ' · ' . date('d.m.Y H:i T', (int) $info['first_seen']);
+            if (!empty($info['time'])) $text[] = $this->t('Последний запрос', 'Latest request') . ' · ' . date('d.m.Y H:i T', (int) $info['time']);
+            if (isset($info['requests'])) $text[] = $this->t('Учтено успешных запросов', 'Recorded successful requests') . ' · ' . (int) $info['requests'];
+            if (!empty($info['source_ip'])) $text[] = $this->t('IP запроса подписки', 'Subscription request IP') . ' · <code>' . self::esc($info['source_ip']) . '</code>';
+            if (!empty($info['user_agent'])) $text[] = 'User-Agent  <code>' . self::esc($info['user_agent']) . '</code>';
+            $token = $this->rememberHwidToken($scope, (string) $hwid);
+            $action = empty($info['blocked']) ? 'Block' : 'Allow';
+            $data[] = [['text'=>($action === 'Block' ? $this->t('Блокировать', 'Block') : $this->t('Разблокировать', 'Unblock')) . ' · ' . $number,
+                'callback_data'=>"/hwid$action {$i}_{$page} $token"],
+                ['text'=>$this->t('Забыть', 'Forget') . ' · ' . $number, 'callback_data'=>"/hwidUserDel {$i}_{$page} $token"]];
         }
-
-        if ($total == 0) {
-            $text[] = $this->i18n('no devices');
-        }
-
-        foreach ($hwidsPage as $index => $hwid) {
-            $info    = $devices[$hwid];
-            $number  = $page * $perPage + $index + 1;
-            $details = array_filter([
-                $info['device_os'] ?? '',
-                $info['os_version'] ?? '',
-                $info['device_model'] ?? '',
-            ], fn($v) => $v !== '');
-            $line = $number . '. <code>' . htmlspecialchars($hwid, ENT_HTML5, 'UTF-8') . '</code>';
-            if (!empty($details)) {
-                $line .= ' - ' . htmlspecialchars(implode(' ', $details), ENT_HTML5, 'UTF-8');
-            }
-            if (!empty($info['time'])) {
-                $line .= ' (' . date('d.m.Y H:i', $info['time']) . ')';
-            }
-            $text[] = $line;
-            if (!empty($info['user_agent'])) {
-                $text[] = 'UA: ' . htmlspecialchars($info['user_agent'], ENT_HTML5, 'UTF-8');
-            }
-            $token = $this->rememberHwidToken($scope, $hwid);
-            $data[] = [
-                [
-                    'text'          => '🗑 ' . $number,
-                    'callback_data' => "/hwidUserDel {$i}_{$page} $token",
-                ],
-            ];
-        }
+        if ($devices) $text[] = $this->t('«Забыть» освобождает запись и разрешает новую регистрацию. Блокировка действует при включённой проверке HWID.', 'Forget removes the record and permits re-enrollment. Blocking applies while HWID enforcement is on.');
 
         if ($pages > 1) {
             $data[] = [
@@ -32654,26 +32650,31 @@ DNS-over-HTTPS with IP:
         $this->userXrLocked($i);
     }
 
-    public function hwidUserDel($i, $page, $hwid)
+    public function hwidUserDel($i, $page, $hwid, $action = 'forget')
     {
         $entered = false;
-        $result = $this->withLock('xray', function () use ($i, $page, $hwid, &$entered) {
+        $result = $this->withLock('xray', function () use ($i, $page, $hwid, $action, &$entered) {
             $entered = true;
-            return $this->hwidUserDelLocked($i, $page, $hwid);
+            return $this->hwidUserDelLocked($i, $page, $hwid, $action);
         });
         if (!$entered) throw new RuntimeException($this->t('Не удалось заблокировать Xray', 'Could not lock Xray'));
         return $result;
     }
 
-    private function hwidUserDelLocked($i, $page, $hwid)
+    private function hwidUserDelLocked($i, $page, $hwid, $action)
     {
         if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
         $xray = $this->getXray();
         $uid    = $xray['inbounds'][0]['settings']['clients'][$i]['id'];
         $scope  = $this->getHwidTokenScope($i);
-        $decoded = $this->resolveHwidToken($scope, $hwid);
+        $decoded = $this->resolveHwidToken($scope, $hwid, $action === 'forget');
         if ($decoded !== '') {
-            $this->deleteHwidDevice($uid, $decoded);
+            if ($action === 'forget') $this->deleteHwidDevice($uid, $decoded);
+            else $this->hwidUpdate(function (array &$storage) use ($uid, $decoded, $action) {
+                if (!isset($storage[$uid][$decoded])) return;
+                if ($action === 'block') $storage[$uid][$decoded]['blocked'] = true;
+                elseif ($action === 'allow') unset($storage[$uid][$decoded]['blocked']);
+            });
         }
         $this->hwidUserLocked($i, $page);
     }
@@ -32722,9 +32723,16 @@ DNS-over-HTTPS with IP:
         return $this->getDomain(($pac['transport'] ?? '') != 'Reality');
     }
 
+    protected function subscriptionPageTemplate(): string
+    {
+        return __DIR__ . '/subscription.php';
+    }
+
     public function sub()
     {
         $this->subSecurityHeaders();
+        // The page contains live credentials. Its assets and requests must stay on this origin.
+        header("Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
         $this->normalizeSubGet();
         // No token backfill here: this is a public GET endpoint, so we avoid
         // writing xray.json on the hot path (concurrent requests). sidOf() falls
@@ -32738,7 +32746,7 @@ DNS-over-HTTPS with IP:
         $pac    = $this->getPacConf();
         $this->subRateLimit($_GET['id'] ?? '');
         // Resolve by subtoken (preferred) or, for pre-subtoken links, the id.
-        $k      = $this->findClientBySid($xr, $_GET['id'] ?? '', !empty($pac['subtoken_strict']));
+        $k      = $this->findClientBySid($xr, $_GET['id'] ?? '', (!empty($pac['subtoken_strict']) || !empty($pac['hwid_limit_enabled'])));
         $client = $k === null ? null : $xr['inbounds'][0]['settings']['clients'][$k];
         // Missing/disabled id: clean 404 instead of rendering the page with
         // undefined fields (which would warn and break the body).
@@ -32750,21 +32758,23 @@ DNS-over-HTTPS with IP:
             $this->subRateLimit('', 'miss');
             $this->subNotFound();
         }
-        $linksOnly = $this->subscriptionDeviceLimit($client, $pac) > 0 && $this->requestHwid() === '' && $this->isBrowserRequest();
-        if (!$this->processHwidRequest($client, $linksOnly)) {
+        $linksOnly = $this->subscriptionDeviceLimit($client, $pac) > 0 && $this->isBrowserRequest();
+        if (!$this->allowSubscriptionFetch($client, false, $linksOnly)) {
             exit;
         }
         $domain = $this->subDomain($pac);
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash = $this->getHashBot();
         $stok = $this->sidOf($client);
         // The optional PHP template receives raw connection profiles. A browser
         // without a registered device may see only links back to the guarded endpoints.
-        if ($linksOnly) {
+        $page = $this->subscriptionPageTemplate();
+        if ($linksOnly || !is_file($page)) {
             header('Content-Type: text/html; charset=utf-8');
             echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
                 self::esc($client['email']), '</title><h1>', self::esc($client['email']), '</h1>',
-                implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email']));
+                $linksOnly ? $this->t('Обязательный HWID. Для зашифрованной подписки откройте /devices в боте.', 'HWID is required. Open /devices in the bot for an encrypted subscription.') : '',
+                implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email'], '', $linksOnly));
             return;
         }
         try { $st = $this->getXrayStats(); }
@@ -32800,7 +32810,7 @@ DNS-over-HTTPS with IP:
             $_GET['t'] = $v;
             $configs[$k] = $this->subscription(1);
         }
-        require __DIR__ . '/subscription.php';
+        require $page;
     }
 
     // Client-side Reality settings block for xray (case 's') configs. Base
@@ -33903,14 +33913,16 @@ DNS-over-HTTPS with IP:
     // остаются рабочими в старых сообщениях чата.
     protected function deepLinkCodes(): array
     {
-        return ['v', 'sr', 'st', 'si', 'h', 'happ', 'k', 'c', 'rh', 'incy'];
+        return ['v', 'sr', 'st', 'si', 'h', 'happ', 'happcrypt', 'happjson', 'pb', 'k', 'c', 'rh', 'incy'];
     }
 
-    public function subscriptionImportLinks(string $base, string $sid, string $name, string $relay = ''): array
+    public function subscriptionImportLinks(string $base, string $sid, string $name, string $relay = '', bool $encryptedHwid = false): array
     {
+        if (!str_starts_with($base, 'https://')) throw new InvalidArgumentException('HTTPS subscription URL required');
         $links = [];
         foreach (['v' => 'v2rayNG', 'sr' => 'Shadowrocket', 'si' => 'sing-box', 'st' => 'Streisand',
-            'h' => 'Hiddify', 'happ' => 'Happ', 'k' => 'Karing', 'c' => 'mihomo', 'rh' => 'Rabbit Hole', 'incy' => 'INCY'] as $code => $label) {
+            'h' => 'Hiddify', 'happ' => 'Happ · crypt4', 'happjson' => 'Happ · Xray JSON', 'pb' => 'Prizrak-Box', 'k' => 'Karing', 'c' => 'mihomo', 'rh' => 'Rabbit Hole', 'incy' => 'INCY'] as $code => $label) {
+            if ($encryptedHwid && $code !== 'pb') continue;
             $query = ['t' => 's', 'r' => $code, 's' => $sid];
             if ($relay !== '') $query['relay'] = $relay;
             $url = $base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) . '#' . rawurlencode($name);
@@ -33919,14 +33931,17 @@ DNS-over-HTTPS with IP:
         return $links;
     }
 
-    public function subscriptionImportUrl(string $code, string $base, array $token, string $name): string
+    public function subscriptionImportUrl(string $code, string $base, array $token, string $name, bool $encryptedHwid = false): string
     {
+        if (!str_starts_with($base, 'https://')) throw new InvalidArgumentException('HTTPS subscription URL required');
         $token['t'] = match ($code) {
             'si', 'k' => 'si',
+            'happjson' => 'hj',
+            'pb' => $encryptedHwid ? 'cla' : 'vl',
             'c', 'rh' => 'cl',
             // Hiddify converts nodes into its own config; full sing-box exports
             // may reference DNS resolvers that its converter does not preserve.
-            'sr', 'st', 'h', 'happ' => 'vl',
+            'sr', 'st', 'h', 'happ', 'happcrypt' => 'vl',
             default => 's', // v2rayNG also accepts remote Xray JSON (routing/SMUX).
         };
         // URL-safe base64 avoids '/' splitting the path and '+' being decoded
@@ -33944,7 +33959,8 @@ DNS-over-HTTPS with IP:
             // Hiddify uses an explicit fragment verbatim. Profile-Title supplies
             // UTF-8 names without showing percent escapes in the app.
             'h' => "hiddify://import/$url",
-            'happ' => "happ://add/$url",
+            'happ', 'happcrypt', 'happjson' => DeviceProfileCrypto::happLocal($url),
+            'pb' => self::prizrakImportUrl($url),
             'k' => "karing://install-config?url=$encoded&name=$title",
             'c' => "clash://install-config?url=$encoded&overwrite=no&name=$title",
             'rh' => "rabbithole://add/$url",
@@ -34007,12 +34023,23 @@ DNS-over-HTTPS with IP:
     public function subscription($return = false)
     {
         // Internal admin export only; no HTTP parameter enables this mode.
-        $connectionOnly = $return === 'connection';
+        $deviceSlot = is_array($return) ? ($return['approved_device'] ?? null) : null;
+        $connectionOnly = $return === 'connection' || $deviceSlot !== null;
         $relayRequested = array_key_exists('relay', $_GET);
         $this->normalizeSubGet();
         $this->useCachedXrayCoreProbe();
         $mihomoJson = ($_GET['t'] ?? '') === 'clj';
-        if ($mihomoJson) $_GET['t'] = 'cl';
+        $mihomoAge = ($_GET['t'] ?? '') === 'cla';
+        $happJson = ($_GET['t'] ?? '') === 'hj';
+        if ($mihomoAge || $happJson) {
+            $this->subSecurityHeaders();
+            if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['HEAD','GET'], true)) {
+                http_response_code(405); header('Allow: GET, HEAD'); return;
+            }
+            if (isset($_GET['r']) || isset($this->subToken['r']) || !$this->nginxGetTypeCert()) $this->subNotFound();
+        }
+        if ($mihomoJson || $mihomoAge) $_GET['t'] = 'cl';
+        if ($happJson) $_GET['t'] = 's';
         switch ($_GET['t'] ?? '') {
             case 's':
                 $type = 'v2ray';
@@ -34046,14 +34073,16 @@ DNS-over-HTTPS with IP:
             }
             $this->subNotFound('Subscription temporarily unavailable.');
         }
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash   = $this->getHashBot();
 
         // Resolve by subtoken (preferred) or id (pre-subtoken links).
         $sid    = $_GET['s'] ?? '';
-        $k      = $this->findClientBySid($xr, $sid, !empty($pac['subtoken_strict']));
+        $k      = $deviceSlot === null ? $this->findClientBySid($xr, $sid, (!empty($pac['subtoken_strict']) || !empty($pac['hwid_limit_enabled'])))
+            : $this->deviceClientIndex($xr, $deviceSlot);
         $client = $k === null ? null : $xr['inbounds'][0]['settings']['clients'][$k];
         if ($client === null || !empty($client['off'])
+            || ($mihomoAge && !DeviceProfileCrypto::recipient((string) ($client['age_recipient'] ?? '')))
             || ((int) ($client['time'] ?? 0) > 0 && $client['time'] <= time())
             || $this->xrayQuotaUnavailableOrExhausted($client, $k)) {
             if (!empty($return)) {
@@ -34081,7 +34110,11 @@ DNS-over-HTTPS with IP:
         // credential'ами. Поэтому имя обязано совпасть с реальным rule-set'ом
         // шаблона этого клиента — тем же, по которому позже createRuleSet()/
         // clashRules() решают, что отдать.
-        $tpl        = $this->subTemplate($template, $type, $pac);
+        $tpl = match (true) {
+            $deviceSlot === null => $this->subTemplate($template, $type, $pac),
+            $type === 'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['vnext' => [['port' => 443]]]]]],
+            default => ['proxies' => [['name' => '~outbound~', 'type' => 'vless', 'port' => 443, 'udp' => true, 'tls' => true]]],
+        };
         $rName      = (string) ($this->subToken['r'] ?? '');
         $ruleSetReq = $rName !== ''
             && in_array($type, ['clash', 'sing'], true)
@@ -34109,7 +34142,7 @@ DNS-over-HTTPS with IP:
             http_response_code(410);
             return;
         }
-        if (!$return && !$ruleSetReq && !$isDeepLink && !$this->processHwidRequest($client)) {
+        if (!$return && !$ruleSetReq && !$isDeepLink && !$this->allowSubscriptionFetch($client, $mihomoAge)) {
             exit;
         }
 
@@ -34118,7 +34151,7 @@ DNS-over-HTTPS with IP:
             // Hiddify imports a share list but still uses a sing-box-based core.
             'si', 'k', 'h' => 'si',
             'c', 'rh' => 'cl',
-            'sr', 'st', 'v', 'happ' => 's',
+            'sr', 'st', 'v', 'happ', 'happcrypt', 'happjson', 'pb' => 's',
             default => $_GET['t'],
         };
         $compatibilityError = $ruleSetReq ? '' : $this->subscriptionCompatibilityError($xr, $pac, $targetFormat);
@@ -34153,8 +34186,14 @@ DNS-over-HTTPS with IP:
                 ? ['relay' => $_GET['relay']]
                 : [];
             $this->subSecurityHeaders();
-            header('Location: ' . $this->subscriptionImportUrl($_GET['r'], "$scheme://{$domain}/pac$hash",
-                ['h' => $hash, 's' => $stok] + $relayKey, $email));
+            try {
+                $location = $this->subscriptionImportUrl($_GET['r'], "$scheme://{$domain}/pac$hash",
+                    ['h' => $hash, 's' => $stok] + $relayKey, $email, $this->subscriptionDeviceLimit($client, $pac) > 0);
+            } catch (Throwable $error) {
+                http_response_code(503);
+                return;
+            }
+            header('Location: ' . $location);
             exit;
         }
         $c = $tpl;
@@ -34512,7 +34551,7 @@ DNS-over-HTTPS with IP:
                 }
 
 
-                    if (!empty($client['awg']) && !empty($awg = $this->getAwgClient($client['awg']))) {
+                    if ($deviceSlot === null && !empty($client['awg']) && !empty($awg = $this->getAwgClient($client['awg']))) {
                         $awgproxy = [
                             "name"        => 'awg',
                             "type"        => 'wireguard',
@@ -34620,6 +34659,7 @@ DNS-over-HTTPS with IP:
         $c = self::expandRelayPlaceholders($c, $this->relayTemplateData($pac));
 
         if ($connectionOnly) {
+            if ($deviceSlot !== null && $relayCfg) $this->applyRelay($c, $_GET['t'], 0, $relayCfg);
             return json_encode($c,
                 JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         }
@@ -34650,8 +34690,14 @@ DNS-over-HTTPS with IP:
             case 'cl':
                 $c = $this->addClashRuleSet($c);
                 if (!empty($c['rules'])) {
-                    $c = $this->clashRules($c, $stok, $domain);
-                    if (count($c['rules']) == 1) {
+                    try { $c = $this->clashRules($c, $stok, $domain); }
+                    catch (UnexpectedValueException $error) {
+                        if ($return) return '';
+                        $this->subSecurityHeaders();
+                        http_response_code(503);
+                        return;
+                    }
+                    if (!$c['rules']) {
                         unset($c['rules']);
                     }
                 }
@@ -34711,6 +34757,21 @@ DNS-over-HTTPS with IP:
             }
         }
         if (!$ruleSetReq) $this->appendXrayProtocols($c, $client, (string) $_GET['t'], (int) $index, $relayCfg, !$replacement);
+        if (!self::subscriptionDownloadsUseTls($c)) {
+            if ($return) return '';
+            $this->subSecurityHeaders();
+            http_response_code(503);
+            return;
+        }
+        if ($mihomoAge) {
+            try { $sealed = DeviceProfileCrypto::encrypt(yaml_emit($c), $client['age_recipient']); }
+            catch (Throwable $e) { http_response_code(503); header('Retry-After: 30'); return; }
+            header('Content-Type: application/octet-stream');
+            header('Content-Disposition: attachment; filename="mihomo.yaml.age"');
+            $this->xraySubscriptionMetadata($client, $clientIndex);
+            if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD') echo $sealed;
+            return;
+        }
         if (!empty($return)) {
             if ($_GET['t'] == 'cl' && !$mihomoJson) {
                 return yaml_emit($c);
@@ -34732,7 +34793,31 @@ DNS-over-HTTPS with IP:
         }
 
         header('Content-type: application/json');
+        if ($happJson) {
+            try { $body = $this->happJsonDocument($c, $email, $routing); }
+            catch (Throwable $e) { http_response_code(503); return; }
+            if ($routing !== null) header('routing: ' . $routing);
+            if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD') echo $body;
+            return;
+        }
         echo json_encode($c, $mihomoJson ? JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE : 0);
+    }
+
+    public static function subscriptionDownloadsUseTls(array $profile): bool
+    {
+        // These fields trigger another configuration download in the client.
+        // An old administrator template can predate HTTPS-only validation.
+        foreach ([$profile['proxy-providers'] ?? [], $profile['rule-providers'] ?? [], $profile['route']['rule_set'] ?? []] as $sources) {
+            if (!is_array($sources)) return false;
+            foreach ($sources as $source) {
+                if (!is_array($source)) return false;
+                if (!isset($source['url']) && !in_array($source['type'] ?? '', ['http', 'remote'], true)) continue;
+                $url = $source['url'] ?? null;
+                if (!is_string($url) || strpbrk($url, "\r\n\t\\") !== false
+                    || strtolower((string) parse_url($url, PHP_URL_SCHEME)) !== 'https' || !parse_url($url, PHP_URL_HOST)) return false;
+            }
+        }
+        return true;
     }
 
     // Response headers for any subscription body (contains client secrets): no
@@ -35079,7 +35164,8 @@ DNS-over-HTTPS with IP:
                             default:
                                 $position = count($c['rules']);
                                 foreach ($c['rules'] as $i => $rule) {
-                                    if (($rule['type'] ?? $rule[0] ?? '') === 'MATCH') { $position = $i; break; }
+                                    $kind = is_string($rule) ? trim(explode(',', $rule, 2)[0]) : ($rule['type'] ?? $rule[0] ?? '');
+                                    if ($kind === 'MATCH') { $position = $i; break; }
                                 }
                                 array_splice($c['rules'], $position, 0, [[
                                     'RULE-SET', $name, $target
@@ -35099,9 +35185,15 @@ DNS-over-HTTPS with IP:
 
     public function clashRules($c, $uid, $domain)
     {
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash   = $this->getHashBot();
+        $tmp = [];
         foreach ($c['rules'] as $v) {
+            if (is_string($v)) {
+                $tmp[] = $v;
+                continue;
+            }
+            if (!is_array($v)) throw new UnexpectedValueException('Invalid Mihomo rule');
             if (array_key_exists('list', $v)) {
                 if ($v['type'] == 'RULE-SET') {
                     if (!empty($_GET['r']) && $v['name'] == $_GET['r']) {
@@ -35581,7 +35673,7 @@ DNS-over-HTTPS with IP:
 
     public function createRuleSet($route, $uid, $domain)
     {
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $scheme = 'https';
         $hash   = $this->getHashBot();
         $ruleset = [];
 
@@ -35989,6 +36081,50 @@ DNS-over-HTTPS with IP:
             $text);
     }
 
+    public static function nginxSubscriptionTls(string $text): string
+    {
+        // Reject bursts at the existing HTTPS entry before the PHP worker reads device state.
+        // Empty map keys leave unrelated VPN traffic and rule-set fetches outside this zone.
+        if (!str_contains($text, 'zone=vpnbot_device_fetch:')) {
+            $text = (string) preg_replace_callback('~^([ \t]*)http[ \t]*\{\r?\n~m', static function ($m) {
+                $lines = ['map $uri $vpnbot_device_peer {', '    default "";',
+                    '    ~^/pac[0-9A-Za-z]*/(?:device|happ-geo)/ $binary_remote_addr;', '}',
+                    'limit_req_zone $vpnbot_device_peer zone=vpnbot_device_fetch:2m rate=30r/s;',
+                    'limit_req zone=vpnbot_device_fetch burst=120 nodelay;', 'limit_req_status 429;', 'limit_req_log_level info;'];
+                return $m[0] . $m[1] . '    ' . implode("\n" . $m[1] . '    ', $lines) . "\n";
+            }, $text, 1);
+        }
+        // cloakNginx expands /pac to the installed prefix. Also hide old eight-hex routes.
+        preg_match('~^[ \t]*(?:\#[ \t]*)?location[ \t]+(/pac[0-9A-Za-z]*)[ \t]*\{~m', $text, $path);
+        $route = $path[1] ?? '/pac';
+        $text = preg_replace_callback('~^([ \t]*)listen 80 default_server;\r?\n(?![ \t]*\# vpnbot-subscription-tls)~m',
+            static function ($m) use ($route) {
+                $lines = ['# vpnbot-subscription-tls', 'location ~* "^(' . $route . '|/+pac[0-9a-f]{8})" {',
+                    '    access_log off;', '    error_log /dev/null;', '    add_header Cache-Control no-store always;',
+                    '    add_header Referrer-Policy no-referrer always;', '    return 404;', '}'];
+                return $m[0] . $m[1] . implode("\n" . $m[1], $lines) . "\n";
+            }, $text);
+        // Existing deployments can place the header after Host or other directives.
+        // Correct its value in that location and leave unrelated proxy locations intact.
+        return preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)(location[ \t]+/pac[0-9A-Za-z]*[ \t]*\{\r?\n)(.*?)^(\1\})~ms',
+            static function ($m) {
+                $header = 'proxy_set_header X-Forwarded-Proto $scheme;';
+                $indent = preg_quote($m[1], '~');
+                $found = false;
+                $body = preg_replace_callback('~^(' . $indent . '[ \t]+)proxy_set_header[ \t]+X-Forwarded-Proto[ \t]+[^;\r\n]+;([^\r\n]*\r?\n)~mi',
+                    static function ($h) use ($header, &$found) {
+                        if ($found) return '';
+                        $found = true;
+                        return $h[1] . $header . $h[2];
+                    }, $m[3]);
+                if (!$found) {
+                    $afterGuard = preg_match('~^[^\n]*vpnbot-php-multipart-guard\r?\n~', $body, $guard) ? strlen($guard[0]) : 0;
+                    $body = substr_replace($body, $m[1] . '    ' . $header . "\n", $afterGuard, 0);
+                }
+                return $m[1] . $m[2] . $body . $m[4];
+            }, $text);
+    }
+
     // Установки до защиты: шаблон и рабочий nginx.conf лежат в config/ и при
     // обновлении сохраняются как есть, поэтому строку дописывает cron.
     public function ensureNginxPhpMultipartGuard(): bool
@@ -35999,7 +36135,7 @@ DNS-over-HTTPS with IP:
             // Upgrade the shipped format on existing installations, preserving other log formats.
             $text = preg_replace_callback('~^[ \t]*log_format[ \t]+(?:noargs|nopath)\s+[^;]+;~m',
                 static fn($m) => str_replace(' "$http_user_agent"', '', $m[0]), $text);
-            return self::nginxPhpMultipartGuard($text);
+            return self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text));
         };
         if (is_file($template)) {
             $body = (string) file_get_contents($template);
@@ -36013,7 +36149,7 @@ DNS-over-HTTPS with IP:
     public function cloakNginx()
     {
         $conf     = $this->getPacConf();
-        $template = file_get_contents('/config/nginx_default.conf');
+        $template = self::nginxSubscriptionTls(self::nginxPhpMultipartGuard(file_get_contents('/config/nginx_default.conf')));
         // $template = preg_replace('~server_name ip~', "server_name {$this->ip}", $template);
         // Алиасы принимаем тем же server-блоком: серт после «renew SSL» их
         // покрывает, upstream шлёт их сюда через `default other`.
@@ -39286,7 +39422,7 @@ DNS-over-HTTPS with IP:
                     'chat_id'                  => $chat,
                     'text'                     => "$v\n",
                     'parse_mode'               => $mode,
-                    // 'disable_web_page_preview' => true,
+                    'link_preview_options'     => '{"is_disabled":true}',
                     'disable_notification'     => $disable_notification,
                     'reply_to_message_id'      => 0 == $k && $to > 0 ? $to : false,
                 ];
@@ -39311,7 +39447,7 @@ DNS-over-HTTPS with IP:
                 'chat_id'                  => $chat,
                 'text'                     => $text,
                 'parse_mode'               => $mode,
-                // 'disable_web_page_preview' => true,
+                'link_preview_options'     => '{"is_disabled":true}',
                 'disable_notification'     => $disable_notification,
                 'reply_to_message_id'      => $to,
             ];
@@ -39486,7 +39622,7 @@ DNS-over-HTTPS with IP:
             'message_id'               => $message_id,
             'text'                     => $text,
             'parse_mode'               => $mode,
-            'disable_web_page_preview' => true,
+            'link_preview_options'     => '{"is_disabled":true}',
         ];
         $data['reply_markup'] = json_encode($extra ?? ['inline_keyboard' => []]);
         $result = $this->request('editMessageText', $data);

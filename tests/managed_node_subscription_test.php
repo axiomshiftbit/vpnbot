@@ -23,6 +23,16 @@ $jsonDoc=$b->managedNodeSubscriptionDocument($id,$token,'json');
 $check($jsonDoc!==null && !str_contains($jsonDoc['body'],'private-counter-fixture') && !str_contains($jsonDoc['body'],'76543210'),'node subscription JSON excludes reset receipts and admin counters');
 $doc=$b->managedNodeSubscriptionDocument($id,$token,'sub');
 $check(base64_decode($doc['body'],true)===$b->profile['link']."\n",'HTTPS subscription contains current dedicated peer');
+$b->pacState['hwid_limit_enabled'] = true;
+$b->pacState['hwid_device_count'] = 1;
+unset($_SERVER['HTTP_X_HWID']);
+foreach (['sub', 'json'] as $format) {
+    http_response_code(200); ob_start();
+    $b->managedNodeSubscription($id, $token, $format);
+    $body = ob_get_clean();
+    $check(http_response_code() === 429 && $body === '', 'node export requires HWID for every format');
+}
+unset($b->pacState['hwid_limit_enabled']);
 $check($b->managedNodeSubscriptionDocument($id,str_repeat('0',64),'sub')===null,'invalid token rejected');
 $check($b->managedNodeSubscriptionDocument($id,$token,'yaml')===null,'unsupported format rejected');
 $b->afterAuthorization = function () use ($b,$id,$key) {

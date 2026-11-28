@@ -253,12 +253,12 @@ foreach (['ru', 'en'] as $lang) {
     $bot->click("/relaySub 0_$name");
     [$text, $cbs] = rmScreen($bot, "$lang relay-подписка");
     rmCheck(str_contains($text, 'relay.example.test · 443→8443') && str_contains($text, 'AnyTLS → <code>mod.example.test:10443</code>'), "$lang: что идёт через relay");
-    rmCheck(substr_count($text, 'import://') === 10 && str_contains($text, 'import://Happ') && substr_count($text, '<pre><code>') === 5, "$lang: ссылки импорта и пять адресов подписки");
+    rmCheck(substr_count($text, 'import://') === 12 && str_contains($text, 'import://Happ') && str_contains($text, 'import://Prizrak-Box') && substr_count($text, '<pre><code>') === 5, "$lang: ссылки импорта и пять адресов подписки");
     rmCheck(!str_contains($text, 'http://') && !str_contains($text, '⚠️'), "$lang: с сертификатом только https и без предупреждения");
     $bot->cert = '';
     $bot->click("/relaySub 0_$name");
     [$text] = rmScreen($bot, "$lang relay-подписка без сертификата");
-    rmCheck(str_contains($text, 'http://') && str_contains($text, $bot->subPlaintextWarning()), "$lang: без сертификата — предупреждение об открытом http");
+    rmCheck(!str_contains($text, 'http://') && str_contains($text, 'https://') && str_contains($text, $bot->subPlaintextWarning()), "$lang: без сертификата — только HTTPS и подсказка о сертификате");
     $bot->cert = 'letsencrypt';
     $bot->click('/relaySub 0_udp');
     [$text] = rmScreen($bot, "$lang relay без VLESS");

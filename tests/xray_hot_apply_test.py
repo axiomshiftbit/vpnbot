@@ -86,7 +86,8 @@ class HotPlanTest(unittest.TestCase):
         for field, value in [('time', 1893456000), ('traffic', 10**9), ('subtoken', 'f' * 32), ('off', 'real-id'),
                              ('exit', ['n1']), ('exit_full', 'abcdef12'), ('exit_warp', ['abcdef12']), ('hwid_limit', 2), ('hwid_disabled', 1), ('singtemplate', 'x'),
                              ('node_policy_identity', {'source': 'a' * 32, 'scope': 'bot-' + 'b' * 20}),
-                             ('managed_protocols', {'anytls': 0}), ('ext', [{'url': 'https://e.test'}])]:
+                             ('managed_protocols', {'anytls': 0}), ('age_recipient', 'public recipient'), ('device_slot', 'registered'),
+                             ('ext', [{'url': 'https://e.test'}])]:
             with self.subTest(field=field):
                 new = config()
                 new['inbounds'][1]['settings']['clients'][0][field] = value
@@ -205,6 +206,7 @@ class HotPlanTest(unittest.TestCase):
         old = config()
         bot_only = copy.deepcopy(old)
         bot_only['inbounds'][1]['settings']['clients'][0]['time'] = 1893456000
+        bot_only['vpnbot_devices'] = {'slot': {'state': 'pending'}}
         core = copy.deepcopy(old)
         core['inbounds'][1]['settings']['clients'].append({'id': 'n', 'email': 'n@example.test'})
         identity = {'pid': 1, 'start': '1', 'binary': '/x'}
