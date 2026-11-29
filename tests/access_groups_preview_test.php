@@ -85,12 +85,12 @@ try {
         if (!is_dir("$dir/runtime")) mkdir("$dir/runtime",0700,true);
         ManagedProtocol::writeJson("$dir/runtime/usage.json",['users'=>[$id=>['upload'=>$n,'download'=>0,'reset'=>$store->read()['users'][$id]['reset']]]]);
     };
-    $member = "hy.$id"; $meter($hy,$id,100); $bot->accessGroupName('Team'); $group=array_key_first($bot->state['access_groups']['groups']);
+    $member = "hy.$id"; $meter($hy,$id,100); $bot->accessGroupName('Team'); $group=(string) array_key_first($bot->state['access_groups']['groups']);
     $bot->moveTo($group, $member); $meter($hy,$id,180); $bot->click("/ag show $group"); $bot->captureAccessGroupUsage();
     $total = fn($g) => $bot->state['access_groups']['groups'][$g]['bytes'];
     expectAccess($total($group)===80,'Joining excludes earlier bytes, repeat sample adds nothing');
     $bot->accessGroupName('Renamed',$group); expectAccess($total($group)===80,'Renaming preserves usage');
-    $bot->accessGroupName('Next'); $other=array_key_last($bot->state['access_groups']['groups']);
+    $bot->accessGroupName('Next'); $other=(string) array_key_last($bot->state['access_groups']['groups']);
     $bot->click("/agpick $member"); $staleMove = $_SESSION['access_group_pick'][101]['token']; $firstAdmin = $_SESSION;
     $_SESSION=[]; $bot->input['from']=202; $meter($hy,$id,200); $bot->moveTo($other, $member);
     $_SESSION=$firstAdmin; $bot->input['from']=101; $bot->click("/agmove - $staleMove");
@@ -151,6 +151,15 @@ try {
     $meter($hy,$id,105); $disk->captureAccessGroupUsage();
     expectAccess($disk->getPacConf()['access_groups']['groups'][$other]['bytes']===$nowGroup,'Unavailable reading at transfer cannot charge the new group for the gap');
     expectAccess(!empty($disk->getPacConf()['access_groups']['groups'][$group]['incomplete']),'Old group shows partial historical usage');
+    // PHP reads an all-decimal JSON object key as an integer. Telegram passes the group ID as text.
+    $numericGroup = '1234567890';
+    $numericState = $disk->getPacConf();
+    $numericState['access_groups'] = ['groups'=>[$numericGroup=>['name'=>'Numeric','bytes'=>0]], 'members'=>[]];
+    $disk->setPacConf($numericState);
+    $disk->moveTo($numericGroup, $member);
+    $disk->click("/agpick $member");
+    expectAccess(($disk->getPacConf()['access_groups']['members'][$member]['group'] ?? null) === $numericGroup
+        && in_array('✓ Numeric', array_column(array_merge(...$disk->keys), 'text'), true), 'Numeric group ID round-trips through storage and is marked as selected');
     echo "access_groups_preview_test OK\n";
 } finally {
     $it=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
