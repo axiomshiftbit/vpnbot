@@ -5,7 +5,11 @@ class ExternalCacheFixture extends Bot
 {
     public bool $storageAvailable = true;
     public array|string $response = [];
-    public function doFetchExtSub(string $url): array|string { return $this->response; }
+    public ?Closure $beforeFetch = null;
+    public function doFetchExtSub(string $url): array|string {
+        if ($this->beforeFetch !== null) ($this->beforeFetch)();
+        return $this->response;
+    }
     public function __construct(string $dir) {
         $this->lockDir = $dir . '/';
         $this->extSubCachePath = $dir . '/extsub.cache';
@@ -47,6 +51,37 @@ try {
         }
         foreach ($children as $pid) { pcntl_waitpid($pid, $status); $check(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0, 'writer failed'); }
         $check(count($bot->readExtSubCache()) === 5, 'concurrent writers preserve every provider');
+
+        // Two workers refresh the same provider. Its later empty list must remain authoritative.
+        $parallelUrl = $url . '/concurrent';
+        $started = $dir . '/started';
+        $completed = $dir . '/completed';
+        $pid = pcntl_fork();
+        if ($pid < 0) throw new RuntimeException('fork failed');
+        if ($pid === 0) {
+            $bot->response = [$link];
+            $bot->beforeFetch = static function () use ($started, $completed) {
+                touch($started);
+                $deadline = microtime(true) + 1;
+                while (!is_file($completed) && microtime(true) < $deadline) usleep(10000);
+            };
+            $bot->refreshExtSubOne($parallelUrl);
+            exit(0);
+        }
+        try {
+            $deadline = microtime(true) + 5;
+            while (!is_file($started) && microtime(true) < $deadline) usleep(10000);
+            $check(is_file($started), 'first refresh started');
+            $bot->response = [];
+            $bot->refreshExtSubOne($parallelUrl);
+            touch($completed);
+        } finally {
+            pcntl_waitpid($pid, $status);
+            foreach ([$started, $completed] as $path) if (is_file($path)) unlink($path);
+        }
+        $check(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0
+            && $bot->fetchExtSubLinks($parallelUrl) === [], 'a slower earlier fetch cannot restore the superseded list');
+
     }
     $bot->pruneExtSubCache([$url => true]);
     $check($bot->readExtSubCache() === [$url => $row], 'removed sources are pruned');
@@ -59,6 +94,10 @@ try {
         $check($bot->fetchExtSubLinks($url) === [] && $bot->readExtSubCache()[$url]['links'] === [], 'withdrawn provider data is removed');
         $legacy = [$url => ['ts' => time(), 'err' => 'http ' . $status, 'links' => [$link]]];
         $check($bot->fetchExtSubLinks($url, $legacy) === [], 'legacy cache respects provider withdrawal immediately');
+        file_put_contents($file, json_encode($legacy, JSON_THROW_ON_ERROR));
+        $bot->response = 'http 503';
+        $bot->refreshExtSubOne($url);
+        $check($bot->fetchExtSubLinks($url) === [] && $bot->readExtSubCache()[$url]['links'] === [], 'outage after migration preserves previous withdrawal');
     }
     $bot->response = [$link];
     $bot->refreshExtSubOne($url);
@@ -70,7 +109,7 @@ try {
     $bot->refreshExtSubOne($url);
     $check($bot->readExtSubCache()[$url]['links'] === [], 'stale credentials are removed on refresh');
 } finally {
-    foreach ([$file, $dir . '/.lock.extsub_cache'] as $path) if (is_file($path)) unlink($path);
+    foreach (array_merge([$file], glob($dir . '/.lock.extsub*') ?: []) as $path) if (is_file($path)) unlink($path);
     rmdir($dir);
 }
 echo "external_cache_test OK\n";

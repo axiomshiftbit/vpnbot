@@ -25,7 +25,7 @@ try {
     file_put_contents("$root/cert.pem",$public);file_put_contents("$root/key.pem",$private);chmod("$root/key.pem",0600);
     $context=stream_context_create(['ssl'=>['local_cert'=>"$root/cert.pem",'local_pk'=>"$root/key.pem",'verify_peer'=>false]]);
     $node='vless://11111111-2222-4333-8444-555555555555@vpn.example:443?security=tls#test';
-    foreach(['complete','complete-custom-ua','complete-env-proxy','complete-redirect','empty','html','truncated','oversize','redirect-private','http-error'] as $scenario) {
+    foreach(['complete','complete-custom-ua','complete-env-proxy','complete-redirect','empty','html','truncated','oversize','redirect-private','http-error','withdrawn-truncated','withdrawn-oversize'] as $scenario) {
         $server=stream_socket_server('tls://127.0.0.1:0',$errno,$error,STREAM_SERVER_BIND|STREAM_SERVER_LISTEN,$context);
         $address=stream_socket_get_name($server,false);$port=substr(strrchr($address,':'),1);
         $redirect = $scenario === 'complete-redirect';
@@ -55,11 +55,13 @@ try {
                 if (isset($headers['authorization']) || ($redirect && !str_contains($request, ' /destination '))) exit(4);
                 break;
             }
-            $body=$scenario==='oversize' ? str_repeat('x',3<<20) : $node;
+            $body=in_array($scenario, ['oversize', 'withdrawn-oversize'], true) ? str_repeat('x',3<<20) : $node;
             if ($scenario === 'empty') $body = '';
             if ($scenario === 'html') $body = '<html>Provider maintenance</html>';
-            $length=strlen($body)+($scenario==='truncated' ? 1000 : 0);
+            $length=strlen($body)+(in_array($scenario, ['truncated', 'withdrawn-truncated'], true) ? 1000 : 0);
             $code=$scenario==='redirect-private' ? '302 Found' : ($scenario==='http-error' ? '503 Unavailable' : '200 OK');
+            if ($scenario === 'withdrawn-truncated') $code = '403 Forbidden';
+            if ($scenario === 'withdrawn-oversize') $code = '410 Gone';
             $extra=$scenario==='redirect-private' ? "Location: https://127.0.0.1/private\r\n" : '';
             @fwrite($connection,"HTTP/1.1 $code\r\nContent-Length: $length\r\n$extra"."Connection: close\r\n\r\n".$body);
             fclose($connection);fclose($server);exit(0);
@@ -73,6 +75,12 @@ try {
         $out=stream_get_contents($pipes[1]);$error=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);$code=proc_close($process);pcntl_waitpid($pid,$status);
         $result=json_decode($out,true);
         $ok=pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0 && $code===0 && $error==='' && (str_starts_with($scenario,'complete') ? $result===[$node] : ($scenario==='empty' ? $result===[] : is_string($result)));
+        $expectedErrors = [
+            'html' => 'no supported links in response', 'truncated' => 'connection/timeout error',
+            'oversize' => 'response too large', 'redirect-private' => 'blocked: non-https or private/unresolvable host',
+            'http-error' => 'http 503', 'withdrawn-truncated' => 'http 403', 'withdrawn-oversize' => 'http 410',
+        ];
+        if (isset($expectedErrors[$scenario])) $ok = $ok && $result === $expectedErrors[$scenario];
         if(!$ok)$failures[]=$scenario;
     }
 } finally {foreach(glob("$root/*") as $file)unlink($file);rmdir($root);}

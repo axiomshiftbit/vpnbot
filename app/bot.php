@@ -27110,6 +27110,7 @@ DNS-over-HTTPS with IP:
     // so the client's own link is always served.
     private const EXT_NODE_LIMIT = 200;
     private const EXT_CACHE_MAX_AGE = 86400;
+    private const EXT_WITHDRAWN_ERRORS = ['http 401', 'http 403', 'http 404', 'http 410'];
 
     public function expandClientExt(array $client): array
     {
@@ -27511,7 +27512,7 @@ DNS-over-HTTPS with IP:
 
     private static function extCacheUsable(array $row): bool
     {
-        return !in_array($row['err'] ?? '', ['http 401', 'http 403', 'http 404', 'http 410'], true)
+        return !in_array($row['err'] ?? '', self::EXT_WITHDRAWN_ERRORS, true)
             && (int) ($row['ts'] ?? (empty($row['err']) ? ($row['at'] ?? 0) : 0)) >= time() - self::EXT_CACHE_MAX_AGE;
     }
 
@@ -27577,6 +27578,10 @@ DNS-over-HTTPS with IP:
             $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
             $error = curl_errno($ch);
 
+            // A final refusal is authoritative as soon as its HTTPS headers arrive.
+            // A large or interrupted error page must still withdraw this source.
+            $httpError = "http $code";
+            if (in_array($httpError, self::EXT_WITHDRAWN_ERRORS, true)) return $httpError;
             if (strlen($buf) > $max) {
                 return 'response too large';
             }
@@ -27593,7 +27598,7 @@ DNS-over-HTTPS with IP:
                 continue;
             }
             if ($code < 200 || $code >= 300) {
-                return $code ? "http $code" : 'connection/timeout error';
+                return $code ? $httpError : 'connection/timeout error';
             }
             $links = $this->decodeExtSubBody($buf);
             // Providers sometimes serve an HTML maintenance/login page with
@@ -27612,12 +27617,17 @@ DNS-over-HTTPS with IP:
         if ($url === '') {
             return;
         }
-        $r = $this->doFetchExtSub($url);
-        if (is_array($r)) {
-            $this->updateExtSubCache($url, ['ts' => time(), 'at' => time(), 'links' => $r, 'err' => '']);
-        } else {
-            $this->updateExtSubCache($url, ['at' => time(), 'err' => (string) $r]);
-        }
+        // Serialize fetch and commit so a slower response cannot undo a later withdrawal.
+        // Bounded lock slots keep provider URLs and tokens out of persistent filenames.
+        $slot = substr(hash('sha256', $url), 0, 2);
+        $this->withLock('extsub_fetch_' . $slot, function () use ($url) {
+            $r = $this->doFetchExtSub($url);
+            if (is_array($r)) {
+                $this->updateExtSubCache($url, ['ts' => time(), 'at' => time(), 'links' => $r, 'err' => '']);
+            } else {
+                $this->updateExtSubCache($url, ['at' => time(), 'err' => (string) $r]);
+            }
+        }, 8);
     }
 
     // Service the oldest due sources first. Slow providers must leave time for
@@ -27840,7 +27850,12 @@ DNS-over-HTTPS with IP:
     public function updateExtSubCache(string $url, array $fields): void
     {
         $this->mutateExtSubCache(function ($cache) use ($url, $fields) {
-            $cache[$url] = array_merge($cache[$url] ?? [], $fields);
+            $previous = $cache[$url] ?? [];
+            // Older files can retain links alongside a recorded refusal.
+            if (!empty($previous['links']) && !self::extCacheUsable($previous)) {
+                $previous['links'] = [];
+            }
+            $cache[$url] = array_merge($previous, $fields);
             if (isset($fields['err']) && $fields['err'] !== '' && !self::extCacheUsable($cache[$url])) {
                 $cache[$url]['links'] = [];
             }
