@@ -1,0 +1,35 @@
+name: Повтор прерванных проверок
+on:
+  workflow_run:
+    workflows: [images]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: retry-interrupted-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+jobs:
+  retry:
+    if: >-
+      github.repository == 'axiomshiftbit/vpnbot' && !github.event.repository.private &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.run_attempt == 1 &&
+      contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion) &&
+      (contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event) ||
+      (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'master')) &&
+      contains(fromJSON('["dev","master"]'), github.event.workflow_run.head_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      # workflow_run's github.sha is the default branch, never code from the failed run.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Проверить причину остановки и повторить подходящие задания
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_retry_interrupted.py

@@ -42,6 +42,8 @@ def run(name, cmd, timeout=180):
     print('START ' + name, flush=True)
     with (O / (name + '.log')).open('wb') as out:
         q = subprocess.run(cmd, cwd=isolated.ROOT, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=timeout)
+    if q.returncode in (-signal.SIGKILL, -signal.SIGTERM, 137, 143):
+        raise InterruptedError(name)
     if q.returncode:
         raise RuntimeError(name + ' exit ' + str(q.returncode))
     return q.returncode
@@ -69,8 +71,11 @@ def twice(name, attempt):
 
 
 ctx = dict(candidate=candidate, checkout=a.checkout, results=O, run=run, check=check, counts=counts, twice=twice)
-for name in cases:
-    isolated.run_case(name, ctx)
+try:
+    for name in cases:
+        isolated.run_case(name, ctx)
+except (subprocess.TimeoutExpired, InterruptedError):
+    raise SystemExit(os.EX_TEMPFAIL) from None
 (O / 'summary.json').write_text(json.dumps(counts, indent=2))
 (O / 'warnings.json').write_text('[]')
 print(json.dumps(counts), flush=True)

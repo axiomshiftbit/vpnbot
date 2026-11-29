@@ -432,6 +432,8 @@ class WorkflowRetryTest(unittest.TestCase):
 
     def test_stand_client_image_build_survives_a_network_failure(self):
         source = (ROOT / 'tests/integration/clients.dockerfile').read_text().replace('\\\n', ' ')
+        self.assertRegex(source, r'https://deb\.debian\.org/[^"]+\.orig\.tar\.gz" /tmp/openconnect\.tar\.gz\s+'
+                                 r'\|\| sh /build-tools/download-file\.sh "https://www\.infradead\.org/openconnect/download/')
         for line in source.splitlines():
             for command in re.findall(r'\bcurl\b[^&;]*https?://[^&;]*', line):
                 with self.subTest(command[:60]):

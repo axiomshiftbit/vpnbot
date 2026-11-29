@@ -452,6 +452,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       fingerprint: ${{ steps.manifest.outputs.fingerprint }}
+      runner_environment: ${{ steps.manifest.outputs.runner_environment }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -493,6 +494,7 @@ jobs:
           set -euo pipefail
           hash=$(python3 scripts/image_bundle.py collect "$RUNNER_TEMP/descriptors" "$RUNNER_TEMP/bundle.json" --source "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT")
           echo "fingerprint=$hash" >> "$GITHUB_OUTPUT"
+          echo "runner_environment=$RUNNER_ENVIRONMENT" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/upload-artifact
         with:
           name: image-bundle
@@ -550,10 +552,53 @@ jobs:
           set -euo pipefail
           image=$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/bundle.json"))["images"][os.environ["IMAGE_NAME"]])')
           python3 scripts/ci_scan_layers.py "$image"
+  native-clients:
+    needs: [bundle, tests, security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      digest: ${{ steps.prepare.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: needs.bundle.outputs.runner_environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/download-artifact
+        if: needs.bundle.outputs.runner_environment == 'github-hosted'
+        with:
+          name: image-bundle
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/registry-login
+        if: needs.bundle.outputs.runner_environment == 'github-hosted'
+        with:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Подготовить тестовые клиенты для всех стендов
+        if: needs.bundle.outputs.runner_environment == 'github-hosted'
+        id: prepare
+        run: |
+          set -euo pipefail
+          sh scripts/ci_record_interruption.sh python3 scripts/ci_native_clients.py --manifest "$RUNNER_TEMP/bundle.json" --output "$RUNNER_TEMP/native-clients"
+          digest=$(sha256sum "$RUNNER_TEMP/native-clients/receipt.json" | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Подтверждено прерывание теста
+        if: failure() && steps.prepare.outputs.interrupted == 'true'
+        run: echo 'The native client preparation was interrupted.'
+      - name: Удалить доступ к registry
+        if: always() && needs.bundle.outputs.runner_environment == 'github-hosted'
+        run: docker logout ghcr.io
+      - uses: ./.github/actions/upload-artifact
+        if: needs.bundle.outputs.runner_environment == 'github-hosted'
+        with:
+          name: native-client-tools
+          path: ${{ runner.temp }}/native-clients
   native:
     # security в зависимостях: при нескольких runner сетевой стенд не должен
     # делить машину с параллельными проверками CVE.
-    needs: [bundle, tests, security]
+    needs: [bundle, tests, security, native-clients]
     if: github.repository == 'axiomshiftbit/vpnbot' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit'))
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -568,6 +613,11 @@ jobs:
         with:
           name: image-bundle
           path: ${{ runner.temp }}
+      - uses: ./.github/actions/download-artifact
+        if: runner.environment == 'github-hosted'
+        with:
+          name: native-client-tools
+          path: ${{ runner.temp }}/native-clients
       - uses: ./.github/actions/prepare-native-host
       - uses: ./.github/actions/registry-login
         with:
@@ -576,7 +626,15 @@ jobs:
       - name: Загрузить точные образы и проверенные тестовые клиенты
         env:
           CI_FIRST_RELEASE: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit' && github.ref == 'refs/heads/dev' && inputs.first_release && '1' || '0' }}
-        run: python3 scripts/ci_hosted_test.py assets ${{ (runner.environment == 'self-hosted') && '--local-test' || '' }} --manifest "$RUNNER_TEMP/bundle.json"
+          NATIVE_CLIENTS_SHA: ${{ needs.native-clients.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            python3 scripts/ci_hosted_test.py assets --manifest "$RUNNER_TEMP/bundle.json" --client-pack "$RUNNER_TEMP/native-clients" --client-sha "$NATIVE_CLIENTS_SHA"
+            rm -f -- "$RUNNER_TEMP/native-clients/client-image.tar"
+          else
+            python3 scripts/ci_hosted_test.py assets --local-test --manifest "$RUNNER_TEMP/bundle.json"
+          fi
       - name: Удалить доступ к registry перед запуском VPN-стенда
         if: always()
         run: docker logout ghcr.io
@@ -584,13 +642,17 @@ jobs:
       # native-isolated, а native-gate собирает общий допуск. Домашний раннер
       # (одна машина) проходит всё последовательно и сразу даёт допуск.
       - name: Чистая установка, протоколы, бэкап, восстановление и откат
+        id: integration
         run: |
-          sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+          sh scripts/ci_record_interruption.sh sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             python3 scripts/ci_hosted_test.py test ${{ (runner.environment == 'self-hosted') && '--local-test' || '' }} \
             ${{ (runner.environment == 'github-hosted') && '--split core' || '' }} \
             --manifest "$RUNNER_TEMP/bundle.json" \
             --output "$RUNNER_TEMP/${{ (runner.environment == 'self-hosted') && 'native.json' || 'native-part-core.json' }}" \
             ${{ github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit' && inputs.allow_test_failures && '--allow-test-failures' || '' }}
+      - name: Подтверждено прерывание теста
+        if: failure() && runner.environment == 'github-hosted' && steps.integration.outputs.interrupted == 'true'
+        run: echo 'The native test process was interrupted.'
       - uses: ./.github/actions/upload-artifact
         if: runner.environment == 'self-hosted'
         with:
@@ -631,7 +693,7 @@ jobs:
     # Самостоятельные наборы (свои контейнеры, только образы-кандидаты) на
     # отдельных раннерах GitHub, параллельно со стендом. На домашнем раннере
     # шаги пропускаются: там те же наборы проходят внутри native.
-    needs: [bundle, tests, security]
+    needs: [bundle, tests, security, native-clients]
     if: github.repository == 'axiomshiftbit/vpnbot' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit'))
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -658,6 +720,11 @@ jobs:
         with:
           name: image-bundle
           path: ${{ runner.temp }}
+      - uses: ./.github/actions/download-artifact
+        if: runner.environment == 'github-hosted'
+        with:
+          name: native-client-tools
+          path: ${{ runner.temp }}/native-clients
       - uses: ./.github/actions/prepare-native-host
         if: runner.environment == 'github-hosted'
       - uses: ./.github/actions/registry-login
@@ -667,16 +734,25 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Загрузить точные образы и проверенные тестовые клиенты
         if: runner.environment == 'github-hosted'
-        run: python3 scripts/ci_hosted_test.py assets --manifest "$RUNNER_TEMP/bundle.json"
+        env:
+          NATIVE_CLIENTS_SHA: ${{ needs.native-clients.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_hosted_test.py assets --manifest "$RUNNER_TEMP/bundle.json" --client-pack "$RUNNER_TEMP/native-clients" --client-sha "$NATIVE_CLIENTS_SHA"
+          rm -f -- "$RUNNER_TEMP/native-clients/client-image.tar"
       - name: Удалить доступ к registry перед запуском наборов
         if: always() && runner.environment == 'github-hosted'
         run: docker logout ghcr.io
       - name: Самостоятельные наборы ${{ matrix.group }}
+        id: integration
         if: runner.environment == 'github-hosted'
         run: |
-          sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+          sh scripts/ci_record_interruption.sh sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             python3 scripts/ci_hosted_test.py test --cases ${{ matrix.cases }} \
             --manifest "$RUNNER_TEMP/bundle.json" --output "$RUNNER_TEMP/native-part-${{ matrix.group }}.json"
+      - name: Подтверждено прерывание теста
+        if: failure() && runner.environment == 'github-hosted' && steps.integration.outputs.interrupted == 'true'
+        run: echo 'The native test process was interrupted.'
       - uses: ./.github/actions/upload-artifact
         if: runner.environment == 'github-hosted'
         with:

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -33,9 +34,9 @@ def download_client(url, archive):
     subprocess.run(['sh', str(helper), url, str(archive)], check=True, timeout=900)
 
 
-def client_downloads(destination):
+def client_releases():
     # Public upstream releases; pinned archives, no copied VPS executables.
-    releases = [
+    return [
         # -5: блокировка скомпрометированных промежуточных eMudhra; файлы прежних
         # выпусков автор удалил 2026-10-22, поэтому -2 больше не скачивается.
         ('https://github.com/klzgrad/naiveproxy/releases/download/v154.0.8037.49-5/naiveproxy-v154.0.8037.49-5-linux-x64.tar.xz',
@@ -51,8 +52,11 @@ def client_downloads(destination):
         ('https://github.com/enfein/mieru/releases/download/v3.38.1/mieru_3.38.1_linux_amd64.tar.gz',
          'f7ec3b1c2caf338803426d2b3ff32d85654ce585b391556ebe5d2ea55d72d34f', {'mieru': 'mieru-3.38.1'}),
     ]
+
+
+def client_downloads(destination):
     destination.mkdir(mode=0o700)
-    for url, digest, names in releases:
+    for url, digest, names in client_releases():
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / 'client.tar'
             download_client(url, archive)
@@ -205,7 +209,7 @@ def rollback_reference(branch):
     raise RuntimeError('cannot resolve the previous admitted release')
 
 
-def assets(checkout, manifest):
+def assets(checkout, manifest, client_pack=None, client_sha=None):
     bundle = read(manifest)
     for image in bundle['images'].values():
         network('docker', 'pull', image)
@@ -235,6 +239,17 @@ def assets(checkout, manifest):
     for image in previous.values():
         network('docker', 'pull', image)
     atomic(manifest.with_name('rollback-images.json'), canonical(previous))
+    destination = manifest.with_name('client-tools')
+    if client_pack is not None:
+        from ci_native_clients import restore
+        restore(client_pack, client_sha, bundle, destination)
+    else:
+        build_clients(checkout, bundle)
+        client_downloads(destination)
+    print('Candidate images, rollback pair and disposable clients prepared')
+
+
+def build_clients(checkout, bundle):
     values = dict(line.split('=', 1) for line in (checkout / '.env').read_text().splitlines()
                   if line and not line.startswith('#') and '=' in line)
     args = ['docker', 'build', '--pull', '--build-context', 'download-tools=' + str(checkout / 'dockerfile'),
@@ -250,8 +265,6 @@ def assets(checkout, manifest):
     # Сборка скачивает базовые образы и исходники клиентов: сетевой сбой — не
     # повод перезапускать всё задание.
     retrying(lambda: subprocess.run(args, check=True, timeout=1200), errors=(subprocess.CalledProcessError,))
-    client_downloads(manifest.with_name('client-tools'))
-    print('Candidate images, rollback pair and disposable clients prepared')
 
 
 def test(checkout, manifest, output, allow_test_failures=False, split=None, cases=None):
@@ -310,6 +323,8 @@ def test(checkout, manifest, output, allow_test_failures=False, split=None, case
             sys.stdout.flush(); sys.stderr.flush()
             os.dup2(original_out, 1); os.dup2(original_err, 2)
             os.close(original_out); os.close(original_err)
+    if run.returncode in (os.EX_TEMPFAIL, -signal.SIGKILL, -signal.SIGTERM, 137, 143):
+        raise InterruptedError('ephemeral VPN matrix interrupted')
     if run.returncode:
         raise RuntimeError('ephemeral VPN matrix failed')
     checks = json.loads((results / 'summary.json').read_text())
@@ -364,6 +379,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('assets', 'test', 'cleanup', 'merge'))
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--client-pack', type=Path)
+    parser.add_argument('--client-sha')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--local-test', action='store_true')
     parser.add_argument('--allow-test-failures', action='store_true')
@@ -373,6 +390,8 @@ def main():
     parser.add_argument('--cases')
     parser.add_argument('--parts', type=Path)
     args = parser.parse_args()
+    if (args.client_pack is None) != (args.client_sha is None) or (args.client_pack is not None and args.action != 'assets'):
+        parser.error('client pack and digest are required together for assets')
     cases = args.cases.split(',') if args.cases else None
     if cases is not None and (len(set(cases)) != len(cases) or not set(cases) <= set(ISOLATED)):
         raise ValueError('unknown or repeated isolated native suite')
@@ -387,7 +406,7 @@ def main():
         return
     host(args.local_test)
     checkout = Path(__file__).resolve().parents[1]
-    if args.action == 'assets': assets(checkout, args.manifest.resolve())
+    if args.action == 'assets': assets(checkout, args.manifest.resolve(), args.client_pack, args.client_sha)
     elif args.action == 'test': test(checkout, args.manifest.resolve(), args.output.resolve(), args.allow_test_failures,
                                      args.split, cases)
     else: cleanup()
@@ -419,4 +438,4 @@ if __name__ == '__main__':
             work = [stage for stage in stages if stage not in FINALLY_STAGES]
             if work and work[-1] != stages[-1]:
                 print('Failed test stage: ' + work[-1], file=sys.stderr)
-        sys.exit(1)
+        sys.exit(os.EX_TEMPFAIL if isinstance(error, (InterruptedError, subprocess.TimeoutExpired)) else 1)

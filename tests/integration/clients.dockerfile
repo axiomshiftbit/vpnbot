@@ -31,8 +31,11 @@ ARG OPENCONNECT_SHA256=5b32369467db6e5f317aa1ed12cfcbb81ed00bdbc765450b6bfcbdc30
 ARG SINGBOX_VERSION
 ARG SINGBOX_SHA256
 COPY --from=download-tools download-file.sh /build-tools/download-file.sh
+# Debian mirrors the original release tarball. Verify the same digest for either source.
 RUN apk add --no-cache build-base linux-headers pkgconf curl jq tar openssl-dev libxml2-dev zlib-dev lz4-dev \
-    && sh /build-tools/download-file.sh "https://www.infradead.org/openconnect/download/openconnect-${OPENCONNECT_VERSION}.tar.gz" /tmp/openconnect.tar.gz \
+    && (sh /build-tools/download-file.sh "https://deb.debian.org/debian/pool/main/o/openconnect/openconnect_${OPENCONNECT_VERSION}.orig.tar.gz" /tmp/openconnect.tar.gz \
+        || sh /build-tools/download-file.sh "https://www.infradead.org/openconnect/download/openconnect-${OPENCONNECT_VERSION}.tar.gz" /tmp/openconnect.tar.gz \
+       ) \
     && echo "${OPENCONNECT_SHA256}  /tmp/openconnect.tar.gz" | sha256sum -c - \
     && mkdir /openconnect && tar -xf /tmp/openconnect.tar.gz -C /openconnect --strip-components=1 \
     && cd /openconnect && ./configure --without-gnutls --disable-shared --disable-nls \
