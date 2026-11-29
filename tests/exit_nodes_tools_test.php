@@ -100,9 +100,21 @@ $bot->sshAnswer = "probe=204 0.050\nip=203.0.113.50\nloc=FI\n";
 $bot->status = [$id => ['time' => $now - 300, 'ok' => true, 'gl' => 'RU', 'full_time' => $now - 1000, 'hist' => [[$now - 300, 1]]]];
 $st = $bot->exitProbe($id, false);
 $check(($st['gl'] ?? '') === 'RU' && ($st['full_time'] ?? 0) === $now - 1000 && count($st['hist']) === 2, 'быстрая проба: страна и время полной сохраняются, история растёт');
-$bot->sshAnswer = "probe=204 0.050\nloc=FI\n\"INNERTUBE_CONTEXT_GL\":\"FI\"\n";
+$bot->sshAnswer = "probe=204 0.050\nloc=FI\nyt=200 0 FI\n";
 $st = $bot->exitProbe($id, true);
 $check(($st['gl'] ?? '') === 'FI' && $st['full_time'] >= $now, 'полная проба: новая страна и время');
+
+// Ответ без подтверждения не должен становиться текущим регионом.
+$bot->status[$id] = ['ok'=>true,'gl'=>'RO','full_time'=>$now-120,'time'=>$now-60];
+$bot->sshAnswer = "probe=204 0.02\nloc=FI\nyt=429 0 RU\n";
+$off = $bot->exitProbe($id, true);
+$check(empty($off['gl']) && $off['gl_last']==='RO' && $off['yt_http']===429 && $off['gl_at']===$now-120, 'YouTube: отказ сохраняет отдельно прежний регион и его дату');
+$line=$bot->exitStatusLine($id,$bot->confPac['exits'][$id]);
+$check(str_contains($line,'не определён (HTTP 429)') && str_contains($line, 'ранее ') && str_contains($line,'RO'), 'YouTube: результат и предыдущий замер различимы');
+$bot->sshAnswer = "probe=204 0.02\nloc=FI\n";
+$short=$bot->exitProbe($id,false);
+$check(!isset($short['gl']) && $short['yt_reason']==='http' && $short['gl_at']===$off['gl_at'], 'короткая проба не обновляет дату и страну YouTube');
+$bot->sshAnswer = "probe=204 0.02\nloc=FI\nyt=200 0 FI\n";
 
 // --- Cron: полная проба раз в сутки и сигнал о смене страны -------------------
 $bot->confPac['exits'][$id2]['enabled'] = 0;
@@ -123,18 +135,30 @@ $bot->confPac['exits'][$id2]['enabled'] = 1;
 $bot->status = [];
 
 // --- Скорость ---------------------------------------------------------------
-$bot->sshAnswer = "node=200 50000000 10.000 0\ndirect=200 50000000 2.500 0\n";
-$r = $bot->exitSpeed($id);
+$measure = static function (string $node, string $direct) use ($bot, $id): array {
+    $bot->ssh = [];
+    $bot->sshHook = static fn($cmd) => str_contains($cmd, '--socks5-hostname') ? $node : $direct;
+    return $bot->exitSpeed($id);
+};
+$r = $measure("200 50000000 10.000\n\ncurl=0", "200 50000000 2.500\n\ncurl=0");
 $check($r['node']['mbps'] === 40.0 && $r['direct']['mbps'] === 160.0 && $r['node']['full'], 'скорость: Мбит/с по объёму и времени');
-$check(str_contains(end($bot->ssh)[1], '--socks5-hostname 127.0.0.1:10870') && end($bot->ssh)[0] === 'xr', 'скорость: через вход проверки узла в xr');
+$check(str_contains($bot->ssh[0][1], '--socks5-hostname 127.0.0.1:10870') && $bot->ssh[0][0] === 'xr'
+    && str_contains($bot->ssh[1][1], "--noproxy '*'"), 'скорость: отдельные пути');
 $check(str_contains($bot->exitSpeedText($r), 'через узел 40,0 Мбит/с') && str_contains($bot->exitSpeedText($r), 'напрямую 160,0 Мбит/с'), 'скорость: текст');
-$bot->sshAnswer = "node=200 2500000 20.001 28\ndirect=000 0 0.000 7\n";
-$text = $bot->exitSpeedText($bot->exitSpeed($id));
+$text = $bot->exitSpeedText($measure("200 2500000 20.001\n\ncurl=28", "000 0 0.000\n\ncurl=7"));
 $check(str_contains($text, 'за 20 с скачано 2.5 МБ') && str_contains($text, 'напрямую не скачалось'), 'скорость: обрыв по таймауту и отказ');
-$bot->sshAnswer = "node=200 2500000 0.500 18\ndirect=200 1024 0.100 0\n";
-$r = $bot->exitSpeed($id);
+$r = $measure("200 2500000 0.500\n\ncurl=18", "200 1024 0.100\n\ncurl=0");
 $check(!$r['node']['ok'] && !$r['direct']['ok'], 'скорость: обрыв соединения и короткий HTTP 200 не замер');
 $check(str_contains($bot->exitSpeedText($r), 'curl 18') && !str_contains($bot->exitSpeedText($r), 'за 20 с'), 'скорость: ошибка не маскируется тайм-аутом');
+$bot->ssh = [];
+$bot->sshHook = static fn($cmd) => str_contains($cmd, Bot::EXIT_SPEED_URL) ? "429 0 2.100\n\ncurl=22" : "206 50000000 2.000\nbytes 0-49999999/104857600\ncurl=0";
+$r = $bot->exitSpeed($id);
+$check($r['node']['ok'] && $r['direct']['ok'] && $r['limited'] && count($bot->ssh) === 3, 'резервный сервер измеряет оба пути');
+$check(str_contains($bot->ssh[1][1], '--max-time 17 ') && str_contains($bot->ssh[1][1], '--socks5-hostname')
+    && str_contains($bot->ssh[2][1], "--noproxy '*'") && str_contains($bot->exitSpeedText($r), 'Скорость до Hetzner'), 'резерв: маршрут и оставшийся бюджет');
+$r = $measure("429 0 19.91\n\ncurl=22", "206 50000000 1.000\nbytes 0-49999999/104857600\ncurl=0");
+$check(!$r['node']['ok'] && $r['direct']['ok'] && count($bot->ssh) === 2 && $r['node']['provider'] === 'Cloudflare', 'лимит времени исключает новый запрос по тому же пути');
+$bot->sshHook = null;
 $bot->confPac['exits'][$id]['enabled'] = 0;
 $check(str_contains($bot->exitSpeedText($bot->exitSpeed($id)), 'узел выключен'), 'скорость: выключенный узел');
 $bot->confPac['exits'][$id]['enabled'] = 1;

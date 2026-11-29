@@ -76,6 +76,7 @@ trait BotExitNodes
     // но время по-прежнему ограничено 20 с на путь (не более 100 МБ за пробу).
     public const EXIT_SPEED_BYTES = 50000000;
     public const EXIT_SPEED_URL = 'https://speed.cloudflare.com/__down?bytes=50000000';
+    public const EXIT_SPEED_FALLBACK_URL = 'https://fsn1-speed.hetzner.com/100MB.bin';
 
     public static function exitNodeDefaults(): array
     {
@@ -1228,6 +1229,35 @@ trait BotExitNodes
         return implode("\n", $lines);
     }
 
+    /** Only the country signal from an anonymous YouTube web response enters the log. */
+    private function exitYouTubeProbeCommand(): string
+    {
+        // Separate quoted JSON tokens. Repeated identical signals are allowed.
+        // The final line is written by curl and the shell, after the response body.
+        $filter = <<<'AWK'
+BEGIN { RS = "\"" }
+{
+    if (key == "INNERTUBE_CONTEXT_GL" && separator ~ /^[[:space:]]*:[[:space:]]*$/) {
+        if ($0 !~ /^[A-Z][A-Z]$/ || $0 == "XX" || $0 == "ZZ") invalid = 1
+        else if (region && region != $0) conflict = 1
+        else region = $0
+    }
+    key = separator
+    separator = $0
+}
+END {
+    n = split($0, lines, "\n")
+    if (n < 2 || lines[n-1] !~ /^[0-9][0-9][0-9] [0-9]+$/) exit
+    value = conflict ? "conflict" : (invalid || !region ? "missing" : region)
+    print "yt=" lines[n-1] " " value
+}
+AWK;
+        return "{ c --proto '=https' --max-filesize 3000000 "
+            . "-A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36' "
+            . "-H 'Accept-Language: en-US,en;q=0.9' -w '\\n%{http_code} ' https://www.youtube.com/; "
+            . "printf '%s\\n' \"\$?\"; } | awk " . escapeshellarg($filter) . '; ';
+    }
+
     private function exitProbeCommand(array $node, int $port, bool $full, string $id): string
     {
         $proxy = "127.0.0.1:$port";
@@ -1238,11 +1268,7 @@ trait BotExitNodes
         // держал шаг cron ~36 с), а проверяем, открывается ли TCP до его
         // адреса: так видно, лежит ли сервер или он отклоняет подключение.
         $more = "c https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)='; ";
-        if ($full) {
-            $more .= "c -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36' "
-                . "-H 'Accept-Language: en-US,en;q=0.9' https://www.youtube.com/ | head -c 3000000 "
-                . "| grep -o '\"INNERTUBE_CONTEXT_GL\":\"[A-Z]*\"' | head -n 1; ";
-        }
+        if ($full) $more .= $this->exitYouTubeProbeCommand();
         $tcp = 'true';
         if (($node['kind'] ?? '') !== 'ipv6' && !in_array($node['managed_profile']['channel'] ?? '', ['wireguard', 'amnezia'], true)) {
             try {
@@ -1251,7 +1277,7 @@ trait BotExitNodes
             } catch (InvalidArgumentException $e) {
             }
         }
-        $cmd = "c(){ curl -s --noproxy '' --socks5-hostname $proxy $user --max-time 12 \"\$@\"; }; "
+        $cmd = "c(){ curl -q -s --noproxy '' --socks5-hostname $proxy $user --max-time 12 \"\$@\"; }; "
             . "r=\$(c -o /dev/null -w 'probe=%{http_code} %{time_starttransfer}' " . self::EXIT_PROBE_URL . "); printf '%s\\n' \"\$r\"; "
             . "case \"\$r\" in probe=204*) $more;; *) $tcp;; esac; ";
         return $cmd . 'true';
@@ -1277,15 +1303,35 @@ trait BotExitNodes
             $status['ok'] = false;
             $status['error'] = 'ipv6 source';
         }
-        if (preg_match('~"INNERTUBE_CONTEXT_GL":"([A-Z]{2})"~', $out, $m)) $status['gl'] = $m[1];
         if ($full) $status['full'] = 1;
         if (preg_match('~^tcp=([01])$~m', $out, $m)) $status['tcp'] = (int) $m[1];
         if (!$status['ok'] && empty($status['error'])) {
             $status['error'] = ($status['tcp'] ?? null) === 0 ? 'tcp' : (!empty($status['http']) ? 'http:' . $status['http'] : 'no answer');
         }
         $previous = $this->exitStatus()[$id] ?? [];
-        // Страна YouTube из полной проверки живёт до следующей полной.
-        if (!$full && isset($previous['gl'])) $status['gl'] = $previous['gl'];
+        foreach (['gl_last', 'gl_at', 'yt_reason', 'yt_http'] as $key) {
+            if (isset($previous[$key])) $status[$key] = $previous[$key];
+        }
+        if (isset($previous['gl'])) {
+            $status['gl_last'] = $previous['gl'];
+            $status['gl_at'] ??= (int) ($previous['full_time'] ?? 0);
+            if (!$full) $status['gl'] = $previous['gl'];
+        }
+        if ($full) {
+            $status['yt_reason'] = 'unavailable';
+            unset($status['yt_http']);
+            if (preg_match('~^yt=(\d{3}) (\d{1,3}) ([A-Z]{2}|conflict|missing)$~m', $out, $yt)) {
+                $status['yt_http'] = (int) $yt[1];
+                if ((int) $yt[2] !== 0) $status['yt_reason'] = 'transfer';
+                elseif ($status['yt_http'] !== 200) $status['yt_reason'] = 'http';
+                elseif (in_array($yt[3], ['conflict', 'missing', 'XX', 'ZZ'], true)) $status['yt_reason'] = $yt[3] === 'conflict' ? 'conflict' : 'missing';
+                else {
+                    $status['gl'] = $status['gl_last'] = $yt[3];
+                    $status['gl_at'] = $status['time'];
+                    $status['yt_reason'] = 'ok';
+                }
+            }
+        }
         // Время полной проверки: cron делает её раз в сутки (сигнал о смене
         // страны YouTube), отказ YouTube тоже считается попыткой.
         $status['full_time'] = $full ? $status['time'] : (int) ($previous['full_time'] ?? 0);
@@ -1392,6 +1438,30 @@ trait BotExitNodes
         };
     }
 
+    private function exitYouTubeCountry(string $code): string
+    {
+        $name = class_exists(Locale::class) ? Locale::getDisplayRegion('und_' . $code, $this->language === 'en' ? 'en' : 'ru') : '';
+        return self::esc($name && $name !== $code ? "$name ($code)" : $code);
+    }
+
+    private function exitYouTubeStatus(array $s): string
+    {
+        $time = (int) ($s['gl_at'] ?? $s['full_time'] ?? 0);
+        $at = $time ? ' · ' . date('d.m H:i', $time) : '';
+        $prefix = $this->t(' · Регион YouTube (веб): ', ' · YouTube region (web): ');
+        if (!empty($s['gl'])) return $prefix . $this->exitYouTubeCountry((string) $s['gl']) . $at;
+        if (empty($s['full_time']) && empty($s['yt_reason'])) return '';
+        $reason = match ($s['yt_reason'] ?? '') {
+            'http' => 'HTTP ' . (int) ($s['yt_http'] ?? 0),
+            'transfer' => $this->t('ошибка загрузки', 'transfer failed'),
+            'conflict' => $this->t('разные коды в ответе', 'conflicting codes'),
+            'missing' => $this->t('на странице нет подтверждённого кода', 'no confirmed country code on the page'),
+            default => $this->t('нет ответа', 'no response'),
+        };
+        $last = empty($s['gl_last']) ? '' : $this->t(' · ранее ', ' · previously ') . $this->exitYouTubeCountry((string) $s['gl_last']) . $at;
+        return $prefix . $this->t('не определён', 'unknown') . " ($reason)" . $last;
+    }
+
     public function exitStatusLine(string $id, array $node): string
     {
         if (empty($node['enabled'])) return $this->t('⏸ выключен', '⏸ disabled');
@@ -1403,8 +1473,8 @@ trait BotExitNodes
         // этого сервера своим межсетевым экраном.
         if (empty($s['ok']) && ($s['tcp'] ?? null) === 1) $line .= $this->t(' (TCP до узла есть: проверьте ссылку, список my_server и режим выхода профиля на узле)', ' (TCP to the node works: check the link, the my_server list and the profile egress mode on the node)');
         if (!empty($s['ok'])) $line .= ' · ' . (int) ($s['ms'] ?? 0) . $this->t(' мс', ' ms');
-        if (!empty($s['loc'])) $line .= $this->t(' · выход ', ' · exit ') . self::esc($s['loc']);
-        if (!empty($s['gl'])) $line .= $this->t(' · YouTube видит ', ' · YouTube sees ') . self::esc($s['gl']);
+        if (!empty($s['loc'])) $line .= $this->t(' · выход по Cloudflare ', ' · exit according to Cloudflare ') . self::esc($s['loc']);
+        $line .= $this->exitYouTubeStatus($s);
         if (!empty($s['ip'])) $line .= ' · ' . self::esc($s['ip']);
         $time = (int) ($s['time'] ?? 0);
         return $line . ($time ? ' · ' . date('d.m H:i', $time) : '')
@@ -1699,11 +1769,10 @@ trait BotExitNodes
                         : $this->t('🔴 Узел выхода не отвечает. Маршруты по спискам идут напрямую, полный выход блокируется: ', '🔴 Exit node is not responding. List-based routes go direct, full exits are blocked: '))))
                     . $name);
             }
-            // Страна, которую видит YouTube, сменилась: видео и рекомендации
-            // пойдут по другой стране, хотя узел работает.
-            if ($full && !empty($before['gl']) && !empty($now['gl']) && $before['gl'] !== $now['gl']) {
-                $this->notifyAdmins($this->t('🌐 Через узел ', '🌐 Through node ') . $name . $this->t(' YouTube теперь видит страну ', ' YouTube now sees country ')
-                    . self::esc($now['gl']) . $this->t(' (было ', ' (was ') . self::esc($before['gl']) . ')');
+            $lastCountry = $before['gl_last'] ?? $before['gl'] ?? '';
+            if ($full && $lastCountry !== '' && !empty($now['gl']) && $lastCountry !== $now['gl']) {
+                $this->notifyAdmins($this->t('🌐 Через узел ', '🌐 Through node ') . $name . $this->t(' регион веб-версии YouTube изменился на ', ' the YouTube web region changed to ')
+                    . self::esc($now['gl']) . $this->t(' (было ', ' (was ') . self::esc($lastCountry) . ')');
             }
             $restart = $this->exitRefreshRulesets($id) || $restart;
         }
@@ -2181,33 +2250,56 @@ trait BotExitNodes
         $this->$menu($id, !empty($s['ok']) ? $this->t('Проверено: узел работает', 'Checked: the node is working') : $this->t('Проверено: ', 'Checked: ') . $this->exitErrorText((string) ($s['error'] ?? '')));
     }
 
-    /**
-     * Скорость: одна загрузка EXIT_SPEED_BYTES через вход проверки узла и одна
-     * напрямую из контейнера xr. ['node' => [...], 'direct' => [...]], где
-     * mbps — по фактически скачанному, даже если загрузку оборвал таймаут.
-     */
+    /** A rate-limited speed-test origin can be replaced without changing the egress. */
+    private function exitSpeedDownload(string $transport, bool $alternate, int $budget): array
+    {
+        $provider = $alternate ? 'Hetzner' : 'Cloudflare';
+        $target = $alternate ? self::EXIT_SPEED_FALLBACK_URL : self::EXIT_SPEED_URL;
+        $range = $alternate ? ' --range 0-' . (self::EXIT_SPEED_BYTES - 1) : '';
+        $command = "curl -q -s --fail --proto '=https' --max-time $budget --max-filesize " . self::EXIT_SPEED_BYTES
+            . " $transport$range -o /dev/null -w '%{http_code} %{size_download} %{time_total}\\n%header{content-range}\\n' "
+            . escapeshellarg($target) . "; printf 'curl=%s\\n' \"\$?\"";
+        $out = (string) $this->ssh($command, 'xr');
+        if (!preg_match('~\\A(\\d{3}) (\\d{1,12}) (\\d+(?:\\.\\d+)?)\\n([^\\r\\n]{0,100})\\ncurl=(\\d{1,3})\\s*\\z~', $out, $m)) {
+            return ['provider' => $provider, 'ok' => false, 'http' => 0, 'mbps' => 0.0];
+        }
+        $http = (int) $m[1];
+        $bytes = (int) $m[2];
+        $seconds = (float) $m[3];
+        $code = (int) $m[5];
+        $accepted = $alternate
+            ? $http === 206 && preg_match('~^bytes 0-' . (self::EXIT_SPEED_BYTES - 1) . '/(\\d+)$~iD', $m[4], $rangeSize)
+                && (int) $rangeSize[1] >= self::EXIT_SPEED_BYTES
+            : $http === 200;
+        $full = $bytes === self::EXIT_SPEED_BYTES;
+        $ok = $accepted && $bytes > 0 && $bytes <= self::EXIT_SPEED_BYTES && $seconds > 0
+            && (($code === 0 && $full) || $code === 28);
+        return ['provider' => $provider, 'ok' => $ok, 'http' => $http, 'curl' => $code, 'bytes' => $bytes,
+            'seconds' => $seconds, 'mbps' => $ok ? round($bytes * 8 / $seconds / 1e6, 1) : 0.0, 'full' => $ok && $full];
+    }
+
     public function exitSpeed(string $id): array
     {
         $port = $this->exitProbePort($id);
         $node = $this->exitNodes()[$id] ?? null;
         if ($port === null || $node === null) return ['error' => 'not found'];
         if (empty($node['enabled'])) return ['error' => 'disabled'];
-        $cmd = "s(){ curl -s -o /dev/null --max-time 20 -w '%{http_code} %{size_download} %{time_total}' \"\$@\" " . self::EXIT_SPEED_URL . "; rc=\$?; printf ' %s\\n' \"\$rc\"; }; "
-            . "printf 'node='; s --noproxy '' --socks5-hostname 127.0.0.1:$port " . self::exitProbeProxyUser($id) . "; printf 'direct='; s --noproxy '*'; true";
-        $out = (string) $this->ssh($cmd, 'xr');
-        if ($this->sshFailed) return ['error' => 'xray'];
+        $throughNode = "--noproxy '' --socks5-hostname 127.0.0.1:$port " . self::exitProbeProxyUser($id);
+        $alternate = false;
         $result = [];
-        foreach (['node', 'direct'] as $way) {
-            if (!preg_match('~^' . $way . '=(\d{3}) ([0-9.]+) ([0-9.]+) (\d{1,3})$~m', $out, $m)) { $result[$way] = ['ok' => false, 'http' => 0]; continue; }
-            $bytes = (float) $m[2];
-            $time = (float) $m[3];
-            $code = (int) $m[4];
-            $full = (int) $bytes >= self::EXIT_SPEED_BYTES;
-            // Код 28 — наше ограничение времени: уже принятые байты пригодны
-            // для оценки. Обрыв TCP, ошибка TLS и короткий ответ HTTP 200 — нет.
-            $result[$way] = ['ok' => $m[1] === '200' && $bytes > 0 && $time > 0 && (($code === 0 && $full) || $code === 28),
-                'http' => (int) $m[1], 'curl' => $code, 'bytes' => (int) $bytes, 'seconds' => $time,
-                'mbps' => $time > 0 ? round($bytes * 8 / $time / 1e6, 1) : 0.0, 'full' => $full];
+        foreach (['node' => $throughNode, 'direct' => "--noproxy '*'"] as $way => $transport) {
+            $sample = $this->exitSpeedDownload($transport, $alternate, 20);
+            if ($this->sshFailed) return ['error' => 'xray'];
+            if (!$alternate && $sample['http'] === 429) {
+                $result['limited'] = true;
+                $alternate = true;
+                $remaining = 20 - (int) ceil($sample['seconds']);
+                if ($remaining > 0) {
+                    $sample = $this->exitSpeedDownload($transport, true, $remaining);
+                    if ($this->sshFailed) return ['error' => 'xray'];
+                }
+            }
+            $result[$way] = $sample;
         }
         return $result;
     }
@@ -2216,14 +2308,25 @@ trait BotExitNodes
     {
         if (isset($r['error'])) return $this->t('Скорость не измерена: ', 'Speed not measured: ') . $this->exitErrorText((string) $r['error']);
         $part = function (array $w): string {
-            if (empty($w['ok'])) return $this->t('не скачалось', 'download failed')
-                . (!empty($w['curl']) ? " (curl {$w['curl']})" : (!empty($w['http']) ? " (HTTP {$w['http']})" : ''));
+            if (empty($w['ok'])) {
+                $why = ($w['http'] ?? 0) >= 400 ? 'HTTP ' . (int) $w['http']
+                    : (!empty($w['curl']) ? 'curl ' . (int) $w['curl'] : (!empty($w['http']) ? 'HTTP ' . (int) $w['http'] : ''));
+                return $this->t('не скачалось', 'download failed') . ($why === '' ? '' : " ($why)");
+            }
             $mbps = number_format((float) $w['mbps'], 1, $this->language === 'en' ? '.' : ',', '');
             $seconds = round((float) ($w['seconds'] ?? 0), 1);
             return $this->t("$mbps Мбит/с", "$mbps Mbit/s") . (empty($w['full']) ? $this->t(" (за $seconds с скачано ", " (in $seconds s got ") . round($w['bytes'] / 1e6, 1) . $this->t(' МБ)', ' MB)') : '');
         };
-        return $this->t('Скорость до Cloudflare (до 50 МБ на путь): через узел ', 'Speed to Cloudflare (up to 50 MB per path): through the node ') . $part($r['node'] ?? [])
-            . $this->t(' · напрямую ', ' · direct ') . $part($r['direct'] ?? [])
+        $node = $r['node'] ?? [];
+        $direct = $r['direct'] ?? [];
+        $source = static fn(array $w): string => ($w['provider'] ?? '') === 'Hetzner' ? 'Hetzner' : 'Cloudflare';
+        $mixed = $source($node) !== $source($direct);
+        $title = $mixed ? $this->t('Скорость загрузки', 'Download speed')
+            : $this->t('Скорость до ', 'Speed to ') . $source($node);
+        return $title . $this->t(' (до 50 МБ на путь): через узел ', ' (up to 50 MB per path): through the node ')
+            . $part($node) . ($mixed ? ' (' . $source($node) . ')' : '')
+            . $this->t(' · напрямую ', ' · direct ') . $part($direct) . ($mixed ? ' (' . $source($direct) . ')' : '')
+            . (!empty($r['limited']) ? $this->t("\nCloudflare ограничил запрос (HTTP 429).", "\nCloudflare rate-limited the request (HTTP 429).") : '')
             . $this->t("\nОценка одного соединения с учётом подключения; скорость YouTube может отличаться.", "\nSingle-connection estimate including connection setup; YouTube speed may differ.");
     }
 

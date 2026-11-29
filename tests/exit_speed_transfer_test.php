@@ -15,8 +15,8 @@ class ExitSpeedTransferBot extends Bot
     {
         // Подменяется только конечная тестовая цель и локальный SOCKS.
         // Формат команды, curl, коды завершения и разбор — настоящий код бота.
-        $cmd = str_replace([self::EXIT_SPEED_URL, '--socks5-hostname 127.0.0.1:10870', '--max-time 20'],
-            [$this->target, '', str_ends_with($this->target, '/timeout') ? '--max-time 0.3' : '--max-time 5'], $cmd);
+        $cmd = str_replace(["--proto '=https'", self::EXIT_SPEED_URL, '--socks5-hostname 127.0.0.1:10870', '--max-time 20'],
+            ["--proto '=http'", $this->target, '', str_ends_with($this->target, '/timeout') ? '--max-time 0.3' : '--max-time 5'], $cmd);
         $p = proc_open(['sh', '-c', $cmd], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
         $out = stream_get_contents($pipes[1]); fclose($pipes[1]);
         $this->sshFailed = proc_close($p) !== 0;

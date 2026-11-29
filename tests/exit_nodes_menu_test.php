@@ -8,7 +8,7 @@ class ExitMenuBot extends Bot
     public array $confPac = ['transport' => 'Reality', 'xray_core' => 'origin', 'blocklist' => ['domain:ads.example' => 1], 'warplist' => ['domain:youtube.com' => 1]];
     public array $confXray = [];
     public array $screens = []; public array $sent = []; public array $prompt = []; public array $ssh = []; public array $notified = [];
-    public string $probeAnswer = "probe=204 0.120\nip=203.0.113.50\nloc=FI\n\"INNERTUBE_CONTEXT_GL\":\"RU\"\n";
+    public string $probeAnswer = "probe=204 0.120\nip=203.0.113.50\nloc=FI\nyt=200 0 RU\n";
     public array $downloads = []; public array $tools = []; public ?string $toolOutput = null;
     public bool $restartOk = true; public int $restarts = 0; public array $events = [];
     public array $resolved = ['fi.example.org' => ['203.0.113.7'], 'inner.example.org' => ['10.10.0.7'], 'self.example.org' => ['198.51.100.1']];

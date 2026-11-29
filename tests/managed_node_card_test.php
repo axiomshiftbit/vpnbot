@@ -91,7 +91,7 @@ try {
         && str_contains($text, '⚫ без соединений: <code>198.51.100.9</code>'), 'card shows active servers and folds idle ones');
     $check(!str_contains($text, '<b>x'), 'invalid server address is not rendered');
     $check(str_contains($text, 'Внутри AmneziaWG (локально): TCP 1') && str_contains($text, 'вне списка: 3'), 'card shows local and unexpected connections');
-    $check(str_contains($text, 'YouTube видит RU') && str_contains($text, 'выход FI') && str_contains($text, '45 мс') && str_contains($text, 'Доступность за 24 ч'), 'card shows the main bot traffic check with YouTube country');
+    $check(str_contains($text, 'Регион YouTube (веб)') && str_contains($text, 'RU') && str_contains($text, 'выход по Cloudflare FI') && str_contains($text, '45 мс') && str_contains($text, 'Доступность за 24 ч'), 'card shows the main bot traffic check with YouTube country');
     $check(str_contains($text, '↑1 KB ↓2 KB'), 'card shows main bot traffic through the node');
     $check(str_contains($text, 'через ноду: 2, онлайн сейчас: 1 — alice') && !str_contains($text, 'carol'), 'card shows assigned and online users only');
     $b->online = null;

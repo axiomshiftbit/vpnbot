@@ -28,7 +28,15 @@ try {
 case " $* " in
  *generate_204*) printf 'probe=204 0.010' ;;
  *cdn-cgi/trace*) printf 'ip=203.0.113.10\nloc=ZZ\n' ;;
- *youtube.com*) printf '"INNERTUBE_CONTEXT_GL":"ZZ"\n' ;;
+ *youtube.com*)
+    case "${VPNBOT_TEST_YT_CASE:-normal}" in
+     normal) printf '"INNERTUBE_CONTEXT_GL":"FI"\n200 ' ;;
+     spaces) printf '"INNERTUBE_CONTEXT_GL"\n  :  "RO"\n200 ' ;;
+     conflict) printf '"INNERTUBE_CONTEXT_GL":"RU","INNERTUBE_CONTEXT_GL":"FI"\n200 ' ;;
+     limited) printf '"INNERTUBE_CONTEXT_GL":"RU"\n429 ' ;;
+     partial) printf '"INNERTUBE_CONTEXT_GL":"RU"\n200 '; exit 18 ;;
+     invalid) printf '"INNERTUBE_CONTEXT_GL":"ROO"\n200 ' ;;
+    esac ;;
  *) exit 1 ;;
 esac
 SH
@@ -47,6 +55,14 @@ SH
     $check(substr_count($bot->commands[0], '2>/dev/null & ') === 4, 'Четыре отдельных процесса первой партии');
     $check(!str_contains($bot->commands[0], '11111111-1111'), 'Ключ подключения не передаётся командой');
     $check(!glob('/tmp/vpnbot-exit-probe.*'), 'Временные результаты удалены');
+    $regionBot = clone $bot;
+    foreach (['spaces'=>['RO','ok'], 'conflict'=>[null,'conflict'], 'limited'=>[null,'http'],
+              'partial'=>[null,'transfer'], 'invalid'=>[null,'missing']] as $case => [$country,$reason]) {
+        putenv('VPNBOT_TEST_YT_CASE=' . $case);
+        $observed=$regionBot->exitProbe((string) array_key_first($requests),true);
+        $check(($observed['gl'] ?? null)===$country && $observed['yt_reason']===$reason, 'Признак страны YouTube: '.$case);
+    }
+    putenv('VPNBOT_TEST_YT_CASE');
     $bot->truncate = true; $out = $bot->exitProbeMany($requests);
     foreach ($out as $s) $check(!$s['ok'] && $s['error'] === 'xray', 'Оборванный пакет не выдаёт ложный успех');
     foreach ($bot->status as $s) $check(!$s['ok'] && count($s['hist']) === 2, 'Ошибка SSH обновляет историю и не оставляет старый зелёный статус');
