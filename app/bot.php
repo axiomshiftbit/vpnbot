@@ -14757,7 +14757,7 @@ DNS-over-HTTPS with IP:
                         . $this->t("Для MRS укажите behavior: domain или ipcidr.\n", "For MRS set behavior: domain or ipcidr.\n")
                         . $this->t("block/reject — блокировать; direct — напрямую; proxy — VPN.\n", "block/reject: block; direct: direct; proxy: VPN.\n")
                         . $this->t("Для Mihomo лучше MRS/YAML: ошибочный TXT может стать пустым списком.\n", "For Mihomo MRS/YAML is better: a malformed TXT may become an empty list.\n")
-                        . $this->t("Ссылку https бот проверит сразу и предупредит, если по ней не rule-set.", "The bot checks an https link right away and warns if it is not a rule-set."),
+                        . $this->t("Нужен HTTPS. Бот проверит источник и предупредит, если по ссылке не набор правил.", "HTTPS is required. The bot checks the source and warns if the response is not a rule set."),
                     $this->input['message_id'],
                     reply: 'outbound[:behavior]:time:URL',
                 );
@@ -15132,7 +15132,7 @@ DNS-over-HTTPS with IP:
             && filter_var($m[1], FILTER_VALIDATE_URL) !== false;
         if ($type === 'rulessetlist') {
             $parsed = self::parseRuleSetKey($entry);
-            if ($parsed === null) return false;
+            if ($parsed === null || !self::subscriptionDownloadUrlUsesTls($parsed['url'])) return false;
             $format = self::ruleSetFormat($parsed['url']);
             return in_array($format, ['srs', 'json', 'yaml', 'yml', 'txt', 'mrs'], true)
                 && ($format !== 'mrs' || $parsed['behavior'] !== 'classical');
@@ -18998,6 +18998,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> rulesset list';
 
+        $text[] = $this->t('Источникам правил нужен HTTPS. Если включён старый HTTP-источник, выдача профиля с этим набором заблокирована. Отключите его и добавьте HTTPS-адрес.',
+            'Rule sources require HTTPS. An enabled legacy HTTP source blocks delivery of profiles using it. Disable it and add the HTTPS address.');
         [$data, $tmp] = $this->listPac('rulessetlist', $page, 'xtlsrulesset', 1);
         $text = array_merge($text, $tmp ?: []);
         $data[] = [
@@ -19167,15 +19169,23 @@ DNS-over-HTTPS with IP:
 
     public function listPacChange($type, $action, $key, $page = 0)
     {
-        $this->changeRouteList($type, function (&$list) use ($action, $key) {
+        $invalidSource = false;
+        $this->changeRouteList($type, function (&$list) use ($type, $action, $key, &$invalidSource) {
             foreach ($list as $entry => $on) {
                 // Индексы из старых сообщений небезопасны после сортировки.
                 if ($key !== 'k' . substr(hash('sha256', (string) $entry), 0, 20)) continue;
+                if ($action === 'change' && !$on && $type === 'rulessetlist' && !$this->routeListEntryValid($type, (string) $entry)) {
+                    $invalidSource = true;
+                    break;
+                }
                 if ($action === 'change') $list[$entry] = !$on;
                 elseif ($action === 'delete') unset($list[$entry]);
                 break;
             }
         });
+        if ($invalidSource) $this->send($this->input['from'], $this->t(
+            'Для включения набора правил добавьте поддерживаемый файл по HTTPS.',
+            'To enable this rule set, add a supported file over HTTPS.'));
         $this->backXtlsList($type, $page);
     }
 
@@ -34874,12 +34884,16 @@ DNS-over-HTTPS with IP:
             foreach ($sources as $source) {
                 if (!is_array($source)) return false;
                 if (!isset($source['url']) && !in_array($source['type'] ?? '', ['http', 'remote'], true)) continue;
-                $url = $source['url'] ?? null;
-                if (!is_string($url) || strpbrk($url, "\r\n\t\\") !== false
-                    || strtolower((string) parse_url($url, PHP_URL_SCHEME)) !== 'https' || !parse_url($url, PHP_URL_HOST)) return false;
+                if (!self::subscriptionDownloadUrlUsesTls($source['url'] ?? null)) return false;
             }
         }
         return true;
+    }
+
+    private static function subscriptionDownloadUrlUsesTls(mixed $url): bool
+    {
+        return is_string($url) && strpbrk($url, "\r\n\t\\") === false
+            && strtolower((string) parse_url($url, PHP_URL_SCHEME)) === 'https' && (bool) parse_url($url, PHP_URL_HOST);
     }
 
     // Response headers for any subscription body (contains client secrets): no
@@ -35087,7 +35101,7 @@ DNS-over-HTTPS with IP:
      */
     public static function parseRuleSetKey(string $k): ?array
     {
-        if (!preg_match('~^(.*?):([\w.]+):(https?://[^\s]+)$~', trim($k), $m)) {
+        if (!preg_match('~^(.*?):([\w.]+):(https?://[^\s]+)$~i', trim($k), $m)) {
             return null;
         }
         $head  = explode(':', $m[1]);
