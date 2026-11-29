@@ -134,7 +134,7 @@ def main():
    docker('exec',ng,'/usr/sbin/sshd','-f','/ssh/ng_sshd_config')
    recovery=json.loads(call('python3','/fixture/scheduler_postfix.py','recover',timeout=55).stdout);recovery['served_new']=wait_served('newer')
    tls['recovery']=recovery
-   if recovery['result']!='ok' or not recovery['served_new'] or recovery['events']['synthetic_issue_calls']!=0 or recovery['issued_count']!=1 or recovery['window_add_calls']!=0:raise Infra('tls_recovery_failed')
+   if recovery['result']!='ok' or not recovery['served_new'] or not recovery['served_matches_file'] or recovery['events']['synthetic_issue_calls']!=0 or recovery['issued_count']!=1 or recovery['window_add_calls']!=0:raise Infra('tls_recovery_failed')
    current=driver('tls-info'); stage=driver('tls-stage','newer')
    restored=driver('tls-install','old'); restored_info=driver('tls-info')
    stale=driver('tls-receipt',current['certificate'],stage['issued_certificate'],json.dumps(current['names']))

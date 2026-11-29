@@ -34,6 +34,17 @@ class HostedCITests(unittest.TestCase):
             self.assertEqual(last, '<unnamed>')
             self.assertEqual(ci.failed_checks('missing'), ([], None))
 
+    def test_protocol_regressions_report_exposes_only_known_case_and_failure_names(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, 'ROOT', Path(tmp)):
+            directory = Path(tmp) / 'stand/results/protocol-regressions'
+            directory.mkdir(parents=True)
+            (directory / 'results.json').write_text(json.dumps([None, {'name': 'TLS-01', 'passed': False},
+                {'name': 'unreviewed fixture output', 'passed': False}, {'name': 'XD-02', 'passed': True}]))
+            (directory / 'dns.json').write_text(json.dumps({'infrastructure_errors': ['scheduler_control_failed', 'private context']}))
+            self.assertEqual(ci.failed_checks('protocol_regressions'), (['TLS-01 (scheduler_control_failed)'], 'XD-02'))
+            (directory / 'dns.json').write_text('invalid')
+            self.assertEqual(ci.failed_checks('protocol_regressions'), (['TLS-01'], 'XD-02'))
+
     def test_client_downloader_exhaustion_is_not_retried_again(self):
         error = subprocess.CalledProcessError(22, ['sh', 'download-file.sh'])
         with tempfile.TemporaryDirectory() as directory, \

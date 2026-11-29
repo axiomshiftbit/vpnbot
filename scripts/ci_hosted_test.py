@@ -139,15 +139,27 @@ def merge(bundle, parts, allow_test_failures=False):
 
 def failed_checks(group, limit=10):
     """Names (only) of failed checks in a failed group, and the last check run."""
+    directory = ROOT / 'stand/results' / ('protocol-regressions' if group == 'protocol_regressions' else group)
     try:
-        rows = json.loads((ROOT / 'stand/results' / group / 'results.json').read_text())
+        rows = json.loads((directory / 'results.json').read_text())
     except (OSError, ValueError):
         return [], None
     if not isinstance(rows, list):
         return [], None
-    names = [r.get('name') for r in rows if isinstance(r, dict)]
+    rows = [r for r in rows if isinstance(r, dict)]
+    if group == 'protocol_regressions':
+        rows = [r for r in rows if r.get('name') in ('DNS-01', 'TLS-01', 'ROUTE-01', 'XD-01', 'XD-02')]
+    names = [r.get('name') for r in rows]
     safe = [n if isinstance(n, str) and re.fullmatch(r'[A-Za-z0-9 ._:/-]{1,80}', n) else '<unnamed>' for n in names]
     failed = [n for n, r in zip(safe, rows) if isinstance(r, dict) and r.get('passed') is False]
+    if group == 'protocol_regressions' and 'TLS-01' in failed:
+        try:
+            report = json.loads((directory / 'dns.json').read_text())
+        except (OSError, ValueError):
+            report = {}
+        errors = report.get('infrastructure_errors') if isinstance(report, dict) else None
+        if isinstance(errors, list) and 'scheduler_control_failed' in errors:
+            failed[failed.index('TLS-01')] = 'TLS-01 (scheduler_control_failed)'
     return failed[:limit], (safe[-1] if safe else None)
 
 

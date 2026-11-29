@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys, time
+from connectivity import WireGuardConnectivity
 ROOT=pathlib.Path('/opt/vpnbot-hosted-ci/stand')
 OUT=ROOT/'results/wireguard'; OUT.mkdir(exist_ok=True,mode=0o700)
 os.umask(0o077)
 CLIENT='vpnbot-audit-wgclient'
+connectivity=WireGuardConnectivity()
 results=[]
 def run(*args,timeout=90): return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
 def check(name,value,expected=True):
@@ -51,8 +53,7 @@ try:
         started=up(kind,name);check(name+'-up',started)
         if not started: continue
         for scheme in ('http','https'):
-            r=curl(scheme+'://example.com/');check(name+'-'+scheme,r.returncode==0 and 'Example Domain' in r.stdout)
-            if r.returncode: (OUT/(name+'-'+scheme+'.log')).write_text(r.stderr)
+            check(name+'-'+scheme,connectivity.transfer(scheme))
         hs=run('docker','exec',CLIENT,kind,'show','audit','latest-handshakes')
         check(name+'-handshake',any(int(line.split()[-1])>0 for line in hs.stdout.splitlines() if line.strip()))
         # Bind к audit заставляет идти к Docker API именно через VPN.
@@ -60,10 +61,10 @@ try:
         r=curl('http://10.10.0.7:8090/',4);check(name+'-panel-blocked',r.returncode!=0)
         r=curl('http://10.10.0.5:80/',4);check(name+'-adguard-admin-blocked',r.returncode!=0)
         info=bot('wg-toggle',inst);check(name+'-disabled',info['result']['disabled'])
-        r=curl('https://example.com/',4);check(name+'-disabled-traffic-blocked',r.returncode!=0)
+        check(name+'-disabled-traffic-blocked',connectivity.transfer(blocked=True,timeout=4))
         info=bot('wg-toggle',inst);check(name+'-enabled',info['result']['disabled'],False)
         down();check(name+'-reconnect-up',up(kind,name+'-reconnect'))
-        r=curl('https://example.com/');check(name+'-reconnected',r.returncode==0 and 'Example Domain' in r.stdout)
+        check(name+'-reconnected',connectivity.transfer())
 finally:
     down()
 print(json.dumps({'passed':sum(x['passed'] for x in results),'total':len(results)}))

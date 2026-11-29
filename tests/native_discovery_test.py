@@ -1,6 +1,7 @@
 """Registration/full result checks; runner subprocess uses explicit unit stubs."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -69,6 +70,36 @@ class NativeDiscoveryTest(unittest.TestCase):
             value = subprocess.run([sys.executable, str(base/'run.py')], capture_output=True, timeout=20)
             self.assertNotEqual(value.returncode, 0)
             self.assertNotIn(b'START', value.stdout)
+
+
+    def test_interrupted_fixture_stops_the_stand_and_preserves_failed_checks(self):
+        success = "print('{\"passed\":1,\"total\":1}', flush=True)\n"
+        failed = "print('{\"passed\":0,\"total\":1}', flush=True)\n"
+        signal = "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n"
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            shutil.copy(BASE / 'run.py', base)
+            (base / 'registry.py').write_text((BASE / 'registry.py').read_text() +
+                "\nCASES=('first','middle','last')\nHELPERS={'run','registry'}\n")
+            (base / 'last.py').write_text(success)
+            cases = [
+                (success, signal, os.EX_TEMPFAIL),
+                (success, "import os\nos.write(1, 'я'.encode()[:1])\n" + signal, os.EX_TEMPFAIL),
+                (success, "import os\nraise SystemExit(os.EX_TEMPFAIL)\n", os.EX_TEMPFAIL),
+                (success, failed + signal, 1),
+                (failed + 'raise SystemExit(1)', signal, 1),
+                ('pass', signal, 1),
+            ]
+            for first, middle, expected in cases:
+                with self.subTest(first=first, middle=middle):
+                    (base / 'first.py').write_text(first)
+                    (base / 'middle.py').write_text(middle)
+                    run = subprocess.run([sys.executable, str(base / 'run.py')], capture_output=True, timeout=10)
+                    self.assertEqual(run.returncode, expected)
+                    self.assertEqual(run.stdout.count(b'START middle'), 1)
+                    self.assertNotIn(b'START last', run.stdout)
+                    self.assertEqual([row['case'] for row in json.loads((base / 'results.json').read_bytes())],
+                                     ['first', 'middle'])
 
 
 if __name__ == '__main__':

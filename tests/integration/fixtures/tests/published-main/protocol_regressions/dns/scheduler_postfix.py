@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+from tls_peer import observe
+
 phase = sys.argv[1]
 if phase not in ('control', 'fault', 'recover'):
     raise SystemExit(2)
@@ -94,7 +96,8 @@ ts = runner.ts(target)
 info = m.cert_info(target['cert_file'])
 old = m.cert_info('/work/pki/old/cert.pem')
 due, current = m.next_attempt(ts, info), clock[0]
-served = m.served_serial('ng', 8443, 'tls.audit.test')
+peer = observe(cfg['public_ip'], target['verify_port'], 'tls.audit.test', target['cert_file'],
+               '/work/pki/old/cert.pem', phase)
 initial_failures, initial_success, initial_pending = ts['failures'], ts['last_success'] > 0, bool(ts['pending_install'])
 issued_before = events['synthetic_issue_calls']
 at_expiry = None
@@ -102,8 +105,7 @@ if phase == 'fault':
     clock[0] = old['not_after'] + 1
     at_expiry = runner.one(target)
 print(json.dumps({'phase':phase, 'result':outcome, 'failures':initial_failures, 'last_success_set':initial_success,
-    'pending_install':initial_pending, 'issued_count':len(ts['issued']), 'served_matches_file':served == info['serial'],
-    'served_is_old':served == old['serial'], 'next_attempt_seconds':due-current,
+    'pending_install':initial_pending, 'issued_count':len(ts['issued']), **peer, 'next_attempt_seconds':due-current,
     'next_attempt_after_old_expiry':due > old['not_after'], 'automatic_attempt_at_old_expiry':at_expiry is not None,
     'additional_issues_at_old_expiry':events['synthetic_issue_calls']-issued_before,
     'window_closed':not any(window.values()), 'window_add_calls':window_calls.count('add'), 'events':events,

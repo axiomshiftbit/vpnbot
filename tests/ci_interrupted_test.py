@@ -142,14 +142,15 @@ class RetryTest(unittest.TestCase):
             (work / 'manifest').write_bytes(canonical(BUNDLE))
             (work / 'isolated_cases.py').write_text(
                 "from pathlib import Path\nimport sys\nROOT=Path(__file__).parent\n"
-                "CASES=['signal','shellkill','shellterm','timeout','assertion','normal']\n"
+                "CASES=['signal','shellkill','shellterm','tempfail','timeout','assertion','normal']\n"
                 "def run_case(name, ctx):\n"
                 " if name=='assertion': ctx['check']('native','assertion',False)\n"
                 " if name=='signal': ctx['run'](name,[sys.executable,'-c','import os,signal;os.kill(os.getpid(),signal.SIGTERM)'])\n"
                 " if name in ('shellkill','shellterm'): ctx['run'](name,[sys.executable,'-c','import sys;sys.exit('+('137' if name=='shellkill' else '143')+')'])\n"
+                " if name=='tempfail': ctx['run'](name,[sys.executable,'-c','import os;raise SystemExit(os.EX_TEMPFAIL)'])\n"
                 " if name=='timeout': ctx['run'](name,[sys.executable,'-c','import time;time.sleep(10)'],timeout=0.15)\n"
                 " if name=='normal': ctx['check']('native','normal',True)\n")
-            for name, expected in [('signal', 75), ('shellkill', 75), ('shellterm', 75), ('timeout', 75),
+            for name, expected in [('signal', 75), ('shellkill', 75), ('shellterm', 75), ('tempfail', 75), ('timeout', 75),
                                    ('assertion', 1), ('normal', 0)]:
                 dest = work / name
                 dest.mkdir()

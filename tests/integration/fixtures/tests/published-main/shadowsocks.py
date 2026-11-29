@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import base64, copy, json, os, pathlib, subprocess, sys, time, urllib.parse
 import proxy_helpers as h
+from connectivity import socks_transfer
 h.C='vpnbot-audit-ssclient';h.OUT=h.ROOT/'results/shadowsocks';h.OUT.mkdir(mode=0o700,exist_ok=True)
 run=h.run;exe=h.exe;check=h.check;save=h.save
 
@@ -27,7 +28,7 @@ try:
  for mode in sys.argv[1:] or ['plain','v2ray','cloak','simple-tls']:
   bot('ss-mode',mode);c=config(mode);start(c,mode)
   for scheme in ['http','https']:
-   r=h.http(scheme+'://example.com/');save(mode+'-'+scheme,r);check(mode+'-'+scheme,r.returncode==0 and 'Example Domain' in r.stdout)
+   check(mode+'-'+scheme,socks_transfer(h.C,scheme))
   if mode=='plain':
    r=exe('python3','-c',h.UDP,timeout=15);save(mode+'-udp',r);check(mode+'-udp-dns',r.returncode==0)
   for name,url in [('docker-api','http://10.10.0.8:2375/version'),('panel','http://10.10.0.7:8090/'),('adguard-admin','http://10.10.0.5:80/')]:
@@ -36,7 +37,7 @@ try:
   save(mode+'-client',exe('cat','/tmp/audit-proxy.log'))
   bad=copy.deepcopy(c);bad['password']='audit-invalid-password';start(bad,mode+'-bad');r=h.http('http://example.com/',3);check(mode+'-wrong-password-rejected',r.returncode!=0)
   start(c,mode+'-old');bot('ss-rotate');r=h.http('https://example.com/',3);check(mode+'-old-password-rejected',r.returncode!=0)
-  c=config(mode);start(c,mode+'-rotated');r=h.http('https://example.com/');check(mode+'-new-password-works',r.returncode==0 and 'Example Domain' in r.stdout)
+  c=config(mode);start(c,mode+'-rotated');check(mode+'-new-password-works',socks_transfer(h.C))
 finally:stop()
 print(json.dumps({'passed':sum(r['passed'] for r in h.results),'total':len(h.results)}))
 raise SystemExit(0 if all(r['passed'] for r in h.results) else 1)

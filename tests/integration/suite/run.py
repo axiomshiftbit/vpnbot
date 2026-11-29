@@ -34,7 +34,7 @@ def run(name,cmd,timeout=180,work=B,environ=None,good=True):
  print('START '+name,flush=True)
  with (O/(name+'.log')).open('wb') as out:
   q=subprocess.run(cmd,cwd=work,env=environ or env,stdout=out,stderr=subprocess.STDOUT,timeout=timeout)
- if good and q.returncode in (-signal.SIGKILL,-signal.SIGTERM,137,143):raise InterruptedError(name)
+ if good and q.returncode in (os.EX_TEMPFAIL,-signal.SIGKILL,-signal.SIGTERM,137,143):raise InterruptedError(name)
  if good and q.returncode:raise RuntimeError(name+' exit '+str(q.returncode))
  return q.returncode
 

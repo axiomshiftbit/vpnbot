@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys, time
+from connectivity import WireGuardConnectivity
 ROOT=pathlib.Path('/opt/vpnbot-hosted-ci/stand')
 OUT=ROOT/'results/wireguard-extra'; OUT.mkdir(exist_ok=True,mode=0o700)
 os.umask(0o077)
 CLIENT='vpnbot-audit-wgclient'
+connectivity=WireGuardConnectivity()
 results=[]
 def run(*args,timeout=90): return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
 def check(name,value,expected=True):
@@ -36,7 +38,7 @@ def prepare(inst,name):
     return f
 
 def traffic(name, expected=True):
-    r=curl('https://example.com/',8); check(name,r.returncode==0 and 'Example Domain' in r.stdout,expected)
+    check(name,connectivity.transfer(blocked=not expected,timeout=4 if not expected else 8))
 
 try:
     retry=run(sys.executable,str(ROOT.parent/'wireguard-apply/run.py'),'--source',str(ROOT/'bot'),

@@ -11,7 +11,7 @@ CASES = (
     'classic_proxy_apply', 'protocol_regressions',
 )
 # Эти модули поддерживают сценарии, но не запускаются как отдельные тесты.
-HELPERS = {'run', 'registry', 'proxy_helpers'}
+HELPERS = {'run', 'registry', 'proxy_helpers', 'connectivity'}
 
 
 def load_cases(base):
