@@ -202,6 +202,10 @@ try:
  archive=subprocess.check_output(['git','archive','HEAD'],cwd=a.checkout)
  subprocess.run(['tar','-x','-C',str(unit)],input=archive,check=True)
  unitcode='''apk add --no-cache bash util-linux coreutils findutils make jq openssl php85-pcntl php85-sodium php85-tokenizer php85-pdo php85-pdo_sqlite py3-yaml >/tmp/packages.log 2>&1
+# Клиентский генератор ставится отдельно, чтобы проверять age из серверного образа.
+mkdir -p /tmp/age-client
+sh scripts/ci_retry.sh apk --root /tmp/age-client --initdb --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories add --no-cache --no-scripts age >>/tmp/packages.log 2>&1
+install -m 0755 /tmp/age-client/usr/bin/age-keygen /usr/local/bin/age-keygen
 mkdir -p /logs
 env CI_ALLOW_TEST_FAILURES=0 CI_ALLOW_VULNERABILITIES=0 CI_ALLOW_WAIVERS=0 GITHUB_STEP_SUMMARY= python3 -m unittest discover -s tests -p '*_test.py' || exit 1
 python3 scripts/ci_unit_tests.py --stage native --report /results/unit.json --local-result'''
