@@ -118,7 +118,8 @@ class StandbyTest(unittest.TestCase):
                     self.assertIsNone(proc.poll(), 'the generated configuration must start')
                     try:
                         if predicate(): return
-                    except subprocess.CalledProcessError: pass
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                        pass
                     time.sleep(.25)
                 self.fail(f'{choice}: timed out waiting for {predicate.__name__}')
             wait(lambda: observe()[0]==[policy.primary], 25)
