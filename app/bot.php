@@ -27610,10 +27610,7 @@ DNS-over-HTTPS with IP:
             if ($code < 200 || $code >= 300) {
                 return $code ? $httpError : 'connection/timeout error';
             }
-            $links = $this->decodeExtSubBody($buf);
-            // Providers sometimes serve an HTML maintenance/login page with
-            // HTTP 200. Preserve the last valid list on an unsupported body.
-            return !$links && trim($buf) !== '' ? 'no supported links in response' : $links;
+            return $this->parseExtSubBody($buf) ?? 'no supported links in response';
         }
         return 'too many redirects';
     }
@@ -27780,12 +27777,31 @@ DNS-over-HTTPS with IP:
     // a hostile/broken remote can't inject junk or inflate the list with repeats.
     public function decodeExtSubBody(string $body): array
     {
-        $text = trim($body);
+        return $this->parseExtSubBody($body) ?? [];
+    }
+
+    private static function trimExtSubText(string $text): string
+    {
+        $text = trim($text, " \t\r\n");
+        return str_starts_with($text, "\xEF\xBB\xBF") ? trim(substr($text, 3), " \t\r\n") : $text;
+    }
+
+    // An empty text list withdraws the provider's nodes. A nonempty, unsupported
+    // document (for example, a maintenance page) leaves the last good list intact.
+    private function parseExtSubBody(string $body): ?array
+    {
+        $text = self::trimExtSubText($body);
         if ($text === '') {
             return [];
         }
-        if (($dec = $this->tryExtB64($text)) !== null) {
-            $text = trim($dec);
+        if (($decoded = $this->tryExtB64($text)) !== null) {
+            $decoded = self::trimExtSubText($decoded);
+            if ($decoded === '') {
+                // The legacy decoder accepts extra padding. Only a valid encoded
+                // empty list can replace a provider's previously working nodes.
+                return base64_decode(strtr($text, '-_', '+/'), true) === false ? null : [];
+            }
+            $text = $decoded;
         }
         $seen = [];
         foreach (preg_split('~[\r\n]+~', $text) as $ln) {
@@ -27796,7 +27812,7 @@ DNS-over-HTTPS with IP:
             $seen[$ln] = true;
             if (count($seen) >= self::EXT_NODE_LIMIT) break;
         }
-        return array_keys($seen);
+        return $seen ? array_keys($seen) : null;
     }
 
     // Strict base64 decode (standard, then url-safe) after stripping whitespace.
