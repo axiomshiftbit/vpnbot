@@ -1,7 +1,7 @@
 <?php
 // Набор стенда routes_cores. Списки routes (block, WARP, domains, subnet,
 // process, package, rulesset) на настоящих ядрах из проверяемых образов: профили собирает бот из своих шаблонов, списки отдаются
-// ядрам по HTTP так же, как отдаёт их бот, маршрут проверяется запросом.
+// ядрам по HTTPS так же, как отдаёт их бот, маршрут проверяется запросом.
 putenv('VPNBOT_ROUTES_FIXTURE_ONLY=1');
 require '/src/tests/routes_behavior_test.php';
 
@@ -24,6 +24,7 @@ if (($argv[1] ?? '') === 'serve') {
     $q = unserialize(base64_decode($argv[2]), ['allowed_classes' => false]);
     $_GET = ['t' => $q['t'], 's' => $q['s'], 'r' => $q['r']];
     $bot = new Lab3Bot();
+    $bot->subToken = $q;
     $out = $bot->subscription(true);
     if (is_string($out)) echo $out;
     exit(0);
@@ -36,6 +37,7 @@ $check = function (bool $ok, string $what, string $detail = '') use (&$fail, &$n
 $sh = function (string $cmd) { exec($cmd . ' 2>&1', $out, $rc); return [$rc, implode("\n", $out)]; };
 @mkdir('/work/rs', 0755, true);
 foreach (glob('/work/*') as $f) if (is_file($f)) unlink($f);
+putenv('SSL_CERT_FILE=/work/routes-ca.pem');
 
 // Имена для проверки: всё ведёт на локальный «прямой» узел.
 $hosts = ['example.com', 'sub.example.com', 'notexample.com', 'vk.com', 'm.vk.com', 'myvk.com', 'exact.test', 'sub.exact.test',
@@ -44,7 +46,7 @@ $hosts = ['example.com', 'sub.example.com', 'notexample.com', 'vk.com', 'm.vk.co
     'rsdirect.test', 'rsmrs.test', 'rscustom.test', 'comma1.test', 'comma2.test', 'space1.test', 'space2.test', 'geo.test', 'dup.test', 'blk7.test', 'blkx.test'];
 file_put_contents('/etc/hosts', "127.0.0.1 localhost\n127.0.0.1 " . implode(' ', $hosts) . "\n");
 exec('python3 -u /lab/markers.py >/work/markers.log 2>&1 &');
-foreach ([80, 3128, 3129, 8099] as $port) for ($i = 0; $i < 80 && !@fsockopen('127.0.0.1', $port, $e, $es, 0.2); $i++) usleep(100000);
+foreach ([80, 443, 3128, 3129, 8099] as $port) for ($i = 0; $i < 80 && !@fsockopen('127.0.0.1', $port, $e, $es, 0.2); $i++) usleep(100000);
 
 // ── Сторонние rule-set: по одному на каждый поддерживаемый формат ──────────
 file_put_contents('/work/rs/b.json', json_encode(['version' => 1, 'rules' => [['domain_suffix' => ['rsblock.test']]]]));
@@ -66,7 +68,7 @@ file_put_contents('/work/rs/c.yaml', "payload:\n  - DOMAIN-SUFFIX,rscustom.test\
 // ── Заполнение списков теми же действиями, что ввод в меню ─────────────────
 $bot = new Lab3Bot();
 $bot->setPacConf($bot->conf);
-$R = 'http://127.0.0.1:8099';
+$R = 'https://127.0.0.1:8099';
 $inputs = [
     'includelist' => "example.com\ndomain:vk.com\nfull:exact.test\nkeyword:reddit\nregexp:.*\\.ru$\n203.0.113.7\n2001:db8::/32\nUPPER.Test.\nпример.рф\n"
         . "comma1.test, comma2.test\nrsdirect.test\ndup.test\nDUP.test\ndomain:dup.test\nkeyword:\n999.1.1.1\nbad_domain!.test\nspace1.test space2.test\n",
@@ -233,7 +235,9 @@ file_put_contents('/work/xray.json', json_encode($x, JSON_PRETTY_PRINT | JSON_UN
 [$rc, $text] = $sh('/xray run -test -format json -config /work/xray.json');
 $check($rc === 0, 'xray: профиль бота проходит проверку ядра', substr($text, -400));
 exec('/xray run -format json -config /work/xray.json >/work/xray.log 2>&1 &');
-if ($wait(1091)) {
+$ready = $wait(1091);
+$check($ready, 'Xray: клиентский вход готов');
+if ($ready) {
     $matrix('Xray', 1091, $expect);
 }
 $stop();
@@ -257,7 +261,9 @@ file_put_contents('/work/server.json', json_encode($cfg, JSON_PRETTY_PRINT | JSO
 [$rc, $text] = $sh('/xray run -test -format json -config /work/server.json');
 $check($rc === 0, 'сервер: конфиг с правилами проходит проверку ядра', substr($text, -400));
 exec('/xray run -format json -config /work/server.json >/work/server.log 2>&1 &');
-if ($wait(1092)) {
+$ready = $wait(1092);
+$check($ready, 'Xray: серверный вход готов');
+if ($ready) {
     $matrix('Xray-сервер', 1092, [
         'ads.test' => 'BLOCK', 'sub.ads.test' => 'BLOCK', 'tracker-banner.net' => 'BLOCK', '198.51.100.9' => 'BLOCK', 'blk7.test' => 'BLOCK', 'blkx.test' => 'DIRECT',
         'warp.test' => 'PROXY', '203.0.113.200' => 'PROXY', 'vk.com' => 'PROXY', 'm.vk.com' => 'PROXY', 'myvk.com' => 'DIRECT', 'www.reddit.com' => 'PROXY',
@@ -266,6 +272,9 @@ if ($wait(1092)) {
     ]);
 }
 $stop();
-echo "     запросов к серверам проверки: " . count(file('/work/requests.log')) . "\n";
+$requests = is_file('/work/requests.log') ? file('/work/requests.log', FILE_IGNORE_NEW_LINES) : [];
+$check(in_array('443 GET rules', $requests, true) && in_array('8099 GET resource', $requests, true)
+    && !in_array('80 GET rules', $requests, true), 'Ядра загрузили собственные и внешние правила по HTTPS');
+echo "     запросов к серверам проверки: " . count($requests) . "\n";
 echo $fail ? "ИТОГ: проверок $n, отказов $fail\n" : "ИТОГ: все $n проверок прошли\n";
 exit($fail ? 1 : 0);
