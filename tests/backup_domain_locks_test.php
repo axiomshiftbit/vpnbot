@@ -97,7 +97,9 @@ if ($worker) {
             'restore' => ['ok' => $bot->importFile($bot->update)],
         };
     } catch (Throwable $error) { $result = ['error' => get_class($error)]; }
-    file_put_contents("$dir/result.json", json_encode($result)); exit;
+    file_put_contents("$dir/result.tmp", json_encode($result, JSON_THROW_ON_ERROR));
+    rename("$dir/result.tmp", "$dir/result.json");
+    exit;
 }
 $rows = []; $processes = [];
 $check = static function (bool $ok, string $name) use (&$rows): void { $rows[] = ['name' => $name, 'pass' => $ok]; };
