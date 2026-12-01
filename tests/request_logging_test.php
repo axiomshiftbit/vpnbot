@@ -9,12 +9,9 @@ if (!extension_loaded('curl')) {
 $dir = sys_get_temp_dir() . '/vpnbot-log-' . bin2hex(random_bytes(6));
 mkdir($dir, 0700);
 $log = "$dir/requests_error";
-foreach (['BotDeviceSubscriptions.php', 'DeviceProfileCrypto.php', 'BotManagedNodePresets.php', 'BotManagedNodeTools.php', 'BotManagedNodeSubscriptions.php', 'BotManagedNodeNavigation.php', 'BotManagedNodeMenus.php', 'BotManagedNodes.php', 'BotNodePolicy.php', 'BotNodeRoutes.php', 'BotManagedNodeWarp.php', 'BotManagedNodeCard.php', 'BotConnLogView.php', 'BotManagedNodePeers.php', 'ManagedNodeProfile.php', 'ManagedNodeFields.php', 'ManagedNodeHelp.php', 'BotBackup.php', 'BotXdrive.php', 'BotExitNodes.php', 'ExitNodeLink.php', 'BotOvpn.php', 'BotWarpMasque.php', 'BotAcme.php', 'BotChatNavigation.php', 'BotStore.php', 'TelegramApi.php', 'BotTelegramApi.php', 'BotWireguardState.php', 'BotXrayStats.php', 'ClashTemplateValidator.php', 'VlessEncryption.php', 'BotProtocols.php', 'BotProtocolOptions.php', 'BotProtocolSubscriptions.php', 'BotConnectionExports.php', 'BotHysteria.php', 'AccessPolicy.php', 'AccessBatch.php', 'BotAccessPolicies.php', 'BotAccessPreview.php', 'BotAccessGroups.php', 'BotGroupXrayBatch.php', 'BotAccessBatch.php', 'BotServiceDiagnostics.php', 'HysteriaUsers.php', 'ProtocolModules.php', 'ManagedProtocol.php', 'SnolcProfile.php', 'MasqueProfile.php', 'XrayNoise.php', 'ProtocolOptions.php', 'ProtocolOptionHelp.php', 'PanelPasswordVault.php', 'Lang.php'] as $file) {
-    copy(__DIR__ . '/../app/' . $file, "$dir/$file");
+foreach (glob(__DIR__ . '/../app/[A-Z]*.php') as $classFile) {
+    copy($classFile, $dir . '/' . basename($classFile));
 }
-copy(__DIR__ . '/../app/BotMenuHelp.php', "$dir/BotMenuHelp.php");
-copy(__DIR__ . '/../app/BotTelemtLimits.php', "$dir/BotTelemtLimits.php");
-copy(__DIR__ . '/../app/BotTelemtActivity.php', "$dir/BotTelemtActivity.php");
 file_put_contents("$dir/bot.php", str_replace("'/logs/requests_error'", var_export($log, true),
     file_get_contents(__DIR__ . '/../app/bot.php')));
 require "$dir/bot.php";
