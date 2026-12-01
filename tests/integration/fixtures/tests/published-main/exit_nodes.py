@@ -152,11 +152,12 @@ try:
  check('outbound-and-probe-inbound-written',[o['tag'] for o in s['outbounds']]==['vpnbot-exit-'+nid] and s['inbounds'] and s['inbounds'][0]['listen']=='127.0.0.1' and s['inbounds'][0]['port']==10870)
  check('no-user-rules-without-users-and-routes',[r['ruleTag'] for r in node_rules(s,nid)]==['vpnbot:exit:'+nid+':probe'] and s['burst'] is None)
  st=s['status'].get(nid,{})
- check('probe-on-add-sees-the-node',st.get('ok') is True and st.get('http')==204 and st.get('ip')==EXIT_IP and st.get('loc')=='FI' and st.get('gl')=='FI')
+ check('probe-on-add-sees-the-node',st.get('ok') is True and st.get('http')==200 and st.get('ip')==EXIT_IP and st.get('loc')=='FI' and st.get('gl')=='FI')
  check('xray-running-after-add',xray_alive())
  s=bot('add',link);check('duplicate-node-rejected',len(s['nodes'])==1 and said(s,'Такой узел уже есть'))
  log=run('docker','exec',TARGET,'cat','/tmp/exit-target.log').stdout
- check('probe-went-through-the-node',' www.gstatic.com /generate_204 '+EXIT_IP in log and ' www.youtube.com / '+EXIT_IP in log)
+ check('probe-went-through-the-node',' www.cloudflare.com /cdn-cgi/trace '+EXIT_IP in log and ' www.youtube.com / '+EXIT_IP in log)
+ check('healthy-probe-skips-secondary-site',' www.gstatic.com /generate_204 '+EXIT_IP not in log)
 
  # ── Маршруты и пользователи ─────────────────────────────────────────────
  s=bot('routes',nid,'domain:video.exit.test|full:full.exit.test|keyword:kw-match|regexp:^rx-[0-9]+\\.exit\\.test$|domain:|domain:video.exit.test')
@@ -226,26 +227,42 @@ try:
  check('srs-domain-direct-after-refresh',wait(lambda:direct('srs.exit.test'),20))
 
  # ── Отказ узла: трафик напрямую, уведомление, возврат ───────────────────
- bot('cron')
- run('docker','stop','-t','1',EXIT).check_returncode()
- # burstObservatory: узел «мёртв», когда отказали все пробы окна (10 с × 3).
- check('node-down-traffic-goes-direct',wait(lambda:direct('video.exit.test',6),120))
- # Аудит 2026-10-31: имя под маршрутом узла с адресом внутри сети Docker уходило
- # в запасной direct мимо запрета по IP (правило по домену совпадает раньше),
- # а freedom пускал всю 10.10.0.0/16: PHP бота в обход nginx, а без защиты хоста —
- # sshd, AdGuard, dockerproxy. DNS AdGuard — положительный контроль того же пути.
- php_ip=internal_ip('php-audit');GET=b'GET / HTTP/1.0\r\nHost: x\r\n\r\n'
- run('docker','exec','xray-audit','sh','-c','echo "%s app.video.exit.test" >> /etc/hosts && echo "10.10.0.5 dns.video.exit.test" >> /etc/hosts'%php_ip).check_returncode()
- check('internal-dns-reachable-through-direct-fallback',wait(lambda:len(socks_read('dns.video.exit.test',53,struct.pack('!H',len(DNSQ))+DNSQ))>12,30))
- # Цель жива: из самого xr (откуда ходит freedom) PHP бота отвечает.
- check('internal-app-alive-from-xray',php_ip!='' and run('docker','exec','xray-audit','sh','-c','printf "GET / HTTP/1.0\\r\\n\\r\\n" | nc -w 3 %s 80 | head -c 5'%php_ip).stdout=='HTTP/')
- check('internal-app-closed-through-direct-fallback',php_ip!='' and not socks_read('app.video.exit.test',80,GET).startswith(b'HTTP/'))
- check('internal-app-closed-by-address',php_ip!='' and not socks_read(php_ip,80,GET).startswith(b'HTTP/'))
- s=bot('check',nid);check('check-reports-the-dead-node',s['status'][nid]['ok'] is False and s['status'][nid].get('error')=='tcp' and said(s,'недоступен по TCP'))
- check('xray-running-with-a-dead-node',xray_alive())
- run('docker','start',EXIT).check_returncode()
- check('node-back-traffic-through-it',wait(lambda:via('video.exit.test'),120))
- s=bot('cron');check('cron-reports-the-recovery',s['status'][nid]['ok'] is True and (s['admins']==0 or said(s,'снова работает')))
+ # Плановые пробы выполняет этот тест. Фоновый cron не должен отправить уведомление раньше драйвера.
+ cron_running=run('docker','inspect','--format','{{.State.Running}}','service-audit')
+ cron_running.check_returncode()
+ resume_cron=cron_running.stdout.strip()=='true'
+ if resume_cron:run('docker','stop','service-audit').check_returncode()
+ try:
+  bot('cron')
+  run('docker','stop','-t','1',EXIT).check_returncode()
+  # burstObservatory: узел «мёртв», когда отказали все пробы окна (10 с × 3).
+  check('node-down-traffic-goes-direct',wait(lambda:direct('video.exit.test',6),120))
+  # Аудит 2026-10-31: имя под маршрутом узла с адресом внутри сети Docker уходило
+  # в запасной direct мимо запрета по IP (правило по домену совпадает раньше),
+  # а freedom пускал всю 10.10.0.0/16: PHP бота в обход nginx, а без защиты хоста —
+  # sshd, AdGuard, dockerproxy. DNS AdGuard — положительный контроль того же пути.
+  php_ip=internal_ip('php-audit');GET=b'GET / HTTP/1.0\r\nHost: x\r\n\r\n'
+  run('docker','exec','xray-audit','sh','-c','echo "%s app.video.exit.test" >> /etc/hosts && echo "10.10.0.5 dns.video.exit.test" >> /etc/hosts'%php_ip).check_returncode()
+  check('internal-dns-reachable-through-direct-fallback',wait(lambda:len(socks_read('dns.video.exit.test',53,struct.pack('!H',len(DNSQ))+DNSQ))>12,30))
+  # Цель жива: из самого xr (откуда ходит freedom) PHP бота отвечает.
+  check('internal-app-alive-from-xray',php_ip!='' and run('docker','exec','xray-audit','sh','-c','printf "GET / HTTP/1.0\\r\\n\\r\\n" | nc -w 3 %s 80 | head -c 5'%php_ip).stdout=='HTTP/')
+  check('internal-app-closed-through-direct-fallback',php_ip!='' and not socks_read('app.video.exit.test',80,GET).startswith(b'HTTP/'))
+  check('internal-app-closed-by-address',php_ip!='' and not socks_read(php_ip,80,GET).startswith(b'HTTP/'))
+  s=bot('check',nid);check('check-reports-the-dead-node',s['status'][nid]['ok'] is False and s['status'][nid].get('error')=='tcp' and said(s,'недоступен по TCP'))
+  check('xray-running-with-a-dead-node',xray_alive())
+  s=bot('cron');st=s['status'][nid]
+  down_text='Две плановые проверки'
+  check('first-scheduled-failure-is-quiet',st['ok'] is False and st['monitor'].get('first_miss',0)>0 and not said(s,down_text))
+  s=bot('cron-next',nid);st=s['status'][nid]
+  check('second-scheduled-failure-reports-outage',st['ok'] is False and st['monitor'].get('down') is True and sum(down_text in m for m in s['messages'])==s['admins'])
+  s=bot('cron');check('continuing-outage-is-quiet',s['status'][nid]['monitor'].get('down') is True and not said(s,down_text))
+  run('docker','start',EXIT).check_returncode()
+  check('node-back-traffic-through-it',wait(lambda:via('video.exit.test'),120))
+  s=bot('cron');st=s['status'][nid]
+  check('cron-reports-the-recovery',st['ok'] is True and st.get('ip')==EXIT_IP and not st.get('monitor') and sum('снова работает' in m for m in s['messages'])==s['admins'])
+  s=bot('cron');check('healthy-node-is-quiet',s['status'][nid]['ok'] is True and not said(s,'снова работает'))
+ finally:
+  if resume_cron:run('docker','start','service-audit').check_returncode()
 
  # ── Выключение узла, «новым пользователям», удаление ────────────────────
  s=bot('toggle',nid);check('disabled-node-leaves-the-config',s['outbounds']==[] and s['rules']==[] and s['balancers']==[] and s['burst'] is None)

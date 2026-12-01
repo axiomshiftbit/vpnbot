@@ -677,6 +677,14 @@ switch ($action) {
             case 'refresh': $b->exitRefresh($id); break;
             case 'delete': $b->exitDelete($id,true); break;
             case 'cron': $b->checkExitNodes(); break;
+            case 'cron-next':
+                // Два настоящих сетевых опроса. Сдвигаем только время уже зарегистрированного пропуска на один период.
+                $monitor=$b->exitStatus()[$id]['monitor'] ?? [];
+                if (empty($monitor['first_miss'])) throw new RuntimeException('First scheduled miss missing');
+                $monitor['first_miss']-=Bot::EXIT_CRON_PERIOD;
+                (new ReflectionMethod(Bot::class,'exitStatusWrite'))->invoke($b,$id,['monitor'=>$monitor]);
+                $b->checkExitNodes();
+                break;
             case 'where': $b->saveExitWhere($argv[4]); break;
             case 'preset': $b->exitPresetToggle($id,$argv[4]); break;
             case 'roundtrip':
