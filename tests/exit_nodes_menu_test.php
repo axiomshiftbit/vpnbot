@@ -48,7 +48,10 @@ class ExitMenuBot extends Bot
     public function xrayStatCounters(): ?array { return $this->counters; }
     public function exitStatus(): array { return $this->status; }
     public array $status = [];
-    protected function exitStatusWrite(string $id, array $status): void { $this->written[$id] = $status; }
+    protected function exitStatusWrite(string $id, array $status): void {
+        if (isset($status['monitor'])) $this->written[$id]['monitor'] = $this->status[$id]['monitor'] = $status['monitor'];
+        else $this->written[$id] = $status + array_intersect_key($this->status[$id] ?? [], ['monitor'=>1]);
+    }
     public array $written = [];
     protected function exitRulesetDir(): string { return sys_get_temp_dir() . '/exit-rulesets-test-' . getmypid(); }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->screens[] = [$text, is_array($button) ? $button : []]; }
@@ -243,15 +246,21 @@ unset($bot->confPac['sniffing']);
 // --- Проверка: разбор ответа -------------------------------------------------
 $s = $bot->exitProbe($id, true);
 $check($s['ok'] && $s['http'] === 204 && $s['ms'] === 120 && $s['loc'] === 'FI' && $s['gl'] === 'RU' && $s['ip'] === '203.0.113.50', 'разбор проверки');
+foreach (['trace=200 0.042' . "\nip=203.0.113.10\n" => 'Cloudflare', "probe=204 0.042\n" => 'Google'] as $answer=>$provider) {
+    $bot->probeAnswer = $answer; $bot->exitCheck($id);
+    $check(str_contains($bot->last()[0], '🟢 Узел доступен') && str_contains($bot->last()[0], $provider) && str_contains($bot->last()[0], '42 мс'), 'Ручная проверка рабочего выхода через ' . $provider);
+}
+$bot->probeAnswer = "local=xray\n"; $bot->exitCheck($id);
+$check(str_contains($bot->last()[0],'⚪ проверка недоступна со стороны основного Xray'), 'Ручная проверка сообщает о проблеме основного Xray');
 $bot->probeAnswer = "probe=000 0.000\n";
 $s = $bot->exitProbe($id, false);
-$check(!$s['ok'] && $s['error'] === 'no answer' && $bot->exitErrorText($s['error']) === 'узел не ответил', 'неответ узла: код в состоянии, текст при показе');
+$check(!$s['ok'] && $s['error'] === 'no answer' && str_contains($bot->exitErrorText($s['error']), 'выход в интернет через узел не подтверждён'), 'неответ узла: код в состоянии, текст при показе');
 $bot->exitToggle($id);
 $check($bot->confPac['exits'][$id]['enabled'] === 0 && !array_filter($bot->confXray['outbounds'], static fn($o) => str_starts_with($o['tag'] ?? '', 'vpnbot-exit-')), 'выключенный узел убран из конфига');
 $s = $bot->exitProbe($id, true);
 $check(!$s['ok'] && $s['error'] === 'disabled', 'выключенный не проверяется');
 $bot->language = 'en';
-$check($bot->exitErrorText('no answer') === 'node did not answer' && $bot->exitErrorText('http:502') === 'node answered 502' && $bot->exitErrorText('старый текст') === 'старый текст', 'код ошибки показывается на языке интерфейса');
+$check($bot->exitErrorText('no answer') === 'internet access through the node was not verified' && $bot->exitErrorText('http:502') === 'test site returned HTTP 502' && $bot->exitErrorText('старый текст') === 'старый текст', 'код ошибки показывается на языке интерфейса');
 $bot->language = 'ru';
 $bot->exitToggle($id);
 
@@ -608,7 +617,38 @@ $check($legacy->exitNodes()[$lid]['fallback'] === 'block', 'готовая но�
 $legacy->status = [$lid => ['ok' => true, 'time' => time() - 60]];
 $legacy->probeAnswer = "probe=000 0\n";
 $legacy->checkExitNodes();
+$check(!$legacy->notified && !empty($legacy->written[$lid]['monitor']['first_miss']), 'Один отказ записан без уведомления');
+$nextProbe = function () use ($legacy, $lid) {
+    $legacy->status[$lid] = $legacy->written[$lid];
+    (new ReflectionProperty(Bot::class, 'exitCronAt'))->setValue($legacy, 0);
+    $legacy->checkExitNodes();
+};
+$nextProbe();
+$check(!$legacy->notified, 'Дубликат в тот же интервал не подтверждает отказ');
+$legacy->written[$lid]['monitor']['first_miss'] -= Bot::EXIT_CRON_PERIOD;
+$nextProbe();
 $check(str_contains(implode("\n", $legacy->notified), 'блокируются') && !str_contains(implode("\n", $legacy->notified), 'напрямую'), 'уведомление об отказе строгого узла: блокировка');
+$nextProbe();
+$check(count($legacy->notified) === 1, 'Повторный отказ без дублирования уведомления');
+$legacy->probeAnswer = "trace=200 0.02\nip=203.0.113.10\n";
+$nextProbe(); $nextProbe();
+$check(count($legacy->notified) === 2 && str_contains(end($legacy->notified), 'снова работает'), 'Одно восстановление после подтверждённого отказа');
+$transition = new ReflectionMethod(Bot::class, 'exitAlertTransition');
+$cycle = time();
+$miss = ['ok'=>false, 'time'=>$cycle];
+$legacy->status[$lid] = ['time'=>$cycle, 'monitor'=>['first_miss'=>$cycle-200]];
+$check($transition->invoke($legacy, $lid, $miss, $cycle) === null, 'Перезапуск cron раньше очередного цикла не подтверждает недоступность');
+$legacy->status[$lid]['monitor'] = ['first_miss'=>$cycle-Bot::EXIT_CRON_PERIOD];
+$check($transition->invoke($legacy, $lid, $miss, $cycle) === false && $transition->invoke($legacy, $lid, $miss, $cycle) === null,
+    'Одна запись об отказе при повторной обработке одной и той же плановой пробы');
+$legacy->status[$lid]['time'] = $cycle+1;
+$check($transition->invoke($legacy, $lid, ['ok'=>true,'time'=>$cycle], $cycle) === null, 'Устаревший результат не объявляет восстановление');
+foreach ([['first_miss'=>$cycle-300],['down'=>true]] as $state) {
+    $legacy->status[$lid] = ['time'=>$cycle, 'monitor'=>$state];
+    $legacy->written[$lid]['monitor'] = $state;
+    $check($transition->invoke($legacy, $lid, ['time'=>$cycle,'ok'=>false,'error'=>'xray'], $cycle) === null
+        && $legacy->written[$lid]['monitor'] === (!empty($state['down']) ? $state : []), 'Локальный сбой Xray не меняет подтверждённую доступность');
+}
 $legacy->status = [$lid => ['ok' => false, 'time' => time()]];
 $trace = new ReflectionMethod(Bot::class, 'exitTraceOutbound');
 $check(str_contains($trace->invoke($legacy, 'vpnbot-exit-' . $lid), 'будет закрыто'), '«Куда пойдёт домен»: строгий узел без ответа закрывает соединение');

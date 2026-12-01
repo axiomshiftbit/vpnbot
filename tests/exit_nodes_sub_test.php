@@ -143,7 +143,7 @@ $bot->probeAnswer = "probe=000 0\ntcp=0\n";
 $s = $bot->exitProbe($id, true);
 $cmd = end($bot->ssh)[1];
 esCheck($s['error'] === 'tcp' && $s['tcp'] === 0 && str_contains($bot->exitErrorText('tcp'), 'TCP'), 'TCP до узла закрыт — понятная причина');
-esCheck(str_contains($cmd, "nc -z -w 4 'new.example.net' 443") && str_contains($cmd, 'case "$r" in probe=204*)'), 'команда: TCP-проверка только при отказе');
+esCheck(str_contains($cmd, 'elif [ "$ok" = 0 ]; then if nc -z -w 4') && str_contains($cmd, "nc -z -w 4 'new.example.net' 443"), 'команда: TCP-проверка только при отказе обоих сайтов');
 $tmp = tempnam(sys_get_temp_dir(), 'probe');
 file_put_contents($tmp, $cmd);
 exec('sh -n ' . escapeshellarg($tmp) . ' 2>&1', $out, $code);

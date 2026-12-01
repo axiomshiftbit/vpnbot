@@ -26,8 +26,18 @@ try {
     file_put_contents($dir . '/curl', <<<'SH'
 #!/bin/sh
 case " $* " in
- *generate_204*) printf 'probe=204 0.010' ;;
- *cdn-cgi/trace*) printf 'ip=203.0.113.10\nloc=ZZ\n' ;;
+ *generate_204*)
+    [ -z "${VPNBOT_TEST_CALLS:-}" ] || echo secondary >> "$VPNBOT_TEST_CALLS"
+    case "${VPNBOT_TEST_TRACE:-ok}" in both-down) exit 28;; local-port) exit 7;; local-auth) printf 'probe=000 0\nUser was rejected by the SOCKS5 server'; exit 97;; *) printf 'probe=204 0.010';; esac ;;
+ *cdn-cgi/trace*)
+    [ -z "${VPNBOT_TEST_CALLS:-}" ] || echo primary >> "$VPNBOT_TEST_CALLS"
+    case "${VPNBOT_TEST_TRACE:-ok}" in
+     captive) printf '<html>login</html>\ntrace=200 0.010\n' ;;
+     partial) printf 'ip=203.0.113.10\ntrace=200 0.010\n'; exit 18 ;;
+     bad-http) printf 'ip=203.0.113.10\ntrace=503 0.010\n' ;;
+     both-down|local-port|local-auth) exit 28 ;;
+     *) printf 'ip=203.0.113.10\nloc=ZZ\ntrace=200 0.010\n' ;;
+    esac ;;
  *youtube.com*)
     case "${VPNBOT_TEST_YT_CASE:-normal}" in
      normal) printf '"INNERTUBE_CONTEXT_GL":"FI"\n200 ' ;;
@@ -56,6 +66,19 @@ SH
     $check(!str_contains($bot->commands[0], '11111111-1111'), 'Ключ подключения не передаётся командой');
     $check(!glob('/tmp/vpnbot-exit-probe.*'), 'Временные результаты удалены');
     $regionBot = clone $bot;
+    $calls = $dir . '/calls';
+    putenv('VPNBOT_TEST_CALLS=' . $calls);
+    foreach (['ok','captive','partial','bad-http','both-down','local-port','local-auth'] as $mode) {
+        file_put_contents($calls, '');
+        putenv('VPNBOT_TEST_TRACE=' . $mode);
+        $sample = $regionBot->exitProbe((string) array_key_first($requests), false);
+        $expectedCalls = $mode === 'ok' ? ['primary'] : ['primary','secondary'];
+        $check(file($calls, FILE_IGNORE_NEW_LINES) === $expectedCalls, 'Количество запросов: ' . $mode);
+        $local = str_starts_with($mode,'local-');
+        $check($sample['ok'] === (!$local && $mode !== 'both-down') && isset($sample['ip']) === ($mode === 'ok'), 'Доступность и свежий адрес: ' . $mode);
+        $check((($sample['error'] ?? '') === 'xray') === $local, 'Локальная ошибка не приписывается ноде: ' . $mode);
+    }
+    putenv('VPNBOT_TEST_TRACE'); putenv('VPNBOT_TEST_CALLS'); unlink($calls);
     foreach (['spaces'=>['RO','ok'], 'conflict'=>[null,'conflict'], 'limited'=>[null,'http'],
               'partial'=>[null,'transfer'], 'invalid'=>[null,'missing']] as $case => [$country,$reason]) {
         putenv('VPNBOT_TEST_YT_CASE=' . $case);
@@ -65,6 +88,6 @@ SH
     putenv('VPNBOT_TEST_YT_CASE');
     $bot->truncate = true; $out = $bot->exitProbeMany($requests);
     foreach ($out as $s) $check(!$s['ok'] && $s['error'] === 'xray', 'Оборванный пакет не выдаёт ложный успех');
-    foreach ($bot->status as $s) $check(!$s['ok'] && count($s['hist']) === 2, 'Ошибка SSH обновляет историю и не оставляет старый зелёный статус');
+    foreach ($bot->status as $s) $check(!$s['ok'] && count($s['hist']) === 1, 'Ошибка SSH видна отдельно и не снижает доступность ноды в истории');
 } finally { unlink($dir . '/curl'); rmdir($dir); }
 echo "exit_probe_parallel_test: $checks OK\n";

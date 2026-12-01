@@ -1139,7 +1139,9 @@ trait BotExitNodes
         $this->withLock('exit-status', function () use ($id, $status) {
             $all = $this->exitStatus();
             $prior = $all[$id] ?? [];
-            if (isset($status['warp_health'])) {
+            if (isset($status['monitor'])) {
+                $all[$id] = ['monitor' => $status['monitor']] + $prior;
+            } elseif (isset($status['warp_health'])) {
                 $health = $status['warp_health'];
                 $old = $prior['warp_health'] ?? [];
                 if ($health['time'] < ($old['time'] ?? 0)) return true;
@@ -1152,6 +1154,8 @@ trait BotExitNodes
                 }
                 $all[$id] = ['warp_health' => $health] + $prior;
             } else {
+                if ($status['time'] < ($prior['time'] ?? 0)) return true;
+                if (isset($prior['monitor'])) $status['monitor'] = $prior['monitor'];
                 if (isset($prior['warp_health'])) $status['warp_health'] = $prior['warp_health'];
                 $status['ok_at'] = !empty($status['ok']) ? $status['time'] : ($prior['ok_at'] ?? 0);
                 $all[$id] = $status;
@@ -1164,10 +1168,8 @@ trait BotExitNodes
     }
 
     /**
-     * Проба через служебный вход узла внутри xr: generate_204 (жив ли узел,
-     * задержка), cdn-cgi/trace (страна и адрес выхода) и, если $full, страна,
-     * которую видит YouTube (INNERTUBE_CONTEXT_GL). В команде нет секретов
-     * узла — ssh() при отказе пишет её в журнал.
+     * Одна HTTPS-проба через служебный вход xr даёт адрес, страну и задержку.
+     * При её отказе доступность проверяет другой сайт. Полная проба добавляет YouTube.
      */
     public function exitProbe(string $id, bool $full = true): array
     {
@@ -1262,13 +1264,12 @@ AWK;
     {
         $proxy = "127.0.0.1:$port";
         $user = self::exitProbeProxyUser($id);
-        // Задержка — время до первого байта generate_204 через узел: time_connect
-        // при --socks5-hostname — это подключение к самому входу на 127.0.0.1.
-        // Узел не ответил — остальные запросы не делаем (иначе мёртвый узел
-        // держал шаг cron ~36 с), а проверяем, открывается ли TCP до его
-        // адреса: так видно, лежит ли сервер или он отклоняет подключение.
-        $more = "c https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)='; ";
-        if ($full) $more .= $this->exitYouTubeProbeCommand();
+        $trace = <<<'AWK'
+/^ip=[0-9a-fA-F:.]+$/ { ip=$0 }
+/^loc=[A-Z][A-Z]$/ { loc=$0 }
+/^trace=200 [0-9.]+$/ { timing=$0 }
+END { if ($0 != "transfer=0" || !ip || !timing) exit 1; print ip; if (loc) print loc; print timing }
+AWK;
         $tcp = 'true';
         if (($node['kind'] ?? '') !== 'ipv6' && !in_array($node['managed_profile']['channel'] ?? '', ['wireguard', 'amnezia'], true)) {
             try {
@@ -1278,30 +1279,33 @@ AWK;
             }
         }
         $cmd = "c(){ curl -q -s --noproxy '' --socks5-hostname $proxy $user --max-time 12 \"\$@\"; }; "
-            . "r=\$(c -o /dev/null -w 'probe=%{http_code} %{time_starttransfer}' " . self::EXIT_PROBE_URL . "); printf '%s\\n' \"\$r\"; "
-            . "case \"\$r\" in probe=204*) $more;; *) $tcp;; esac; ";
+            . "if r=\$( { c --max-time 7 --max-filesize 4096 -w '\\ntrace=%{http_code} %{time_starttransfer}\\n' https://www.cloudflare.com/cdn-cgi/trace; "
+            . "printf 'transfer=%s\\n' \"\$?\"; } | awk " . escapeshellarg($trace) . "); then printf '%s\\n' \"\$r\"; ok=1; "
+            . "else r=\$(c --max-time 7 -o /dev/null -w 'probe=%{http_code} %{time_starttransfer}\\n%{errormsg}' " . self::EXIT_PROBE_URL . "); "
+            . "rc=\$?; case \"\$rc:\$r\" in 7:*|126:*|127:*|97:*'rejected by the SOCKS5 server'*|97:*'authentication method was acceptable'*) echo local=xray; ok=local;; "
+            . "*) if [ \"\$rc\" -ne 0 ]; then r='probe=000 0'; fi; printf '%s\\n' \"\$r\"; case \"\$r\" in 'probe=204 '*) ok=1;; *) ok=0;; esac;; esac; fi; "
+            . 'if [ "$ok" = 1 ]; then ' . ($full ? $this->exitYouTubeProbeCommand() : 'true; ') . "elif [ \"\$ok\" = 0 ]; then $tcp; fi; ";
         return $cmd . 'true';
     }
 
     private function exitProbeResult(string $id, array $node, bool $full, string $out, bool $failed): array
     {
         $status = ['time' => time(), 'ok' => false];
+        if (($node['kind'] ?? '') === 'group' && ($node['choice'] ?? '') === 'direct') $status['group_direct'] = true;
+        $failed = $failed || preg_match('~^local=xray$~m', $out) === 1;
         if ($failed) { $status['error'] = 'xray'; $out = ''; }
-        if (preg_match('~^probe=(\d{3}) ([0-9.]+)$~m', $out, $m)) {
-            $status['http'] = (int) $m[1];
-            $status['ms'] = (int) round((float) $m[2] * 1000);
-            $status['ok'] = $status['http'] === 204;
+        if (preg_match('~^ip=([0-9a-fA-F:.]{2,45})$~m', $out, $m) && filter_var($m[1], FILTER_VALIDATE_IP)) $status['ip'] = $m[1];
+        if (preg_match('~^(trace|probe)=(\d{3}) ([0-9.]+)$~m', $out, $m)) {
+            $status['http'] = (int) $m[2];
+            $status['ms'] = (int) round((float) $m[3] * 1000);
+            $status['ok'] = $m[1] === 'trace' ? $status['http'] === 200 && isset($status['ip']) : $status['http'] === 204;
         }
         if (preg_match('~^loc=([A-Z]{2})$~m', $out, $m)) $status['loc'] = $m[1];
-        if (preg_match('~^ip=([0-9a-fA-F:.]{2,45})$~m', $out, $m)) $status['ip'] = $m[1];
-        if (!$failed && ($node['kind'] ?? '') === 'ipv6' && !filter_var($status['ip'] ?? '', FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            $status['ok'] = false;
-            $status['error'] = 'ipv6';
-        }
-        $expected = $this->exitIpv6Network()['public'] ?? '';
-        if (!$failed && ($node['kind'] ?? '') === 'ipv6' && $expected !== '' && @inet_pton($expected) !== @inet_pton($status['ip'] ?? '')) {
-            $status['ok'] = false;
-            $status['error'] = 'ipv6 source';
+        if ($status['ok'] && ($node['kind'] ?? '') === 'ipv6') {
+            if (!isset($status['ip'])) $status['error'] = 'ipv6 unverified';
+            elseif (!filter_var($status['ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) $status['error'] = 'ipv6';
+            elseif (($expected = $this->exitIpv6Network()['public'] ?? '') !== '' && inet_pton($expected) !== inet_pton($status['ip'])) $status['error'] = 'ipv6 source';
+            $status['ok'] = !isset($status['error']);
         }
         if ($full) $status['full'] = 1;
         if (preg_match('~^tcp=([01])$~m', $out, $m)) $status['tcp'] = (int) $m[1];
@@ -1335,9 +1339,9 @@ AWK;
         // Время полной проверки: cron делает её раз в сутки (сигнал о смене
         // страны YouTube), отказ YouTube тоже считается попыткой.
         $status['full_time'] = $full ? $status['time'] : (int) ($previous['full_time'] ?? 0);
-        $status['hist'] = self::exitHistoryAdd($previous['hist'] ?? [], $status['time'], $status['ok']);
+        $status['hist'] = self::exitProbeInconclusive($status) ? ($previous['hist'] ?? []) : self::exitHistoryAdd($previous['hist'] ?? [], $status['time'], $status['ok']);
         $this->exitStatusWrite($id, $status);
-        return $status;
+        return $status + array_intersect_key($previous, ['monitor' => true]);
     }
 
     /** Не больше четырёх проб одновременно; вывод каждого узла изолирован. */
@@ -1418,14 +1422,15 @@ AWK;
     // готовым текстом показываются как есть.
     public function exitErrorText(string $code): string
     {
-        if (str_starts_with($code, 'http:')) return $this->t('узел ответил ', 'node answered ') . substr($code, 5);
+        if (str_starts_with($code, 'http:')) return $this->t('проверочный сайт вернул HTTP ', 'test site returned HTTP ') . substr($code, 5);
         return match ($code) {
             'not found' => $this->t('узел не найден', 'node not found'),
             'disabled' => $this->t('узел выключен', 'node disabled'),
-            'xray' => $this->t('нет связи с контейнером Xray', 'no connection to the Xray container'),
-            'no answer' => $this->t('узел не ответил', 'node did not answer'),
+            'xray' => $this->t('проверка недоступна со стороны основного Xray', 'the controller Xray probe is unavailable'),
+            'no answer' => $this->t('выход в интернет через узел не подтверждён', 'internet access through the node was not verified'),
             'tcp' => $this->t('адрес узла недоступен по TCP: сервер выключен, порт закрыт или адрес сменился', 'the node address is unreachable over TCP: the server is down, the port is closed or the address changed'),
             'ipv6' => $this->t('выход через IPv6 не подтверждён', 'IPv6 egress was not verified'),
+            'ipv6 unverified' => $this->t('HTTPS через узел работает, резервный сайт не сообщает адрес для проверки IPv6', 'HTTPS through the node works, but the fallback site does not report the egress address for IPv6 verification'),
             'ipv6 source' => $this->t('выходной IPv6 отличается от настроенного', 'egress IPv6 differs from the configured address'),
             'download' => $this->t('не скачался', 'not downloaded'),
             'parse' => $this->t('не разобран', 'not parsed'),
@@ -1462,17 +1467,39 @@ AWK;
         return $prefix . $this->t('не определён', 'unknown') . " ($reason)" . $last;
     }
 
+    private static function exitProbeInconclusive(array $status): bool
+    {
+        return in_array($status['error'] ?? '', ['xray', 'ipv6 unverified', 'disabled', 'not found'], true);
+    }
+
+    private static function exitProbeIcon(array $status): string
+    {
+        if (!empty($status['ok'])) return '🟢';
+        if (!$status || self::exitProbeInconclusive($status)) return '⚪';
+        return !empty($status['monitor']['down']) ? '🔴' : '🟠';
+    }
+
+    private function exitProbeMessage(array $s, bool $recovered = false): string
+    {
+        if (empty($s['ok'])) return self::exitProbeIcon($s) . ' ' . $this->exitErrorText((string) ($s['error'] ?? ''));
+        if (!empty($s['group_direct'])) return $this->t('🟢 Прямой выход группы с основного сервера доступен', '🟢 The group’s direct exit from the controller is available');
+        $line = $recovered ? $this->t('🟢 Узел выхода снова работает', '🟢 Exit node is working again') : $this->t('🟢 Узел доступен', '🟢 Node available');
+        $site = match ($s['http'] ?? null) { 200 => 'Cloudflare', 204 => 'Google', default => '' };
+        if ($site !== '') $line .= $this->t('. HTTPS через узел подтверждён', '. HTTPS through the node verified') . ' (' . $site . ')';
+        if (isset($s['ms'])) $line .= ' · ' . (int) $s['ms'] . $this->t(' мс', ' ms');
+        return $line;
+    }
+
     public function exitStatusLine(string $id, array $node): string
     {
         if (empty($node['enabled'])) return $this->t('⏸ выключен', '⏸ disabled');
         $s = $this->exitStatus()[$id] ?? [];
         if (!$s) return $this->t('⚪ ещё не проверялся', '⚪ not checked yet');
-        $line = !empty($s['ok']) ? $this->t('🟢 работает', '🟢 working') : '🔴 ' . self::esc($this->exitErrorText((string) ($s['error'] ?? '')));
+        $line = self::esc($this->exitProbeMessage($s));
         // TCP до узла открывается, а прокси не отвечает — почти всегда ссылка
         // устарела (новые ключи, другой транспорт) или узел ограничивает адрес
         // этого сервера своим межсетевым экраном.
         if (empty($s['ok']) && ($s['tcp'] ?? null) === 1) $line .= $this->t(' (TCP до узла есть: проверьте ссылку, список my_server и режим выхода профиля на узле)', ' (TCP to the node works: check the link, the my_server list and the profile egress mode on the node)');
-        if (!empty($s['ok'])) $line .= ' · ' . (int) ($s['ms'] ?? 0) . $this->t(' мс', ' ms');
         if (!empty($s['loc'])) $line .= $this->t(' · выход по Cloudflare ', ' · exit according to Cloudflare ') . self::esc($s['loc']);
         $line .= $this->exitYouTubeStatus($s);
         if (!empty($s['ip'])) $line .= ' · ' . self::esc($s['ip']);
@@ -1738,6 +1765,37 @@ AWK;
     }
 
     // ── Cron: здоровье узлов и обновление наборов ───────────────────────────
+    /** Только плановые проверки меняют состояние уведомлений. Маршруты и история используют каждую пробу. */
+    private function exitAlertTransition(string $id, array $now, int $cycle): ?bool
+    {
+        return $this->withLock('exit-alert-' . $id, function () use ($id, $now, $cycle) {
+            $current = $this->exitStatus()[$id] ?? [];
+            if (($current['time'] ?? 0) > $now['time']) return null;
+            $prior = $current['monitor'] ?? [];
+            $down = !empty($prior['down']);
+            $next = $prior;
+            $alert = null;
+            if (!empty($now['ok'])) {
+                $next = [];
+                if ($down) $alert = true;
+            } elseif (self::exitProbeInconclusive($now)) {
+                if (!$down) $next = [];
+            } elseif (!$down) {
+                $first = (int) ($prior['first_miss'] ?? 0);
+                if (!$first || $cycle - $first > 3 * self::EXIT_CRON_PERIOD) $next = ['first_miss' => $cycle];
+                elseif ($cycle - $first >= self::EXIT_CRON_PERIOD) {
+                    $next = ['down' => true];
+                    $alert = false;
+                }
+            }
+            if ($next !== $prior) {
+                $this->exitStatusWrite($id, ['monitor' => $next]);
+                if (($this->exitStatus()[$id]['monitor'] ?? null) !== $next) return null;
+            }
+            return $alert;
+        }, 5, null);
+    }
+
     public function checkExitNodes(): void
     {
         if ($this->exitCronAt && time() - $this->exitCronAt < self::EXIT_CRON_PERIOD) return;
@@ -1759,15 +1817,19 @@ AWK;
             $name = self::esc($node['name'] !== '' ? $node['name'] : $id);
             // Подписка узла: по расписанию и сразу после отказа — вдруг на узле
             // сменили ключи. Новая ссылка применяется сразу и проверяется.
-            if ($node['sub'] !== '' && (empty($now['ok']) || time() - $node['sub_time'] >= self::EXIT_SUB_PERIOD) && $this->exitSubRefresh($id)) {
+            $firstFailure = empty($now['ok']) && !self::exitProbeInconclusive($now) && empty($before['monitor']);
+            if ($node['sub'] !== '' && ($firstFailure || time() - $node['sub_time'] >= self::EXIT_SUB_PERIOD) && $this->exitSubRefresh($id)) {
                 $this->notifyAdmins($this->t('🔄 Ссылка узла выхода обновлена по его подписке: ', '🔄 The exit node link was updated from its subscription: ') . $name);
                 $now = $this->exitProbe($id, $full);
             }
-            if ($before && !empty($before['ok']) !== !empty($now['ok'])) {
-                $this->notifyAdmins((!empty($now['ok']) ? $this->t('🟢 Узел выхода снова работает: ', '🟢 Exit node is working again: ')
-                    : ($node['standby'] !== '' ? '🔴 ' . $this->exitStandbyLabel($node) . ' · ' : (!self::exitDirectFallback($node) ? $this->t('🔴 Узел выхода не отвечает, его назначения блокируются (запасного выхода нет): ', '🔴 Exit node is not responding; its destinations are blocked (no fallback): ')
-                        : $this->t('🔴 Узел выхода не отвечает. Маршруты по спискам идут напрямую, полный выход блокируется: ', '🔴 Exit node is not responding. List-based routes go direct, full exits are blocked: '))))
-                    . $name);
+            $alert = $this->exitAlertTransition($id, $now, $this->exitCronAt);
+            if ($alert !== null) {
+                $message = $alert ? $this->exitProbeMessage($now, true)
+                    : $this->t('🔴 Две плановые проверки подряд не подтвердили выход через узел.', '🔴 Two scheduled checks could not verify internet access through the node.')
+                        . ' ' . ($node['standby'] !== '' ? $this->exitStandbyLabel($node) : (!self::exitDirectFallback($node)
+                            ? $this->t('При отказе назначения блокируются.', 'Destinations are blocked on failure.')
+                            : $this->t('При отказе маршруты по спискам идут напрямую, полный выход блокируется.', 'On failure list routes go direct and full exits are blocked.')));
+                $this->notifyAdmins($name . "\n" . $message);
             }
             $lastCountry = $before['gl_last'] ?? $before['gl'] ?? '';
             if ($full && $lastCountry !== '' && !empty($now['gl']) && $lastCountry !== $now['gl']) {
@@ -1855,7 +1917,7 @@ AWK;
             $users = count($this->exitNodeEmails($x, (string) $id));
             $routes = count(array_filter($node['routes']));
             $sets = count(array_filter($node['rulesets'], static fn($set) => is_array($set) && !empty($set['on'])));
-            $icon = !$node['enabled'] ? '⏸' : (!isset($status[$id]) ? '⚪' : (!empty($status[$id]['ok']) ? '🟢' : '🔴'));
+            $icon = $node['enabled'] ? self::exitProbeIcon($status[$id] ?? []) : '⏸';
             $type = $this->exitKindLabel($node);
             $number = count($data) + 1;
             $text[] = "\n<b>$number. " . $this->exitName((string) $id, $node) . "</b> · $type\n"
@@ -2250,7 +2312,7 @@ AWK;
     {
         $s = $this->exitProbe($id, true);
         $menu = ($this->managedNodeNavigation['area'] ?? '') === 'd' ? 'exitDiagnosticsMenu' : 'exitNodeMenu';
-        $this->$menu($id, !empty($s['ok']) ? $this->t('Проверено: узел работает', 'Checked: the node is working') : $this->t('Проверено: ', 'Checked: ') . $this->exitErrorText((string) ($s['error'] ?? '')));
+        $this->$menu($id, $this->exitProbeMessage($s));
     }
 
     /** A rate-limited speed-test origin can be replaced without changing the egress. */
@@ -2345,15 +2407,17 @@ AWK;
         $changed = $this->exitRefreshRulesetsChecked($id, true, $errors);
         if ($changed) $this->withLock('xray', fn() => $this->restartXray($this->getXray()), 20, false);
         $s = $this->exitProbe($id, true);
-        $summary = $this->t('Наборы правил ', 'Rule sets ') . ($changed ? $this->t('изменились', 'changed') : $this->t('без изменений', 'unchanged')) . $this->t(', узел ', ', node ') . (!empty($s['ok']) ? $this->t('работает', 'working') : $this->t('не работает', 'not working'));
+        $summary = $this->t('Наборы правил ', 'Rule sets ') . ($changed ? $this->t('изменились', 'changed') : $this->t('без изменений', 'unchanged')) . "\n" . $this->exitProbeMessage($s);
         if ($errors) $summary .= "\n" . $this->t('Ошибка обновления набора: ', 'Rule set refresh failed: ') . implode(', ', $errors);
         $this->exitDiagnosticsMenu($id, $summary);
     }
 
     public function exitCheckAll(): void
     {
-        $this->exitProbeMany(array_fill_keys(array_keys(array_filter($this->exitNodes(), static fn($n) => !empty($n['enabled']))), true));
-        $this->exitNodesMenu($this->t('Проверено', 'Checked'));
+        $results = $this->exitProbeMany(array_fill_keys(array_keys(array_filter($this->exitNodes(), static fn($n) => !empty($n['enabled']))), true));
+        $ok = count(array_filter($results, static fn($s) => !empty($s['ok'])));
+        $total = count($results);
+        $this->exitNodesMenu($this->t("Доступно выходов по проверке HTTPS: $ok из $total.", "Exits reachable over HTTPS: $ok of $total."));
     }
 
     public function exitNamePrompt(string $id): void

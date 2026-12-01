@@ -82,6 +82,14 @@ $c['inbounds'] = []; $bot->ensureWgGuard($c);
 $check(!array_filter($c['routing']['rules'], static fn($r) => ($r['ruleTag'] ?? '') === 'vpnbot:ipv6:relay-guard'), 'Без входов устаревший relay guard удаляется');
 $bot->answerText = "probe=204 0.1\nip=2001:4860::1\nloc=XX\n";
 $check($bot->exitProbe($id, false)['error'] === 'ipv6 source', 'Проверка обнаруживает ошибочный исходящий IPv6');
+$bot->answerText = "probe=204 0.100\n";
+$observed = $bot->exitProbe($id, false);
+$check(!$observed['ok'] && $observed['error'] === 'ipv6 unverified' && !$observed['hist'],
+    'Резервный сайт подтвердил HTTPS, но отсутствие адреса не записывается как отказ IPv6');
+$bot->answerText = "probe=000 0\n";
+$observed = $bot->exitProbe($id, false);
+$check($observed['error'] === 'no answer' && $observed['hist'][0][1] === 0,
+    'При отказе обоих сайтов запоминается потеря связи');
 $bot->sets = ['https://sets.example/youtube.srs' => ['entries' => ['domain:srs.example']],
     "https://sets.example/networks.mrs\nipcidr" => ['entries' => ['2001:4860:1::/48']]];
 $withSets = $p;

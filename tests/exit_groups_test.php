@@ -78,11 +78,14 @@ $bot->groupPac['exits']['cccccccc']['fallback'] = 'direct';
 $bot->exitNodeMenu('cccccccc');
 $check(str_contains(end($bot->screens)[0], 'При отказе: блокировать'), 'Карточка ручного выбора не обещает прямой fallback');
 class FailedGroupBot extends GroupBot {
-    public function exitStatus(): array { return ['cccccccc' => ['ok' => true]]; }
-    public function exitProbe(string $id, bool $full = true): array { return ['ok' => false]; }
+    public array $stored = [];
+    public function exitStatus(): array { return $this->stored; }
+    protected function exitStatusWrite(string $id, array $status): void { $this->stored[$id] = $status + ($this->stored[$id] ?? []); }
+    public function exitProbe(string $id, bool $full = true): array { return ['ok' => false, 'time' => time()]; }
     public function exitRefreshRulesets(string $id, bool $force = false): bool { return false; }
 }
 $failed = new FailedGroupBot();
+$failed->stored['cccccccc'] = ['ok' => false, 'monitor' => ['first_miss' => time() - Bot::EXIT_CRON_PERIOD]];
 $failed->groupPac = ['exits' => ['cccccccc' => ['kind' => 'group', 'fallback' => 'direct', 'choice' => 'bbbbbbbb']]];
 $failed->checkExitNodes();
 $check(count($failed->notified) === 1 && str_contains($failed->notified[0], 'блокируются'), 'Уведомление ручной группы не обещает прямой fallback');
