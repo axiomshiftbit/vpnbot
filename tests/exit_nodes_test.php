@@ -189,13 +189,44 @@ $order = $ruleTags($c);
 $check(array_search('vpnbot:routes:block:domain', $order) < array_search("vpnbot:exit:$id:full", $order)
     && array_search("vpnbot:exit:$id:full", $order) < array_search('vpnbot:routes:warp:domain', $order), 'приоритет блок-листа и WARP');
 $bot->ensureWgGuard($c);
-$check($byTag($c)['vpnbot:exit:full-guard']['user'] === ['alice'] && $c['routing']['rules'][0]['ip'] === [Bot::INTERNAL_DNS], 'штатный DNS и запрет прямого WARP-SOCKS');
+$services = array_values(array_filter($c['routing']['rules'], static fn($rule) =>
+    in_array('vless_reality', $rule['inboundTag'] ?? [], true) || ($rule['ruleTag'] ?? '') === 'vpnbot:exit:full-guard'));
+$check($services[0]['ip'] === [Bot::INTERNAL_DNS]
+    && $services[1]['ip'] === [Bot::WARP_SOCKS_IP] && $services[1]['network'] === 'tcp' && $services[1]['port'] === Bot::WARP_SOCKS_PORT
+    && $services[2]['ip'] === [Bot::WARP_SOCKS_IP] && $services[2]['network'] === 'udp' && $services[2]['port'] === Bot::WARP_SOCKS_UDP_PORTS
+    && $services[3]['ruleTag'] === 'vpnbot:exit:full-guard' && $services[3]['user'] === ['alice'] && $services[3]['outboundTag'] === 'block',
+    'полный выход разрешает внутренний DNS и оба канала WARP до запрета Docker-сети');
 $again = $c; $bot->ensureExitNodes($again, $q); $bot->ensureWgGuard($again);
 $check($again === $c, 'повторная сборка полного маршрута с защитными правилами');
+$mixed = $c;
+foreach (['vmess', 'trojan', 'socks'] as $protocol) $mixed['inbounds'][] = ['tag' => 'extra-' . $protocol, 'protocol' => $protocol];
+$mixed['inbounds'][] = ['tag' => 'wg-in', 'protocol' => 'socks'];
+$bot->ensureWgGuard($mixed);
+$rules = $mixed['routing']['rules'];
+$split = array_search('vpnbot:exit:full-guard', $ruleTags($mixed), true);
+$warpTags = static function (array $rules): array {
+    return array_values(array_filter($rules, static fn($r) => ($r['ip'] ?? []) === [Bot::WARP_SOCKS_IP] && $r['outboundTag'] === 'direct'));
+};
+$early = $warpTags(array_slice($rules, 0, $split));
+$late = $warpTags(array_slice($rules, $split + 1));
+$check(count($early) === 2 && $early[0]['inboundTag'] === ['vless_reality', 'extra-vmess', 'extra-trojan']
+    && $early[0]['inboundTag'] === $early[1]['inboundTag'], 'исключения TCP и UDP только для аутентифицированных входов');
+$check(count($late) === 2 && in_array('extra-socks', $late[0]['inboundTag'], true) && !in_array('wg-in', $late[0]['inboundTag'], true)
+    && $late[0]['inboundTag'] === $late[1]['inboundTag'], 'прежние права прочих входов доступны только после запрета полного профиля');
+$withoutNodes = $mixed;
+foreach ($withoutNodes['inbounds'][0]['settings']['clients'] as &$client) unset($client['exit'], $client['exit_full']);
+unset($client);
+$bot->ensureExitNodes($withoutNodes, []); $bot->ensureWgGuard($withoutNodes);
+$clean = $withoutNodes; $clean['routing']['rules'] = $base['routing']['rules'];
+$bot->ensureWgGuard($clean);
+$check($withoutNodes['routing']['rules'] === $clean['routing']['rules']
+    && count($warpTags($clean['routing']['rules'])) === 2, 'снятие назначений и удаление узлов восстанавливает обычные правила WARP');
 foreach ([['enabled' => 0], ['link' => 'invalid']] as $patch) {
     $c = $full; $down = $q; $down['exits'][$id] = $patch + $down['exits'][$id]; $bot->ensureExitNodes($c, $down);
     $deny = $byTag($c)[Bot::EXIT_UNAVAILABLE . 'full'] ?? [];
     $check(($deny['user'] ?? null) === ['alice'] && $deny['outboundTag'] === 'block', 'выключенный или повреждённый выход закрывается');
+    $bot->ensureWgGuard($c);
+    $check($c['routing']['rules'][0] === $deny, 'недоступный полный выход закрывается до исключений DNS и WARP');
 }
 $c = $full; $bot->ensureExitNodes($c, []);
 $check($byTag($c)[Bot::EXIT_UNAVAILABLE . 'full']['user'] === ['alice'], 'утраченный при восстановлении узел закрывается');

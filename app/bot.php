@@ -4241,13 +4241,14 @@ class Bot
         // на несуществующий тег — мёртвый груз в конфиге, а набор inbound'ов на
         // разных хостах разный. Безымянные inbound'ы пропускаем: правило без
         // рабочего inboundTag ядро применит не к тому трафику.
-        $tags = [];
+        $tags = $clientTags = [];
         foreach (($c['inbounds'] ?? []) as $i) {
             $t = (string) ($i['tag'] ?? '');
             if ($t === '' || in_array($t, self::GUARD_EXEMPT_TAGS, true) || in_array($t, $tags, true)) {
                 continue;
             }
             $tags[] = $t;
+            if (in_array($i['protocol'] ?? '', ['vless', 'vmess', 'trojan'], true)) $clientTags[] = $t;
         }
         $warpTags   = array_values(array_diff($tags, self::INTERNAL_SOCKS_TAGS));
         $warpSocksIp = $this->warpSocksIp();
@@ -4298,30 +4299,6 @@ class Bot
                 'port'        => '53',
                 'outboundTag' => 'direct',
         ]];
-        if ($warpTags !== []) {
-            $guards[] = [
-                'type'        => 'field',
-                'inboundTag'  => $warpTags,
-                'ip'          => [$warpSocksIp],
-                'port'        => self::WARP_SOCKS_PORT,
-                'network'     => 'tcp',
-                'outboundTag' => 'direct',
-            ];
-            $guards[] = [
-                'type'        => 'field',
-                'inboundTag'  => $warpTags,
-                'ip'          => [$warpSocksIp],
-                'port'        => self::WARP_SOCKS_UDP_PORTS,
-                'network'     => 'udp',
-                'outboundTag' => 'direct',
-            ];
-        }
-        $guards[] = [
-                'type'        => 'field',
-                'inboundTag'  => $tags,
-                'ip'          => [self::DOCKER_NET],
-                'outboundTag' => 'block',
-        ];
         // Строгому профилю узла не нужны исключения DNS/WARP во внутреннюю
         // Docker-сеть. Иначе ранний allow обходил бы его конечный IPv6-выход.
         $strictRelay = $fullUsers = [];
@@ -4332,12 +4309,35 @@ class Bot
             }
             if (!empty($client['exit_relay']) && !empty($client['exit_ipv6']) && empty($client['off']) && !empty($client['email'])) $strictRelay[] = $client['email'];
         }
-        // Keep the internal DNS service, but prevent the client-side WARP SOCKS shortcut.
-        if ($fullUsers) array_splice($guards, 1, 0, [['type' => 'field', 'ruleTag' => 'vpnbot:exit:full-guard',
-            'user' => $fullUsers, 'ip' => [self::DOCKER_NET], 'outboundTag' => 'block']]);
+        if ($fullUsers) {
+            // Полный выход допускает явный WARP только через аутентифицированный
+            // клиентский вход. Служебные и пользовательские SOCKS-входы остаются за запретом.
+            array_push($guards, ...self::warpClientRules(array_intersect($warpTags, $clientTags), $warpSocksIp));
+            $guards[] = ['type' => 'field', 'ruleTag' => 'vpnbot:exit:full-guard',
+                'user' => $fullUsers, 'ip' => [self::DOCKER_NET], 'outboundTag' => 'block'];
+            $warpTags = array_diff($warpTags, $clientTags);
+        }
+        array_push($guards, ...self::warpClientRules($warpTags, $warpSocksIp));
+        $guards[] = [
+                'type'        => 'field',
+                'inboundTag'  => $tags,
+                'ip'          => [self::DOCKER_NET],
+                'outboundTag' => 'block',
+        ];
         if ($strictRelay) array_unshift($guards, ['type' => 'field', 'ruleTag' => 'vpnbot:ipv6:relay-guard',
             'user' => array_values(array_unique($strictRelay)), 'ip' => [self::DOCKER_NET], 'outboundTag' => 'block']);
         $c['routing']['rules'] = array_merge($unavailable, $guards, $rules);
+    }
+
+    private static function warpClientRules(array $tags, string $ip): array
+    {
+        if (!$tags) return [];
+        $rules = [];
+        foreach (['tcp' => self::WARP_SOCKS_PORT, 'udp' => self::WARP_SOCKS_UDP_PORTS] as $network => $port) {
+            $rules[] = ['type' => 'field', 'inboundTag' => array_values($tags), 'ip' => [$ip],
+                'port' => $port, 'network' => $network, 'outboundTag' => 'direct'];
+        }
+        return $rules;
     }
 
     // blackhole обязан существовать: правило с несуществующим тегом молча

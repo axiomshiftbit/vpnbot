@@ -25,10 +25,40 @@ def probe(c,kind,target='203.0.113.20',**kw):
     if kind!='control':data['target']=target
     p=run('nsenter','-t',pid(c),'-n','python3',str(O/'client.py'),input=json.dumps(data),timeout=15)
     return json.loads(p.stdout)
+
+def write_clients(accounts):
+    sing_template = json.loads((B/'config/templates/sing/15_direct.json').read_text())
+    mihomo_template = json.loads((B/'config/templates/clash/mihomo_cust_warp.json').read_text())
+    sing_socks = next(node for node in sing_template['outbounds'] if node['tag'] == 'warpSOCKS5')
+    mihomo_socks = next(node for node in mihomo_template['proxies'] if node['name'] == 'warpSOCKS5')
+    sing = {'log': {'level': 'warn'}, 'inbounds': [], 'outbounds': [], 'route': {'rules': []}}
+    # Mihomo resolves domains for SOCKS5 UDP locally. Use the fixture's DNS view.
+    mihomo = {'mode': 'rule', 'dns': {'enable': True, 'nameserver': ['10.80.0.245']},
+              'listeners': [], 'proxies': [], 'proxy-groups': [], 'rules': []}
+    for index, (user, user_id) in enumerate(accounts.items()):
+        tag = 'vless-' + user
+        warp = 'warp-' + user
+        sing['inbounds'].append({'type': 'socks', 'tag': user, 'listen': '127.0.0.1', 'listen_port': 19080 + index})
+        sing['outbounds'].extend([
+            {'type': 'vless', 'tag': tag, 'uuid': user_id, 'server': '10.80.0.9', 'server_port': 24444},
+            dict(sing_socks, tag=warp, server='10.80.0.13', detour=sing_socks['detour'].replace('~outbound~', tag)),
+        ])
+        sing['route']['rules'].append({'inbound': user, 'outbound': warp})
+        dialer = mihomo_socks['dialer-proxy'] + '-' + user
+        mihomo['listeners'].append({'name': user, 'type': 'socks', 'listen': '127.0.0.1', 'port': 19082 + index, 'udp': True})
+        mihomo['proxies'].extend([
+            {'type': 'vless', 'name': tag, 'uuid': user_id, 'server': '10.80.0.9', 'port': 24444, 'udp': True},
+            dict(mihomo_socks, name=warp, server='10.80.0.13', **{'dialer-proxy': dialer}),
+        ])
+        mihomo['proxy-groups'].append({'type': 'select', 'name': dialer, 'proxies': [tag]})
+        mihomo['rules'].append(f'IN-NAME,{user},{warp}')
+    (O/'sing-box.json').write_text(json.dumps(sing))
+    (O/'mihomo.json').write_text(json.dumps(mihomo))
+
 try:
-    test_id=str(uuid.uuid4())
-    generated=run('docker','exec','-i','php-audit','php','/dev/stdin',test_id,input=(S/'generate.php').read_text()).stdout
-    (O/'sing-box.json').write_text(json.dumps({'log':{'level':'warn'},'inbounds':[{'type':'socks','listen':'127.0.0.1','listen_port':19080}], 'outbounds':[{'type':'vless','tag':'proxy','server':'10.80.0.9','server_port':24444,'uuid':test_id}]}))
+    accounts={name: str(uuid.uuid4()) for name in ('ordinary','full')}
+    generated=run('docker','exec','-i','php-audit','php','/dev/stdin',*accounts.values(),input=(S/'generate.php').read_text()).stdout
+    write_clients(accounts)
     (O/'xray.json').write_text(generated.replace('10.10.','10.80.'))
     for n in names:assert run('docker','inspect',n,check=False).returncode,'fixture already exists'
     assert run('docker','network','inspect',network,check=False).returncode,'network exists'
@@ -56,15 +86,20 @@ try:
     check('Xray-SOCKS-started',dx(proxy,'pgrep','-x','warp-socks',check=False).returncode==0)
     run('docker','cp',str(O/'xray.json'),client+':/tmp/warp-xray.json')
     run('docker','cp',str(O/'sing-box.json'),untrusted+':/tmp/warp-client.json')
+    run('docker','cp',str(O/'mihomo.json'),untrusted+':/tmp/warp-mihomo.json')
     dx(client,'sh','-ec','/usr/bin/xray run -config /tmp/warp-xray.json >/tmp/xray-warp.log 2>&1 &')
     dx(untrusted,'sh','-ec','sing-box run -c /tmp/warp-client.json >/tmp/sing-warp.log 2>&1 &')
+    dx(untrusted,'sh','-ec','mihomo -d /tmp -f /tmp/warp-mihomo.json >/tmp/mihomo-warp.log 2>&1 &')
     time.sleep(1)
     for kind in ('tcp','udp'):
         for target in ('203.0.113.20','public.test'):
             r=probe(client,kind,target);check(kind+'-public-'+target,r['ok'],r)
         for target in ('10.80.0.245','127.0.0.1','private.test','169.254.169.254','::1','::ffff:10.80.0.245'):
             r=probe(client,kind,target);check(kind+'-private-denied-'+target,not r['ok'],r)
-    for source,port,label in ((client,18081,'Xray-WARP-outbound'),(untrusted,19080,'sing-box-VLESS-SOCKS-detour')):
+    paths=[(client,18081,'Xray-WARP-outbound')]
+    for core, base_port in [('sing-box',19080),('Mihomo',19082)]:
+        paths.extend((untrusted,base_port+i,f'{core}-VLESS-SOCKS-{name}') for i,name in enumerate(accounts))
+    for source,port,label in paths:
         for kind in ('tcp','udp'):
             for target in ('203.0.113.20','public.test'):
                 r=probe(source,kind,target,proxy='127.0.0.1',proxy_port=port);check(label+'-'+kind+'-'+target,r['ok'],r)
@@ -100,8 +135,11 @@ try:
         check(('untrusted-unsolicited-UDP-denied' if source==untrusted else 'authorized-UDP-fixture-positive-control'),listener.returncode==0 and output.strip()==expected,{'output':output.strip(),'stderr':error})
     for kind in ('tcp','udp'):
         r=probe(client,kind);check(kind+'-no-leak-after-WARP-loss',not r['ok'],r)
+        for source,port,label in paths[1:]:
+            r=probe(source,kind,proxy='127.0.0.1',proxy_port=port)
+            check(label+'-'+kind+'-no-leak-after-WARP-loss',not r['ok'],r)
 finally:
-    for container,name in ((client,'xray-warp.log'),(untrusted,'sing-warp.log')):
+    for container,name in ((client,'xray-warp.log'),(untrusted,'sing-warp.log'),(untrusted,'mihomo-warp.log')):
         if ('container',container) in made:(O/name).write_text(dx(container,'cat','/tmp/'+name,check=False).stdout)
     for p in children:
         p.terminate()

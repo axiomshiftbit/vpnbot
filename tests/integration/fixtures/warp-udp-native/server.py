@@ -18,5 +18,5 @@ def dns(host):
         ans=b'\xc0\x0c'+struct.pack('!HHIH',1,1,1,4)+socket.inet_aton(ip) if typ==1 else b''
         s.sendto(b[:2]+struct.pack('!HHHHH',0x8180,1,1 if ans else 0,0,0)+b[12:q+4]+ans,p)
 for host in ('203.0.113.20','10.80.0.245','127.0.0.1'):threading.Thread(target=udp,args=(host,),daemon=True).start()
-for host in ('1.1.1.1','1.0.0.1'):threading.Thread(target=dns,args=(host,),daemon=True).start()
+for host in ('1.1.1.1','1.0.0.1','10.80.0.245'):threading.Thread(target=dns,args=(host,),daemon=True).start()
 http.server.ThreadingHTTPServer(('0.0.0.0',18080),HTTP).serve_forever()

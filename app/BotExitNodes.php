@@ -3185,8 +3185,8 @@ AWK;
 
     private function exitFullHint(): string
     {
-        return $this->t('Слева — назначение маршрутов узла. «Весь трафик» направляет все внешние соединения пользователя Xray через выбранный выход. При отказе доступ блокируется, если для узла не задан резерв с задержкой. Снятие отметки справа возвращает маршруты по спискам.',
-            'The left button assigns node routes. “All traffic” sends all external connections of this Xray user through the selected exit. Connections are blocked on failure unless timed standby is configured. Clearing the right checkbox restores list-based routes.');
+        return $this->t('Слева — назначение маршрутов узла. «Весь трафик» направляет обычные VPN-соединения через выбранный выход. Если в sing-box или Mihomo выбран WARP основного сервера, этот трафик идёт через его SOCKS5. При отказе узла обычные соединения блокируются, если для него не задан резерв с задержкой. Снятие отметки справа возвращает маршруты по спискам.',
+            'The left button assigns node routes. “All traffic” sends normal VPN connections through the selected exit. Traffic explicitly routed to the main server’s WARP in sing-box or Mihomo uses its SOCKS5 service. If the node fails, normal connections are blocked unless timed standby is configured. Clearing the right checkbox restores list-based routes.');
     }
 
     public static function exitFullKey(array $client): string
