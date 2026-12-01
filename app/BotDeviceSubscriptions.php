@@ -363,6 +363,7 @@ trait BotDeviceSubscriptions
             $relay = $d['relay'];
             $routes = $this->getPacConf()['relays'] ?? [];
             if (!$this->deviceRelayReady($relay, $routes)) return [404, '', ''];
+            $client = $x['inbounds'][0]['settings']['clients'][$i];
             if ($d['kind'] === 'happconfig') {
                 $get = $_GET; $previousToken = $this->subToken;
                 try {
@@ -373,6 +374,7 @@ trait BotDeviceSubscriptions
                 if (count($profile['outbounds'] ?? []) !== 1) return [503, '', ''];
                 $profile['outbounds'][0]['tag'] = 'VPNBot';
                 $profile['routing'] = ['domainStrategy' => 'AsIs', 'rules' => [['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => 'VPNBot']]];
+                if (self::exitFullId($client) !== '-' && !$this->applyFullDns($profile, 'v2ray', $this->getPacConf(), $client['id'], $this->getHashBot())) return [503, '', ''];
                 $body = $this->happJsonDocument($profile, $d['name'], $routing);
                 return [200, 'application/json', $method === 'HEAD' ? '' : $body];
             }
@@ -393,6 +395,7 @@ trait BotDeviceSubscriptions
             if (count($profile['proxies'] ?? []) !== 1) return [503, '', ''];
             $profile['proxies'][0]['name'] = 'VPNBot';
             $profile += ['mixed-port' => 7890, 'allow-lan' => false, 'mode' => 'rule', 'rules' => ['MATCH,VPNBot']];
+            if (self::exitFullId($client) !== '-' && !$this->applyFullDns($profile, 'clash', $this->getPacConf(), $client['id'], $this->getHashBot())) return [503, '', ''];
             return [200, 'application/octet-stream', $method === 'HEAD' ? '' : DeviceProfileCrypto::encrypt(yaml_emit($profile), $recipient)];
         });
     }

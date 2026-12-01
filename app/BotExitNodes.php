@@ -1848,7 +1848,7 @@ AWK;
         $x = $this->getXray();
         $status = $this->exitStatus();
         $text = [$this->t('<b>🌍 Узлы выхода</b>', '<b>🌍 Exit nodes</b>'),
-            $this->t('1. Добавьте выход. 2. Задайте назначения в маршрутах. 3. Отметьте пользователей. Настройки действуют на сервере; менять подписку клиента не нужно.', '1. Add an exit. 2. Set destinations in Routes. 3. Select users. Settings apply on the server; client subscriptions need no changes.')];
+            $this->t('1. Добавьте выход. 2. Задайте назначения в маршрутах. 3. Отметьте пользователей. Маршруты применяются на сервере. После смены полного выхода обновите профиль на устройстве для применения политики DNS.', '1. Add an exit. 2. Set destinations in Routes. 3. Select users. Routes apply on the server. Refresh the device profile after changing a full exit to apply its DNS policy.')];
         if ($notice !== '') $text[] = "\n<b>" . self::esc($notice) . '</b>';
         $data = [];
         foreach ($nodes as $id => $node) {
@@ -1866,6 +1866,9 @@ AWK;
         else $text[] = "\n" . $this->t('Номера — приоритет: при пересечении сработает первый подходящий маршрут. Цвет — последняя проверка, не гарантия доступности.', 'Numbers are priority: the first matching route wins. Color shows the last check, not a guarantee of availability.');
         if (count($nodes) < self::EXIT_MAX) $data[] = [['text' => $this->t('➕ Добавить выход', '➕ Add exit'), 'callback_data' => '/exitCreate']];
         if (count($nodes) > 1) $data[] = [['text' => $this->t('↕️ Приоритет маршрутов', '↕️ Route priority'), 'callback_data' => '/exitOrder']];
+        $backup = !empty($this->getPacConf()['full_dns_backup']);
+        $data[] = [['text' => ($backup ? '✅ ' : '⬜ ') . $this->t('Резерв полных профилей · публичный AdGuard DNS', 'Full-profile backup · public AdGuard DNS'),
+            'callback_data' => '/exitDnsBackup ' . ($backup ? '0' : '1')]];
         if ($nodes) $data[] = [['text' => $this->t('🔁 Проверить все', '🔁 Check all'), 'callback_data' => '/exitCheckAll'], ['text' => $this->t('🧭 Куда пойдёт домен', '🧭 Where a domain goes'), 'callback_data' => '/exitWhere']];
         $data[] = [['text' => $this->t('🪪 Принимать трафик других ботов', '🪪 Accept traffic from other bots'), 'callback_data' => '/exitRelay']];
         $data[] = $this->menuHelpButton('exitnodes');

@@ -11,10 +11,10 @@ final class DeviceTestBot extends Bot
     public array $geoFiles = [];
     public function datDir(): string { return $this->geoDir; }
     public array $routes = ['fixed' => ['address' => 'relay.example.test']];
-    public function __construct() {}
+    public function __construct() { $this->ip = '192.0.2.1'; $this->key = 'device-fixture'; }
     public function subRateLimit($sid, $scope='') {}
     public function getXray() { return $this->x; }
-    public function getPacConf() { return ['relays' => $this->routes, 'transport' => 'Websocket', 'hwid_limit_enabled' => $this->strict, 'datlist' => $this->geoFiles]; }
+    public function getPacConf() { return ['domain'=>'vpn.example.test', 'relays' => $this->routes, 'transport' => 'Websocket', 'hwid_limit_enabled' => $this->strict, 'datlist' => $this->geoFiles]; }
     public function exitAutoNodes(?array $p = null): array { return []; }
     public function nginxGetTypeCert() { return $this->cert ? 'test' : ''; }
     public function getHashBot($notset=false) { return 'test'; }
@@ -246,9 +246,20 @@ foreach (['prizrak', 'hwid'] as $kind) {
     dsCheck($valid[0] === 200 && !$flags['full'], 'approved HWID');
     if ($kind === 'prizrak') {
         dsCheck(str_starts_with($valid[2], '-----BEGIN AGE ENCRYPTED FILE-----') && !str_contains($valid[2], 'example.test'), 'Prizrak returns ciphertext only');
+        foreach ($b->x['inbounds'][0]['settings']['clients'] as &$deviceClient) {
+            if (($deviceClient['device_slot'] ?? '') === $slot) {
+                $deviceClient['exit_full'] = '0123abcd';
+                $deviceId = $deviceClient['id'];
+            }
+        }
+        unset($deviceClient);
+        $valid = $b->deviceDocument($path, 'GET', $h, $flags);
         $dec = proc_open(['age','-d','-i',$identity], [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','w']], $pipes);
         fwrite($pipes[0], $valid[2]); fclose($pipes[0]); $yaml = stream_get_contents($pipes[1]); fclose($pipes[1]);
-        dsCheck(proc_close($dec) === 0 && isset(yaml_parse($yaml)['proxies'][0]['uuid']), 'owner identity decrypts the assigned profile');
+        $profile = yaml_parse($yaml);
+        dsCheck(proc_close($dec) === 0 && isset($profile['proxies'][0]['uuid']), 'owner identity decrypts the assigned profile');
+        dsCheck(count($profile['dns']['nameserver']) === 1 && str_contains($profile['dns']['nameserver'][0], $b->dohClientId($deviceId))
+            && !isset($profile['dns']['fallback']), 'encrypted Prizrak profile carries its personal strict resolver');
         unlink($identity);
         dsHttpChecks($b, $path, $h);
     } else dsCheck(str_contains(base64_decode($valid[2]), 'relay.example.test'), 'generic relay endpoint');
@@ -268,6 +279,13 @@ $r=$b->x['vpnbot_devices'][$hj]['request'];dsCheck($b->deviceDecision($hj,$r,'ap
 dsCheck($status===200 && $type==='application/json' && count($docs)===1 && $docs[0]['remarks']==='Full profile' && count($docs[0]['outbounds'])===1
     && $docs[0]['routing']['rules'][0]['outboundTag']=== $docs[0]['outbounds'][0]['tag'],'Happ subscription contains one complete routed configuration');
 dsCheck($b->deviceDocument($hp,'HEAD',$h)[2]==='' && $b->deviceDocument($hp,'GET',$otherHwid)[0]===403, 'full config has the same gate on refresh');
+foreach ($b->x['inbounds'][0]['settings']['clients'] as &$deviceClient) {
+    if (($deviceClient['device_slot'] ?? '') === $hj) $deviceClient['exit_full'] = '0123abcd';
+}
+unset($deviceClient);
+$fullHapp = json_decode($b->deviceDocument($hp,'GET',$h)[2],true,flags:JSON_THROW_ON_ERROR)[0];
+dsCheck($fullHapp['dns']['disableFallback'] && $fullHapp['dns']['hosts']['vpn.example.test'] === '192.0.2.1'
+    && end($fullHapp['outbounds'])['streamSettings']['sockopt']['dialerProxy'] === 'VPNBot', 'approved full Happ Xray profile carries the central DNS policy');
 $b->strict = true;
 dsCheck($b->deviceDocument($hp,'GET',$h)[0] === 200 && $b->deviceDocument($hp,'GET','')[0] === 403
     && $b->deviceDocument($hp,'GET',$otherHwid)[0] === 403, 'only the approved device receives its crypt4 Happ profile in mandatory mode');

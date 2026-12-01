@@ -44,6 +44,13 @@ if (Panel::isPanelListener()) {
         exit;
     }
 }
+// Named nginx error location preserves the original DoH method and path.
+$dohPath = (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if ($dohPath === "/dns-query$hash" || str_starts_with($dohPath, "/dns-query$hash/")) {
+    $bot->serveFullDnsBackup(substr($dohPath, strlen("/dns-query$hash/")));
+    exit;
+}
+
 // Проверка initData вынесена в Bot::webappAuth(): подпись + окно жизни
 // auth_date + сверка user.id со списком админов. Подробности — там же.
 $webapp = $bot->webappAuth($_GET, $c['key'], (array) ($c['admin'] ?? []));

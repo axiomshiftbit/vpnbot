@@ -122,6 +122,24 @@ try {
             foreach ($conf['route']['rules'] ?? [] as $rule) {
                 rtCheck($rule !== ['outbound' => 'proxy'], 'Нет безусловного proxy из пустого списка relay');
             }
+            $bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full'] = 'aabbccdd';
+            $_GET = ['s' => $client['subtoken'], 't' => $format];
+            $strict = json_decode($bot->subscription(true), true, 512, JSON_THROW_ON_ERROR);
+            unset($bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full']);
+            if ($format === 'clj') {
+                $dns = $strict['dns'];
+                rtCheck(count($dns['nameserver']) === 1 && str_starts_with($dns['nameserver'][0], 'https://vpn.example.test/dns-queryfixture/doh-')
+                    && $dns['nameserver'] === $dns['direct-nameserver'] && $dns['nameserver'] === $dns['proxy-server-nameserver']
+                    && !isset($dns['fallback']) && !isset($dns['nameserver-policy']) && $strict['hosts']['vpn.example.test'] === '192.0.2.1',
+                    'Полный Mihomo использует только доверенный AdGuard и статический адрес для TLS');
+                rtCheck(!empty($conf['dns']['fallback']), 'Обычный профиль сохраняет прежнюю политику резерва');
+            } else {
+                foreach ($strict['dns']['servers'] as $server) {
+                    rtCheck($server['type'] === 'hosts' || ($server['type'] === 'https' && $server['server'] === 'vpn.example.test'
+                        && str_starts_with($server['path'], '/dns-queryfixture/doh-')), 'Полный sing-box разрешает имена только через AdGuard');
+                }
+            }
+            if ($output) file_put_contents($output . '/full-' . (empty($relays) ? 'empty-' : 'relay-') . basename($file), json_encode($strict, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
             if (basename($file) === '15_relay.json') {
                 $cidrs = array_merge(...array_map(static fn($r) => $r['ip_cidr'] ?? [], $conf['route']['rules']));
                 rtCheck(in_array('192.0.2.1/32', $cidrs, true), '15_relay: IP своего сервера идёт через outbound');
@@ -136,6 +154,21 @@ try {
         $result = $bot->subscription(true);
         if ($output = getenv('VPNBOT_TEST_OUTPUT')) file_put_contents($output . '/' . (empty($relays) ? 'empty-' : 'relay-') . 'xray.json', $result);
         rtCheck(is_array(json_decode($result, true)) && !str_contains($result, '~relay_'), 'Xray origin и relay-подстановка');
+        $bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full'] = 'aabbccdd';
+        $strict = json_decode($bot->subscription(true),true,flags:JSON_THROW_ON_ERROR);
+        unset($bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full']);
+        rtCheck($strict['dns']['hosts']['vpn.example.test'] === '192.0.2.1' && $strict['dns']['disableFallback']
+            && $strict['routing']['rules'][0]['inboundTag'] === ['vpnbot-full-doh'] && $strict['routing']['rules'][1]['port'] === 53, 'Полный Xray использует центральный DNS');
+        if ($output) file_put_contents($output . '/full-' . (empty($relays) ? 'empty-' : 'relay-') . 'xray.json', json_encode($strict));
+        $bot->setPacConf(['transport' => 'trojan-grpc'] + $pac);
+        $bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full'] = 'aabbccdd';
+        $trojan = json_decode($bot->subscription(true), true, flags:JSON_THROW_ON_ERROR);
+        $proxies = array_column($trojan['outbounds'], null, 'tag');
+        $carrier = $proxies['vpnbot-full-dns']['streamSettings']['sockopt']['dialerProxy'];
+        rtCheck($proxies[$carrier]['protocol'] === 'trojan', 'DNS полного профиля использует назначенный Trojan gRPC');
+        if ($output) file_put_contents($output . '/full-' . (empty($relays) ? 'empty-' : 'relay-') . 'trojan-xray.json', json_encode($trojan));
+        unset($bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full']);
+        $bot->setPacConf($pac);
     }
     // ♻️ — вернуть штатный шаблон вместо старой копии с вписанными адресами.
     rtCheck(Bot::bundledTemplate('sing', '15_relay') === json_decode(file_get_contents(__DIR__ . '/../config/templates/sing/15_relay.json'), true), 'Штатный шаблон читается');

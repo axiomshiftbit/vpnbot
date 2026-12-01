@@ -17,6 +17,7 @@ require_once __DIR__ . '/BotTelemtActivity.php';
 require_once __DIR__ . '/BotBackup.php';
 require_once __DIR__ . '/BotXdrive.php';
 require_once __DIR__ . '/BotExitNodes.php';
+require_once __DIR__ . '/BotFullDns.php';
 require_once __DIR__ . '/BotManagedNodes.php';
 require_once __DIR__ . '/BotManagedNodeCard.php';
 require_once __DIR__ . '/BotConnLogView.php';
@@ -46,6 +47,7 @@ class Bot
     use BotBackup;
     use BotXdrive;
     use BotExitNodes;
+    use BotFullDns;
     use BotManagedNodes;
     use BotManagedNodeCard;
     use BotConnLogView;
@@ -1110,6 +1112,9 @@ class Bot
                 break;
             case preg_match('~^/exitCreate$~', $this->input['callback'], $m):
                 $this->exitCreateMenu();
+                break;
+            case preg_match('~^/exitDnsBackup ([01])$~D', $this->input['callback'], $m):
+                $this->exitDnsBackup($m[1] === '1');
                 break;
             case preg_match('~^/exitOrder$~', $this->input['callback'], $m):
                 $this->exitOrderMenu();
@@ -34731,6 +34736,7 @@ DNS-over-HTTPS with IP:
 
         $c = self::expandRelayPlaceholders($c, $this->relayTemplateData($pac));
 
+        $strictDns = !$ruleSetReq && self::exitFullId($client) !== '-' && in_array($type, ['sing', 'clash', 'v2ray'], true);
         if ($connectionOnly) {
             if ($deviceSlot !== null && $relayCfg) $this->applyRelay($c, $_GET['t'], 0, $relayCfg);
             return json_encode($c,
@@ -34817,6 +34823,12 @@ DNS-over-HTTPS with IP:
                     }
                 }
                 break;
+        }
+        if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index)) {
+            if ($return) return '';
+            $this->subSecurityHeaders();
+            http_response_code(503);
+            return;
         }
         // Relay variant: swap only the endpoint address+port to the chosen relay
         // (selected by name via $_GET['relay']); everything else stays as-is.
@@ -36212,7 +36224,7 @@ DNS-over-HTTPS with IP:
             // Upgrade the shipped format on existing installations, preserving other log formats.
             $text = preg_replace_callback('~^[ \t]*log_format[ \t]+(?:noargs|nopath)\s+[^;]+;~m',
                 static fn($m) => str_replace(' "$http_user_agent"', '', $m[0]), $text);
-            return self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text));
+            return self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text)));
         };
         if (is_file($template)) {
             $body = (string) file_get_contents($template);
@@ -36226,7 +36238,7 @@ DNS-over-HTTPS with IP:
     public function cloakNginx()
     {
         $conf     = $this->getPacConf();
-        $template = self::nginxSubscriptionTls(self::nginxPhpMultipartGuard(file_get_contents('/config/nginx_default.conf')));
+        $template = self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard(file_get_contents('/config/nginx_default.conf'))));
         // $template = preg_replace('~server_name ip~', "server_name {$this->ip}", $template);
         // Алиасы принимаем тем же server-блоком: серт после «renew SSL» их
         // покрывает, upstream шлёт их сюда через `default other`.
