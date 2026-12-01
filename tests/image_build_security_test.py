@@ -20,7 +20,8 @@ class ImageBuildSecurityTests(unittest.TestCase):
             state = root / 'modules.json'
             state.write_text(json.dumps({'google.golang.org/grpc': 'v1.50.1',
                                          'golang.org/x/crypto': 'v0.21.0',
-                                         'golang.org/x/net': 'v0.62.0'}))
+                                         'golang.org/x/net': 'v0.62.0',
+                                         'github.com/pion/dtls/v3': 'v3.1.4'}))
             go = root / 'go'
             go.write_text('''#!/usr/bin/env python3
 import json,pathlib,sys
@@ -30,8 +31,12 @@ if sys.argv[1]=='list':
 else:
  name,version=sys.argv[-1].split('@');assert name in modules
  # Model grpc selecting a newer crypto via minimum version selection.
- assert name=='google.golang.org/grpc' and version=='v1.85.0'
- modules[name]=version;modules['golang.org/x/crypto']='v0.59.0'
+ if name=='google.golang.org/grpc':
+  assert version=='v1.85.0'
+  modules['golang.org/x/crypto']='v0.59.0'
+ else:
+  assert (name,version)==('github.com/pion/dtls/v3','v3.1.13')
+ modules[name]=version
  p.write_text(json.dumps(modules))
 ''')
             go.chmod(0o700)
@@ -40,7 +45,8 @@ else:
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual({'google.golang.org/grpc': 'v1.85.0', 'golang.org/x/crypto': 'v0.59.0',
-                              'golang.org/x/net': 'v0.62.0'}, json.loads(state.read_text()))
+                              'golang.org/x/net': 'v0.62.0', 'github.com/pion/dtls/v3': 'v3.1.13'},
+                             json.loads(state.read_text()))
 
     def test_unreviewed_source_is_rejected_before_download(self):
         result = subprocess.run(['sh', str(ROOT / 'dockerfile/go-source.sh'), 'example/core', 'v1.0.0',
