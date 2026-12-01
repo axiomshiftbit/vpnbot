@@ -12,6 +12,7 @@
 #    Плюс поиск по каждому пакету на FORWARD заметно грузит CPU при высоком
 #    PPS. Оставлены только сигнатуры самого протокола.
 LOG=/logs/block_torrent
+mode=${1:-on}
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
@@ -22,16 +23,24 @@ log() {
 add() {
     chain="$1"
     shift
-    iptables -C "$chain" "$@" -j DROP 2>/dev/null && return 0
+    if [ "$mode" = off ]; then
+        while iptables -D "$chain" "$@" -j DROP 2>/dev/null; do :; done
+    elif iptables -C "$chain" "$@" -j DROP 2>/dev/null; then return 0
+    fi
     # У xt_ipp2p 3.27 с iptables-nft проверка -C может не узнать своё же
     # правило (служебные поля match меняются в ядре). Сверяем только точное
     # правило --bit, иначе повторный запуск накапливает дубликаты.
     if [ "$#" -eq 5 ] && [ "$3" = -m ] && [ "$4" = ipp2p ] && [ "$5" = --bit ]; then
-        if iptables -S "$chain" 2>/dev/null | awk -v chain="$chain" -v proto="$2" '
+        while number=$(iptables -S "$chain" 2>/dev/null | awk -v chain="$chain" -v proto="$2" '
+            $1 == "-A" { ++n }
             NF == 9 && $1 == "-A" && $2 == chain && $3 == "-p" && $4 == proto &&
-            $5 == "-m" && $6 == "ipp2p" && $7 == "--bit" && $8 == "-j" && $9 == "DROP" { found=1 }
-            END { exit !found }'; then return 0; fi
+            $5 == "-m" && $6 == "ipp2p" && $7 == "--bit" && $8 == "-j" && $9 == "DROP" { print n; found=1; exit }
+            END { exit !found }'); do
+            [ "$mode" = off ] || return 0
+            iptables -D "$chain" "$number" || return 1
+        done
     fi
+    [ "$mode" = off ] && return 0
     if ! iptables -I "$chain" "$@" -j DROP 2>>"$LOG"; then
         log "FAILED: iptables -I $chain $* -j DROP"
         return 1

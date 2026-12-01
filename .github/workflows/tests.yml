@@ -116,6 +116,8 @@ jobs:
             env TMPDIR=/tmp VLESS_TEST_XRAY="$3" XRAY_FORK_TEST_BINARY="$4" \
             python3 scripts/ci_unit_tests.py --stage unit-host --report "$5/admission/unit-host.json"
           BASH
+      - name: Проверка изоляции DNS WireGuard в сетевом пространстве имён
+        run: sudo sh tests/wg_dns_guard_test.sh
       - name: Восстановление ноды после прерывания обновления
         run: |
           set -euo pipefail

@@ -374,6 +374,7 @@ services:
             # ocserv.passwd и credentials.toml. wg0.conf монтируется отдельно.
             - ./config:/config:ro
             - ./scripts/start_wg.sh:/start_wg.sh
+            - ./scripts/wg_dns_guard.sh:/wg_dns_guard.sh:ro
             - ./scripts/reset_wg.sh:/reset_wg.sh
             - ./scripts/block_torrent.sh:/block_torrent.sh
             - ./scripts/block_exchange.sh:/block_exchange.sh
@@ -429,6 +430,7 @@ services:
             # :ro — см. комментарий у wg0-сервиса.
             - ./config:/config:ro
             - ./scripts/start_wg.sh:/start_wg.sh
+            - ./scripts/wg_dns_guard.sh:/wg_dns_guard.sh:ro
             - ./scripts/reset_wg.sh:/reset_wg.sh
             - ./scripts/block_torrent.sh:/block_torrent.sh
             - ./scripts/block_exchange.sh:/block_exchange.sh

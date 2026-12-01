@@ -121,14 +121,8 @@ ip route add default dev $INTERFACE_VPN table $TABLE_ID || true
 # где 10.10.0.0/16 — подключённая сеть, и клиент дотягивается до sshd любого
 # контейнера, до веб-панели и до control API unit. Хостовый nft это закрывает,
 # но /nft в поставку не входит (.gitignore), так что дублируем здесь.
-# Внутренний DNS (10.10.0.5) обязан остаться доступным — на нём AdGuard.
-# -C перед -I: без него правила копились бы на каждом рестарте контейнера.
-if [ -n "$ADDRESS" ]; then
-    iptables -C FORWARD -s "$ADDRESS" -d 10.10.0.5 -j ACCEPT 2>/dev/null \
-        || iptables -I FORWARD 1 -s "$ADDRESS" -d 10.10.0.5 -j ACCEPT
-    iptables -C FORWARD -s "$ADDRESS" -d 10.10.0.0/16 -j REJECT 2>/dev/null \
-        || iptables -I FORWARD 2 -s "$ADDRESS" -d 10.10.0.0/16 -j REJECT
-fi
+# К AdGuard пропускаем DNS по UDP и TCP. Остальные сервисы Docker из VPN закрыты.
+sh /wg_dns_guard.sh "$ADDRESS" || exit 1
 iptables -A FORWARD -i $INTERFACE_VPN -j ACCEPT
 iptables -A FORWARD -o $INTERFACE_VPN -j ACCEPT
 iptables -t nat -I POSTROUTING 1 -s "$ADDRESS" -j RETURN

@@ -234,6 +234,15 @@ wgConfAssert(($ms[1] ?? 'x') === ($mc[1] ?? 'y'), 'MTU сервера и кли�
 // Серверу DNS не нужен: wg-quick попытался бы править resolv.conf на сервере.
 wgConfAssert(!str_contains($srv, 'DNS = '), 'в серверный конфиг DNS не уезжает');
 wgConfAssert(str_contains($cli, 'DNS = '), 'а в клиентский — уезжает');
+$split = $cliData;
+$split['interface']['DNS'] = '10.10.0.5';
+foreach (['203.0.113.0/24'=>'203.0.113.0/24, 10.10.0.5/32', '10.10.0.0/24'=>'10.10.0.0/24',
+    '0.0.0.0/0'=>'0.0.0.0/0', '10.10.0.5/32'=>'10.10.0.5/32'] as $given=>$want) {
+    $split['peers'][0]['AllowedIPs'] = $given;
+    wgConfAssert(in_array("AllowedIPs = $want", explode("\n", $b->createConfig($split)), true), 'Маршрут внутреннего DNS в клиентском профиле ' . $given);
+}
+$split['interface']['DNS'] = '1.1.1.1'; $split['peers'][0]['AllowedIPs'] = '203.0.113.0/24';
+wgConfAssert(!str_contains($b->createConfig($split), '10.10.0.5'), 'Внешний DNS сохраняет прежний split-маршрут');
 
 // Инстансная настройка MTU ведёт за собой обе стороны.
 $b->pacFake = ['mtu' => 1280];

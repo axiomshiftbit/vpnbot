@@ -11988,20 +11988,9 @@ NFT;
         $c      = $this->getPacConf();
         $prefix = $this->getInstanceWG(1);
         $inst   = $this->getInstanceWG();
-        $this->ssh('iptables -F', $inst);
-        // `iptables -F` сносит ВСЮ таблицу filter, включая FORWARD-правила для
-        // tun0, которые ставит start_wg.sh при старте контейнера. Бот их не
-        // восстанавливал, поэтому после любого тумблера torrent/exchange (и
-        // после import()) они пропадали до пересоздания контейнера. Спасала
-        // только политика `-P FORWARD ACCEPT` — при DROP туннель лёг бы, и
-        // причина зависела бы от того, дёргали ли меню после старта.
-        //
-        // -C || -A — идемпотентно: сразу после -F таблица пуста, но метод
-        // зовётся и из import() несколько раз подряд.
-        //
-        // Порядок не важен: tun0 идёт через -A (в хвост), а block_*.sh — через
-        // -I (в голову), поэтому фильтры торрента в любом случае проверяются
-        // раньше, чем ACCEPT для tun0, и не обходятся им.
+        // Reapply only VPNBot's policy. A full filter-table flush also removes the Docker DNS guard.
+        $this->ssh('sh /wg_dns_guard.sh', $inst);
+        if ($this->sshFailed) return;
         foreach (['-i', '-o'] as $dir) {
             $rule = "FORWARD $dir tun0 -j ACCEPT";
             $this->ssh("iptables -C $rule 2>/dev/null || iptables -A $rule", $inst);
@@ -12010,12 +11999,8 @@ NFT;
         // приводили таблицу к одинаковому виду.
         // ?? false — на свежей установке pac.json = {} и ключей нет: без
         // фолбэка каждый вызов сыпал «Undefined array key» (ср. getWGType).
-        if ($c[$prefix . 'blocktorrent'] ?? false) {
-            $this->ssh('bash /block_torrent.sh', $inst);
-        }
-        if ($c[$prefix . 'exchange'] ?? false) {
-            $this->ssh('bash /block_exchange.sh', $inst);
-        }
+        $this->ssh('bash /block_torrent.sh ' . (!empty($c[$prefix . 'blocktorrent']) ? 'on' : 'off'), $inst);
+        $this->ssh('sh /block_exchange.sh ' . (!empty($c[$prefix . 'exchange']) ? 'on' : 'off'), $inst);
     }
     public function switchExchange($page)
     {
@@ -18191,7 +18176,7 @@ DNS-over-HTTPS with IP:
                             "port"             => $wgPort,
                             "psk_key"          => $client['peers'][0]['PresharedKey'],
                             "server_pub_key"   => $client['peers'][0]['PublicKey'],
-                            "allowed_ips"      => array_map('trim', explode(',', $client['peers'][0]['AllowedIPs'])),
+                            "allowed_ips"      => array_map('trim', explode(',', self::wgDnsAllowedIps($client['peers'][0]['AllowedIPs'], $dnsRaw))),
                             "persistent_keep_alive" => (string) $this->awgKeepalive()
                         ])),
                         "port" => $wgPort,
@@ -38534,6 +38519,15 @@ DNS-over-HTTPS with IP:
         return $p === false ? '' : trim(mb_substr($v, 0, $p));
     }
 
+    private static function wgDnsAllowedIps(string $routes, string $dns): string
+    {
+        if (!in_array('10.10.0.5', array_map('trim', explode(',', $dns)), true)) return $routes;
+        foreach (explode(',', $routes) as $route) {
+            if (self::exitIpInCidr('10.10.0.5', trim($route))) return $routes;
+        }
+        return $routes === '' ? self::INTERNAL_DNS : $routes . ', ' . self::INTERNAL_DNS;
+    }
+
     public function createConfig($data)
     {
         $pac = $this->getPacConf();
@@ -38541,6 +38535,9 @@ DNS-over-HTTPS with IP:
         if (empty($data['interface']['ListenPort'])) {
             if (empty($data['interface']['DNS'])) {
                 $data['interface']['DNS'] = ($pac[$this->getInstanceWG(1) . 'dns'] ?? '') ?: $this->dns;
+            }
+            if (isset($data['peers'][0]['AllowedIPs'])) {
+                $data['peers'][0]['AllowedIPs'] = self::wgDnsAllowedIps($data['peers'][0]['AllowedIPs'], (string) $data['interface']['DNS']);
             }
             if (empty($data['interface']['MTU'])) {
                 $data['interface']['MTU'] = ($pac[$this->getInstanceWG(1) . 'mtu'] ?? 0) ?: $this->mtu;
