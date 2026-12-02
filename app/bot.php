@@ -34824,12 +34824,6 @@ DNS-over-HTTPS with IP:
                 }
                 break;
         }
-        if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index)) {
-            if ($return) return '';
-            $this->subSecurityHeaders();
-            http_response_code(503);
-            return;
-        }
         // Relay variant: swap only the endpoint address+port to the chosen relay
         // (selected by name via $_GET['relay']); everything else stays as-is.
         if (!empty($_GET['relay']) && !empty($pac['relays'][$_GET['relay']]) && isset($index)) {
@@ -34842,6 +34836,12 @@ DNS-over-HTTPS with IP:
             }
         }
         if (!$ruleSetReq) $this->appendXrayProtocols($c, $client, (string) $_GET['t'], (int) $index, $relayCfg, !$replacement);
+        if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index)) {
+            if ($return) return '';
+            $this->subSecurityHeaders();
+            http_response_code(503);
+            return;
+        }
         if (!self::subscriptionDownloadsUseTls($c)) {
             if ($return) return '';
             $this->subSecurityHeaders();
@@ -35763,6 +35763,7 @@ DNS-over-HTTPS with IP:
     public function createRuleSet($route, $uid, $domain)
     {
         $scheme = 'https';
+        $authority = filter_var($domain, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[' . $domain . ']' : $domain;
         $hash   = $this->getHashBot();
         $ruleset = [];
 
@@ -35774,7 +35775,7 @@ DNS-over-HTTPS with IP:
                     }
                     $ruleset[] = [
                         "tag"             => $r['name'],
-                        "url"             => "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
+                        "url"             => "$scheme://{$authority}/pac$hash/" . base64_encode(serialize([
                             'h' => $hash,
                             't' => 'si',
                             's' => $uid,

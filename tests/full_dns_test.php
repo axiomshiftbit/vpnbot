@@ -14,6 +14,28 @@ final class FullDnsTestBot extends Bot
 function fdCheck(bool $ok, string $label): void { if (!$ok) throw new RuntimeException($label); }
 $b = new FullDnsTestBot();
 $build = new ReflectionMethod(Bot::class, 'applyFullDns');
+$b->pacState['hashbot'] = 'test';
+$pac = $b->pacState + ['domain_aliases'=>['Alias.Example', 'cdn.example'], 'linkdomain'=>'cdn.example'];
+foreach (['controller.example', 'ALIAS.example', 'cdn.example', 'external.example'] as $server) {
+    $route = $b->createRuleSet(['rules'=>[['outbound'=>'proxy', 'createruleset'=>[['name'=>'warp', 'interval'=>'1d']]]]], 'fixture', $server);
+    $external = ['type'=>'remote', 'tag'=>'external', 'format'=>'binary', 'url'=>'https://external.example/list.srs', 'http_client'=>['connect_timeout'=>'10s']];
+    $route['rule_set'][] = $external;
+    $profile = ['route'=>$route, 'outbounds'=>[['type'=>'trojan', 'tag'=>'proxy', 'server'=>$server, 'domain_resolver'=>'template-dns']],
+        'dns'=>['servers'=>[['tag'=>'template-dns', 'type'=>'local']]]];
+    fdCheck($build->invokeArgs($b,[&$profile,'sing',$pac,'fixture','test']), 'Build strict sing-box with remote rule sets');
+    $pinned = in_array($server, ['controller.example','ALIAS.example'], true);
+    fdCheck(($profile['route']['rule_set'][0]['http_client']['domain_resolver'] ?? null) === ($pinned ? 'vpnbot-full-dns-hosts' : null),
+        'Only controller rule downloads use the known address: ' . $server);
+    fdCheck($profile['route']['rule_set'][1] === $external && $profile['route']['default_domain_resolver'] === 'vpnbot-full-dns',
+        'External rules keep the strict resolver');
+    fdCheck($profile['outbounds'][0]['server'] === $server && $profile['outbounds'][0]['domain_resolver'] === ($pinned ? 'vpnbot-full-dns-hosts' : 'template-dns'),
+        'Select the resolver for the final VPN endpoint without changing its TLS name: ' . $server);
+    if ($pinned) fdCheck($profile['dns']['servers'][0]['predefined'][strtolower($server)] === $b->ip, 'The bootstrap resolver has the matching address');
+}
+foreach (['192.0.2.1'=>'192.0.2.1', '2001:db8::1'=>'[2001:db8::1]'] as $ip=>$authority) {
+    $route = $b->createRuleSet(['rules'=>[['createruleset'=>[['name'=>'warp','interval'=>'1d']]]]], 'fixture', $ip);
+    fdCheck(parse_url($route['rule_set'][0]['url'], PHP_URL_HOST) === $authority, 'Valid HTTPS rule-set URL for IP-only subscriptions');
+}
 foreach (['vless', 'trojan', 'vmess'] as $protocol) {
     $multi = ['outbounds' => [['tag'=>'other-vpn','protocol'=>'vless'], ['tag'=>'controller','protocol'=>$protocol]]];
     fdCheck($build->invokeArgs($b,[&$multi,'v2ray',$b->pacState,'uid','test',1])

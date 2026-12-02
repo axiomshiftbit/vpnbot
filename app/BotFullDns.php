@@ -6,7 +6,8 @@ trait BotFullDns
     private function applyFullDns(array &$profile, string $type, array $pac, string $uid, string $hash, int $outboundIndex = 0): bool
     {
         $ip = (string) $this->ip;
-        $host = $this->dnsDomains($pac)[0] ?? $ip;
+        $domains = $this->dnsDomains($pac);
+        $host = $domains[0] ?? $ip;
         $ipHost = filter_var($host, FILTER_VALIDATE_IP) !== false;
         if ((!$ipHost && !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) || !filter_var($ip, FILTER_VALIDATE_IP) || $uid === '') return false;
         $path = '/dns-query' . $hash . '/' . $this->dohClientId($uid);
@@ -54,13 +55,38 @@ trait BotFullDns
         $dns = $profile['dns'] ?? [];
         $hostsTag = 'vpnbot-full-dns-hosts';
         $mainTag = 'vpnbot-full-dns';
+        $pins = [];
+        foreach ($hosts as $name => $addresses) $pins[$this->hostCanon($name)] = $addresses;
+        $cdn = $this->hostCanon((string) ($pac['linkdomain'] ?? ''));
+        foreach ($domains as $alias) {
+            $name = $this->hostCanon($alias);
+            if ($name !== $cdn && filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) && !filter_var($name, FILTER_VALIDATE_IP)) {
+                $pins[$name] ??= $ip;
+            }
+        }
+        // A dialer with an explicit resolver bypasses DNS routing rules. Use the known
+        // address for the bot's own HTTPS downloads and directly dialled VPN endpoints.
+        foreach ($profile['route']['rule_set'] ?? [] as $i => $set) {
+            if (!is_string($set['url'] ?? null) || !is_array($set['http_client'] ?? null) || !empty($set['http_client']['detour'])) continue;
+            $url = parse_url($set['url']);
+            if (str_starts_with($url['path'] ?? '', '/pac' . $hash . '/') && isset($pins[$this->hostCanon($url['host'] ?? '')])) {
+                $profile['route']['rule_set'][$i]['http_client']['domain_resolver'] = $hostsTag;
+            }
+        }
+        foreach ($profile['outbounds'] ?? [] as $i => $outbound) {
+            $server = $outbound['server'] ?? null;
+            if (is_string($server) && empty($outbound['detour']) && isset($pins[$this->hostCanon($server)])) {
+                $resolver = $outbound['domain_resolver'] ?? null;
+                $profile['outbounds'][$i]['domain_resolver'] = is_array($resolver) ? ['server' => $hostsTag] + $resolver : $hostsTag;
+            }
+        }
         $tags = [$mainTag];
         foreach ($dns['servers'] ?? [] as $server) {
             if (!is_array($server)) continue;
             if (!empty($server['tag'])) $tags[] = $server['tag'];
         }
         // Existing outbound/domain_resolver and DNS rules can refer to any of the old tags.
-        $servers = $hosts ? [['type' => 'hosts', 'tag' => $hostsTag, 'predefined' => $hosts]] : [];
+        $servers = $pins ? [['type' => 'hosts', 'tag' => $hostsTag, 'predefined' => $pins]] : [];
         foreach (array_unique($tags) as $tag) {
             if ($tag === $hostsTag) continue;
             $servers[] = ['type' => 'https', 'tag' => $tag, 'server' => $host, 'path' => $path] + ($ipHost ? [] : ['domain_resolver' => $hostsTag]);

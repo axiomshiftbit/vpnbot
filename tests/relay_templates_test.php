@@ -138,6 +138,10 @@ try {
                     rtCheck($server['type'] === 'hosts' || ($server['type'] === 'https' && $server['server'] === 'vpn.example.test'
                         && str_starts_with($server['path'], '/dns-queryfixture/doh-')), 'Полный sing-box разрешает имена только через AdGuard');
                 }
+                foreach ($strict['route']['rule_set'] as $set) {
+                    rtCheck(($set['http_client']['domain_resolver'] ?? null) === 'vpnbot-full-dns-hosts',
+                        'Список контроллера в полной подписке использует известный адрес');
+                }
             }
             if ($output) file_put_contents($output . '/full-' . (empty($relays) ? 'empty-' : 'relay-') . basename($file), json_encode($strict, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
             if (basename($file) === '15_relay.json') {
@@ -174,6 +178,19 @@ try {
     rtCheck(Bot::bundledTemplate('sing', '15_relay') === json_decode(file_get_contents(__DIR__ . '/../config/templates/sing/15_relay.json'), true), 'Штатный шаблон читается');
     foreach ([['sing', '../pac'], ['sing', 'missing'], ['other', '15_relay'], ['sing', '']] as [$type, $name]) rtCheck(Bot::bundledTemplate($type, $name) === null, "Нет штатного: $type/$name");
     $pac = $bot->getPacConf();
+    $bot->tpl = Bot::bundledTemplate('sing', '15_direct');
+    $pac['relays'] = ['relay' => ['address' => 'relay.example.test']];
+    $bot->setPacConf($pac);
+    $bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full'] = 'aabbccdd';
+    foreach ([[], ['192.0.2.11']] as $addresses) {
+        file_put_contents("$root/relay.dns.json", json_encode(['relay.example.test' => ['ips' => $addresses]]));
+        $_GET = ['s' => $client['subtoken'], 't' => 'si', 'relay' => 'relay'];
+        $relayed = json_decode($bot->subscription(true), true, flags: JSON_THROW_ON_ERROR);
+        $primary = array_values(array_filter($relayed['outbounds'], static fn($out) => ($out['tag'] ?? '') === 'proxy'))[0];
+        rtCheck($primary['server'] === 'relay.example.test' && ($primary['domain_resolver'] === 'vpnbot-full-dns-hosts') === (bool) $addresses,
+            'Для выбранного relay используется его закреплённый адрес только при наличии записи');
+    }
+    unset($bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full']);
     $old = Bot::bundledTemplate('sing', '15_relay');
     $old['dns']['servers'][3]['predefined'] = ['~domain~' => '~ip~', 'relay.example.test' => '192.0.2.10'];
     $pac['singtemplates'] = ['15_relay' => $old, 'mine' => ['custom' => true]];
