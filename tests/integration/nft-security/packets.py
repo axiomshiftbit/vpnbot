@@ -157,9 +157,17 @@ table arp audit_witness {
  chain input { type filter hook input priority 3000; policy accept; counter name arrived drop; }
 }''')
 
-def origin_denied():
-    data=json.loads(run(['nft','-j','list','chain','bridge','vpnbot_origin','denied']))
-    return sum(e['counter']['packets'] for x in data['nftables'] for e in x.get('rule',{}).get('expr',[]) if 'counter' in e)
+def origin_probe_denied():
+    # Only the probe's own packets: kernel NDP/MLD of peer namespaces also reach the
+    # denied chain, and its total counter made a valid probe look dropped.
+    data=json.loads(run(['nft','-j','-a','list','chain','bridge','vpnbot_origin','denied']))
+    count=0
+    for x in data['nftables']:
+        rule=x.get('rule',{})
+        if rule.get('comment')!='audit-origin-probe': continue
+        count+=sum(e['counter']['packets'] for e in rule.get('expr',[]) if 'counter' in e)
+        run(['nft','delete','rule','bridge','vpnbot_origin','denied','handle',str(rule['handle'])])
+    return count
 
 def service_counter(label):
     table = json.loads(run(['nft','-j','list','table','ip','filter']))
@@ -204,7 +212,6 @@ def marked_service(service, port, proto):
 def check(label, endpoint, src, dst, port=22, proto='tcp', expected=False, dmac=None, smac=None, origin_drop=None, maximum=None, **extra):
     global serial
     serial += 1
-    before=origin_denied() if origin_drop is not None else 0
     for family in ('inet', 'bridge', 'arp'): run(['nft','reset','counter',family,'audit_witness','arrived'])
     # Count only this probe. Kernel-generated NDP/ARP from peer namespaces must
     # never turn a denied TCP/UDP probe into an apparent successful bypass.
@@ -220,6 +227,9 @@ def check(label, endpoint, src, dst, port=22, proto='tcp', expected=False, dmac=
             if proto in ('tcp','udp'):match+=' '+proto+' sport '+str(serial)
             else:match+=' '+('icmpv6' if proto=='icmp6' else 'icmp')+' type '+str(extra.get('type',128 if proto=='icmp6' else 8))
         rules.append('add rule '+family+' audit_witness '+chain+' '+match+' counter name arrived drop')
+        if family=='bridge':bridge_match=match
+    if origin_drop is not None:
+        rules.append('insert rule bridge vpnbot_origin denied '+bridge_match+' counter comment "audit-origin-probe"')
     nft('\n'.join(rules))
     v = dict(src=src, dst=dst, port=port, proto=proto, sport=serial, dev=endpoint['dev'], smac=smac or endpoint['mac'], dmac=dmac or endpoint['hostmac'], **extra)
     run(['nsenter','-t',endpoint['pid'],'-n','python3','-B','/probes/packets.py','send',json.dumps(v)])
@@ -234,7 +244,7 @@ def check(label, endpoint, src, dst, port=22, proto='tcp', expected=False, dmac=
         result['maximum']=maximum
         result['passed']=result['passed'] and sum(counts.values())<=maximum
     if origin_drop is not None:
-        result['origin_dropped']=origin_denied()-before
+        result['origin_dropped']=origin_probe_denied()
         result['passed']=result['passed'] and bool(result['origin_dropped'])==origin_drop
     rows.append(result)
 
