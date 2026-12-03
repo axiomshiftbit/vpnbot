@@ -37,6 +37,21 @@ final class DeviceTestBot extends Bot
         if (($_GET['t'] ?? '') === 's') return json_encode(['outbounds'=>[['tag'=>'proxy', 'protocol'=>'vless', 'settings'=>['vnext'=>[['users'=>[['id'=>$uuid]]]]]]]]);
         return json_encode(['proxies'=>[['type'=>'vless', 'uuid'=>$uuid, 'name'=>'test', 'server'=>'vpn.example.test', 'port'=>443]]]);
     }
+    public array $sent = [];
+    public array $photos = [];
+    public array $stashed = [];
+    public function sendPhoto($chat, $id_url_cFile, $caption = false, $to = false) { $this->photos[] = ['chat' => (string) $chat, 'caption' => (string) $caption]; }
+    public function stashReply($r, array $state) { $this->stashed[] = $state; }
+    public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) {
+        $this->sent[] = ['chat' => (string) $chat, 'text' => (string) $text, 'button' => $button];
+    }
+    /** One Telegram update from the current person, as text or as a button press. */
+    public function telegram(string $text, bool $callback = false): bool {
+        $this->sent = [];
+        $this->input['message'] = $callback ? '' : $text;
+        $this->input['callback'] = $callback ? $text : false;
+        return (new ReflectionMethod(Bot::class, 'deviceTelegramUpdate'))->invoke($this);
+    }
     public function person(string $id, bool $admin=false, string $type='private'): void {
         $this->input = ['chat'=>$id, 'from'=>$id]; $this->input_raw = ['message'=>['chat'=>['type'=>$type]]]; $this->admin=$admin;
     }
@@ -89,6 +104,7 @@ function dsHttpChecks(DeviceTestBot $bot, string $path, string $approved): void
                 }]);
             $body = curl_exec($ch);
             dsCheck(curl_getinfo($ch, CURLINFO_HTTP_CODE) === $status && ($status === 200 ? str_starts_with($body, '-----BEGIN AGE ENCRYPTED FILE-----') : $body === ''), 'protected HTTP profile body and status');
+            dsCheck(isset($headers['announce']) === ($status !== 200) && (!isset($headers['announce']) || base64_decode(substr($headers['announce'], 7), true) !== false), 'refusal explains itself in the app');
             dsCheck(($headers['x-hwid-active'] ?? '') === 'true' && ($headers['x-hwid-not-supported'] ?? '') === ($missing?'true':'false')
                 && ($headers['x-hwid-max-devices-reached'] ?? '') === ($full?'true':'false') && str_contains($headers['cache-control'] ?? '', 'no-store'), 'Prizrak response headers and cache policy');
         }
@@ -332,4 +348,104 @@ $sparse->deviceDocument($sparsePath,'GET',$h);
 dsCheck($sparse->deviceDecision($slot,$sparse->x['vpnbot_devices'][$slot]['request'],'approve'), 'approval after core re-indexing');
 $rows=$sparse->x['inbounds'][0]['settings']['clients'];
 dsCheck(count($rows)===3 && in_array($sibling,$rows,true), 'allocating in a sparse legacy account list preserves every existing client');
+// Telegram commands exactly as clients send them: a line break after the command, repeated spaces, @bot.
+$tg = new DeviceTestBot;
+$tg->routes = ['edge-SPB' => ['address' => 'relay.example.test'], 'udp-only' => ['awg_address' => 'wg.example.test']];
+$tg->person('500', true);
+foreach ([["/devicegrant\n600 realme|edge-SPB", 'realme', 'edge-SPB'], ["/devicegrant  600   Ноутбук ", 'Ноутбук', ''],
+    ["/devicegrant@VPNBot 600 tablet | edge-spb", 'tablet', 'edge-SPB']] as [$text, $name, $relay]) {
+    $count = count($tg->x['vpnbot_devices'] ?? []);
+    $placed = $tg->telegram($text) ? end($tg->x['vpnbot_devices']) : [];
+    dsCheck(count($tg->x['vpnbot_devices'] ?? []) === $count + 1 && $placed === ['owner'=>'600','name'=>$name,'relay'=>$relay,'state'=>'idle'], 'grant parsed: ' . json_encode($text));
+    dsCheck($tg->sent[0]['chat'] === '500' && str_contains($tg->sent[0]['text'], '600') && ($tg->sent[1]['chat'] ?? '') === '600', 'admin confirmation and owner notice');
+}
+$count = count($tg->x['vpnbot_devices']);
+foreach (['/devicegrant 600 phone|missing' => 'edge-SPB', '/devicegrant 600 phone|udp-only' => 'TCP', '/devicegrant 600 bad/name' => '48'] as $text => $hint) {
+    dsCheck($tg->telegram($text) && count($tg->x['vpnbot_devices']) === $count && count($tg->sent) === 1 && str_contains($tg->sent[0]['text'], $hint), 'rejected grant names the cause: ' . $text);
+}
+dsCheck($tg->telegram('/devicegrant') && str_contains($tg->sent[0]['text'], '/devicegrant 123456789'), 'bare command answers with help');
+dsCheck($tg->telegram('/deviceAdmin', true) && str_contains($tg->sent[0]['text'], 'realme') && str_contains(json_encode($tg->sent[0]['button']), 'dev:x:'), 'admin sees every place');
+$tablet = array_search('tablet', array_column($tg->x['vpnbot_devices'], 'name'), true);
+$tablet = array_keys($tg->x['vpnbot_devices'])[$tablet];
+$tg->person('600');
+dsCheck($tg->telegram("dev:x:$tablet", true) && isset($tg->x['vpnbot_devices'][$tablet]) && $tg->sent === [], 'owner cannot remove a place');
+dsCheck($tg->telegram("/devicegrant 600 extra") && count($tg->x['vpnbot_devices']) === $count && $tg->sent === [], 'owner cannot grant');
+foreach (['/device', "/devices@VPNBot", "/devices\n"] as $text) dsCheck($tg->telegram($text) && str_contains($tg->sent[0]['text'], 'realme'), 'owner menu: ' . json_encode($text));
+$tg->person('500', true);
+dsCheck($tg->telegram("dev:x:$tablet", true) && !isset($tg->x['vpnbot_devices'][$tablet]), 'admin removes an unused place');
+$tg->person('600');
+$realme = array_keys($tg->x['vpnbot_devices'])[0];
+dsCheck($tg->telegram("dev:h:$realme", true) && str_contains($tg->sent[0]['text'], 'happ://crypt4/') && str_contains($tg->sent[0]['text'], '15'), 'owner receives the Happ link');
+dsCheck($tg->x['vpnbot_devices'][$realme]['expires'] <= time() + 900, 'an ordinary owner keeps the 15-minute window');
+dsCheck($tg->telegram("dev:h:$realme", true) && count($tg->sent) === 1 && !str_contains($tg->sent[0]['text'], 'happ://'), 'repeated choice explains the pending invitation');
+$realmePath = substr(parse_url($tg->url, PHP_URL_PATH), strlen('/pactest/device/'));
+$_SERVER['HTTP_X_DEVICE_MODEL'] = 'realme RMX3630'; $_SERVER['HTTP_X_DEVICE_OS'] = 'Android'; $_SERVER['HTTP_X_VER_OS'] = '14';
+$_SERVER['HTTP_USER_AGENT'] = 'Happ/3.9.1 token=' . str_repeat('a', 40);
+dsCheck($tg->deviceDocument($realmePath, 'GET', 'f0aa7ccc4a5a1316', $flags) === [403, '', ''] && !empty($flags['pending']) && !$flags['missing'] && !$flags['full'], 'pending refusal is marked');
+unset($_SERVER['HTTP_X_DEVICE_MODEL'], $_SERVER['HTTP_X_DEVICE_OS'], $_SERVER['HTTP_X_VER_OS'], $_SERVER['HTTP_USER_AGENT']);
+$tg->sent = [];
+(new ReflectionMethod(Bot::class, 'notifyDevicePending'))->invoke($tg);
+$pending = $tg->x['vpnbot_devices'][$realme];
+$fp = substr(hash('sha256', 'f0aa7ccc4a5a1316'), 0, 12);
+dsCheck(count($tg->sent) === 1 && $tg->sent[0]['chat'] === '600' && str_contains($tg->sent[0]['text'], 'realme RMX3630 · Android 14 · Happ/3.9.1')
+    && str_contains($tg->sent[0]['text'], $fp) && !str_contains($tg->sent[0]['text'], 'token') && !str_contains(json_encode($tg->x), 'f0aa7ccc4a5a1316')
+    && str_contains(json_encode($tg->sent[0]['button']), "dev:a:$realme:" . $pending['request']), 'owner is notified with the device and an approve button');
+(new ReflectionMethod(Bot::class, 'notifyDevicePending'))->invoke($tg);
+dsCheck(count($tg->sent) === 1, 'one notice per registration');
+dsCheck($tg->deviceDocument($realmePath, 'GET', 'f0aa7ccc4a5a1316')[0] === 403 && $tg->telegram("dev:a:$realme:" . $pending['request'], true)
+    && count($tg->sent) === 2 && $tg->deviceDocument($realmePath, 'GET', 'f0aa7ccc4a5a1316')[0] === 200, 'approval from the notice opens the profile');
+$tg->person('500', true);
+dsCheck($tg->telegram("dev:x:$realme", true) && isset($tg->x['vpnbot_devices'][$realme]), 'approved place is not removed by the admin list');
+// A person without Telegram: the administrator owns the place, gets 24 hours, a QR code and pre-binding.
+$tg->person('500', true);
+dsCheck($tg->telegram('dev:self', true) && count($tg->stashed) === 1 && $tg->stashed[0]['callback'] === 'deviceSelfReply' && $tg->sent[0]['chat'] === '500', 'device without Telegram asks for a name');
+preg_match_all('~<code>([^<|]+)~u', $tg->sent[0]['text'], $examples);
+dsCheck($examples[1] && !array_filter($examples[1], static fn($n) => !preg_match('~^[\p{L}\p{N} _.-]{1,48}$~uD', $n)), 'the prompt’s example names are accepted');
+$before = array_keys($tg->x['vpnbot_devices']);
+$tg->sent = [];
+(new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, "  Мама  телефон | EDGE-spb ");
+$self = array_values(array_diff(array_keys($tg->x['vpnbot_devices']), $before));
+dsCheck(count($self) === 1 && $tg->x['vpnbot_devices'][$self[0]] === ['owner'=>'500','name'=>'Мама телефон','relay'=>'edge-SPB','state'=>'idle']
+    && str_contains(json_encode($tg->sent), "dev:h:{$self[0]}"), 'the place belongs to the administrator and offers the apps');
+$self = $self[0];
+$tg->sent = [];
+(new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, 'bad/name|missing');
+dsCheck(count($tg->x['vpnbot_devices']) === count($before) + 1 && count($tg->sent) === 1, 'invalid name creates nothing');
+$tg->person('600');
+$tg->sent = [];
+(new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, 'Чужое');
+dsCheck(count($tg->x['vpnbot_devices']) === count($before) + 1 && $tg->sent === [], 'only the administrator creates own places');
+$tg->person('500', true);
+dsCheck($tg->telegram("/devicehwid $self 1a2b3c") && count($tg->sent) === 1 && $tg->x['vpnbot_devices'][$self]['state'] === 'idle', 'pre-binding needs an issued link');
+$tg->photos = [];
+dsCheck($tg->telegram("dev:h:$self", true) && str_contains($tg->sent[0]['text'], 'happ://crypt4/') && str_contains($tg->sent[0]['text'], '24'), 'administrator receives the link');
+$expires = $tg->x['vpnbot_devices'][$self]['expires'];
+dsCheck($expires > time() + 86000 && $expires <= time() + 86400, 'administrator places keep the invitation for 24 hours');
+$qr = trim((string) shell_exec('command -v qrencode 2>/dev/null')) !== '';
+dsCheck(!$qr || (count($tg->photos) === 1 && $tg->photos[0]['chat'] === '500' && !str_contains($tg->photos[0]['caption'], 'happ://')), 'the QR code follows the link');
+$tg->photos = [];
+(new ReflectionMethod(Bot::class, 'deviceSendQr'))->invoke($tg, '500', str_repeat('a', Bot::QR_MAX_BYTES + 1), 'long');
+dsCheck($tg->photos === [], 'an oversized link has no QR code');
+dsCheck($tg->telegram("dev:w:$self", true) && str_contains($tg->sent[0]['text'], "/devicehwid $self"), 'pre-binding explains the command');
+dsCheck($tg->telegram("/devicehwid $self bad*hwid") && count($tg->sent) === 1 && $tg->x['vpnbot_devices'][$self]['state'] === 'invited', 'invalid HWID is refused');
+$tg->person('600');
+dsCheck($tg->telegram("/devicehwid $self 1a2b3c") && $tg->x['vpnbot_devices'][$self]['state'] === 'invited', 'another person cannot pre-bind');
+$tg->person('500', true);
+$selfPath = substr(parse_url($tg->url, PHP_URL_PATH), strlen('/pactest/device/'));
+$tg->deviceDocument($selfPath, 'GET', 'stranger-hwid');
+dsCheck($tg->x['vpnbot_devices'][$self]['state'] === 'pending', 'a stranger requested the place first');
+dsCheck($tg->telegram("/devicehwid@VPNBot\n$self   Device-1a:2b.3c_d") && $tg->x['vpnbot_devices'][$self]['state'] === 'active', 'pre-binding approves at once');
+dsCheck($tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d')[0] === 200, 'the pre-bound device loads the profile without waiting');
+dsCheck($tg->deviceDocument($selfPath, 'GET', 'stranger-hwid', $flags)[0] === 403 && $flags['full'], 'the owner binding replaced the stranger');
+dsCheck($tg->telegram("/devicehwid $self other") && $tg->x['vpnbot_devices'][$self]['state'] === 'active'
+    && $tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d')[0] === 200, 'an approved binding is not replaced');
+// Help and the numeric ID for a person without places.
+$tg->person('700');
+dsCheck($tg->telegram('/devices') && str_contains($tg->sent[0]['text'], '<code>700</code>') && str_contains(json_encode($tg->sent[0]['button']), 'dev:help'), 'a person without places sees the ID to send');
+dsCheck($tg->telegram('dev:help', true) && str_contains($tg->sent[0]['text'], '/devicehwid') && str_contains($tg->sent[0]['text'], '/deviceprizrak'), 'owner help');
+$tg->person('500', true);
+dsCheck($tg->telegram('/deviceAdmin', true) && str_contains(json_encode($tg->sent[0]['button']), 'dev:self') && str_contains(json_encode($tg->sent[0]['button']), '/menuhelp devices'), 'admin list offers the new place and help');
+$help = (new DeviceTestBot)->menuHelpContent('devices');
+dsCheck(count($help[2] ?? []) >= 8 && $help[1] === '/deviceAdmin' && (new DeviceTestBot)->menuHelpContent('devices', 'limit')[1] === '/hwidLimit'
+    && max(array_map('mb_strlen', $help[2])) < 3500, 'detailed help fits Telegram');
 echo "device_subscriptions_test OK ($deviceChecks)\n";

@@ -191,10 +191,7 @@ trait BotProtocols
 
     public function prepareProtocolSelfHost(): void
     {
-        $ok = $this->editProtocolProxyConfig($this->protocolNginxFile, 'ng', static function (string $text): string {
-            return preg_replace_callback('~^([ \t]*)listen 10\\.10\\.0\\.2:443 ssl proxy_protocol([^;\r\n]*);([ \t]*\r?\n)(?![ \t]*listen 10\\.10\\.0\\.2:10443 ssl)~m',
-                static fn($m) => $m[0] . $m[1] . 'listen 10.10.0.2:10443 ssl' . (str_contains($m[2], 'default_server') ? ' default_server' : '') . ";\n", $text);
-        });
+        $ok = $this->editProtocolProxyConfig($this->protocolNginxFile, 'ng', [self::class, 'nginxInternalTls']);
         if (!$ok || !str_contains((string) @file_get_contents($this->protocolNginxFile), 'listen 10.10.0.2:10443 ssl')) {
             throw new RuntimeException($this->t('Не удалось подготовить внутренний TLS-маршрут к своему сайту', 'Could not prepare the internal TLS route to your own site'));
         }

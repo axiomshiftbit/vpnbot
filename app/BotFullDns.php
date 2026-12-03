@@ -2,8 +2,42 @@
 
 trait BotFullDns
 {
-    /** Keep all application lookups on the controller. Pin its TLS name before resolving anything. */
-    private function applyFullDns(array &$profile, string $type, array $pac, string $uid, string $hash, int $outboundIndex = 0): bool
+    /** auto: relay profiles send DoH inside the VPN, other profiles connect to the controller directly. */
+    public const FULL_DNS_ROUTES = ['auto', 'tunnel', 'direct', 'off'];
+    public const FULL_DNS_NGINX = '10.10.0.2:10443';
+    public const FULL_DNS_SERVER_TAG = 'vpnbot-full-doh';
+    public const FULL_DNS_RULE = 'vpnbot:exit:full-doh:';
+    /** Tunnel DoH dials this port on the controller's own name or address. Nothing listens there,
+     * so the controller-side rule never captures other traffic of a full user (sites, MTProxy on 443). */
+    public const FULL_DNS_TUNNEL_PORT = 10443;
+
+    public static function fullDnsRoute(array $pac): string
+    {
+        $route = $pac['full_dns_route'] ?? 'auto';
+        return in_array($route, self::FULL_DNS_ROUTES, true) ? $route : 'auto';
+    }
+
+    /** Profiles use the tunnel only after the controller's Xray carries the rule that receives it. */
+    public static function fullDnsServerActive(array $xray): bool
+    {
+        foreach ((array) ($xray['routing']['rules'] ?? []) as $rule) {
+            if (is_array($rule) && str_starts_with((string) ($rule['ruleTag'] ?? ''), self::FULL_DNS_RULE)) return true;
+        }
+        return false;
+    }
+
+    public static function fullDnsTunnel(array $pac, bool $relayed): bool
+    {
+        $route = self::fullDnsRoute($pac);
+        return $route === 'tunnel' || ($route === 'auto' && $relayed);
+    }
+
+    /**
+     * Keep all application lookups on the controller. Pin its TLS name before resolving anything.
+     * With $tunnel the same DoH request travels inside the profile's VPN connection; the controller's
+     * Xray hands it to its own nginx, so a relay works where the main address is unreachable.
+     */
+    private function applyFullDns(array &$profile, string $type, array $pac, string $uid, string $hash, int $outboundIndex = 0, bool $tunnel = false): bool
     {
         $ip = (string) $this->ip;
         $domains = $this->dnsDomains($pac);
@@ -12,7 +46,9 @@ trait BotFullDns
         if ((!$ipHost && !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) || !filter_var($ip, FILTER_VALIDATE_IP) || $uid === '') return false;
         $path = '/dns-query' . $hash . '/' . $this->dohClientId($uid);
         $literal = str_contains($ip, ':') ? '[' . $ip . ']' : $ip;
-        $url = 'https://' . (str_contains($host, ':') ? '[' . $host . ']' : $host) . $path;
+        $authority = str_contains($host, ':') ? '[' . $host . ']' : $host;
+        $url = 'https://' . $authority . $path;
+        $tunnelUrl = 'https://' . $authority . ':' . self::FULL_DNS_TUNNEL_PORT . $path;
         $hosts = $ipHost ? [] : [$host => $ip];
         if (!empty($pac['relays'])) $hosts += $this->relayTemplateData($pac)['hosts'];
         if ($type === 'v2ray') {
@@ -21,21 +57,30 @@ trait BotFullDns
             $carrier = (string) ($out['tag'] ?? '');
             if ($carrier === '' || in_array($carrier, $ownTags, true) || !in_array($out['protocol'] ?? '', ['vless', 'vmess', 'trojan'], true)) return false;
             $profile['outbounds'] = array_values(array_filter($profile['outbounds'] ?? [], static fn($o) => !in_array($o['tag'] ?? '', $ownTags, true)));
-            $profile['dns'] = ['servers' => [$url], 'disableFallback' => true, 'tag' => 'vpnbot-full-doh'];
+            $profile['dns'] = ['servers' => [$tunnel ? $tunnelUrl : $url], 'disableFallback' => true, 'tag' => 'vpnbot-full-doh'];
             if ($hosts) $profile['dns']['hosts'] = $hosts;
-            // Pin the HTTPS connection without changing its TLS server name.
-            $profile['outbounds'][] = ['tag'=>'vpnbot-full-doh-transport', 'protocol'=>'freedom', 'settings'=>['redirect'=>$literal . ':443']];
+            // Direct: pin the HTTPS connection without changing its TLS server name.
+            // Tunnel: the carrier sends the same verified HTTPS request to the controller.
+            if (!$tunnel) $profile['outbounds'][] = ['tag'=>'vpnbot-full-doh-transport', 'protocol'=>'freedom', 'settings'=>['redirect'=>$literal . ':443']];
             // Xray's built-in DoH handles A/AAAA. Forward other wire queries inside the authenticated VPN to AdGuard.
             $profile['outbounds'][] = ['tag'=>'vpnbot-full-dns', 'protocol'=>'dns', 'streamSettings'=>['sockopt'=>['dialerProxy'=>$carrier]],
                 'settings'=>['address'=>'10.10.0.5','port'=>53,'nonIPQuery'=>'skip']];
             $profile['routing']['rules'] = array_merge([
-                ['type'=>'field','inboundTag'=>['vpnbot-full-doh'],'outboundTag'=>'vpnbot-full-doh-transport'],
+                ['type'=>'field','inboundTag'=>['vpnbot-full-doh'],'outboundTag'=>$tunnel ? $carrier : 'vpnbot-full-doh-transport'],
                 ['type'=>'field','network'=>'tcp,udp','port'=>53,'outboundTag'=>'vpnbot-full-dns'],
-            ], array_filter($profile['routing']['rules'] ?? [], static fn($r) => !in_array($r['outboundTag'] ?? '', $ownTags, true)));
+            ], array_filter($profile['routing']['rules'] ?? [], static fn($r) => !in_array($r['outboundTag'] ?? '', $ownTags, true)
+                && ($r['inboundTag'] ?? null) !== ['vpnbot-full-doh']));
             return true;
         }
         if ($type === 'clash') {
             $central = [$url . '#DIRECT'];
+            $lookup = $central;
+            if ($tunnel) {
+                // Mihomo decodes the fragment and then splits it on '&' and '='. A name it cannot
+                // carry keeps the strict direct route; an unknown name would bind a network interface.
+                $carrier = $profile['proxies'][$outboundIndex]['name'] ?? null;
+                if (is_string($carrier) && $carrier !== '' && !preg_match('~[&=]~', $carrier)) $lookup = [$tunnelUrl . '#' . rawurlencode($carrier)];
+            }
             $dns = $profile['dns'] ?? [];
             unset($dns['fallback'], $dns['fallback-filter'], $dns['nameserver-policy'], $dns['proxy-server-nameserver-policy'], $dns['hosts']);
             $oldHosts = (array) ($profile['hosts'] ?? []) + (array) ($profile['dns']['hosts'] ?? []);
@@ -45,8 +90,10 @@ trait BotFullDns
             }
             if ($hosts) $profile['hosts'] = $hosts;
             else unset($profile['hosts']);
+            // Application lookups follow $lookup. Endpoint bootstrap stays outside the tunnel: it cannot
+            // depend on the connection it is about to open, and hosts already pin the known endpoints.
             $profile['dns'] = ['enable' => true, 'use-hosts' => true, 'use-system-hosts' => false, 'enhanced-mode' => 'redir-host',
-                'nameserver' => $central, 'direct-nameserver' => $central, 'proxy-server-nameserver' => $central,
+                'nameserver' => $lookup, 'direct-nameserver' => $lookup, 'proxy-server-nameserver' => $central,
                 // Mihomo requires a literal IP for bootstrap. The main name already has a hosts entry.
                 'default-nameserver' => ['https://' . $literal . $path . '#DIRECT'], 'respect-rules' => false,
                 'direct-nameserver-follow-policy' => false] + $dns;
@@ -55,6 +102,11 @@ trait BotFullDns
         $dns = $profile['dns'] ?? [];
         $hostsTag = 'vpnbot-full-dns-hosts';
         $mainTag = 'vpnbot-full-dns';
+        $bootTag = 'vpnbot-full-dns-bootstrap';
+        $detour = '';
+        $carrier = $profile['outbounds'][$outboundIndex] ?? [];
+        if ($tunnel && is_string($carrier['tag'] ?? null) && $carrier['tag'] !== '' && is_string($carrier['server'] ?? null)) $detour = $carrier['tag'];
+        $tunnel = $detour !== '';
         $pins = [];
         foreach ($hosts as $name => $addresses) $pins[$this->hostCanon($name)] = $addresses;
         $cdn = $this->hostCanon((string) ($pac['linkdomain'] ?? ''));
@@ -73,11 +125,17 @@ trait BotFullDns
                 $profile['route']['rule_set'][$i]['http_client']['domain_resolver'] = $hostsTag;
             }
         }
+        $boot = false;
         foreach ($profile['outbounds'] ?? [] as $i => $outbound) {
             $server = $outbound['server'] ?? null;
-            if (is_string($server) && empty($outbound['detour']) && isset($pins[$this->hostCanon($server)])) {
-                $resolver = $outbound['domain_resolver'] ?? null;
+            if (!is_string($server) || !empty($outbound['detour'])) continue;
+            $resolver = $outbound['domain_resolver'] ?? null;
+            if (isset($pins[$this->hostCanon($server)])) {
                 $profile['outbounds'][$i]['domain_resolver'] = is_array($resolver) ? ['server' => $hostsTag] + $resolver : $hostsTag;
+            } elseif ($tunnel && !filter_var(trim($server, '[]'), FILTER_VALIDATE_IP)) {
+                // An endpoint resolved through its own tunnel never connects. Bootstrap it directly.
+                $profile['outbounds'][$i]['domain_resolver'] = is_array($resolver) ? ['server' => $bootTag] + $resolver : $bootTag;
+                $boot = true;
             }
         }
         $tags = [$mainTag];
@@ -87,10 +145,12 @@ trait BotFullDns
         }
         // Existing outbound/domain_resolver and DNS rules can refer to any of the old tags.
         $servers = $pins ? [['type' => 'hosts', 'tag' => $hostsTag, 'predefined' => $pins]] : [];
+        $https = ['type' => 'https', 'server' => $host, 'path' => $path] + ($ipHost ? [] : ['domain_resolver' => $hostsTag]);
         foreach (array_unique($tags) as $tag) {
-            if ($tag === $hostsTag) continue;
-            $servers[] = ['type' => 'https', 'tag' => $tag, 'server' => $host, 'path' => $path] + ($ipHost ? [] : ['domain_resolver' => $hostsTag]);
+            if ($tag === $hostsTag || $tag === $bootTag) continue;
+            $servers[] = ['tag' => $tag] + $https + ($detour !== '' ? ['server_port' => self::FULL_DNS_TUNNEL_PORT, 'detour' => $detour] : []);
         }
+        if ($boot) $servers[] = ['tag' => $bootTag] + $https;
         // Keep local rejection rules (e.g. disabled query types). Static answers and fake IPs would skip filtering.
         $rules = array_values(array_filter($dns['rules'] ?? [], static fn($rule) =>
             is_array($rule) && ($rule['action'] ?? '') === 'reject'));
@@ -100,16 +160,147 @@ trait BotFullDns
         return true;
     }
 
-    public function exitDnsBackup(bool $enable): void
+    public function exitDnsBackup(bool $enable, bool $routeMenu = false): void
     {
         if (!$this->admin) return;
         $this->pacConfUpdate(static function (&$pac) use ($enable) {
             if ($enable) $pac['full_dns_backup'] = true;
             else unset($pac['full_dns_backup']);
         });
-        $this->exitNodesMenu($enable
+        $routeMenu ? $this->exitDnsRouteMenu($enable
+            ? $this->t('Резерв включён: публичный AdGuard DNS ответит, если AdGuard Home недоступен. Ваши локальные фильтры на резерве не действуют.', 'Backup on: public AdGuard DNS answers when AdGuard Home is unavailable. Your local filters do not apply on the backup.')
+            : $this->t('Резерв выключен: при отказе AdGuard Home запросы полных профилей остановятся.', 'Backup off: full-profile lookups stop when AdGuard Home fails.'))
+        : $this->exitNodesMenu($enable
             ? $this->t('При недоступности AdGuard запросы полных профилей сможет принять публичный AdGuard DNS. Ваши локальные фильтры на резерве недоступны.', 'Public AdGuard DNS can answer full profiles when AdGuard is unavailable. Local filters are unavailable on the backup.')
             : $this->t('Строгий AdGuard. При отказе DNS запросы полных профилей остановятся.', 'Strict AdGuard. DNS queries from full profiles stop on failure.'));
+    }
+
+    public function fullDnsRouteLabel(string $route): string
+    {
+        return match ($route) {
+            'tunnel' => $this->t('через туннель', 'through the tunnel'),
+            'direct' => $this->t('напрямую к серверу', 'direct to the server'),
+            'off' => $this->t('строгий DNS выключен', 'strict DNS off'),
+            default => $this->t('авто', 'auto'),
+        };
+    }
+
+    public function exitDnsRouteMenu(string $notice = ''): void
+    {
+        if (!$this->admin) return;
+        $pac = $this->getPacConf();
+        $route = self::fullDnsRoute($pac);
+        $backup = !empty($pac['full_dns_backup']);
+        $text = [$this->t('<b>DNS полных профилей</b>', '<b>Full-profile DNS</b>'),
+            $this->t("Касается пользователей с полным выходом через узел. Запросы идут в AdGuard Home этого сервера по DoH с идентификатором клиента: фильтры и журнал работают для каждого пользователя.
+
+"
+                . "<b>Авто</b> (рекомендуется) — профиль через релей отправляет DNS внутри VPN-соединения через тот же релей, остальные профили — напрямую на адрес сервера.
+"
+                . "<b>Через туннель</b> — все профили отправляют DNS внутри VPN. Нужен, если основной адрес сервера недоступен из сети пользователя.
+"
+                . "<b>Напрямую</b> — DoH всегда идёт на адрес основного сервера, минуя туннель. Профиль через релей в сети, где основной адрес закрыт, останется без DNS.
+"
+                . "<b>Выключить строгий DNS</b> — профили получают DNS из шаблона. Возможна утечка запросов к DNS провайдера или публичным резолверам; фильтры AdGuard не гарантированы.
+
+"
+                . "Туннель включается в профилях, когда сервер подготовит приём (обычно в течение нескольких минут); до этого профили получают прямой режим.\n"
+                . "Во всех строгих режимах системный DNS устройства не используется. Резерв: при недоступности AdGuard Home сервер может ответить через публичный AdGuard DNS (кнопка ниже). Без резерва запросы при отказе останавливаются, утечки нет.
+
+"
+                . "После смены режима пользователи должны обновить подписку.",
+                "Applies to users with a full exit through a node. Lookups go to this server’s AdGuard Home over DoH with a client ID, so filters and the query log work per user.
+
+"
+                . "<b>Auto</b> (recommended): relay profiles send DNS inside the VPN connection through the same relay; other profiles connect to the server address directly.
+"
+                . "<b>Through the tunnel</b>: every profile sends DNS inside the VPN. Use it when the main server address is unreachable from users’ networks.
+"
+                . "<b>Direct</b>: DoH always goes to the main server address outside the tunnel. A relay profile on a network that blocks the main address has no DNS.
+"
+                . "<b>Strict DNS off</b>: profiles use the template DNS. Lookups may leak to the ISP or public resolvers; AdGuard filters are not guaranteed.
+
+"
+                . "Profiles switch to the tunnel once the server is ready to receive it, usually within minutes; until then they get the direct mode.\n"
+                . "Strict modes never use the device’s system DNS. Backup: when AdGuard Home is unavailable the server can answer through public AdGuard DNS (button below). Without backup lookups stop on failure, with no leak.
+
+"
+                . "Users must refresh their subscription after a change.")];
+        if ($notice !== '') $text[] = "\n<b>" . self::esc($notice) . '</b>';
+        $data = [];
+        foreach (self::FULL_DNS_ROUTES as $value) {
+            $data[] = [['text' => ($value === $route ? '🔘 ' : '⚪ ') . $this->fullDnsRouteLabel($value), 'callback_data' => '/exitDnsRoute ' . $value]];
+        }
+        $data[] = [['text' => ($backup ? '✅ ' : '⬜ ') . $this->t('Резерв: публичный AdGuard DNS', 'Backup: public AdGuard DNS'), 'callback_data' => '/exitDnsBackup ' . ($backup ? '0' : '1') . ' route']];
+        $data[] = $this->menuHelpButton('exitnodes', 'dns');
+        $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/exits']];
+        $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
+    }
+
+    public function exitDnsRoute(string $route): void
+    {
+        if (!$this->admin || !in_array($route, self::FULL_DNS_ROUTES, true)) return;
+        $old = self::fullDnsRoute($this->getPacConf());
+        if ($old === $route) { $this->exitDnsRouteMenu(); return; }
+        // The controller-side route needs nginx's internal TLS listener. Prepare it before profiles use it.
+        if (in_array($route, ['auto', 'tunnel'], true) && !$this->ensureNginxPhpMultipartGuard()) {
+            $this->exitDnsRouteMenu($this->t('Не удалось подготовить внутренний TLS-вход nginx. Режим не изменён.', 'Could not prepare nginx’s internal TLS listener. The mode is unchanged.'));
+            return;
+        }
+        // Xray reloads only when the controller-side rule appears or disappears.
+        $reload = in_array($old, ['auto', 'tunnel'], true) !== in_array($route, ['auto', 'tunnel'], true);
+        $error = $this->applyExitTransaction(static function (array &$p) use ($route) {
+            if ($route === 'auto') unset($p['full_dns_route']);
+            else $p['full_dns_route'] = $route;
+            return '';
+        }, false, static fn() => $reload);
+        if ($error !== '') { $this->exitDnsRouteMenu($this->exitError($error)); return; }
+        $this->exitDnsRouteMenu($this->t('Режим: ', 'Mode: ') . $this->fullDnsRouteLabel($route) . $this->t('. Попросите пользователей обновить подписку.', '. Ask users to refresh their subscription.'));
+    }
+
+    /** Cron: once nginx has its internal listener, add (or drop) the controller-side rule to match the route. */
+    public function ensureFullDnsServerRoute(): void
+    {
+        $this->withLock('xray', function () {
+            $x = $this->getXray();
+            if (!is_array($x['inbounds'][0]['settings']['clients'] ?? null)) return;
+            $next = $x;
+            $this->ensureWgGuard($next);
+            if (self::fullDnsServerActive($next) !== self::fullDnsServerActive($x)) $this->restartXray($x);
+        }, 20);
+    }
+
+    /** Server side of the tunnel route: a full user's DoH to this controller reaches nginx locally, not the exit node. */
+    public function fullDnsServerRules(array $fullUsers): array
+    {
+        if (!$fullUsers || !in_array(self::fullDnsRoute($pac = $this->getPacConf()), ['auto', 'tunnel'], true)
+            || !str_contains((string) @file_get_contents($this->protocolNginxFile), 'listen ' . self::FULL_DNS_NGINX . ' ssl')) return [];
+        $rules = [];
+        $cdn = $this->hostCanon((string) ($pac['linkdomain'] ?? ''));
+        $domains = [];
+        foreach ($this->dnsDomains($pac) as $domain) {
+            $name = $this->hostCanon($domain);
+            if ($name !== $cdn && !filter_var($name, FILTER_VALIDATE_IP) && filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) $domains[] = 'full:' . $name;
+        }
+        // Xray refuses to start when two rules share a ruleTag.
+        $base = ['type' => 'field', 'user' => array_values($fullUsers), 'network' => 'tcp', 'port' => (string) self::FULL_DNS_TUNNEL_PORT, 'outboundTag' => self::FULL_DNS_SERVER_TAG];
+        if ($domains) $rules[] = ['ruleTag' => self::FULL_DNS_RULE . 'domain'] + $base + ['domain' => array_values(array_unique($domains))];
+        if (filter_var((string) $this->ip, FILTER_VALIDATE_IP)) $rules[] = ['ruleTag' => self::FULL_DNS_RULE . 'ip'] + $base + ['ip' => [(string) $this->ip]];
+        return $rules;
+    }
+
+    public static function fullDnsServerOutbound(): array
+    {
+        [$ip, $port] = explode(':', self::FULL_DNS_NGINX);
+        return ['tag' => self::FULL_DNS_SERVER_TAG, 'protocol' => 'freedom', 'settings' => ['redirect' => self::FULL_DNS_NGINX,
+            'finalRules' => [['action' => 'allow', 'network' => 'tcp', 'port' => $port, 'ip' => [$ip . '/32']], ['action' => 'block', 'ip' => ['0.0.0.0/0', '::/0']]]]];
+    }
+
+    /** Internal TLS without the PROXY protocol: ShadowTLS and the tunnel DNS route connect here. */
+    public static function nginxInternalTls(string $text): string
+    {
+        return (string) preg_replace_callback('~^([ \t]*)listen 10\\.10\\.0\\.2:443 ssl proxy_protocol([^;\r\n]*);([ \t]*\r?\n)(?![ \t]*listen 10\\.10\\.0\\.2:10443 ssl)~m',
+            static fn($m) => $m[0] . $m[1] . 'listen 10.10.0.2:10443 ssl' . (str_contains($m[2], 'default_server') ? ' default_server' : '') . ";\n", $text);
     }
 
     /** nginx only dispatches here on a transport or service failure of the primary DoH endpoint. */

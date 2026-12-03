@@ -4,6 +4,136 @@ require_once __DIR__ . '/DeviceProfileCrypto.php';
 trait BotDeviceSubscriptions
 {
     private const DEVICE_INVITE_TTL = 900;
+    /** Administrator-owned places serve people without Telegram: the link travels by other means. */
+    private const DEVICE_ADMIN_INVITE_TTL = 86400;
+    /** Set when an HTTP request registers a device; the owner is notified after the reply. */
+    private ?array $devicePendingNotice = null;
+
+    /** Telegram clients may send "/cmd@bot", line breaks or repeated spaces. Only device commands are rewritten. */
+    private static function deviceCommandText(string $message): string
+    {
+        if (!preg_match('~^/(?:devices?|deviceAdmin|devicegrant|deviceage|deviceprizrak|devicehwid|agekey)(?=[@\s]|$)~D', $message)) return $message;
+        $message = preg_replace('~^(/[A-Za-z]+)@[A-Za-z0-9_]{3,64}(?=\s|$)~D', '$1', $message);
+        return trim(preg_replace('~\s+~u', ' ', $message));
+    }
+
+    /** Resolves the relay name case-insensitively and explains a rejected grant. */
+    private function deviceGrantProblem(string $name, string &$relay): string
+    {
+        if (!preg_match('~^[\p{L}\p{N} _.-]{1,48}$~uD', $name) || trim($name) === '') {
+            return $this->t('Название устройства: до 48 букв, цифр, пробелов и символов _ . -', 'Device name: up to 48 letters, digits, spaces and _ . - characters.');
+        }
+        if ($relay === '') return '';
+        $routes = $this->getPacConf()['relays'] ?? [];
+        if (!isset($routes[$relay])) {
+            $same = array_values(array_filter(array_keys($routes), static fn($key) => mb_strtolower((string) $key) === mb_strtolower($relay)));
+            if (count($same) === 1) $relay = (string) $same[0];
+        }
+        $names = implode(', ', array_map(static fn($key) => '<code>' . self::esc((string) $key) . '</code>', array_keys($routes)));
+        if (!isset($routes[$relay])) {
+            return $this->t('Релей «', 'Relay “') . self::esc($relay) . $this->t('» не найден. ', '” was not found. ')
+                . ($names === '' ? $this->t('Релеи не настроены: уберите часть после |.', 'No relays are configured: remove the part after |.')
+                    : $this->t('Настроенные релеи: ', 'Configured relays: ') . $names);
+        }
+        if (!$this->deviceRelayReady($relay, $routes)) {
+            return $this->t('У релея «', 'Relay “') . self::esc($relay) . $this->t('» нет TCP-адреса для VLESS. Задайте адрес релея или выберите другой.', '” has no TCP address for VLESS. Set its address or choose another relay.');
+        }
+        return '';
+    }
+
+    /** Descriptive headers of the registering app. They help the owner recognise the device. */
+    private static function deviceRequestInfo(): array
+    {
+        $info = [];
+        foreach (['model' => 'HTTP_X_DEVICE_MODEL', 'os' => 'HTTP_X_DEVICE_OS', 'osver' => 'HTTP_X_VER_OS', 'ua' => 'HTTP_USER_AGENT'] as $key => $header) {
+            $value = mb_substr(self::subscriptionDeviceText((string) ($_SERVER[$header] ?? '')), 0, 64);
+            if ($value !== '') $info[$key] = $value;
+        }
+        return $info;
+    }
+
+    private static function deviceInfoText(array $d): string
+    {
+        $info = is_array($d['device'] ?? null) ? $d['device'] : [];
+        $system = trim(($info['os'] ?? '') . ' ' . ($info['osver'] ?? ''));
+        $parts = array_filter([$info['model'] ?? '', $system, $info['ua'] ?? ''], static fn($v) => is_string($v) && $v !== '');
+        return self::esc(implode(' · ', $parts));
+    }
+
+    private function deviceTtlText(): string
+    {
+        return $this->admin ? $this->t('24 часов', '24 hours') : $this->t('15 минут', '15 minutes');
+    }
+
+    /** The QR code repeats the import link for a phone camera or another screen. Text remains the fallback. */
+    private function deviceSendQr(string $chat, string $link, string $name): void
+    {
+        if (strlen($link) > self::QR_MAX_BYTES) return;
+        $file = __DIR__ . '/qr/device_' . bin2hex(random_bytes(8)) . '.png';
+        try {
+            exec('qrencode -t png -o ' . escapeshellarg($file) . ' ' . escapeshellarg($link) . ' 2>/dev/null', $out, $rc);
+            if ($rc === 0 && is_file($file) && filesize($file) > 0) {
+                $this->sendPhoto($chat, curl_file_create($file), $this->t('QR-код ссылки импорта · ', 'Import link QR code · ') . self::esc($name)
+                    . "\n" . $this->t('Отсканируйте его сканером QR в приложении. Не пересылайте посторонним.', 'Scan it with the app’s QR scanner. Do not share it.'));
+            }
+        } catch (Throwable $error) {
+            error_log('device QR unavailable');
+        } finally {
+            @unlink($file);
+        }
+    }
+
+    private function devicePendingText(array $d): string
+    {
+        $fingerprint = $d['kind'] === 'age' ? substr(hash('sha256', $d['binding']), 0, 12) : (string) ($d['fingerprint'] ?? '');
+        $app = match ($d['kind']) { 'age' => 'MiHomo', 'happ' => 'Happ', 'happconfig' => 'Happ · Xray JSON', 'prizrak' => 'Prizrak-Box', default => 'HWID' };
+        $line = $app . ' · ' . $this->t('отпечаток', 'fingerprint') . ' <code>' . $fingerprint . '</code>';
+        $info = self::deviceInfoText($d);
+        return $line . ($info === '' ? '' : "\n" . $this->t('Устройство: ', 'Device: ') . $info);
+    }
+
+    private function notifyDevicePending(): void
+    {
+        $notice = $this->devicePendingNotice;
+        $this->devicePendingNotice = null;
+        if ($notice === null) return;
+        [$slot, $d] = $notice;
+        try {
+            $this->send($d['owner'], $this->t('<b>Новый запрос устройства</b> · ', '<b>New device request</b> · ') . self::esc($d['name']) . "\n"
+                . $this->devicePendingText($d) . "\n"
+                . $this->t('Подтвердите, только если это ваше устройство и вы только что импортировали ссылку. Затем обновите подписку в приложении.', 'Approve only if this is your device and you have just imported the link. Then refresh the subscription in the app.'),
+                button: [[['text' => $this->t('Подтвердить', 'Approve') . ' · ' . $d['name'], 'callback_data' => "dev:a:$slot:" . $d['request']],
+                    ['text' => $this->t('Отклонить', 'Reject'), 'callback_data' => "dev:d:$slot:" . $d['request']]]]);
+        } catch (Throwable $error) {
+            error_log('device notice unavailable');
+        }
+    }
+
+    /** Admin view of every allocated place. Unused places can be removed. */
+    private function deviceAdminMenu(string $chat): void
+    {
+        $lines = [$this->t('<b>Устройства с подтверждением</b>', '<b>Owner-approved devices</b>'),
+            $this->t("Выделите отдельное место для каждого устройства. Укажите числовой ID владельца и название. Для постоянного релея добавьте его точное имя после |.\n<code>/devicegrant 123456789 Телефон|Имя релея</code>\nБез суффикса профиль ведёт на основной сервер. Для второго устройства выделите место с другим названием.",
+                "Allocate a separate place for each device. Enter its owner’s numeric Telegram ID and a name. Append | and the exact relay name to use a fixed relay.\n<code>/devicegrant 123456789 Phone|Relay name</code>\nOmit the suffix for the main server. Use another name for a second place.")];
+        $buttons = [];
+        $states = ['idle' => $this->t('ждёт выбора приложения', 'awaiting app choice'), 'invited' => $this->t('ссылка выдана', 'link issued'),
+            'pending' => $this->t('ждёт подтверждения владельца', 'awaiting owner approval'), 'applying' => $this->t('применяется', 'applying'),
+            'active' => $this->t('подтверждено', 'approved'), 'revoking' => $this->t('отзывается', 'revoking')];
+        foreach ($this->deviceState()['vpnbot_devices'] ?? [] as $slot => $d) {
+            if (count($lines) >= 40) { $lines[] = '…'; break; }
+            $route = $d['relay'] === '' ? $this->t('основной сервер', 'main server') : self::esc($d['relay']);
+            $lines[] = '• <code>' . self::esc($d['owner']) . '</code> · ' . self::esc($d['name']) . ' · ' . $route . ' · ' . ($states[$d['state']] ?? self::esc($d['state']));
+            if (!in_array($d['state'], ['active', 'applying', 'revoking'], true) && count($buttons) < 20) {
+                $buttons[] = [['text' => $this->t('Удалить место · ', 'Remove place · ') . $d['name'] . ' · ' . $d['owner'], 'callback_data' => "dev:x:$slot"]];
+            }
+        }
+        if (count($lines) === 2) $lines[] = $this->t('Мест пока нет.', 'No places yet.');
+        else $lines[] = $this->t('Подтверждённое устройство отзывает владелец в /devices или отключает администратор в меню пользователей Xray.', 'An approved device is revoked by its owner in /devices or disabled by the administrator in the Xray users menu.');
+        $lines[] = "\n" . $this->t('Для человека без Telegram нажмите «Устройство без Telegram»: место будет вашим, ссылку и QR-код вы передадите сами, подтверждать будете в своём /devices.', 'For a person without Telegram press “Device without Telegram”: the place is yours, you hand over the link and QR code yourself and approve in your own /devices.');
+        array_unshift($buttons, [['text' => $this->t('➕ Устройство без Telegram', '➕ Device without Telegram'), 'callback_data' => 'dev:self']]);
+        $buttons[] = $this->menuHelpButton('devices');
+        $this->send($chat, implode("\n", $lines), button: $buttons);
+    }
 
     private function deviceClientIndex(array $xr, string $slot): ?int
     {
@@ -248,7 +378,7 @@ trait BotDeviceSubscriptions
             $d['kind'] = $kind;
             if ($kind === 'prizrak') $d['age_recipient'] = $recipient;
             $import = $this->issueDeviceLink($d, $slot);
-            $d['expires'] = time() + self::DEVICE_INVITE_TTL;
+            $d['expires'] = time() + ($this->admin ? self::DEVICE_ADMIN_INVITE_TTL : self::DEVICE_INVITE_TTL);
             if ($kind === 'age') {
                 $d['binding'] = $recipient;
                 $d['request'] = bin2hex(random_bytes(8));
@@ -316,6 +446,52 @@ trait BotDeviceSubscriptions
         });
     }
 
+    /**
+     * Pre-binding: the owner enters the HWID the app shows. Only that device can then load the profile,
+     * and it is approved at once instead of waiting for the first request and a second confirmation.
+     */
+    public function deviceBindHwid(string $slot, string $hwid): void
+    {
+        if (!self::validSubscriptionHwid($hwid)) throw new InvalidArgumentException('Invalid HWID');
+        $request = $this->deviceLock(function () use ($slot, $hwid) {
+            $x = $this->deviceState(); $d = $this->ownedDevice($x, $slot);
+            if (!self::deviceUsesHwid((string) ($d['kind'] ?? '')) || !in_array($d['state'], ['invited', 'pending'], true)
+                || ($d['expires'] ?? 0) <= time() || !preg_match('~^[a-f0-9]{32}$~D', (string) ($d['binding_salt'] ?? ''))) throw new RuntimeException('Choose the app first');
+            // The owner's statement replaces a request from an unknown device.
+            $d['binding'] = hash_hmac('sha256', $hwid, $d['binding_salt']);
+            $d['fingerprint'] = substr(hash('sha256', $hwid), 0, 12);
+            $d['request'] = bin2hex(random_bytes(8));
+            $d['state'] = 'pending';
+            unset($d['device']);
+            $x['vpnbot_devices'][$slot] = $d;
+            $this->saveXray($x);
+            return $d['request'];
+        });
+        if (!$this->deviceDecision($slot, $request, 'approve')) throw new RuntimeException('Device change unconfirmed');
+    }
+
+    /** Reply to the "Device without Telegram" prompt: "Name" or "Name|Relay". The place belongs to the administrator. */
+    private function deviceSelfReply(string $text): void
+    {
+        $owner = $this->deviceOwner();
+        if (!$this->admin || $owner === '') return;
+        $parts = explode('|', trim(preg_replace('~\s+~u', ' ', $text)), 2);
+        $name = trim($parts[0]);
+        $relay = trim($parts[1] ?? '');
+        if (($problem = $this->deviceGrantProblem($name, $relay)) !== '') {
+            $this->send($owner, $problem . "\n" . $this->t('Нажмите «Устройство без Telegram» ещё раз.', 'Press “Device without Telegram” again.'));
+            return;
+        }
+        try {
+            $this->allocateDevice($owner, $name, $relay);
+        } catch (Throwable $error) {
+            $this->send($owner, $this->t('Место не создано. Повторите через минуту.', 'The place was not created. Try again in a minute.'));
+            return;
+        }
+        $this->send($owner, $this->t('Место «', 'Place “') . self::esc($name) . $this->t('» создано на вас. Выберите приложение ниже, передайте ссылку или QR-код человеку, а после импорта подтвердите устройство. Если знаете HWID устройства, привяжите его заранее — тогда подтверждать не придётся.', '” is yours. Choose the app below, hand over the link or QR code and approve the device after import. If you know the device’s HWID, pre-bind it so no approval is needed.'));
+        $this->deviceOwnerMenu();
+    }
+
     private function deviceClientUsable(array $client, int $index): bool
     {
         return empty($client['off']) && (empty($client['time']) || (int) $client['time'] > time())
@@ -349,15 +525,20 @@ trait BotDeviceSubscriptions
                     $d['fingerprint'] = substr(hash('sha256', $hwid), 0, 12);
                     $d['request'] = bin2hex(random_bytes(8));
                     $d['state'] = 'pending';
+                    if ($info = self::deviceRequestInfo()) $d['device'] = $info;
                     $x['vpnbot_devices'][$slot] = $d;
                     $this->saveXray($x);
+                    $this->devicePendingNotice = [$slot, $d];
                 }
                 if (!hash_equals((string) ($d['binding'] ?? ''), $binding)) {
                     $hwidStatus['full'] = isset($d['binding']);
                     return [403, '', ''];
                 }
             }
-            if ($d['state'] !== 'active') return [403, '', ''];
+            if ($d['state'] !== 'active') {
+                if ($hwidStatus !== null) $hwidStatus['pending'] = true;
+                return [403, '', ''];
+            }
             $i = $this->deviceClientIndex($x, $slot);
             if ($i === null || !$this->deviceClientUsable($x['inbounds'][0]['settings']['clients'][$i], $i)) return [404, '', ''];
             $relay = $d['relay'];
@@ -374,7 +555,8 @@ trait BotDeviceSubscriptions
                 if (count($profile['outbounds'] ?? []) !== 1) return [503, '', ''];
                 $profile['outbounds'][0]['tag'] = 'VPNBot';
                 $profile['routing'] = ['domainStrategy' => 'AsIs', 'rules' => [['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => 'VPNBot']]];
-                if (self::exitFullId($client) !== '-' && !$this->applyFullDns($profile, 'v2ray', $this->getPacConf(), $client['id'], $this->getHashBot())) return [503, '', ''];
+                if (self::exitFullId($client) !== '-' && self::fullDnsRoute($pac = $this->getPacConf()) !== 'off'
+                    && !$this->applyFullDns($profile, 'v2ray', $pac, $client['id'], $this->getHashBot(), 0, self::fullDnsTunnel($pac, $relay !== '') && self::fullDnsServerActive($x))) return [503, '', ''];
                 $body = $this->happJsonDocument($profile, $d['name'], $routing);
                 return [200, 'application/json', $method === 'HEAD' ? '' : $body];
             }
@@ -395,7 +577,8 @@ trait BotDeviceSubscriptions
             if (count($profile['proxies'] ?? []) !== 1) return [503, '', ''];
             $profile['proxies'][0]['name'] = 'VPNBot';
             $profile += ['mixed-port' => 7890, 'allow-lan' => false, 'mode' => 'rule', 'rules' => ['MATCH,VPNBot']];
-            if (self::exitFullId($client) !== '-' && !$this->applyFullDns($profile, 'clash', $this->getPacConf(), $client['id'], $this->getHashBot())) return [503, '', ''];
+            if (self::exitFullId($client) !== '-' && self::fullDnsRoute($pac = $this->getPacConf()) !== 'off'
+                && !$this->applyFullDns($profile, 'clash', $pac, $client['id'], $this->getHashBot(), 0, self::fullDnsTunnel($pac, $relay !== '') && self::fullDnsServerActive($x))) return [503, '', ''];
             return [200, 'application/octet-stream', $method === 'HEAD' ? '' : DeviceProfileCrypto::encrypt(yaml_emit($profile), $recipient)];
         });
     }
@@ -408,6 +591,11 @@ trait BotDeviceSubscriptions
             if ($status === 200 && $routing !== null) header('routing: ' . $routing);
             if ($hwidStatus !== null && in_array($status, [200, 403], true)) {
                 self::subscriptionHwidHeaders(true, $hwidStatus['missing'], $hwidStatus['full']);
+                // Apps such as Happ show this text instead of a bare 403.
+                $notice = $status === 200 ? '' : ($hwidStatus['missing'] ? $this->t('Включите отправку HWID в настройках приложения', 'Enable sending HWID in the app settings')
+                    : ($hwidStatus['full'] ? $this->t('Ссылка привязана к другому устройству', 'This link is bound to another device')
+                        : (!empty($hwidStatus['pending']) ? $this->t('Подтвердите устройство в боте (/devices) и обновите подписку', 'Approve this device in the bot (/devices), then refresh') : '')));
+                if ($notice !== '') header('announce: base64:' . base64_encode($notice));
                 if ($status === 200) {
                     header('Profile-Title: base64:' . base64_encode('VPNBot'));
                     header('Profile-Update-Interval: 12');
@@ -420,6 +608,7 @@ trait BotDeviceSubscriptions
             if ($type === 'application/octet-stream') header('Content-Disposition: attachment; filename="mihomo.yaml.age"');
             if ($status === 200) echo $body;
         } catch (Throwable $error) { http_response_code(503); header('Retry-After: 30'); }
+        $this->notifyDevicePending();
     }
 
     private function deviceOwnerMenu(): void
@@ -443,11 +632,11 @@ trait BotDeviceSubscriptions
                     ['text' => $this->t('Другой клиент с HWID', 'Other HWID client'), 'callback_data' => 'dev:g:' . $slot]];
             } elseif ($d['state'] === 'invited') {
                 $lines[] = $this->t('Включите отправку HWID и импортируйте подписку. Затем откройте /devices.', 'Enable HWID in the app and import the subscription. Then open /devices.');
+                if (self::deviceUsesHwid($d['kind'])) $buttons[] = [['text' => $this->t('Привязать HWID заранее', 'Pre-bind HWID'), 'callback_data' => 'dev:w:' . $slot]];
                 $buttons[] = [['text' => $this->t('Отменить приглашение', 'Cancel invitation'), 'callback_data' => "dev:c:$slot:" . substr($d['token_hash'], 0, 16)]];
             } elseif ($d['state'] === 'pending' || $d['state'] === 'applying') {
-                $fingerprint = $d['kind'] === 'age' ? substr(hash('sha256', $d['binding']), 0, 12) : $d['fingerprint'];
-                $lines[] = match ($d['kind']) { 'age' => 'MiHomo', 'happ' => 'Happ', 'happconfig' => 'Happ · Xray JSON', 'prizrak' => 'Prizrak-Box', default => 'HWID' } . ' · ' . $this->t('отпечаток', 'fingerprint') . ' <code>' . $fingerprint . '</code>';
-                $lines[] = $this->t('Сверьте первые 12 символов SHA-256 публичного ключа или HWID устройства (без перевода строки).', 'Compare the first 12 hexadecimal characters of the SHA-256 of your public key or device HWID, without a newline.');
+                $lines[] = $this->devicePendingText($d);
+                $lines[] = $this->t('Сверьте модель устройства и время импорта. Отпечаток — первые 12 символов SHA-256 публичного ключа или HWID (без перевода строки).', 'Check the device model and the import time. The fingerprint is the first 12 hexadecimal characters of the SHA-256 of the public key or HWID, without a newline.');
                 $buttons[] = [['text' => $this->t('Подтвердить', 'Approve') . ' · ' . $d['name'], 'callback_data' => "dev:a:$slot:" . $d['request']],
                     ['text' => $this->t('Отклонить', 'Reject'), 'callback_data' => 'dev:' . ($d['state'] === 'pending' ? 'd' : 'r') . ':' . $slot . ':' . $d['request']]];
             } else {
@@ -461,17 +650,42 @@ trait BotDeviceSubscriptions
                 $lines = []; $buttons = [];
             }
         }
-        if (count($lines) === 1 && !$buttons) $lines[] = $this->t('Администратор может выделить место по вашему числовому ID Telegram.', 'Ask the administrator to allocate a place to your numeric Telegram ID.');
-        $buttons[] = [['text' => $this->t('Обновить', 'Refresh'), 'callback_data' => 'dev:list']];
+        if (count($lines) === 1 && !$buttons) $lines[] = $this->t('Мест пока нет. Перешлите администратору ваш числовой ID: ', 'No places yet. Send the administrator your numeric ID: ') . '<code>' . self::esc($owner) . '</code>';
+        $buttons[] = [['text' => $this->t('Обновить', 'Refresh'), 'callback_data' => 'dev:list'], ['text' => $this->t('Как подключить', 'How to connect'), 'callback_data' => 'dev:help']];
         $this->send($owner, implode("\n", $lines) ?: $this->t('Мои устройства', 'My devices'), button: $buttons);
+    }
+
+    private function deviceOwnerHelp(): string
+    {
+        return $this->t("<b>Как подключить устройство</b>\n\n"
+            . "1. Администратор выделяет вам место по числовому ID — он показан здесь, пока мест нет.\n"
+            . "2. В /devices у места выберите приложение: <b>Happ · crypt4</b>, <b>Happ · Xray JSON</b> или <b>Prizrak-Box</b>. Бот пришлёт ссылку и QR-код.\n"
+            . "3. В приложении включите отправку HWID и откройте ссылку или отсканируйте QR-код.\n"
+            . "4. Придёт «Новый запрос устройства» с моделью и ОС. Если это ваше устройство, нажмите «Подтвердить».\n"
+            . "5. Обновите подписку в приложении.\n\n"
+            . "Ссылка действует 15 минут. Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
+            . "Prizrak-Box: создайте ключи age на устройстве и отправьте только публичный: <code>/deviceprizrak номер_места age1…</code>.\n\n"
+            . "«Отозвать» закрывает доступ устройства, место остаётся. «Сменить ссылку» выдаёт новую ссылку, прежняя перестаёт работать.\n\n"
+            . "Если Happ пишет «Ссылка привязана к другому устройству», её открыло другое устройство: отзовите место и выберите приложение заново.",
+            "<b>How to connect a device</b>\n\n"
+            . "1. The administrator allocates a place to your numeric ID, shown here while you have no places.\n"
+            . "2. In /devices choose the app for the place: <b>Happ · crypt4</b>, <b>Happ · Xray JSON</b> or <b>Prizrak-Box</b>. The bot sends a link and a QR code.\n"
+            . "3. Enable sending HWID in the app and open the link or scan the QR code.\n"
+            . "4. A “New device request” with the model and OS arrives. If it is your device, press “Approve”.\n"
+            . "5. Refresh the subscription in the app.\n\n"
+            . "The link is valid for 15 minutes. If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
+            . "Prizrak-Box: generate age keys on the device and send only the public one: <code>/deviceprizrak place_number age1…</code>.\n\n"
+            . "“Revoke” closes the device’s access; the place stays. “Replace link” issues a new link and the old one stops working.\n\n"
+            . "If Happ says “This link is bound to another device”, another device opened it: revoke the place and choose the app again.");
     }
 
     private function deviceTelegramUpdate(): bool
     {
         $cb = (string) ($this->input['callback'] ?? '');
         $message = (string) ($this->input['message'] ?? '');
-        $cmd = $cb !== '' ? $cb : $message;
-        if (!preg_match('~^(?:/devices$|/deviceAdmin$|/devicegrant(?: |$)|/device(?:age|prizrak)(?: |$)|/agekey(?: |$)|dev:)~D', $cmd)) return false;
+        $cmd = $cb !== '' ? $cb : self::deviceCommandText($message);
+        if ($cmd === '/device') $cmd = '/devices';
+        if (!preg_match('~^(?:/devices$|/deviceAdmin$|/devicegrant(?: |$)|/device(?:age|prizrak|hwid)(?: |$)|/agekey(?: |$)|dev:)~D', $cmd)) return false;
         $owner = $this->deviceOwner();
         if ($owner === '') return true;
         try {
@@ -499,15 +713,59 @@ trait BotDeviceSubscriptions
                 }
                 return true;
             }
-            if ($cmd === '/deviceAdmin' || str_starts_with($cmd, '/devicegrant')) {
+            if ($cmd === '/deviceAdmin' || str_starts_with($cmd, '/devicegrant') || preg_match('~^dev:(?:x:[a-f0-9]{16}|self)$~D', $cmd)) {
                 if (!$this->admin) return true;
-                if (preg_match('~^/devicegrant ([1-9][0-9]{0,15}) ([^|\r\n]{1,96})(?:\|([^|\r\n]{1,128}))?$~uD', $cmd, $m)) {
-                    $this->allocateDevice($m[1], trim($m[2]), trim($m[3] ?? ''));
-                    $this->send($owner, $this->t('Место выделено. Владелец открывает /devices в личном чате с ботом.', 'Place allocated. The owner opens /devices in a private chat with the bot.'));
+                if ($cmd === 'dev:self') {
+                    $r = $this->send($owner, $this->t("Введите название устройства, например <code>Мама телефон</code>. Для постоянного релея добавьте его имя после |: <code>Мама телефон|Имя релея</code>.", "Enter the device name, e.g. <code>Mom phone</code>. Append | and a relay name for a fixed relay: <code>Mom phone|Relay name</code>."),
+                        reply: $this->t('Название устройства', 'Device name'));
+                    $this->stashReply($r, ['start_message' => $this->input['message_id'] ?? 0, 'callback' => 'deviceSelfReply', 'args' => []]);
+                } elseif (preg_match('~^/devicegrant ([1-9][0-9]{0,15}) ([^|\r\n]{1,96})(?:\|([^|\r\n]{1,128}))?$~uD', $cmd, $m)) {
+                    $name = trim($m[2]);
+                    $relay = trim($m[3] ?? '');
+                    if (($problem = $this->deviceGrantProblem($name, $relay)) !== '') {
+                        $this->send($owner, $problem);
+                        return true;
+                    }
+                    $this->allocateDevice($m[1], $name, $relay);
+                    $route = $relay === '' ? $this->t('основной сервер', 'main server') : self::esc($relay);
+                    $this->send($owner, $this->t('Место выделено: ', 'Place allocated: ') . self::esc($name) . ' · ' . $route . ' · ID <code>' . $m[1] . '</code>. '
+                        . $this->t('Владелец открывает /devices в личном чате с ботом.', 'The owner opens /devices in a private chat with the bot.'));
+                    if ($m[1] !== $owner) {
+                        // Telegram delivers this only after the owner has started the bot.
+                        $this->send($m[1], $this->t('Администратор выделил место для устройства «', 'The administrator allocated a device place “') . self::esc($name)
+                            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'));
+                    }
+                } elseif (preg_match('~^dev:x:([a-f0-9]{16})$~D', $cmd, $m)) {
+                    $this->deviceLock(function () use ($m) {
+                        $x = $this->deviceState();
+                        $d = $x['vpnbot_devices'][$m[1]] ?? null;
+                        if (is_array($d) && !in_array($d['state'], ['active', 'applying', 'revoking'], true) && $this->deviceClientIndex($x, $m[1]) === null) {
+                            unset($x['vpnbot_devices'][$m[1]]);
+                            $this->saveXray($x);
+                        }
+                        return true;
+                    });
+                    $this->deviceAdminMenu($owner);
                 } else {
-                    $this->send($owner, $this->t("Выделите отдельное место для каждого устройства. Укажите числовой ID владельца и название. Для постоянного релея добавьте его точное имя после |.\n<code>/devicegrant 123456789 Телефон|Имя релея</code>\nБез суффикса профиль ведёт на основной сервер. Для второго устройства выделите место с другим названием.",
-                        "Allocate a separate place for each device. Enter its owner’s numeric Telegram ID and a name. Append | and the exact relay name to use a fixed relay.\n<code>/devicegrant 123456789 Phone|Relay name</code>\nOmit the suffix for the main server. Use another name for a second place."));
+                    $this->deviceAdminMenu($owner);
                 }
+                return true;
+            }
+            if ($cmd === 'dev:help') {
+                $this->send($owner, $this->deviceOwnerHelp());
+                return true;
+            }
+            if (preg_match('~^dev:w:([a-f0-9]{16})$~D', $cmd, $m)) {
+                $this->ownedDevice($this->deviceState(), $m[1]);
+                $this->send($owner, $this->t('Скопируйте HWID из приложения на устройстве и отправьте:', 'Copy the HWID from the app on the device and send:')
+                    . "\n<code>/devicehwid {$m[1]} HWID</code>\n"
+                    . $this->t('Устройство будет подтверждено сразу. Профиль получит только приложение с этим HWID; остальные получат отказ.', 'The device is approved at once. Only the app with this HWID receives the profile; others are refused.'));
+                return true;
+            }
+            if (preg_match('~^/devicehwid ([a-f0-9]{16}) (\S{1,128})$~D', $cmd, $m)) {
+                $this->deviceBindHwid($m[1], $m[2]);
+                $this->send($owner, $this->t('HWID привязан, устройство подтверждено. Импортируйте ссылку или обновите подписку в приложении.', 'HWID bound and the device approved. Import the link or refresh the subscription in the app.'));
+                $this->deviceOwnerMenu();
                 return true;
             }
             if (preg_match('~^dev:([hmpgj]):([a-f0-9]{16})$~D', $cmd, $m)) {
@@ -522,16 +780,22 @@ trait BotDeviceSubscriptions
                     $kind = match ($m[1]) { 'h' => 'happ', 'j' => 'happconfig', default => 'hwid' };
                     $link = $this->deviceInvite($m[2], $kind);
                     $hint = in_array($kind, ['happ', 'happconfig'], true) ? $this->t('Happ получает персональную ссылку crypt4 локальной генерации. Профиль загружается напрямую с бота по HTTPS.', 'Happ uses a locally generated crypt4 link. The profile downloads directly from the bot over HTTPS.') . "\n" : '';
-                    $this->send($owner, $hint . $this->t('Включите отправку HWID и откройте ссылку на своём устройстве. В течение 15 минут откройте /devices, сверьте отпечаток и подтвердите устройство. После этого повторите импорт или обновите подписку.', 'Enable HWID and open this link on your device. Within 15 minutes open /devices, compare the fingerprint and approve your device. Then retry the import or refresh the subscription.') . "\n" . $this->deviceImportText($link));
+                    $this->send($owner, $hint . $this->t('Включите отправку HWID и откройте ссылку на устройстве. В течение ', 'Enable HWID and open this link on the device. Within ') . $this->deviceTtlText()
+                        . $this->t(' подтвердите устройство: придёт сообщение «Новый запрос устройства», либо откройте /devices. Затем обновите подписку. Знаете HWID — нажмите в /devices «Привязать HWID заранее».', ' approve the device from the “New device request” message or in /devices. Then refresh the subscription. If you know the HWID, use “Pre-bind HWID” in /devices.')
+                        . "\n" . $this->deviceImportText($link));
+                    $this->deviceSendQr($owner, $link, (string) ($this->deviceState()['vpnbot_devices'][$m[2]]['name'] ?? ''));
                 }
                 return true;
             }
             if (preg_match('~^/device(age|prizrak) ([a-f0-9]{16}) (age1[0-9a-z]{58})$~D', $cmd, $m)) {
                 $link = $this->deviceInvite($m[2], $m[1], $m[3]);
-                $this->send($owner, $this->t('Сохраните ссылку. Для Prizrak-Box сначала импортируйте её с включённым HWID. Подтвердите отпечаток в /devices в течение 15 минут, затем обновите профиль.', 'Save the encrypted profile URL. For Prizrak-Box, import with HWID enabled first. Confirm the fingerprint in /devices within 15 minutes, then refresh.') . "\n" . $this->deviceImportText($link));
+                $this->send($owner, $this->t('Сохраните ссылку. Для Prizrak-Box сначала импортируйте её с включённым HWID. Подтвердите устройство в течение ', 'Save the encrypted profile URL. For Prizrak-Box, import with HWID enabled first. Approve the device within ') . $this->deviceTtlText()
+                    . $this->t(', затем обновите профиль.', ', then refresh.') . "\n" . $this->deviceImportText($link));
+                $this->deviceSendQr($owner, $link, (string) ($this->deviceState()['vpnbot_devices'][$m[2]]['name'] ?? ''));
             } elseif (preg_match('~^dev:l:([a-f0-9]{16}):([a-f0-9]{16})$~D', $cmd, $m)) {
                 $link = $this->refreshDeviceLink($m[1], $m[2]);
-                $this->send($owner, $this->t('Новая ссылка для подтверждённого устройства', 'New link for the approved device') . "\n" . $this->deviceImportText($link));
+                $this->send($owner, $this->t('Новая ссылка для подтверждённого устройства. Прежняя больше не работает.', 'New link for the approved device. The previous one no longer works.') . "\n" . $this->deviceImportText($link));
+                $this->deviceSendQr($owner, $link, (string) ($this->deviceState()['vpnbot_devices'][$m[1]]['name'] ?? ''));
             } elseif (preg_match('~^dev:([adrc]):([a-f0-9]{16}):([a-f0-9]{16})$~D', $cmd, $m)) {
                 if ($m[1] === 'c') {
                     $this->deviceLock(function () use ($m) {
@@ -542,13 +806,23 @@ trait BotDeviceSubscriptions
                         }
                         return true;
                     });
-                } else {
-                    $this->deviceDecision($m[2], $m[3], ['a' => 'approve','d' => 'deny','r' => 'revoke'][$m[1]]);
+                } elseif ($this->deviceDecision($m[2], $m[3], ['a' => 'approve','d' => 'deny','r' => 'revoke'][$m[1]]) && $m[1] === 'a') {
+                    $this->send($owner, $this->t('Устройство подтверждено. Обновите подписку в приложении. Если её нет в списке, повторно импортируйте ту же ссылку.', 'Device approved. Refresh the subscription in the app. If it is not listed, import the same link again.'));
                 }
             }
             $this->deviceOwnerMenu();
         } catch (Throwable $error) {
-            $this->send($owner, $this->t('Действие не подтверждено. Проверьте HTTPS, публичный ключ, имя релея и текущее состояние в /devices.', 'Action unconfirmed. Check HTTPS, public recipient, relay name and current state in /devices.'));
+            $known = [
+                'Invitation already pending' => $this->t('Ссылка уже выдана и ещё действует. Откройте её на устройстве или отмените приглашение в /devices.', 'A link is already issued and still valid. Open it on the device or cancel the invitation in /devices.'),
+                'Invalid HWID' => $this->t('HWID: от 1 до 128 латинских букв, цифр и символов _ . : -', 'HWID: 1 to 128 Latin letters, digits and _ . : - characters.'),
+                'Choose the app first' => $this->t('Сначала выберите приложение для этого места в /devices: HWID привязывается к выданной ссылке.', 'Choose the app for this place in /devices first: the HWID binds to the issued link.'),
+                'Device change unconfirmed' => $this->t('Xray не подтвердил изменение. Откройте /devices и повторите подтверждение.', 'Xray did not confirm the change. Open /devices and approve again.'),
+                'Revoke the previous device first' => $this->t('Сначала отзовите прежнее устройство этого места в /devices.', 'Revoke the previous device of this place in /devices first.'),
+                'Device state busy' => $this->t('Бот применяет настройки Xray. Повторите через минуту.', 'The bot is applying Xray settings. Try again in a minute.'),
+                'Encrypted HWID profile required' => $this->t('Включён обязательный HWID: выберите Happ или Prizrak-Box.', 'Mandatory HWID is enabled: choose Happ or Prizrak-Box.'),
+                $this->t('Для регистрации устройств нужен HTTPS.', 'Device registration requires HTTPS.') => $this->t('Для регистрации устройств нужен HTTPS-сертификат бота.', 'Device registration requires the bot’s HTTPS certificate.'),
+            ];
+            $this->send($owner, $known[$error->getMessage()] ?? $this->t('Действие не подтверждено. Проверьте HTTPS, публичный ключ, имя релея и текущее состояние в /devices.', 'Action unconfirmed. Check HTTPS, public recipient, relay name and current state in /devices.'));
         }
         return true;
     }

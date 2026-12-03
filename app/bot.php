@@ -1113,8 +1113,12 @@ class Bot
             case preg_match('~^/exitCreate$~', $this->input['callback'], $m):
                 $this->exitCreateMenu();
                 break;
-            case preg_match('~^/exitDnsBackup ([01])$~D', $this->input['callback'], $m):
-                $this->exitDnsBackup($m[1] === '1');
+            case preg_match('~^/exitDnsBackup ([01])( route)?$~D', $this->input['callback'], $m):
+                $this->exitDnsBackup($m[1] === '1', !empty($m[2]));
+                break;
+            case preg_match('~^/exitDnsRoute(?: (auto|tunnel|direct|off))?$~D', $this->input['callback'], $m):
+                if (empty($m[1])) $this->exitDnsRouteMenu();
+                else $this->exitDnsRoute($m[1]);
                 break;
             case preg_match('~^/exitOrder$~', $this->input['callback'], $m):
                 $this->exitOrderMenu();
@@ -4266,7 +4270,8 @@ class Bot
         $rules = [];
         $unavailable = [];
         foreach (($c['routing']['rules'] ?? []) as $r) {
-            if (in_array($r['ruleTag'] ?? '', ['vpnbot:ipv6:relay-guard', 'vpnbot:exit:full-guard'], true)) continue;
+            if (in_array($r['ruleTag'] ?? '', ['vpnbot:ipv6:relay-guard', 'vpnbot:exit:full-guard'], true)
+                || str_starts_with((string) ($r['ruleTag'] ?? ''), self::FULL_DNS_RULE)) continue;
             if (str_starts_with($r['ruleTag'] ?? '', self::EXIT_UNAVAILABLE)) { $unavailable[] = $r; continue; }
             $in  = (array) ($r['inboundTag'] ?? []);
             $ip  = (array) ($r['ip'] ?? []);
@@ -4288,6 +4293,9 @@ class Bot
             }
         }
 
+        if (isset($c['outbounds']) && is_array($c['outbounds'])) {
+            $c['outbounds'] = array_values(array_filter($c['outbounds'], static fn($o) => ($o['tag'] ?? '') !== self::FULL_DNS_SERVER_TAG));
+        }
         if (empty($tags)) {
             $c['routing']['rules'] = array_merge($unavailable, $rules);
             return;
@@ -4315,6 +4323,11 @@ class Bot
             if (!empty($client['exit_relay']) && !empty($client['exit_ipv6']) && empty($client['off']) && !empty($client['email'])) $strictRelay[] = $client['email'];
         }
         if ($fullUsers) {
+            // DoH полного профиля через туннель идёт в nginx этого сервера, а не на узел.
+            if ($doh = $this->fullDnsServerRules($fullUsers)) {
+                array_push($guards, ...$doh);
+                $c['outbounds'][] = self::fullDnsServerOutbound();
+            }
             // Полный выход допускает явный WARP только через аутентифицированный
             // клиентский вход. Служебные и пользовательские SOCKS-входы остаются за запретом.
             array_push($guards, ...self::warpClientRules(array_intersect($warpTags, $clientTags), $warpSocksIp));
@@ -7679,6 +7692,7 @@ NFT;
             // строки. Идемпотентна и на «нечего менять» выходит сразу.
             'migrateDohClientIds',
             'ensureNginxPhpMultipartGuard',
+            'ensureFullDnsServerRoute',
             'reconcileManagedUpstreams',
             'autoAnalyzeLogs',
             'xrayStatsUser',
@@ -23922,6 +23936,7 @@ DNS-over-HTTPS with IP:
                 'callback_data' => '/setHwidDevices',
             ],
         ];
+        $data[] = $this->menuHelpButton('devices', 'limit');
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -34736,7 +34751,8 @@ DNS-over-HTTPS with IP:
 
         $c = self::expandRelayPlaceholders($c, $this->relayTemplateData($pac));
 
-        $strictDns = !$ruleSetReq && self::exitFullId($client) !== '-' && in_array($type, ['sing', 'clash', 'v2ray'], true);
+        $strictDns = !$ruleSetReq && self::exitFullId($client) !== '-' && in_array($type, ['sing', 'clash', 'v2ray'], true)
+            && self::fullDnsRoute($pac) !== 'off';
         if ($connectionOnly) {
             if ($deviceSlot !== null && $relayCfg) $this->applyRelay($c, $_GET['t'], 0, $relayCfg);
             return json_encode($c,
@@ -34836,7 +34852,7 @@ DNS-over-HTTPS with IP:
             }
         }
         if (!$ruleSetReq) $this->appendXrayProtocols($c, $client, (string) $_GET['t'], (int) $index, $relayCfg, !$replacement);
-        if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index)) {
+        if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index, self::fullDnsTunnel($pac, $relayCfg !== null) && self::fullDnsServerActive($xr))) {
             if ($return) return '';
             $this->subSecurityHeaders();
             http_response_code(503);
@@ -36225,7 +36241,7 @@ DNS-over-HTTPS with IP:
             // Upgrade the shipped format on existing installations, preserving other log formats.
             $text = preg_replace_callback('~^[ \t]*log_format[ \t]+(?:noargs|nopath)\s+[^;]+;~m',
                 static fn($m) => str_replace(' "$http_user_agent"', '', $m[0]), $text);
-            return self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text)));
+            return self::nginxInternalTls(self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text))));
         };
         if (is_file($template)) {
             $body = (string) file_get_contents($template);

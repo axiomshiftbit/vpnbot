@@ -1931,6 +1931,7 @@ AWK;
         $backup = !empty($this->getPacConf()['full_dns_backup']);
         $data[] = [['text' => ($backup ? '✅ ' : '⬜ ') . $this->t('Резерв полных профилей · публичный AdGuard DNS', 'Full-profile backup · public AdGuard DNS'),
             'callback_data' => '/exitDnsBackup ' . ($backup ? '0' : '1')]];
+        $data[] = [['text' => $this->t('🧭 DNS полных профилей: ', '🧭 Full-profile DNS: ') . $this->fullDnsRouteLabel(self::fullDnsRoute($this->getPacConf())), 'callback_data' => '/exitDnsRoute']];
         if ($nodes) $data[] = [['text' => $this->t('🔁 Проверить все', '🔁 Check all'), 'callback_data' => '/exitCheckAll'], ['text' => $this->t('🧭 Куда пойдёт домен', '🧭 Where a domain goes'), 'callback_data' => '/exitWhere']];
         $data[] = [['text' => $this->t('🪪 Принимать трафик других ботов', '🪪 Accept traffic from other bots'), 'callback_data' => '/exitRelay']];
         $data[] = $this->menuHelpButton('exitnodes');
