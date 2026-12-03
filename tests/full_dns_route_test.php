@@ -89,14 +89,27 @@ foreach (['nginx.conf', 'nginx_default.conf'] as $file) {
     $doh = implode("\n", $blocks[0]);
     frCheck(count($blocks[0]) >= 2 && !preg_match('~X-(?:Real-IP|Forwarded-For|Forwarded-Host)[ \t]+\$remote_addr~', $doh)
         && substr_count($doh, 'X-Real-IP $vpnbot_doh_peer;') === count($blocks[0]), "$file: DoH passes the guarded peer");
+    // dnsproxy prefers CF-Connecting-IP and True-Client-IP to X-Real-IP; a client must not supply them.
+    frCheck(substr_count($doh, 'CF-Connecting-IP $vpnbot_doh_peer;') === count($blocks[0]) && substr_count($doh, 'True-Client-IP $vpnbot_doh_peer;') === count($blocks[0])
+        && substr_count($doh, 'Forwarded "";') === count($blocks[0]), "$file: DoH overrides every address header AdGuard reads");
     frCheck(str_contains($conf, 'geo $vpnbot_doh_internal_peer {') && str_contains($conf, '10.0.0.0/8 1;') && str_contains($conf, '1 100::1;')
         && Bot::nginxDohPeer($conf) === $conf, "$file: shipped template is already guarded");
 }
 $legacy = "http {\n    server {\n        location /dns-querytest {\n            proxy_set_header X-Real-IP \$remote_addr;\n            proxy_set_header X-Forwarded-For \$remote_addr;\n        }\n        location /pac {\n            proxy_set_header X-Real-IP \$remote_addr;\n        }\n    }\n}\n";
 $fixed = Bot::nginxDohPeer($legacy);
-frCheck(str_contains($fixed, "location /dns-querytest {\n            proxy_set_header X-Real-IP \$vpnbot_doh_peer;\n            proxy_set_header X-Forwarded-For \$vpnbot_doh_peer;")
+frCheck(str_contains($fixed, "location /dns-querytest {\n            proxy_set_header X-Real-IP \$vpnbot_doh_peer;\n")
+    && str_contains($fixed, "proxy_set_header Forwarded \"\";\n            proxy_set_header X-Forwarded-For \$vpnbot_doh_peer;\n        }")
     && str_contains($fixed, "location /pac {\n            proxy_set_header X-Real-IP \$remote_addr;") && substr_count($fixed, 'geo $vpnbot_doh_internal_peer') === 1
     && Bot::nginxDohPeer($fixed) === $fixed, 'Existing installations are upgraded once; other locations keep the client address');
+frCheck(str_contains($fixed, "X-Real-IP \$vpnbot_doh_peer;\n            proxy_set_header CF-Connecting-IP \$vpnbot_doh_peer;\n            proxy_set_header True-Client-IP \$vpnbot_doh_peer;\n            proxy_set_header Forwarded \"\";")
+    && substr_count($fixed, 'CF-Connecting-IP') === 1, 'Upgraded DoH location sets CF-Connecting-IP and True-Client-IP itself');
+// The previous release already passes $vpnbot_doh_peer in X-Real-IP but not the headers dnsproxy reads first.
+$previous = preg_replace('~^[ \t]*proxy_set_header (?:CF-Connecting-IP|True-Client-IP|Forwarded) [^\n]*\n~m', '', $fixed);
+$upgraded = Bot::nginxDohPeer($previous);
+frCheck(!str_contains($previous, 'CF-Connecting-IP') && $upgraded === $fixed && Bot::nginxDohPeer($upgraded) === $upgraded,
+    'Installations of the previous release get the header override once');
+$commented = "http {\n#     location /dns-queryx {\n#         proxy_set_header X-Real-IP \$remote_addr;\n#     }\n}\n";
+frCheck(str_contains(Bot::nginxDohPeer($commented), "#         proxy_set_header CF-Connecting-IP \$vpnbot_doh_peer;\n"), 'Commented DoH templates keep their comment prefix');
 $prepared = Bot::nginxInternalTls($text);
 frCheck(str_contains($prepared, "proxy_protocol default_server;\n    listen 10.10.0.2:10443 ssl default_server;\n") && Bot::nginxInternalTls($prepared) === $prepared
     && substr_count($prepared, '10443') === 1, 'nginx internal TLS listener is added once, comments untouched');

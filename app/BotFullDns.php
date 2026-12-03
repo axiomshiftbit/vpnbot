@@ -309,7 +309,8 @@ trait BotFullDns
      * traffic: the Reality and ShadowTLS fallbacks forward unauthenticated probes, the tunnel route
      * forwards full users. For DoH such a peer is reported as an address from the discard-only prefix
      * (RFC 6666), so only a valid ClientID admits the request. Real client addresses restored from the
-     * PROXY protocol stay as they are.
+     * PROXY protocol stay as they are. Every address header AdGuard reads is set by nginx, so a client
+     * cannot supply its own.
      */
     public const DOH_INTERNAL_PEER = '100::1';
 
@@ -337,8 +338,14 @@ trait BotFullDns
 NGINX;
             $text = (string) preg_replace('~^http[ \t]*\{[ \t]*\r?\n~m', '$0' . $block, $text, 1);
         }
-        return (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)location /dns-query[0-9a-zA-Z]* \{.*?^[ \t]*(?:\#[ \t]*)?\}~ms',
-            static fn($m) => (string) preg_replace('~(proxy_set_header[ \t]+X-(?:Real-IP|Forwarded-For|Forwarded-Host)[ \t]+)\$remote_addr;~', '$1$vpnbot_doh_peer;', $m[0]), $text);
+        return (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)location /dns-query[0-9a-zA-Z]* \{.*?^[ \t]*(?:\#[ \t]*)?\}~ms', static function ($m) {
+            $b = (string) preg_replace('~(proxy_set_header[ \t]+X-(?:Real-IP|Forwarded-For|Forwarded-Host)[ \t]+)\$remote_addr;~', '$1$vpnbot_doh_peer;', $m[0]);
+            // AdGuard (dnsproxy) reads CF-Connecting-IP and True-Client-IP before X-Real-IP, and nginx
+            // passes client headers on: "CF-Connecting-IP: 10.10.0.5" admitted anyone without a ClientID.
+            if (str_contains($b, 'CF-Connecting-IP')) return $b;
+            return (string) preg_replace('~^([ \t]*(?:\#[ \t]*)?)(proxy_set_header[ \t]+X-Real-IP[ \t]+\$vpnbot_doh_peer;)[ \t]*$~m',
+                "$1$2\n$1proxy_set_header CF-Connecting-IP \$vpnbot_doh_peer;\n$1proxy_set_header True-Client-IP \$vpnbot_doh_peer;\n$1proxy_set_header Forwarded \"\";", $b, 1);
+        }, $text);
     }
 
     /** nginx only dispatches here on a transport or service failure of the primary DoH endpoint. */
