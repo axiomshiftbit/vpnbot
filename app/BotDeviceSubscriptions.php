@@ -131,7 +131,9 @@ trait BotDeviceSubscriptions
         if (count($lines) === 2) $lines[] = $this->t('Мест пока нет.', 'No places yet.');
         else $lines[] = $this->t('Подтверждённое устройство отзывает владелец в /devices или отключает администратор в меню пользователей Xray.', 'An approved device is revoked by its owner in /devices or disabled by the administrator in the Xray users menu.');
         $lines[] = "\n" . $this->t('Для человека без Telegram нажмите «Устройство без Telegram»: место будет вашим, ссылку и QR-код вы передадите сами, подтверждать будете в своём /devices.', 'For a person without Telegram press “Device without Telegram”: the place is yours, you hand over the link and QR code yourself and approve in your own /devices.');
-        array_unshift($buttons, [['text' => $this->t('➕ Устройство без Telegram', '➕ Device without Telegram'), 'callback_data' => 'dev:self']], $this->deviceMenuButton());
+        array_unshift($buttons, [['text' => $this->t('➕ Устройство без Telegram', '➕ Device without Telegram'), 'callback_data' => 'dev:self']]);
+        // The shortcut to the own devices is for the main administrator only.
+        if ($this->isOwner()) array_splice($buttons, 1, 0, [$this->deviceMenuButton()]);
         $buttons[] = $this->menuHelpButton('devices');
         $this->send($chat, implode("\n", $lines), button: $buttons);
     }
@@ -716,7 +718,6 @@ trait BotDeviceSubscriptions
             . "3. В приложении включите отправку HWID и откройте ссылку или отсканируйте QR-код.\n"
             . "4. Придёт «Новый запрос устройства» с моделью и ОС. Если это ваше устройство, нажмите «Подтвердить».\n"
             . "5. Обновите подписку в приложении.\n\n"
-            . "Это меню открывается без набора команды: кнопка «Меню» рядом с полем ввода → /devices.\n\n"
             . "Ссылка действует 15 минут. Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
             . "Prizrak-Box: создайте ключи age на устройстве и отправьте только публичный: <code>/deviceprizrak номер_места age1…</code>.\n\n"
             . "«Отозвать» закрывает доступ устройства, место остаётся. «Сменить ссылку» выдаёт новую ссылку, прежняя перестаёт работать.\n\n"
@@ -727,7 +728,6 @@ trait BotDeviceSubscriptions
             . "3. Enable sending HWID in the app and open the link or scan the QR code.\n"
             . "4. A “New device request” with the model and OS arrives. If it is your device, press “Approve”.\n"
             . "5. Refresh the subscription in the app.\n\n"
-            . "This menu opens without typing: the Menu button next to the input field → /devices.\n\n"
             . "The link is valid for 15 minutes. If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
             . "Prizrak-Box: generate age keys on the device and send only the public one: <code>/deviceprizrak place_number age1…</code>.\n\n"
             . "“Revoke” closes the device’s access; the place stays. “Replace link” issues a new link and the old one stops working.\n\n"
@@ -789,7 +789,7 @@ trait BotDeviceSubscriptions
                     if ($m[1] !== $owner) {
                         // Telegram delivers this only after the owner has started the bot.
                         $this->send($m[1], $this->t('Администратор выделил место для устройства «', 'The administrator allocated a device place “') . self::esc($name)
-                            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'), button: [$this->deviceMenuButton()]);
+                            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'));
                     }
                 } elseif (preg_match('~^dev:x:([a-f0-9]{16})$~D', $cmd, $m)) {
                     $this->deviceLock(function () use ($m) {

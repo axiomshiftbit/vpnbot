@@ -39484,25 +39484,29 @@ DNS-over-HTTPS with IP:
         }
     }
 
-    public function setcommands()
+    public function setcommands(?array $admins = null)
     {
-        $data = [
-            'commands' => [
-                [
-                    'command'     => 'menu',
-                    'description' => '...',
-                ],
-                [
-                    'command'     => 'id',
-                    'description' => 'your id telegram',
-                ],
-                [
-                    'command'     => 'devices',
-                    'description' => 'my devices',
-                ],
-            ]
+        if ($admins === null) {
+            require __DIR__ . '/config.php';
+            $admins = array_values((array) ($c['admin'] ?? []));
+        }
+        $commands = [
+            [
+                'command'     => 'menu',
+                'description' => '...',
+            ],
+            [
+                'command'     => 'id',
+                'description' => 'your id telegram',
+            ],
         ];
-        $this->request('setMyCommands', json_encode($data), 1);
+        $this->request('setMyCommands', json_encode(['commands' => $commands]), 1);
+        // /devices in the command menu is shown to the main administrator only.
+        $owner = (int) ($admins[0] ?? 0);
+        if ($owner > 0) {
+            $commands[] = ['command' => 'devices', 'description' => 'my devices'];
+            $this->request('setMyCommands', json_encode(['commands' => $commands, 'scope' => ['type' => 'chat', 'chat_id' => $owner]]), 1);
+        }
     }
 
     // Telegram ограничивает текст после разбора entities: href и HTML-теги

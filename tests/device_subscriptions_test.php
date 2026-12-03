@@ -40,6 +40,8 @@ final class DeviceTestBot extends Bot
     public array $sent = [];
     public array $updated = [];
     public array $exitStub = [];
+    public string $owner = '500';
+    public function isOwner(): bool { return (string) ($this->input['from'] ?? '') === $this->owner; }
     public array $requests = [];
     public function request($method, $data, $json = false) { $this->requests[] = [$method, $data]; return []; }
     public function exitNodes(?array $p = null): array { return $this->exitStub ?: parent::exitNodes($p); }
@@ -481,19 +483,34 @@ dsCheck(in_array('⬜ 📱 realme · @owner_one', $labels, true) && in_array('�
 $tg->telegram('/deviceAdmin', true);
 dsCheck(str_contains($tg->sent[0]['text'], '<code>600</code> @owner_one · realme') && str_contains($tg->sent[0]['text'], '<code>500</code> без Telegram · Мама телефон'), 'the admin device list names owners');
 $tg->exitStub = [];
-// /devices without typing: the bot's command menu and buttons. Start shows nothing to a non-administrator.
+// The command menu and the 📱 My devices button are for the main administrator only; a typed /devices
+// still works for owners. Start shows nothing to a non-administrator.
 $tg->person('700');
 dsCheck(!$tg->telegram('/start') && $tg->sent === [], 'Start does not open the devices for a non-administrator');
 $tg->person('700');
 dsCheck(!$tg->telegram('/start@VPNBot') && $tg->sent === [], 'Start with the bot name neither');
 $tg->person('700');
-dsCheck($tg->telegram('/devices', true) && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'the 📱 My devices button opens the menu');
+dsCheck($tg->telegram('/devices', true) && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'the /devices callback opens the menu');
+$tg->person('700');
+dsCheck($tg->telegram('/devices') && !str_contains(json_encode($tg->sent[0]['button'] ?? []), 'Мои устройства'), 'an owner gets no My devices shortcut');
 $tg->person('500', true);
 dsCheck(!$tg->telegram('/start') && $tg->sent === [], 'Start keeps the administrator menu');
-dsCheck($tg->telegram('/deviceAdmin', true) && str_contains(json_encode($tg->sent[0]['button']), '"\/devices"'), 'the admin list links to the own devices');
+dsCheck($tg->telegram('/deviceAdmin', true) && str_contains(json_encode($tg->sent[0]['button']), '"\/devices"'), 'the main administrator list links to the own devices');
+$tg->person('600', true);
+dsCheck($tg->telegram('/deviceAdmin', true) && !str_contains(json_encode($tg->sent[0]['button']), '"\/devices"')
+    && str_contains(json_encode($tg->sent[0]['button']), 'dev:self'), 'another administrator gets no devices shortcut');
+$tg->person('500', true);
 dsCheck($tg->telegram('/devicegrant 800 Планшет', false) && count($tg->sent) === 2 && $tg->sent[1]['chat'] === '800'
-    && str_contains(json_encode($tg->sent[1]['button']), '"\/devices"'), 'the owner notice carries the devices button');
-$tg->setcommands();
-$commands = json_decode($tg->requests[0][1] ?? '{}', true)['commands'] ?? [];
-dsCheck(($tg->requests[0][0] ?? '') === 'setMyCommands' && in_array('devices', array_column($commands, 'command'), true), 'the bot menu lists /devices');
+    && empty($tg->sent[1]['button']), 'the owner notice carries no devices button');
+$tg->requests = [];
+$tg->setcommands(['500', '600']);
+$public = json_decode($tg->requests[0][1] ?? '{}', true);
+$own = json_decode($tg->requests[1][1] ?? '{}', true);
+dsCheck(count($tg->requests) === 2 && !isset($public['scope']) && !in_array('devices', array_column($public['commands'] ?? [], 'command'), true),
+    'the public command menu has no /devices');
+dsCheck(($own['scope'] ?? null) === ['type' => 'chat', 'chat_id' => 500] && in_array('devices', array_column($own['commands'] ?? [], 'command'), true)
+    && in_array('menu', array_column($own['commands'] ?? [], 'command'), true), 'the main administrator menu lists /devices');
+$tg->requests = [];
+$tg->setcommands([]);
+dsCheck(count($tg->requests) === 1, 'no administrator yet: only the public menu');
 echo "device_subscriptions_test OK ($deviceChecks)\n";
