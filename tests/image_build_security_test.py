@@ -35,7 +35,7 @@ else:
   assert version=='v1.85.0'
   modules['golang.org/x/crypto']='v0.59.0'
  else:
-  assert (name,version)==('github.com/pion/dtls/v3','v3.1.13')
+  assert (name,version)==('github.com/pion/dtls/v3','v3.1.14')
  modules[name]=version
  p.write_text(json.dumps(modules))
 ''')
@@ -45,7 +45,7 @@ else:
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual({'google.golang.org/grpc': 'v1.85.0', 'golang.org/x/crypto': 'v0.59.0',
-                              'golang.org/x/net': 'v0.62.0', 'github.com/pion/dtls/v3': 'v3.1.13'},
+                              'golang.org/x/net': 'v0.62.0', 'github.com/pion/dtls/v3': 'v3.1.14'},
                              json.loads(state.read_text()))
 
     def test_unreviewed_source_is_rejected_before_download(self):
