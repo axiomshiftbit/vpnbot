@@ -8,8 +8,8 @@ if [ "$image" = --assets ]; then
     export IMAGE_NAME=assets
     python3 "$(dirname "$0")/ci_assets.py" "${2:-.}" "$work/assets.cdx.json"
 fi
-sh "$(dirname "$0")/../dockerfile/download-file.sh" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz "$work/trivy.tar.gz"
-echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $work/trivy.tar.gz" | sha256sum -c -
+sh "$(dirname "$0")/../dockerfile/download-file.sh" https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz "$work/trivy.tar.gz"
+echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum -c -
 tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
 export TRIVY_CACHE_DIR="$work/cache"
 retry=$(dirname "$0")/ci_retry.sh

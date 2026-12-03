@@ -25,7 +25,7 @@ class AssetTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        for name in ('scripts/ci_asset_inventory.json', 'app/webapp/jquery-3.8.0.min.js', 'app/webapp/jsoneditor.min.js'):
+        for name in ('scripts/ci_asset_inventory.json', 'app/webapp/jquery-4.1.0.min.js', 'app/webapp/jsoneditor.min.js'):
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
@@ -33,14 +33,14 @@ class AssetTest(unittest.TestCase):
 
     def test_actual_release_inventory_contains_browser_dependencies(self):
         packages = {(p['name'], p['version']) for p in self.bom['components']}
-        for row in (('jquery', '3.8.0'), ('jsoneditor', '10.4.3'), ('ajv', '6.14.0')):
+        for row in (('jquery', '4.1.0'), ('jsoneditor', '10.4.3'), ('ajv', '6.14.0')):
             self.assertIn(row, packages)
         self.assertEqual(set(self.versions), {'jquery', 'jsoneditor'})
         self.assertTrue(all(p['purl'].startswith('pkg:npm/') for p in self.bom['components']))
 
     def test_tampered_browser_and_unregistered_asset_are_rejected(self):
         root = self.fixture()
-        file = root / 'app/webapp/jquery-3.8.0.min.js'
+        file = root / 'app/webapp/jquery-4.1.0.min.js'
         file.write_bytes(file.read_bytes() + b' ')
         with self.assertRaisesRegex(ValueError, 'browser asset digest'):
             assets.inventory(root)

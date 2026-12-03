@@ -11,7 +11,7 @@
 # учитывая сохранённый выключатель сервиса и общую с ботом блокировку.
 ARG image=alpine:3.24
 ARG TELEMT_VERSION=3.5.17
-ARG RUST_VERSION=1.100.0
+ARG RUST_VERSION=1.100.1
 ARG CARGO_AUDITABLE_VERSION=0.7.8
 
 FROM rust:${RUST_VERSION}-alpine AS telemt_build

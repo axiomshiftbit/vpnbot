@@ -221,7 +221,7 @@ class ComponentsTest(unittest.TestCase):
     def test_toolchains_and_snolc_report_freshness_without_blocking(self):
         found = components.pins()
         self.assertEqual(found['snolc'], '0.0.4')
-        self.assertEqual(found['Rust (snolc)'], '1.100.0')
+        self.assertEqual(found['Rust (snolc)'], '1.100.1')
         api = Api(go=[{'version': 'go1.99.0rc1', 'stable': False}, {'version': 'go1.98.4', 'stable': True}],
                   releases={'rust-lang/rust': [('1.200.0', False)], 'owenewans/snolc': [('v0.0.5', False), ('v0.1.0-rc1', True)]})
         rows, blocked = self.run_check(api)
@@ -363,7 +363,7 @@ class ComponentsTest(unittest.TestCase):
 
     def test_build_tools_git_refs_and_alpine_report_freshness(self):
         found = components.pins()
-        self.assertEqual(found['Trivy'], '0.76.2')
+        self.assertEqual(found['Trivy'], '0.77.0')
         head = 'f' * 40
         api = Api(git_head=head, tags={'amnezia-vpn/amneziawg-go': ['v9.9.20990101', 'v9.9.20990202-rc1']},
                   releases={'aquasecurity/trivy': [('v9.0.0', False)], 'TrustTunnel/TrustTunnel': [('v9.0.0-beta.1', True), (found['TrustTunnel'], False)],

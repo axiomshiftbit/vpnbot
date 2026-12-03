@@ -716,7 +716,7 @@ trait BotDeviceSubscriptions
             . "3. В приложении включите отправку HWID и откройте ссылку или отсканируйте QR-код.\n"
             . "4. Придёт «Новый запрос устройства» с моделью и ОС. Если это ваше устройство, нажмите «Подтвердить».\n"
             . "5. Обновите подписку в приложении.\n\n"
-            . "Это меню открывается без набора команды: кнопка «Меню» рядом с полем ввода → /devices или «Start».\n\n"
+            . "Это меню открывается без набора команды: кнопка «Меню» рядом с полем ввода → /devices.\n\n"
             . "Ссылка действует 15 минут. Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
             . "Prizrak-Box: создайте ключи age на устройстве и отправьте только публичный: <code>/deviceprizrak номер_места age1…</code>.\n\n"
             . "«Отозвать» закрывает доступ устройства, место остаётся. «Сменить ссылку» выдаёт новую ссылку, прежняя перестаёт работать.\n\n"
@@ -727,7 +727,7 @@ trait BotDeviceSubscriptions
             . "3. Enable sending HWID in the app and open the link or scan the QR code.\n"
             . "4. A “New device request” with the model and OS arrives. If it is your device, press “Approve”.\n"
             . "5. Refresh the subscription in the app.\n\n"
-            . "This menu opens without typing: the Menu button next to the input field → /devices, or Start.\n\n"
+            . "This menu opens without typing: the Menu button next to the input field → /devices.\n\n"
             . "The link is valid for 15 minutes. If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
             . "Prizrak-Box: generate age keys on the device and send only the public one: <code>/deviceprizrak place_number age1…</code>.\n\n"
             . "“Revoke” closes the device’s access; the place stays. “Replace link” issues a new link and the old one stops working.\n\n"
@@ -740,8 +740,6 @@ trait BotDeviceSubscriptions
         $message = (string) ($this->input['message'] ?? '');
         $cmd = $cb !== '' ? $cb : self::deviceCommandText($message);
         if ($cmd === '/device') $cmd = '/devices';
-        // An owner has no other menu: the Start button opens the devices instead of silence.
-        if (!$this->admin && preg_match('~^/start(?:@[A-Za-z0-9_]{3,64})?$~D', $cmd)) $cmd = '/devices';
         if (!preg_match('~^(?:/devices$|/deviceAdmin$|/devicegrant(?: |$)|/device(?:age|prizrak|hwid)(?: |$)|/agekey(?: |$)|dev:)~D', $cmd)) return false;
         $owner = $this->deviceOwner();
         if ($owner === '') return true;

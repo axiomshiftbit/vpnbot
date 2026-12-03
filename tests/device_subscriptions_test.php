@@ -481,11 +481,11 @@ dsCheck(in_array('⬜ 📱 realme · @owner_one', $labels, true) && in_array('�
 $tg->telegram('/deviceAdmin', true);
 dsCheck(str_contains($tg->sent[0]['text'], '<code>600</code> @owner_one · realme') && str_contains($tg->sent[0]['text'], '<code>500</code> без Telegram · Мама телефон'), 'the admin device list names owners');
 $tg->exitStub = [];
-// /devices without typing: Start for a non-administrator, the bot's command menu, buttons.
+// /devices without typing: the bot's command menu and buttons. Start shows nothing to a non-administrator.
 $tg->person('700');
-dsCheck($tg->telegram('/start') && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'Start opens the devices for a non-administrator');
+dsCheck(!$tg->telegram('/start') && $tg->sent === [], 'Start does not open the devices for a non-administrator');
 $tg->person('700');
-dsCheck($tg->telegram('/start@VPNBot') && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'Start with the bot name too');
+dsCheck(!$tg->telegram('/start@VPNBot') && $tg->sent === [], 'Start with the bot name neither');
 $tg->person('700');
 dsCheck($tg->telegram('/devices', true) && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'the 📱 My devices button opens the menu');
 $tg->person('500', true);

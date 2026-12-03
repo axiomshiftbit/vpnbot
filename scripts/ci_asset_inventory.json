@@ -2,11 +2,11 @@
   "schema": 1,
   "browser": [
     {
-      "path": "app/webapp/jquery-3.8.0.min.js",
+      "path": "app/webapp/jquery-4.1.0.min.js",
       "name": "jquery",
-      "version": "3.8.0",
-      "sha256": "42c9beb67d11f78edb63796d0d9bfb074d0fc1a20b47ad72fcb7fb0f3dc6a6fe",
-      "source_url": "https://code.jquery.com/jquery-3.8.0.min.js",
+      "version": "4.1.0",
+      "sha256": "86346f3e414b3b52466453171abcdda46e9396c1c3ca3a783d07aa2d645c3339",
+      "source_url": "https://code.jquery.com/jquery-4.1.0.min.js",
       "dependencies": []
     },
     {

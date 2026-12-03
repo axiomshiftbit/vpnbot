@@ -1,9 +1,9 @@
 ARG image=alpine:3.24
-ARG RUST_VERSION=1.100.0
+ARG RUST_VERSION=1.100.1
 ARG CARGO_AUDITABLE_VERSION=0.7.8
 ARG PROTOCOL_GO_VERSION=1.27.4
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS plugins
-ARG V2RAY_PLUGIN_VERSION=v5.49.0
+ARG V2RAY_PLUGIN_VERSION=v5.57.0
 ARG CLOAK_VERSION=v2.12.0
 ARG SIMPLE_TLS_VERSION=v0.8.0
 RUN apk add --no-cache ca-certificates curl git
@@ -69,7 +69,7 @@ COPY --from=ss_build /rust-source/Cargo.lock /usr/local/share/shadowsocks-rust/C
 # (сумма архива в sources.sha256) через cargo auditable: зависимости Rust
 # видит сканер образа. Пустые значения версии не допускаются.
 ARG SS_RUST_VERSION=v1.25.0
-ARG V2RAY_PLUGIN_VERSION=v5.49.0
+ARG V2RAY_PLUGIN_VERSION=v5.57.0
 ARG CLOAK_VERSION=v2.12.0
 ARG SIMPLE_TLS_VERSION=v0.8.0
 
