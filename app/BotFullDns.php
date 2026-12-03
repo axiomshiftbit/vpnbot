@@ -303,6 +303,44 @@ trait BotFullDns
             static fn($m) => $m[0] . $m[1] . 'listen 10.10.0.2:10443 ssl' . (str_contains($m[2], 'default_server') ? ' default_server' : '') . ";\n", $text);
     }
 
+    /**
+     * AdGuard trusts X-Real-IP from nginx and allows internal networks (10.10.0.0/24, WireGuard,
+     * OpenConnect) without a ClientID. nginx's internal peers are containers that relay other people's
+     * traffic: the Reality and ShadowTLS fallbacks forward unauthenticated probes, the tunnel route
+     * forwards full users. For DoH such a peer is reported as an address from the discard-only prefix
+     * (RFC 6666), so only a valid ClientID admits the request. Real client addresses restored from the
+     * PROXY protocol stay as they are.
+     */
+    public const DOH_INTERNAL_PEER = '100::1';
+
+    public static function nginxDohPeer(string $text): string
+    {
+        if (!str_contains($text, '$vpnbot_doh_peer {')) {
+            $block = <<<'NGINX'
+    # DoH: an internal peer is a relaying container, not a client. AdGuard allows internal
+    # networks without a ClientID, so it receives a discard-only address instead (RFC 6666).
+    geo $vpnbot_doh_internal_peer {
+        default 0;
+        127.0.0.0/8 1;
+        10.0.0.0/8 1;
+        172.16.0.0/12 1;
+        192.168.0.0/16 1;
+        ::1/128 1;
+        fc00::/7 1;
+        fe80::/10 1;
+    }
+    map $vpnbot_doh_internal_peer $vpnbot_doh_peer {
+        default $remote_addr;
+        1 100::1;
+    }
+
+NGINX;
+            $text = (string) preg_replace('~^http[ \t]*\{[ \t]*\r?\n~m', '$0' . $block, $text, 1);
+        }
+        return (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)location /dns-query[0-9a-zA-Z]* \{.*?^[ \t]*(?:\#[ \t]*)?\}~ms',
+            static fn($m) => (string) preg_replace('~(proxy_set_header[ \t]+X-(?:Real-IP|Forwarded-For|Forwarded-Host)[ \t]+)\$remote_addr;~', '$1$vpnbot_doh_peer;', $m[0]), $text);
+    }
+
     /** nginx only dispatches here on a transport or service failure of the primary DoH endpoint. */
     public function fullDnsBackupAllowed(string $id): bool
     {

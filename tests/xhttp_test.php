@@ -172,7 +172,10 @@ foreach ($ws[1] as $body) {
 // Первый элемент XFF = реальный клиент только при $remote_addr. С
 // $proxy_add_x_forwarded_for первым остался бы заголовок самого клиента, и IP
 // в журнале/ip_limit подделывался бы одним curl'ом.
-preg_match_all('~^\s*#?\s*(?:proxy|grpc)_set_header X-Forwarded-For\s+(\S+);~mi', $nginx, $xff);
+// DoH-локации идут в AdGuard, не в xray: там $vpnbot_doh_peer (тоже из
+// $remote_addr, без клиентского заголовка), их проверяет full_dns_route_test.
+$toXray = preg_replace('~^([ \t]*(?:\#[ \t]*)?)location /dns-query[0-9a-zA-Z]* \{.*?^\1\}~ms', '', $nginx);
+preg_match_all('~^\s*#?\s*(?:proxy|grpc)_set_header X-Forwarded-For\s+(\S+);~mi', $toXray, $xff);
 xhAssert($xff[1] !== [], 'nginx должен ставить X-Forwarded-For для xray');
 xhAssert(array_unique($xff[1]) === ['$remote_addr'],
     'X-Forwarded-For к xray должен быть $remote_addr, а не $proxy_add_x_forwarded_for: ' . implode(', ', array_unique($xff[1])));

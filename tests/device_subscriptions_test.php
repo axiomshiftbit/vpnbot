@@ -38,6 +38,12 @@ final class DeviceTestBot extends Bot
         return json_encode(['proxies'=>[['type'=>'vless', 'uuid'=>$uuid, 'name'=>'test', 'server'=>'vpn.example.test', 'port'=>443]]]);
     }
     public array $sent = [];
+    public array $updated = [];
+    public array $exitStub = [];
+    public array $requests = [];
+    public function request($method, $data, $json = false) { $this->requests[] = [$method, $data]; return []; }
+    public function exitNodes(?array $p = null): array { return $this->exitStub ?: parent::exitNodes($p); }
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->updated = ['text' => (string) $text, 'button' => $button]; }
     public array $photos = [];
     public array $stashed = [];
     public function sendPhoto($chat, $id_url_cFile, $caption = false, $to = false) { $this->photos[] = ['chat' => (string) $chat, 'caption' => (string) $caption]; }
@@ -52,8 +58,8 @@ final class DeviceTestBot extends Bot
         $this->input['callback'] = $callback ? $text : false;
         return (new ReflectionMethod(Bot::class, 'deviceTelegramUpdate'))->invoke($this);
     }
-    public function person(string $id, bool $admin=false, string $type='private'): void {
-        $this->input = ['chat'=>$id, 'from'=>$id]; $this->input_raw = ['message'=>['chat'=>['type'=>$type]]]; $this->admin=$admin;
+    public function person(string $id, bool $admin=false, string $type='private', ?string $username=null): void {
+        $this->input = ['chat'=>$id, 'from'=>$id, 'username'=>$username, 'message_id'=>1]; $this->input_raw = ['message'=>['chat'=>['type'=>$type]]]; $this->admin=$admin;
     }
 }
 // Serve the snapshot of an approved synthetic device through the real HTTP handler.
@@ -405,7 +411,7 @@ $before = array_keys($tg->x['vpnbot_devices']);
 $tg->sent = [];
 (new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, "  Мама  телефон | EDGE-spb ");
 $self = array_values(array_diff(array_keys($tg->x['vpnbot_devices']), $before));
-dsCheck(count($self) === 1 && $tg->x['vpnbot_devices'][$self[0]] === ['owner'=>'500','name'=>'Мама телефон','relay'=>'edge-SPB','state'=>'idle']
+dsCheck(count($self) === 1 && $tg->x['vpnbot_devices'][$self[0]] === ['owner'=>'500','name'=>'Мама телефон','relay'=>'edge-SPB','state'=>'idle','self'=>true]
     && str_contains(json_encode($tg->sent), "dev:h:{$self[0]}"), 'the place belongs to the administrator and offers the apps');
 $self = $self[0];
 $tg->sent = [];
@@ -448,4 +454,46 @@ dsCheck($tg->telegram('/deviceAdmin', true) && str_contains(json_encode($tg->sen
 $help = (new DeviceTestBot)->menuHelpContent('devices');
 dsCheck(count($help[2] ?? []) >= 8 && $help[1] === '/deviceAdmin' && (new DeviceTestBot)->menuHelpContent('devices', 'limit')[1] === '/hwidLimit'
     && max(array_map('mb_strlen', $help[2])) < 3500, 'detailed help fits Telegram');
+// Administrator lists show the device name and its owner instead of device-<slot>.
+$clientOf = static function (DeviceTestBot $b, string $slot): array {
+    foreach ($b->x['inbounds'][0]['settings']['clients'] as $c) if (($c['device_slot'] ?? '') === $slot) return $c;
+    return [];
+};
+dsCheck($tg->xrayClientLabel($clientOf($tg, $self)) === '📱 Мама телефон · без Telegram', 'a place without Telegram is labelled as such');
+dsCheck($tg->xrayClientLabel($clientOf($tg, $realme)) === '📱 realme · 600', 'the owner ID labels a device until the username is known');
+dsCheck($tg->xrayClientLabel(['email' => 'alice']) === 'alice' && $tg->xrayClientLabel(['email' => 'device-x', 'device_slot' => 'missing']) === 'device-x', 'ordinary accounts and unknown slots keep their name');
+$tg->person('600', false, 'private', 'owner_one');
+$tg->telegram('/devices');
+dsCheck($tg->xrayClientLabel($clientOf($tg, $realme)) === '📱 realme · @owner_one' && empty($tg->x['vpnbot_devices'][$self]['owner_tag']), 'the owner username is remembered for their places only');
+$snapshot = $tg->x;
+$tg->telegram('/devices');
+dsCheck($tg->x === $snapshot, 'an unchanged username is not written again');
+$tg->person('600', false, 'private', 'bad name<b>');
+$tg->telegram('/devices');
+dsCheck($tg->xrayClientLabel($clientOf($tg, $realme)) === '📱 realme · 600', 'an invalid username is not stored');
+$tg->person('600', false, 'private', 'owner_one');
+$tg->telegram('/devices');
+$tg->person('500', true);
+$tg->exitStub = ['n1' => ['name' => 'node']];
+$tg->exitUsersMenu('n1');
+$labels = array_map(static fn($row) => $row[0]['text'], array_filter($tg->updated['button'], static fn($row) => str_starts_with($row[0]['callback_data'] ?? '', '/exitU ')));
+dsCheck(in_array('⬜ 📱 realme · @owner_one', $labels, true) && in_array('⬜ 📱 Мама телефон · без Telegram', $labels, true) && !preg_grep('~device-~', $labels), 'exit node users show device names and owners');
+$tg->telegram('/deviceAdmin', true);
+dsCheck(str_contains($tg->sent[0]['text'], '<code>600</code> @owner_one · realme') && str_contains($tg->sent[0]['text'], '<code>500</code> без Telegram · Мама телефон'), 'the admin device list names owners');
+$tg->exitStub = [];
+// /devices without typing: Start for a non-administrator, the bot's command menu, buttons.
+$tg->person('700');
+dsCheck($tg->telegram('/start') && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'Start opens the devices for a non-administrator');
+$tg->person('700');
+dsCheck($tg->telegram('/start@VPNBot') && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'Start with the bot name too');
+$tg->person('700');
+dsCheck($tg->telegram('/devices', true) && str_contains($tg->sent[0]['text'], '<code>700</code>'), 'the 📱 My devices button opens the menu');
+$tg->person('500', true);
+dsCheck(!$tg->telegram('/start') && $tg->sent === [], 'Start keeps the administrator menu');
+dsCheck($tg->telegram('/deviceAdmin', true) && str_contains(json_encode($tg->sent[0]['button']), '"\/devices"'), 'the admin list links to the own devices');
+dsCheck($tg->telegram('/devicegrant 800 Планшет', false) && count($tg->sent) === 2 && $tg->sent[1]['chat'] === '800'
+    && str_contains(json_encode($tg->sent[1]['button']), '"\/devices"'), 'the owner notice carries the devices button');
+$tg->setcommands();
+$commands = json_decode($tg->requests[0][1] ?? '{}', true)['commands'] ?? [];
+dsCheck(($tg->requests[0][0] ?? '') === 'setMyCommands' && in_array('devices', array_column($commands, 'command'), true), 'the bot menu lists /devices');
 echo "device_subscriptions_test OK ($deviceChecks)\n";

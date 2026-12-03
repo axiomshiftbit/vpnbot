@@ -230,12 +230,21 @@ if [ "$ACTION" = supervise ]; then
         exit 0
     }
     trap shutdown TERM INT
+    # ready() проверяет сокеты и plugin и порождает десятки процессов: раз в
+    # секунду это 5–9% CPU на каждый контейнер. Падение процесса ловит дешёвая
+    # alive() каждую секунду, потерю listener'а — полная проверка раз в
+    # READY_EVERY секунд.
+    READY_EVERY=15
+    tick=0
     while :; do
+        tick=$((tick + 1))
         for member in $members; do
             if select_service "$member" && lock_service; then
                 read -r desired < "$DIR/desired" || desired=off
                 if [ "$desired" = on ]; then
-                    ready || start_daemon || true
+                    if [ $((tick % READY_EVERY)) -eq 0 ] || ! alive; then
+                        ready || start_daemon || true
+                    fi
                 fi
                 flock -u 9
             fi

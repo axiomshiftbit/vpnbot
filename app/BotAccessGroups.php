@@ -41,12 +41,13 @@ trait BotAccessGroups
     protected function accessGroupAccounts(): array
     {
         $accounts = [];
-        $clients = $this->getXray()['inbounds'][0]['settings']['clients'] ?? [];
+        $xray = $this->getXray();
+        $clients = $xray['inbounds'][0]['settings']['clients'] ?? [];
         try { $xr = $clients ? $this->getXrayStats() : []; }
         catch (RuntimeException $e) { $xr = null; }
         foreach ($this->uniqueGroupXrayClients($clients) as $source => [$index, $client]) {
             $epoch = $xr['group_epochs'][$source] ?? $xr['group_epochs']['all'] ?? 'initial';
-            $accounts['xr.' . $source] = ['name' => $client['name'] ?? $client['email'] ?? (string) $index,
+            $accounts['xr.' . $source] = ['name' => $client['name'] ?? (isset($client['email']) ? $this->xrayClientLabel($client, (array) ($xray['vpnbot_devices'] ?? [])) : (string) $index),
                 'back' => "/userXr $index !" . rtrim(strtr(base64_encode(hex2bin($source)), '+/', '-_'), '='), 'meters' => ['xr' => $xr === null ? null : [$epoch, $this->xrUserTraffic($xr, $index)]]];
         }
         foreach (['hy', ...array_keys(ManagedProtocol::NAMES)] as $scope) {

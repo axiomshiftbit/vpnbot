@@ -3200,7 +3200,9 @@ AWK;
     {
         $node = $this->exitNodes()[$id] ?? null;
         if ($node === null) { $this->exitNodesMenu($this->t('Узел не найден', 'Node not found')); return; }
-        $clients = $this->getXray()['inbounds'][0]['settings']['clients'] ?? [];
+        $xr = $this->getXray();
+        $clients = $xr['inbounds'][0]['settings']['clients'] ?? [];
+        $devices = (array) ($xr['vpnbot_devices'] ?? []);
         $list = array_filter($clients, static fn($c) => is_array($c) && empty($c['exit_relay']));
         $pages = max(1, (int) ceil(count($list) / self::EXIT_PAGE));
         $page = max(0, min($page, $pages - 1));
@@ -3210,7 +3212,7 @@ AWK;
         $data = [];
         foreach (array_slice($list, $page * self::EXIT_PAGE, self::EXIT_PAGE, true) as $i => $client) {
             $on = in_array($id, self::exitClientNodes($client), true);
-            $data[] = [['text' => ($on ? '✅ ' : '⬜ ') . mb_substr((string) ($client['email'] ?? '—'), 0, 40) . (!empty($client['off']) ? ' ⛔' : ''),
+            $data[] = [['text' => ($on ? '✅ ' : '⬜ ') . mb_substr($this->xrayClientLabel($client, $devices), 0, 40) . (!empty($client['off']) ? ' ⛔' : ''),
                 'callback_data' => "/exitU $id " . self::exitClientKey($client) . " $page"], $this->exitFullButton($client, $id, 'n', $page)];
         }
         if ($pages > 1) {
@@ -3315,7 +3317,7 @@ AWK;
     {
         $client = $this->getXray()['inbounds'][0]['settings']['clients'][$i] ?? null;
         if (!is_array($client)) { $this->xray(); return; }
-        $text = ['Menu -> ' . $this->i18n('xray') . ' -> ' . self::esc((string) ($client['email'] ?? '')) . $this->t(' -> Узлы выхода', ' -> Exit nodes')];
+        $text = ['Menu -> ' . $this->i18n('xray') . ' -> ' . self::esc($this->xrayClientLabel($client)) . $this->t(' -> Узлы выхода', ' -> Exit nodes')];
         if ($notice !== '') $text[] = "\n<b>" . self::esc($notice) . '</b>';
         $data = [];
         if (!empty($client['exit_relay'])) {

@@ -55,13 +55,15 @@ class ServiceSupervisorTest(unittest.TestCase):
         self.helper = self.root / 'supervisor.sh'
         self.adapter = self.root / 'adapter.sh'
         self.daemon = self.root / 'daemon.py'
-        self.daemon.write_text('import socket,time\nfrom pathlib import Path\ns=socket.socket();s.bind(("127.0.0.1",0));s.listen();'
+        self.daemon.write_text('import signal,socket,time\nfrom pathlib import Path\ns=socket.socket();s.bind(("127.0.0.1",0));s.listen();'
+            + 'signal.signal(signal.SIGUSR1,lambda *a:s.close());'
             + 'Path(' + repr(str(self.state / 'sslocal/ports')) + ').write_text("tcp:"+str(s.getsockname()[1])+"\\n");time.sleep(300)\n')
         source = (ROOT / 'scripts/service_supervisor.sh').read_text()
         self.helper.write_text(source.replace('BASE=/run/vpnbot-services', 'BASE=' + shlex.quote(str(self.state)))
                                .replace('HELPER=/service_daemon.sh', 'HELPER=' + shlex.quote(str(self.adapter))))
         executable = shlex.quote(os.path.realpath(sys.executable))
-        self.adapter.write_text('case "$1" in\nexecutable) echo ' + executable + ';;\n'
+        self.calls = self.root / 'executable.calls'
+        self.adapter.write_text('case "$1" in\nexecutable) echo x >> ' + shlex.quote(str(self.calls)) + '; echo ' + executable + ';;\n'
             'enabled|stopped) exit 0;;\nrun) exec ' + executable + ' ' + shlex.quote(str(self.daemon)) + ';;\nesac\n')
         self.guardian = subprocess.Popen(['sh', str(self.helper), 'supervise', 'proxy'],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -89,8 +91,8 @@ class ServiceSupervisorTest(unittest.TestCase):
     def pid(self):
         return int((self.state / 'sslocal/pid').read_text().split()[0])
 
-    def wait_ready(self, previous=None):
-        deadline = time.monotonic() + 12
+    def wait_ready(self, previous=None, timeout=12):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.control('status').returncode == 0 and (previous is None or self.pid() != previous):
                 return
@@ -114,6 +116,22 @@ class ServiceSupervisorTest(unittest.TestCase):
         self.assertEqual(self.control('health').returncode, 0)
         self.assertEqual(self.control('start').stdout.strip(), 'VPNBOT_SERVICE_READY:sslocal')
         self.wait_ready()
+
+    def test_idle_supervision_skips_the_full_readiness_check(self):
+        # The full check spawns dozens of processes; once a second it cost 5–9% CPU per container.
+        count = lambda: self.calls.read_text().count('\n') if self.calls.exists() else 0
+        before = count()
+        time.sleep(6)
+        self.assertLessEqual(count() - before, 1)
+        self.assertEqual(self.control('status').returncode, 0)
+
+    def test_alive_process_that_lost_its_listener_is_replaced(self):
+        old = self.pid()
+        os.kill(old, signal.SIGUSR1)  # The process keeps running without its socket.
+        time.sleep(.5)
+        os.kill(old, 0)
+        self.assertNotEqual(self.control('status').returncode, 0)
+        self.wait_ready(previous=old, timeout=25)
 
     def test_start_is_idempotent_and_restart_replaces_owned_pid(self):
         before = self.pid()

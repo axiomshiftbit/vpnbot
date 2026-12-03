@@ -168,13 +168,13 @@ trait BotConnectionExports
                 finally { $this->protocolOutput = false; }
                 return;
             }
-            $text = [$this->t('Отдельные подключения · ', 'Separate connections · ') . self::esc($client['email']),
+            $text = [$this->t('Отдельные подключения · ', 'Separate connections · ') . self::esc($this->xrayClientLabel($client)),
                 $this->t('JSON/YAML содержит только подключение в proxies/outbounds, без DNS, маршрутов, rule-set, TUN и локальных портов. Добавьте эти записи в свою конфигурацию и выберите прокси в её группе или правилах.', 'The JSON/YAML contains only the connection in proxies/outbounds, without DNS, routes, rule-set, TUN or local ports. Add these entries to your configuration and select the proxy in its group or rules.'),
                 $this->t('Это файлы для ручного импорта, не подписка. Сохраните файл до следующего нажатия: временные сообщения удаляются.', 'These are files for manual import, not a subscription. Save the file before the next tap: temporary messages are deleted.')];
-            if ($protocol === 'snolc') $text = ['snolc SSH + Noise · ' . self::esc($client['email']),
+            if ($protocol === 'snolc') $text = ['snolc SSH + Noise · ' . self::esc($this->xrayClientLabel($client)),
                 $this->t('Архив для нативного клиента Linux x86_64 с glibc и Python 3.11+. Внутри профиль, проверенные версии модулей и инструкция запуска. SOCKS5 передаёт TCP и UDP. Сохраните архив до следующего нажатия.', 'An archive for the native Linux x86_64 client with glibc and Python 3.11+. Inside are the profile, tested module versions and launch instructions. SOCKS5 carries TCP and UDP. Save the archive before the next tap.'),
                 $this->t('В Mihomo, sing-box и текущий импорт snolcNG этот архив не добавляется.', 'This archive is not added to Mihomo, sing-box or the current snolcNG import.')];
-            if ($protocol === 'masque') $text = ['MASQUE · ' . self::esc($client['email']),
+            if ($protocol === 'masque') $text = ['MASQUE · ' . self::esc($this->xrayClientLabel($client)),
                 $this->t('Полный профиль для Xray 26.9.30 или новее. Запуск: xray run -config profile.json. Локальный SOCKS5: 127.0.0.1:1080, TCP и UDP. Проверка TLS включена.', 'A full profile for Xray 26.9.30 or newer. Run: xray run -config profile.json. Local SOCKS5: 127.0.0.1:1080, TCP and UDP. TLS verification is on.'),
                 $this->t('HTTP/3 использует UDP, HTTP/2 — TCP. Выбор транспорта и UDP-маскировка находятся в настройках MASQUE. После изменений скачайте профиль заново.', 'HTTP/3 uses UDP, HTTP/2 uses TCP. The transport choice and UDP masking are in the MASQUE settings. After changes download the profile again.')];
             $buttons = [];

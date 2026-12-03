@@ -122,15 +122,16 @@ trait BotDeviceSubscriptions
         foreach ($this->deviceState()['vpnbot_devices'] ?? [] as $slot => $d) {
             if (count($lines) >= 40) { $lines[] = '…'; break; }
             $route = $d['relay'] === '' ? $this->t('основной сервер', 'main server') : self::esc($d['relay']);
-            $lines[] = '• <code>' . self::esc($d['owner']) . '</code> · ' . self::esc($d['name']) . ' · ' . $route . ' · ' . ($states[$d['state']] ?? self::esc($d['state']));
+            $who = '<code>' . self::esc($d['owner']) . '</code>' . (($label = $this->deviceOwnerLabel($d)) !== $d['owner'] ? ' ' . self::esc($label) : '');
+            $lines[] = '• ' . $who . ' · ' . self::esc($d['name']) . ' · ' . $route . ' · ' . ($states[$d['state']] ?? self::esc($d['state']));
             if (!in_array($d['state'], ['active', 'applying', 'revoking'], true) && count($buttons) < 20) {
-                $buttons[] = [['text' => $this->t('Удалить место · ', 'Remove place · ') . $d['name'] . ' · ' . $d['owner'], 'callback_data' => "dev:x:$slot"]];
+                $buttons[] = [['text' => $this->t('Удалить место · ', 'Remove place · ') . $d['name'] . ' · ' . $this->deviceOwnerLabel($d), 'callback_data' => "dev:x:$slot"]];
             }
         }
         if (count($lines) === 2) $lines[] = $this->t('Мест пока нет.', 'No places yet.');
         else $lines[] = $this->t('Подтверждённое устройство отзывает владелец в /devices или отключает администратор в меню пользователей Xray.', 'An approved device is revoked by its owner in /devices or disabled by the administrator in the Xray users menu.');
         $lines[] = "\n" . $this->t('Для человека без Telegram нажмите «Устройство без Telegram»: место будет вашим, ссылку и QR-код вы передадите сами, подтверждать будете в своём /devices.', 'For a person without Telegram press “Device without Telegram”: the place is yours, you hand over the link and QR code yourself and approve in your own /devices.');
-        array_unshift($buttons, [['text' => $this->t('➕ Устройство без Telegram', '➕ Device without Telegram'), 'callback_data' => 'dev:self']]);
+        array_unshift($buttons, [['text' => $this->t('➕ Устройство без Telegram', '➕ Device without Telegram'), 'callback_data' => 'dev:self']], $this->deviceMenuButton());
         $buttons[] = $this->menuHelpButton('devices');
         $this->send($chat, implode("\n", $lines), button: $buttons);
     }
@@ -173,6 +174,58 @@ trait BotDeviceSubscriptions
         return ($chat['type'] ?? '') === 'private' ? $from : '';
     }
 
+    private function deviceMenuButton(): array
+    {
+        return [['text' => $this->t('📱 Мои устройства', '📱 My devices'), 'callback_data' => '/devices']];
+    }
+
+    /** Menu label of an Xray account: a device place shows its name and owner instead of device-<slot>. */
+    public function xrayClientLabel(array $client, ?array $devices = null): string
+    {
+        $email = (string) ($client['email'] ?? '—');
+        $slot = $client['device_slot'] ?? null;
+        if (!is_string($slot)) return $email;
+        $devices ??= (array) ($this->getXray()['vpnbot_devices'] ?? []);
+        $d = $devices[$slot] ?? null;
+        if (!is_array($d) || !is_string($d['name'] ?? null) || $d['name'] === '') return $email;
+        return '📱 ' . $d['name'] . ' · ' . $this->deviceOwnerLabel($d);
+    }
+
+    private function deviceOwnerLabel(array $d): string
+    {
+        if (is_string($d['owner_tag'] ?? null) && preg_match('~^[A-Za-z0-9_]{4,32}$~D', $d['owner_tag'])) return '@' . $d['owner_tag'];
+        if (!empty($d['self'])) return $this->t('без Telegram', 'no Telegram');
+        return (string) ($d['owner'] ?? '');
+    }
+
+    /** Remember the owner's public @username for the administrator's lists. Written only when it changes. */
+    private function deviceRememberOwner(string $owner): void
+    {
+        $tag = (string) ($this->input['username'] ?? '');
+        if (!preg_match('~^[A-Za-z0-9_]{4,32}$~D', $tag)) $tag = '';
+        $stale = static function (array $x) use ($owner, $tag): bool {
+            foreach ((array) ($x['vpnbot_devices'] ?? []) as $d) {
+                if (is_array($d) && ($d['owner'] ?? '') === $owner && empty($d['self']) && (string) ($d['owner_tag'] ?? '') !== $tag) return true;
+            }
+            return false;
+        };
+        try {
+            if (!$stale($this->getXray())) return;
+            $this->deviceLock(function () use ($owner, $tag, $stale) {
+                $x = $this->deviceState();
+                if (!$stale($x)) return;
+                foreach ($x['vpnbot_devices'] as $slot => $d) {
+                    if (!is_array($d) || ($d['owner'] ?? '') !== $owner || !empty($d['self'])) continue;
+                    if ($tag === '') unset($x['vpnbot_devices'][$slot]['owner_tag']);
+                    else $x['vpnbot_devices'][$slot]['owner_tag'] = $tag;
+                }
+                $this->saveXray($x);
+            });
+        } catch (Throwable $e) {
+            error_log('device owner label unavailable');
+        }
+    }
+
     protected function deviceBaseUrl(string $slot, string $token): string
     {
         if (!$this->nginxGetTypeCert()) throw new RuntimeException($this->t('Для регистрации устройств нужен HTTPS.', 'Device registration requires HTTPS.'));
@@ -184,19 +237,19 @@ trait BotDeviceSubscriptions
     }
 
     /** Admin grants one independently revocable place. No VPN credential exists yet. */
-    public function allocateDevice(string $owner, string $name, string $relay = ''): string
+    public function allocateDevice(string $owner, string $name, string $relay = '', bool $self = false): string
     {
         if (!$this->admin || $this->deviceOwner() === '' || !preg_match('~^[1-9][0-9]{0,15}$~D', $owner)
             || !preg_match('~^[\p{L}\p{N} _.-]{1,48}$~uD', $name) || trim($name) === '') throw new InvalidArgumentException('Invalid device allocation');
         $available = $this->getPacConf()['relays'] ?? [];
         if (!$this->deviceRelayReady($relay, $available)) throw new InvalidArgumentException('VLESS relay unavailable');
-        return $this->deviceLock(function () use ($owner, $name, $relay) {
+        return $this->deviceLock(function () use ($owner, $name, $relay, $self) {
             $x = $this->deviceState();
             foreach ($x['vpnbot_devices'] ?? [] as $slot => $record) {
-                if ($record['owner'] === $owner && $record['name'] === $name && $record['relay'] === $relay) return $slot;
+                if ($record['owner'] === $owner && $record['name'] === $name && $record['relay'] === $relay && !empty($record['self']) === $self) return $slot;
             }
             $slot = bin2hex(random_bytes(8));
-            $x['vpnbot_devices'][$slot] = ['owner' => $owner, 'name' => $name, 'relay' => $relay, 'state' => 'idle'];
+            $x['vpnbot_devices'][$slot] = ['owner' => $owner, 'name' => $name, 'relay' => $relay, 'state' => 'idle'] + ($self ? ['self' => true] : []);
             $this->saveXray($x);
             return $slot;
         });
@@ -211,7 +264,7 @@ trait BotDeviceSubscriptions
 
     private static function deviceIdle(array $record): array
     {
-        return array_intersect_key($record, array_flip(['owner', 'name', 'relay'])) + ['state' => 'idle'];
+        return array_intersect_key($record, array_flip(['owner', 'name', 'relay', 'owner_tag', 'self'])) + ['state' => 'idle'];
     }
 
     private function deviceRelayReady(string $relay, array $routes): bool
@@ -483,7 +536,7 @@ trait BotDeviceSubscriptions
             return;
         }
         try {
-            $this->allocateDevice($owner, $name, $relay);
+            $this->allocateDevice($owner, $name, $relay, true);
         } catch (Throwable $error) {
             $this->send($owner, $this->t('Место не создано. Повторите через минуту.', 'The place was not created. Try again in a minute.'));
             return;
@@ -663,6 +716,7 @@ trait BotDeviceSubscriptions
             . "3. В приложении включите отправку HWID и откройте ссылку или отсканируйте QR-код.\n"
             . "4. Придёт «Новый запрос устройства» с моделью и ОС. Если это ваше устройство, нажмите «Подтвердить».\n"
             . "5. Обновите подписку в приложении.\n\n"
+            . "Это меню открывается без набора команды: кнопка «Меню» рядом с полем ввода → /devices или «Start».\n\n"
             . "Ссылка действует 15 минут. Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
             . "Prizrak-Box: создайте ключи age на устройстве и отправьте только публичный: <code>/deviceprizrak номер_места age1…</code>.\n\n"
             . "«Отозвать» закрывает доступ устройства, место остаётся. «Сменить ссылку» выдаёт новую ссылку, прежняя перестаёт работать.\n\n"
@@ -673,6 +727,7 @@ trait BotDeviceSubscriptions
             . "3. Enable sending HWID in the app and open the link or scan the QR code.\n"
             . "4. A “New device request” with the model and OS arrives. If it is your device, press “Approve”.\n"
             . "5. Refresh the subscription in the app.\n\n"
+            . "This menu opens without typing: the Menu button next to the input field → /devices, or Start.\n\n"
             . "The link is valid for 15 minutes. If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
             . "Prizrak-Box: generate age keys on the device and send only the public one: <code>/deviceprizrak place_number age1…</code>.\n\n"
             . "“Revoke” closes the device’s access; the place stays. “Replace link” issues a new link and the old one stops working.\n\n"
@@ -685,9 +740,12 @@ trait BotDeviceSubscriptions
         $message = (string) ($this->input['message'] ?? '');
         $cmd = $cb !== '' ? $cb : self::deviceCommandText($message);
         if ($cmd === '/device') $cmd = '/devices';
+        // An owner has no other menu: the Start button opens the devices instead of silence.
+        if (!$this->admin && preg_match('~^/start(?:@[A-Za-z0-9_]{3,64})?$~D', $cmd)) $cmd = '/devices';
         if (!preg_match('~^(?:/devices$|/deviceAdmin$|/devicegrant(?: |$)|/device(?:age|prizrak|hwid)(?: |$)|/agekey(?: |$)|dev:)~D', $cmd)) return false;
         $owner = $this->deviceOwner();
         if ($owner === '') return true;
+        $this->deviceRememberOwner($owner);
         try {
             if (str_starts_with($cmd, '/agekey') || str_starts_with($cmd, 'dev:key:')) {
                 if (!$this->admin) return true;
@@ -733,7 +791,7 @@ trait BotDeviceSubscriptions
                     if ($m[1] !== $owner) {
                         // Telegram delivers this only after the owner has started the bot.
                         $this->send($m[1], $this->t('Администратор выделил место для устройства «', 'The administrator allocated a device place “') . self::esc($name)
-                            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'));
+                            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'), button: [$this->deviceMenuButton()]);
                     }
                 } elseif (preg_match('~^dev:x:([a-f0-9]{16})$~D', $cmd, $m)) {
                     $this->deviceLock(function () use ($m) {

@@ -700,7 +700,7 @@ trait BotXdrive
         if (!$this->xdriveActive($p, $this->getXray())) $text[] = '⚠️ ' . $this->i18n('xdrive inactive');
         $data = [];
         foreach (array_slice($clients, $page * $size, $size) as $client) {
-            $data[] = [['text' => (string) ($client['email'] ?? '—'), 'callback_data' => '/xdriveProfile ' . self::xdriveClientKey($client)]];
+            $data[] = [['text' => $this->xrayClientLabel($client), 'callback_data' => '/xdriveProfile ' . self::xdriveClientKey($client)]];
         }
         if ($pages > 1) {
             $nav = [];

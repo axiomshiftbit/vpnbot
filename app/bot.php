@@ -18389,7 +18389,7 @@ DNS-over-HTTPS with IP:
         foreach ($clients as $k => $v) {
             $data[]   = [
                 [
-                    'text'          => "{$v['email']}",
+                    'text'          => $this->xrayClientLabel($v, (array) ($c['vpnbot_devices'] ?? [])),
                     'callback_data' => $this->cbWG("/setVlessLink {$k}_{$i}_$page_wg"),
                 ],
             ];
@@ -30877,7 +30877,7 @@ DNS-over-HTTPS with IP:
             $time     = !empty($v['time']) ? $this->getTime($v['time']) : '';
             $data[]   = [
                 [
-                    'text'          => "{$v['email']}" . ($time ? ": $time" : '') . " (↓$download  ↑$upload)" . (!empty($v['awg']) && !empty($wg_clients[$v['awg']]) ? " {$wg_clients[$v['awg']]['container']}-{$wg_clients[$v['awg']]['name']}" : ''),
+                    'text'          => $this->xrayClientLabel($v, (array) ($c['vpnbot_devices'] ?? [])) . ($time ? ": $time" : '') . " (↓$download  ↑$upload)" . (!empty($v['awg']) && !empty($wg_clients[$v['awg']]) ? " {$wg_clients[$v['awg']]['container']}-{$wg_clients[$v['awg']]['name']}" : ''),
                     'callback_data' => "/userXr $k",
                 ],
             ];
@@ -31581,7 +31581,7 @@ DNS-over-HTTPS with IP:
         if ($client === null) {
             return $this->xray();
         }
-        $text[]    = "Menu -> " . $this->i18n('xray') . " -> {$client['email']}\n";
+        $text[]    = "Menu -> " . $this->i18n('xray') . " -> " . self::esc($this->xrayClientLabel($client, (array) ($c['vpnbot_devices'] ?? []))) . "\n";
         $templates = $pac["{$type}templates"] ?? [];
         $data[]    = [
             [
@@ -31671,7 +31671,7 @@ DNS-over-HTTPS with IP:
         $defaultHwid  = max(1, (int) (($pac['hwid_device_count'] ?? 0) ?: 1));
         $hwidLimit    = !empty($c['hwid_limit']) ? (int) $c['hwid_limit'] : $defaultHwid;
 
-        $text[] = "Menu -> " . $this->i18n('xray') . " -> " . htmlspecialchars($c['email'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\n";
+        $text[] = "Menu -> " . $this->i18n('xray') . " -> " . htmlspecialchars($this->xrayClientLabel($c), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\n";
         array_push($text, ...$this->subscriptionCardSummary($c, $i));
         if (!$this->nginxGetTypeCert()) {
             $text[] = $this->subPlaintextWarning() . "\n";
@@ -31967,7 +31967,7 @@ DNS-over-HTTPS with IP:
         $cache = $this->readExtSubCache();
 
         // Имя пользователя — ввод, уходит в parse_mode=HTML.
-        $text[] = "Menu -> " . $this->i18n('xray') . " -> " . self::esc($c['email']) . " -> " . $this->i18n('external links');
+        $text[] = "Menu -> " . $this->i18n('xray') . " -> " . self::esc($this->xrayClientLabel($c)) . " -> " . $this->i18n('external links');
         if ($notice !== '') {
             $text[] = $notice;
         }
@@ -32336,7 +32336,7 @@ DNS-over-HTTPS with IP:
 
         // Имя пользователя приходит из ввода и уходит в parse_mode=HTML:
         // «&» или «<» в нём роняли editMessageText в 400.
-        $text[] = "Menu -> " . $this->i18n('xray') . " -> " . self::esc($c['email']) . " -> " . $this->i18n('relay subscriptions');
+        $text[] = "Menu -> " . $this->i18n('xray') . " -> " . self::esc($this->xrayClientLabel($c)) . " -> " . $this->i18n('relay subscriptions');
         $text[] = $this->t(
             'Та же подписка этого пользователя, но клиент подключается через выбранный relay: бот меняет только адрес и порт сервера, ключи, SNI и маршруты остаются прежними. Выберите relay, затем способ импорта.',
             "The same subscription of this user, but the client connects through the chosen relay: the bot changes only the server address and port; keys, SNI and routes stay the same. Pick a relay, then the import method.");
@@ -32523,7 +32523,7 @@ DNS-over-HTTPS with IP:
         $perPage = min(3, max(1, $this->limit ?: 3));
         $pages = max(1, (int) ceil(count($devices) / $perPage));
         $page = min(max((int) $page, 0), $pages - 1);
-        $text = ['Menu → ' . $this->i18n('xray') . ' → ' . self::esc((string) $client['email']) . ' → ' . $this->i18n('hwid devices')];
+        $text = ['Menu → ' . $this->i18n('xray') . ' → ' . self::esc($this->xrayClientLabel($client)) . ' → ' . $this->i18n('hwid devices')];
         if ($limit) {
             $origin = empty($client['hwid_limit']) ? $this->t('общий', 'default') : $this->t('для клиента', 'per client');
             $text[] = $this->t('Занято мест', 'Slots in use') . ' <b>' . count($admitted) . ' / ' . $limit . "</b> ($origin)";
@@ -36241,7 +36241,7 @@ DNS-over-HTTPS with IP:
             // Upgrade the shipped format on existing installations, preserving other log formats.
             $text = preg_replace_callback('~^[ \t]*log_format[ \t]+(?:noargs|nopath)\s+[^;]+;~m',
                 static fn($m) => str_replace(' "$http_user_agent"', '', $m[0]), $text);
-            return self::nginxInternalTls(self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text))));
+            return self::nginxDohPeer(self::nginxInternalTls(self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard($text)))));
         };
         if (is_file($template)) {
             $body = (string) file_get_contents($template);
@@ -36255,7 +36255,7 @@ DNS-over-HTTPS with IP:
     public function cloakNginx()
     {
         $conf     = $this->getPacConf();
-        $template = self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard(file_get_contents('/config/nginx_default.conf'))));
+        $template = self::nginxDohPeer(self::nginxFullDnsBackup(self::nginxSubscriptionTls(self::nginxPhpMultipartGuard(file_get_contents('/config/nginx_default.conf')))));
         // $template = preg_replace('~server_name ip~', "server_name {$this->ip}", $template);
         // Алиасы принимаем тем же server-блоком: серт после «renew SSL» их
         // покрывает, upstream шлёт их сюда через `default other`.
@@ -39495,6 +39495,10 @@ DNS-over-HTTPS with IP:
                 [
                     'command'     => 'id',
                     'description' => 'your id telegram',
+                ],
+                [
+                    'command'     => 'devices',
+                    'description' => 'my devices',
                 ],
             ]
         ];

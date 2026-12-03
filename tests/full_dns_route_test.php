@@ -82,6 +82,21 @@ frCheck($build->invokeArgs($b, [&$noCarrier, 'sing', $pac, 'uid', 'test', 0, tru
 // Controller side.
 $nginx = tempnam(sys_get_temp_dir(), 'nginx-route-');
 $text = "server {\n    listen 10.10.0.2:443 ssl proxy_protocol default_server;\n    listen 10.10.1.2:443 ssl default_server;\n}\n#     listen 10.10.0.2:443 ssl proxy_protocol;\n";
+// DoH through nginx: AdGuard must never see an internal peer, which it would admit without a ClientID.
+foreach (['nginx.conf', 'nginx_default.conf'] as $file) {
+    $conf = file_get_contents(__DIR__ . '/../config/' . $file);
+    preg_match_all('~location /dns-query[0-9a-zA-Z]* \{.*?\n[ \t]*(?:\#[ \t]*)?\}~s', $conf, $blocks);
+    $doh = implode("\n", $blocks[0]);
+    frCheck(count($blocks[0]) >= 2 && !preg_match('~X-(?:Real-IP|Forwarded-For|Forwarded-Host)[ \t]+\$remote_addr~', $doh)
+        && substr_count($doh, 'X-Real-IP $vpnbot_doh_peer;') === count($blocks[0]), "$file: DoH passes the guarded peer");
+    frCheck(str_contains($conf, 'geo $vpnbot_doh_internal_peer {') && str_contains($conf, '10.0.0.0/8 1;') && str_contains($conf, '1 100::1;')
+        && Bot::nginxDohPeer($conf) === $conf, "$file: shipped template is already guarded");
+}
+$legacy = "http {\n    server {\n        location /dns-querytest {\n            proxy_set_header X-Real-IP \$remote_addr;\n            proxy_set_header X-Forwarded-For \$remote_addr;\n        }\n        location /pac {\n            proxy_set_header X-Real-IP \$remote_addr;\n        }\n    }\n}\n";
+$fixed = Bot::nginxDohPeer($legacy);
+frCheck(str_contains($fixed, "location /dns-querytest {\n            proxy_set_header X-Real-IP \$vpnbot_doh_peer;\n            proxy_set_header X-Forwarded-For \$vpnbot_doh_peer;")
+    && str_contains($fixed, "location /pac {\n            proxy_set_header X-Real-IP \$remote_addr;") && substr_count($fixed, 'geo $vpnbot_doh_internal_peer') === 1
+    && Bot::nginxDohPeer($fixed) === $fixed, 'Existing installations are upgraded once; other locations keep the client address');
 $prepared = Bot::nginxInternalTls($text);
 frCheck(str_contains($prepared, "proxy_protocol default_server;\n    listen 10.10.0.2:10443 ssl default_server;\n") && Bot::nginxInternalTls($prepared) === $prepared
     && substr_count($prepared, '10443') === 1, 'nginx internal TLS listener is added once, comments untouched');
