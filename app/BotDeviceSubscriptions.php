@@ -525,14 +525,31 @@ trait BotDeviceSubscriptions
         if (!$this->deviceDecision($slot, $request, 'approve')) throw new RuntimeException('Device change unconfirmed');
     }
 
-    /** Reply to the "Device without Telegram" prompt: "Name" or "Name|Relay". The place belongs to the administrator. */
-    private function deviceSelfReply(string $text): void
+    /** Relays a device profile can use: those with a TCP address for VLESS. */
+    private function deviceReadyRelays(): array
+    {
+        $routes = $this->getPacConf()['relays'] ?? [];
+        return array_values(array_filter(array_map('strval', array_keys($routes)), fn($name) => $name !== '' && $this->deviceRelayReady($name, $routes)));
+    }
+
+    /** Ask for the name of a device without Telegram; the route was chosen with a button. */
+    private function deviceSelfPrompt(string $owner, string $relay): void
+    {
+        $route = $relay === '' ? $this->t('основной сервер', 'the main server') : $this->t('релей ', 'relay ') . '<b>' . self::esc($relay) . '</b>';
+        $r = $this->send($owner, $this->t('Профиль пойдёт через ', 'The profile will use ') . $route . ".\n"
+            . $this->t('Введите название устройства, например <code>Мама телефон</code>.', 'Enter the device name, e.g. <code>Mom phone</code>.'),
+            reply: $this->t('Название устройства', 'Device name'));
+        $this->stashReply($r, ['start_message' => $this->input['message_id'] ?? 0, 'callback' => 'deviceSelfReply', 'args' => [$relay]]);
+    }
+
+    /** Reply to the "Device without Telegram" prompt: the name, or "Name|Relay" to override the chosen route. The place belongs to the administrator. */
+    private function deviceSelfReply(string $text, string $relay = ''): void
     {
         $owner = $this->deviceOwner();
         if (!$this->admin || $owner === '') return;
         $parts = explode('|', trim(preg_replace('~\s+~u', ' ', $text)), 2);
         $name = trim($parts[0]);
-        $relay = trim($parts[1] ?? '');
+        if (isset($parts[1])) $relay = trim($parts[1]);
         if (($problem = $this->deviceGrantProblem($name, $relay)) !== '') {
             $this->send($owner, $problem . "\n" . $this->t('Нажмите «Устройство без Telegram» ещё раз.', 'Press “Device without Telegram” again.'));
             return;
@@ -769,12 +786,29 @@ trait BotDeviceSubscriptions
                 }
                 return true;
             }
-            if ($cmd === '/deviceAdmin' || str_starts_with($cmd, '/devicegrant') || preg_match('~^dev:(?:x:[a-f0-9]{16}|self)$~D', $cmd)) {
+            if ($cmd === '/deviceAdmin' || str_starts_with($cmd, '/devicegrant') || preg_match('~^dev:(?:x:[a-f0-9]{16}|self|s:(?:main|[a-f0-9]{8}))$~D', $cmd)) {
                 if (!$this->admin) return true;
                 if ($cmd === 'dev:self') {
-                    $r = $this->send($owner, $this->t("Введите название устройства, например <code>Мама телефон</code>. Для постоянного релея добавьте его имя после |: <code>Мама телефон|Имя релея</code>.", "Enter the device name, e.g. <code>Mom phone</code>. Append | and a relay name for a fixed relay: <code>Mom phone|Relay name</code>."),
-                        reply: $this->t('Название устройства', 'Device name'));
-                    $this->stashReply($r, ['start_message' => $this->input['message_id'] ?? 0, 'callback' => 'deviceSelfReply', 'args' => []]);
+                    $relays = $this->deviceReadyRelays();
+                    if (!$relays) {
+                        $this->deviceSelfPrompt($owner, '');
+                        return true;
+                    }
+                    // A relay name may exceed Telegram's 64-byte callback data: the button carries a short hash of it.
+                    $buttons = [[['text' => $this->t('Основной сервер', 'Main server'), 'callback_data' => 'dev:s:main']]];
+                    foreach ($relays as $relay) $buttons[] = [['text' => '🔀 ' . $relay, 'callback_data' => 'dev:s:' . substr(hash('sha256', $relay), 0, 8)]];
+                    $this->send($owner, $this->t('Через какой сервер пойдёт профиль устройства?', 'Which server will the device profile use?'), button: $buttons);
+                } elseif (preg_match('~^dev:s:(main|[a-f0-9]{8})$~D', $cmd, $m)) {
+                    $relay = '';
+                    if ($m[1] !== 'main') {
+                        $found = array_values(array_filter($this->deviceReadyRelays(), static fn($name) => substr(hash('sha256', $name), 0, 8) === $m[1]));
+                        if (count($found) !== 1) {
+                            $this->send($owner, $this->t('Релей больше недоступен. Нажмите «Устройство без Telegram» ещё раз.', 'The relay is no longer available. Press “Device without Telegram” again.'));
+                            return true;
+                        }
+                        $relay = $found[0];
+                    }
+                    $this->deviceSelfPrompt($owner, $relay);
                 } elseif (preg_match('~^/devicegrant ([1-9][0-9]{0,15}) ([^|\r\n]{1,96})(?:\|([^|\r\n]{1,128}))?$~uD', $cmd, $m)) {
                     $name = trim($m[2]);
                     $relay = trim($m[3] ?? '');

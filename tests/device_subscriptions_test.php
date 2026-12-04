@@ -406,12 +406,32 @@ $tg->person('500', true);
 dsCheck($tg->telegram("dev:x:$realme", true) && isset($tg->x['vpnbot_devices'][$realme]), 'approved place is not removed by the admin list');
 // A person without Telegram: the administrator owns the place, gets 24 hours, a QR code and pre-binding.
 $tg->person('500', true);
-dsCheck($tg->telegram('dev:self', true) && count($tg->stashed) === 1 && $tg->stashed[0]['callback'] === 'deviceSelfReply' && $tg->sent[0]['chat'] === '500', 'device without Telegram asks for a name');
+$edge = 'dev:s:' . substr(hash('sha256', 'edge-SPB'), 0, 8);
+$tg->stashed = [];
+$routeKeys = json_encode($tg->telegram('dev:self', true) ? $tg->sent[0]['button'] ?? [] : []);
+dsCheck($tg->stashed === [] && $tg->sent[0]['chat'] === '500' && str_contains($routeKeys, 'dev:s:main') && str_contains($routeKeys, $edge)
+    && str_contains($routeKeys, 'edge-SPB') && !str_contains($routeKeys, 'udp-only'), 'device without Telegram first offers the main server and VLESS-ready relays');
+$tg->sent = [];
+dsCheck($tg->telegram($edge, true) && count($tg->stashed) === 1 && $tg->stashed[0]['callback'] === 'deviceSelfReply' && $tg->stashed[0]['args'] === ['edge-SPB']
+    && str_contains($tg->sent[0]['text'], 'edge-SPB'), 'a relay button asks for the name and keeps the relay');
+$tg->sent = []; $tg->stashed = [];
+dsCheck($tg->telegram('dev:s:main', true) && count($tg->stashed) === 1 && $tg->stashed[0]['args'] === [''], 'the main server button asks for the name without a relay');
+$tg->sent = []; $tg->stashed = [];
+dsCheck($tg->telegram('dev:s:' . substr(hash('sha256', 'udp-only'), 0, 8), true) && $tg->stashed === [] && count($tg->sent) === 1, 'a relay without VLESS address is refused');
+$saved = $tg->routes; $tg->routes = []; $tg->sent = []; $tg->stashed = [];
+dsCheck($tg->telegram('dev:self', true) && count($tg->stashed) === 1 && $tg->stashed[0]['args'] === [''], 'without relays the name is asked at once');
+$tg->routes = $saved;
+$tg->person('600'); $tg->sent = []; $tg->stashed = [];
+$tg->telegram($edge, true);
+dsCheck($tg->stashed === [] && !str_contains(json_encode($tg->sent), 'deviceSelfReply'), 'only the administrator chooses a route');
+$tg->person('500', true);
+$tg->sent = []; $tg->stashed = [];
+$tg->telegram('dev:s:main', true);
 preg_match_all('~<code>([^<|]+)~u', $tg->sent[0]['text'], $examples);
 dsCheck($examples[1] && !array_filter($examples[1], static fn($n) => !preg_match('~^[\p{L}\p{N} _.-]{1,48}$~uD', $n)), 'the prompt’s example names are accepted');
 $before = array_keys($tg->x['vpnbot_devices']);
 $tg->sent = [];
-(new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, "  Мама  телефон | EDGE-spb ");
+(new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, "  Мама  телефон ", 'edge-SPB');
 $self = array_values(array_diff(array_keys($tg->x['vpnbot_devices']), $before));
 dsCheck(count($self) === 1 && $tg->x['vpnbot_devices'][$self[0]] === ['owner'=>'500','name'=>'Мама телефон','relay'=>'edge-SPB','state'=>'idle','self'=>true]
     && str_contains(json_encode($tg->sent), "dev:h:{$self[0]}"), 'the place belongs to the administrator and offers the apps');
@@ -419,6 +439,11 @@ $self = $self[0];
 $tg->sent = [];
 (new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, 'bad/name|missing');
 dsCheck(count($tg->x['vpnbot_devices']) === count($before) + 1 && count($tg->sent) === 1, 'invalid name creates nothing');
+$typed = array_keys($tg->x['vpnbot_devices']);
+(new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, 'Дача | EDGE-spb', '');
+$typed = array_values(array_diff(array_keys($tg->x['vpnbot_devices']), $typed));
+dsCheck(count($typed) === 1 && $tg->x['vpnbot_devices'][$typed[0]]['relay'] === 'edge-SPB', 'a relay typed after | still works');
+unset($tg->x['vpnbot_devices'][$typed[0]]);
 $tg->person('600');
 $tg->sent = [];
 (new ReflectionMethod(Bot::class, 'deviceSelfReply'))->invoke($tg, 'Чужое');
