@@ -32535,8 +32535,9 @@ DNS-over-HTTPS with IP:
         }
         if ($blocked) $text[] = $this->t('Заблокировано', 'Blocked') . ' · ' . $blocked;
         $data = [[['text' => '↻ ' . $this->t('Обновить', 'Refresh'), 'callback_data' => "/hwidUser {$i}_$page"]]];
-        $data[] = [['text' => empty($client['hwid_disabled']) ? $this->t('Выключить для клиента', 'Disable for client') : $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i"],
-            ['text' => $this->i18n('set hwid devices count'), 'callback_data' => "/setHwidUserLimit $i"]];
+        // One button per row: two long labels did not fit side by side.
+        $data[] = [['text' => empty($client['hwid_disabled']) ? $this->t('Выключить для клиента', 'Disable for client') : $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i"]];
+        $data[] = [['text' => $this->i18n('set hwid devices count'), 'callback_data' => "/setHwidUserLimit $i"]];
         if (!empty($client['hwid_limit'])) $data[] = [['text' => $this->i18n('use default hwid limit'), 'callback_data' => "/hwidUserDefault $i"]];
         if (!$devices) $text[] = $this->i18n('no devices');
         foreach (array_slice(array_keys($devices), $page * $perPage, $perPage) as $index => $hwid) {
@@ -32556,8 +32557,8 @@ DNS-over-HTTPS with IP:
             $token = $this->rememberHwidToken($scope, (string) $hwid);
             $action = empty($info['blocked']) ? 'Block' : 'Allow';
             $data[] = [['text'=>($action === 'Block' ? $this->t('Блокировать', 'Block') : $this->t('Разблокировать', 'Unblock')) . ' · ' . $number,
-                'callback_data'=>"/hwid$action {$i}_{$page} $token"],
-                ['text'=>$this->t('Забыть', 'Forget') . ' · ' . $number, 'callback_data'=>"/hwidUserDel {$i}_{$page} $token"]];
+                'callback_data'=>"/hwid$action {$i}_{$page} $token"]];
+            $data[] = [['text'=>$this->t('Забыть', 'Forget') . ' · ' . $number, 'callback_data'=>"/hwidUserDel {$i}_{$page} $token"]];
         }
         if ($devices) $text[] = $this->t('«Забыть» освобождает запись и разрешает новую регистрацию. Блокировка действует при включённой проверке HWID.', 'Forget removes the record and permits re-enrollment. Blocking applies while HWID enforcement is on.');
 

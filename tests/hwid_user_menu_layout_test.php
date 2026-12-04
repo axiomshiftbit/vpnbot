@@ -1,0 +1,45 @@
+<?php
+// Menu → Xray → client → HWID devices: every button sits on its own row, because two long
+// labels side by side did not fit. Only the short "<< 1/2 >>" pager keeps three buttons.
+require_once __DIR__ . '/../app/bot.php';
+require __DIR__ . '/../app/i18n.php';
+
+class HwidLayoutBot extends Bot
+{
+    public array $rows = [];
+    public array $devices = [];
+    public array $xr = ['inbounds' => [['settings' => ['clients' => [
+        ['id' => '11111111-1111-4111-8111-111111111111', 'email' => 'alice', 'hwid_limit' => 2],
+    ]]]]];
+    public function __construct(array $strings, string $language)
+    {
+        $this->i18n = $strings; $this->language = $language; $this->limit = 3;
+        $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 2, 'callback_id' => ''];
+    }
+    public function getXray() { return $this->xr; }
+    public function getPacConf() { return ['hwid_limit_enabled' => true, 'hwid_device_count' => 1]; }
+    public function getHwidDevicesByUser($uid) { return $this->devices; }
+    protected function sessionApply(callable $fn) { return null; }
+    protected function getHwidTokenScope($index) { return 'scope'; }
+    protected function rememberHwidToken($scope, $hwid) { return substr(hash('sha256', (string) $hwid), 0, 8); }
+    public function update($chat, $message_id, $text, $button = false, $mode = 'HTML', $preview = true) { $this->rows = $button ?: []; return []; }
+}
+
+$failed = 0; $count = 0;
+$check = static function (bool $ok, string $what) use (&$failed, &$count) { $count++; if (!$ok) { $failed++; echo "FAIL: $what\n"; } };
+$menu = new ReflectionMethod(Bot::class, 'hwidUserLocked');
+foreach (['ru', 'en'] as $language) {
+    foreach ([0, 2, 5] as $devices) {
+        $b = new HwidLayoutBot($i, $language);
+        for ($n = 0; $n < $devices; $n++) $b->devices["hwid-$n"] = ['time' => 1700000000 + $n, 'user_agent' => 'Happ/3.9.1'];
+        $menu->invoke($b, 0, 0);
+        $commands = array_merge(...array_map(static fn($row) => array_column($row, 'callback_data'), $b->rows));
+        $wide = array_filter($b->rows, static fn($row) => count($row) > 1);
+        $pager = array_filter($wide, static fn($row) => count($row) === 3 && $row[1]['text'] === '1/' . (int) ceil($devices / 3));
+        $check(count($wide) === count($pager) && count($pager) === ($devices > 3 ? 1 : 0), "$language, $devices devices: one button per row except the pager");
+        $check((bool) preg_grep('~^/hwidUserToggle 0~', $commands) && (bool) preg_grep('~^/setHwidUserLimit 0~', $commands), "$language, $devices devices: toggle and limit buttons remain");
+        $check(count(preg_grep('~^/hwid(?:Block|Allow|UserDel) ~', $commands)) === 2 * min($devices, 3), "$language, $devices devices: block and forget for each shown device");
+    }
+}
+echo $failed ? "hwid_user_menu_layout_test FAILED ($failed of $count)\n" : "hwid_user_menu_layout_test OK ($count)\n";
+exit($failed ? 1 : 0);
