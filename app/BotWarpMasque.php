@@ -62,7 +62,9 @@ trait BotWarpMasque
     public function warpMasqueSupported(): string
     {
         $out = trim((string) $this->ssh(
-            'if [ -f /warp_masque.sh ]; then sh /warp_masque.sh supported 2>/dev/null; else echo missing:script; fi',
+            // supported выходит с кодом 1 вместе с причиной (missing:/core:):
+            // `; true` оставляет в sshFailed только недоступность контейнера.
+            'if [ -f /warp_masque.sh ]; then sh /warp_masque.sh supported 2>/dev/null; else echo missing:script; fi; true',
             'wp'
         ));
         if ($this->sshFailed || $out === '') {

@@ -11728,7 +11728,9 @@ NFT;
     // setconf и устройства нет вовсе.
     public function awgLinkUp(): bool
     {
-        $out = (string) $this->ssh("{$this->getWGType()} show wg0", $this->getInstanceWG());
+        // Без интерфейса `show` выходит с кодом 1 — это ответ «не поднят», а не
+        // сбой ssh: `; true` оставляет в sshFailed только недоступность контейнера.
+        $out = (string) $this->ssh("{$this->getWGType()} show wg0 2>/dev/null; true", $this->getInstanceWG());
         if ($this->sshFailed) {
             // Контейнер недоступен — про интерфейс ничего не известно. Считаем
             // «поднят», чтобы не откатывать корректную правку из-за сбоя ssh.
@@ -28661,7 +28663,9 @@ DNS-over-HTTPS with IP:
                     break;
                 }
                 // Пароль уже удалён, но живая сессия держится до отключения.
-                $this->ssh('occtl disconnect user ' . escapeshellarg($v), 'oc');
+                // occtl возвращает 1 и для пользователя без сессии: итог
+                // проверяет список подключённых, sshFailed здесь — только транспорт.
+                $this->ssh('occtl disconnect user ' . escapeshellarg($v) . ' >/dev/null 2>&1; true', 'oc');
                 if ($this->sshFailed || !empty($this->getOcOnlineUsers([$v])[$v])) {
                     $this->send($this->input['chat'], $this->t("OpenConnect: пользователь $v удалён, но его активная сессия не завершена — повторите удаление сессии перезапуском службы",
                         "OpenConnect: user $v is deleted but the active session was not closed — restart the service to end it"));
@@ -38461,10 +38465,9 @@ DNS-over-HTTPS with IP:
 
     public function debug()
     {
-        $file = __DIR__ . '/config.php';
-        require $file;
-        $c['debug'] = !$c['debug'];
-        file_put_contents($file, "<?php\n\n\$c = " . var_export($c, true) . ";\n");
+        // Под общей блокировкой и атомарно: полная запись старого снимка
+        // откатывала параллельное изменение состава администраторов (ROLE-3).
+        AdminAccess::update(__DIR__ . '/config.php', static function (array &$c) { $c['debug'] = empty($c['debug']); });
         $this->menu('config');
     }
 
@@ -39465,14 +39468,44 @@ DNS-over-HTTPS with IP:
             }
 
             if ($wait) {
-                // Только для синхронных команд читаем вывод
-                stream_set_blocking($s, true);
-                stream_set_timeout($s, max(60, (int) ini_get('default_socket_timeout')));
-                while (($buf = fread($s, 4096)) !== false && $buf !== '') {
-                    $data .= $buf;
+                // Только для синхронных команд читаем вывод. stderr читаем
+                // вместе с stdout и отбрасываем: пока в канале лежат его
+                // непрочитанные данные, libssh2 не отдаёт EOF и код выхода, и
+                // любая команда с предупреждением в stderr считалась
+                // незавершённой. Неблокирующее чтение обоих потоков не упирается
+                // в окно SSH при большом stderr; тайм-аут — по простою вывода.
+                $err = ssh2_fetch_stream($s, SSH2_STREAM_STDERR);
+                if (empty($err)) {
+                    throw new RuntimeException('SSH stderr unavailable');
+                }
+                try {
+                    stream_set_blocking($s, false);
+                    stream_set_blocking($err, false);
+                    $idle = max(60, (int) ini_get('default_socket_timeout'));
+                    $last = microtime(true);
+                    while (true) {
+                        $active = false;
+                        while (($buf = fread($s, 8192)) !== false && $buf !== '') {
+                            $data .= $buf;
+                            $active = true;
+                        }
+                        while (($buf = fread($err, 8192)) !== false && $buf !== '') {
+                            $active = true;
+                        }
+                        if (feof($s)) break;
+                        if ($active) {
+                            $last = microtime(true);
+                        } elseif (microtime(true) - $last > $idle) {
+                            throw new RuntimeException('SSH command did not finish');
+                        } else {
+                            usleep(2000);
+                        }
+                    }
+                } finally {
+                    fclose($err);
                 }
                 $meta = stream_get_meta_data($s);
-                if ($buf === false || !$meta['eof'] || $meta['timed_out'] || !isset($meta['exit_status'])) {
+                if (!$meta['eof'] || !isset($meta['exit_status'])) {
                     throw new RuntimeException('SSH command did not finish');
                 }
                 $this->sshExitStatus = $meta['exit_status'];

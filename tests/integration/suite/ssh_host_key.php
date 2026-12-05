@@ -16,7 +16,9 @@ foreach(array_slice($argv,1) as $service){
 }
 $completion = [];
 if (in_array('xr', $argv, true) && ($result['xr']['ok'] ?? false)) {
-    foreach ([['printf 0','0',0], ['true','',0], ['exit 7','',7]] as [$command,$expected,$status]) {
+    // stderr не должен превращать успешную команду в отказ и прятать код выхода.
+    foreach ([['printf 0','0',0], ['true','',0], ['exit 7','',7], ['echo warn >&2; printf 0','0',0],
+        ['head -c 3000000 /dev/zero >&2; printf 0','0',0], ['echo error >&2; exit 3','',3]] as [$command,$expected,$status]) {
         $completion[] = $b->ssh($command,'xr') === $expected && $b->sshExitStatus === $status && $b->sshFailed === ($status !== 0);
     }
 }

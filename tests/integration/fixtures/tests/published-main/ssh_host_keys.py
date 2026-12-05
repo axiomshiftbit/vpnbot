@@ -18,7 +18,7 @@ run('docker','cp','/opt/vpnbot-hosted-ci/suite/ssh_host_key.php','php-audit:/tmp
 v=probe(*SERVICES);check('no-PHP-warnings',v['warning_count']==0);check('keys-issued-strict-mode',v['strict'])
 live=[s for s in SERVICES if v['result'][s]['reachable']]
 check('enough-services-running',len(live)>=12)
-check('synchronous-ssh-result-and-status',v.get('completion') == [True, True, True])
+check('synchronous-ssh-result-and-status',v.get('completion') == [True] * 6)
 for s in live:
  check(s+'-accepted-with-its-own-key',v['result'][s]['ok'] and not v['result'][s]['failed'])
  check(s+'-serves-an-ed25519-key',len(v['result'][s]['served'])==40)
