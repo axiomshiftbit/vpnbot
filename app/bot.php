@@ -30769,7 +30769,7 @@ DNS-over-HTTPS with IP:
         ];
         $data[] = [
             [
-                'text'          => $this->i18n('set hwid devices count'),
+                'text'          => $this->i18n('set hwid devices count') . ': ' . $defaultHwids,
                 'callback_data' => '/setHwidDevices xray',
             ],
         ];
@@ -32537,7 +32537,8 @@ DNS-over-HTTPS with IP:
         $data = [[['text' => '↻ ' . $this->t('Обновить', 'Refresh'), 'callback_data' => "/hwidUser {$i}_$page"]]];
         // One button per row: two long labels did not fit side by side.
         $data[] = [['text' => empty($client['hwid_disabled']) ? $this->t('Выключить для клиента', 'Disable for client') : $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i"]];
-        $data[] = [['text' => $this->i18n('set hwid devices count'), 'callback_data' => "/setHwidUserLimit $i"]];
+        $own = (int) ($client['hwid_limit'] ?? 0);
+        $data[] = [['text' => $this->i18n('client hwid devices count') . ': ' . ($own ?: $this->t('по умолчанию', 'default')), 'callback_data' => "/setHwidUserLimit $i"]];
         if (!empty($client['hwid_limit'])) $data[] = [['text' => $this->i18n('use default hwid limit'), 'callback_data' => "/hwidUserDefault $i"]];
         if (!$devices) $text[] = $this->i18n('no devices');
         foreach (array_slice(array_keys($devices), $page * $perPage, $perPage) as $index => $hwid) {

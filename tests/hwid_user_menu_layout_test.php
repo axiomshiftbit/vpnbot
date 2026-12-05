@@ -41,5 +41,17 @@ foreach (['ru', 'en'] as $language) {
         $check(count(preg_grep('~^/hwid(?:Block|Allow|UserDel) ~', $commands)) === 2 * min($devices, 3), "$language, $devices devices: block and forget for each shown device");
     }
 }
+// The client button names its own limit, so it is not mistaken for the default in the Xray menu.
+foreach (['ru' => ['Устройств для клиента: 2', 'Устройств для клиента: по умолчанию'], 'en' => ['Devices for client: 2', 'Devices for client: default']] as $language => [$own, $inherited]) {
+    $b = new HwidLayoutBot($i, $language);
+    $menu->invoke($b, 0, 0);
+    $labels = array_merge(...array_map(static fn($row) => array_column($row, 'text'), $b->rows));
+    $check(in_array($own, $labels, true), "$language: the client button shows the client's own limit");
+    unset($b->xr['inbounds'][0]['settings']['clients'][0]['hwid_limit']);
+    $menu->invoke($b, 0, 0);
+    $labels = array_merge(...array_map(static fn($row) => array_column($row, 'text'), $b->rows));
+    $check(in_array($inherited, $labels, true), "$language: without its own limit the client button says default");
+}
+$check($i['set hwid devices count']['ru'] === 'Устройств по умолчанию' && $i['client hwid devices count']['ru'] === 'Устройств для клиента', 'default and client labels differ');
 echo $failed ? "hwid_user_menu_layout_test FAILED ($failed of $count)\n" : "hwid_user_menu_layout_test OK ($count)\n";
 exit($failed ? 1 : 0);

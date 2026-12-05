@@ -1442,8 +1442,12 @@ $i = [
         'ru' => 'Устройства HWID',
     ],
     'set hwid devices count' => [
-        'en' => 'set HWID devices count',
-        'ru' => 'установить количество HWID устройств',
+        'en' => 'Default devices',
+        'ru' => 'Устройств по умолчанию',
+    ],
+    'client hwid devices count' => [
+        'en' => 'Devices for client',
+        'ru' => 'Устройств для клиента',
     ],
     'use default hwid limit' => [
         'en' => 'use default limit',
