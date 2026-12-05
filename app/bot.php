@@ -39478,6 +39478,11 @@ DNS-over-HTTPS with IP:
                 if (empty($err)) {
                     throw new RuntimeException('SSH stderr unavailable');
                 }
+                // Обрыв соединения ext-ssh2 сообщает только предупреждением
+                // чтения, а код выхода при этом остаётся 0: без этой отметки
+                // убитый посреди команды контейнер выглядел успехом.
+                $transportError = false;
+                set_error_handler(static function () use (&$transportError) { $transportError = true; return true; });
                 try {
                     stream_set_blocking($s, false);
                     stream_set_blocking($err, false);
@@ -39502,10 +39507,11 @@ DNS-over-HTTPS with IP:
                         }
                     }
                 } finally {
+                    restore_error_handler();
                     fclose($err);
                 }
                 $meta = stream_get_meta_data($s);
-                if (!$meta['eof'] || !isset($meta['exit_status'])) {
+                if ($transportError || !$meta['eof'] || !isset($meta['exit_status'])) {
                     throw new RuntimeException('SSH command did not finish');
                 }
                 $this->sshExitStatus = $meta['exit_status'];
