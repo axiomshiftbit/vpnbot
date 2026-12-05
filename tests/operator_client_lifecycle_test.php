@@ -18,7 +18,12 @@ final class ScopedLifecycleBot extends Bot {
     protected function sessionApply(callable $fn){$_SESSION=$this->sessions[$this->input['from']]??[];$r=$fn();$this->sessions[$this->input['from']]=$_SESSION;return $r;}
     public function withLock(string $name,callable $fn,int $timeout=0,$busy=null){return $fn();}
     public function send($chat,$text,?int $to=0,$button=false,$reply=false,$mode='HTML',$disable_notification=false){$id=++$this->messageNumber;$this->messages[]=compact('chat','text','button','id');return ['ok'=>true,'result'=>['message_id'=>$id]];}
-    protected function operatorDirect(string $recipient,string $text,array $buttons=[]):bool{$this->direct[]=[$recipient,$buttons,$text];return $this->reachable;}
+    public function request($method, $data, $json_header=0) {
+        if (!in_array($method,['sendMessage','editMessageText'],true)) throw new LogicException('Unexpected Telegram method');
+        $buttons=json_decode($data['reply_markup']??'[]',true)['inline_keyboard']??[];
+        $this->direct[]=[(string)$data['chat_id'],$buttons,$data['text']];
+        return ['ok'=>$this->reachable,'result'=>['message_id'=>$data['message_id']??count($this->direct)]];
+    }
     public function hyPersonalLink(string $id):string{return 'PUBLIC_FIXTURE_FOR_OWN_RECIPIENT';}
     public function press(int $actor,string $data):void {$this->input(['callback_query'=>['id'=>'fixture','data'=>$data,'from'=>['id'=>$actor], 'message'=>['message_id'=>1,'text'=>'menu','chat'=>['id'=>$actor,'type'=>'private']]]]);}
     public function replyText(int $actor,int $message,string $text):void{$this->input(['message'=>['message_id'=>42,'text'=>$text,'from'=>['id'=>$actor],'chat'=>['id'=>$actor,'type'=>'private'],'reply_to_message'=>['message_id'=>$message]]]);}
@@ -53,8 +58,12 @@ $b->reachable=false;
 $b->press(202, '/op create template.guest'); $b->replyText(202, end($b->messages)['id'], 'Replacement seat'); $b->press(202, $b->review());
 $retry=end($b->messages)['button'][0][0]['callback_data']??'';
 scopeCheck(count($store->read()['users']) === 3 && str_starts_with($retry, '/op retry '), 'Released seat can be reused and failed delivery is recoverable');
+$pendingTarget = substr($retry, strlen('/op retry '));
+$deadline = time() + 75;
+$b->pacData['operator_pending_delivery']['202'][$pendingTarget]['expires'] = $deadline;
 $b->reachable=true; $b->press(202,$retry); $latest=end($b->direct); $claim=$latest[1][0][0]['callback_data']??'';
 scopeCheck($latest[0]==='707' && str_starts_with($claim,'/opclaim '), 'Create-only grant can retry delivering its own first invitation');
+scopeCheck($b->pacData['operator_invites'][hash('sha256', substr($claim, strlen('/opclaim ')))]['expires'] === $deadline, 'Retrying the invitation does not extend the original deadline');
 $b->press(707,$claim);
 scopeCheck(str_contains(end($b->direct)[2],'PUBLIC_FIXTURE_FOR_OWN_RECIPIENT') && count($store->read()['users'])===3, 'First profile claimed without granting operator a separate export or creating a duplicate');
 echo "operator_client_lifecycle_test OK\n";

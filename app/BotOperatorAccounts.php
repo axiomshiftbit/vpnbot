@@ -252,29 +252,45 @@ trait BotOperatorAccounts
     /** A panel can notify the already-bound recipient without putting any credential into its own feed. */
     protected function operatorDirect(string $recipient,string $text,array $buttons=[]): bool
     {
-        if(AdminAccess::id($recipient)===null) return false;
+        return !empty($this->operatorTelegramMessage($recipient, $text, $buttons)['ok']);
+    }
+
+    private function operatorTelegramMessage(string $recipient, string $text, array $buttons = [], ?int $messageId = null): array
+    {
+        if (AdminAccess::id($recipient) === null) return [];
         $transport=$this->transport; $this->transport=null;
         try {
             $data=['chat_id'=>$recipient,'text'=>$text,'parse_mode'=>'HTML','disable_web_page_preview'=>true];
-            if($buttons)$data['reply_markup']=json_encode(['inline_keyboard'=>$buttons],JSON_THROW_ON_ERROR);
-            return !empty($this->request('sendMessage',$data)['ok']);
-        } catch (Throwable $error) { return false; }
+            if ($buttons || $messageId !== null) $data['reply_markup'] = json_encode(['inline_keyboard'=>$buttons], JSON_THROW_ON_ERROR);
+            if ($messageId !== null) $data['message_id'] = $messageId;
+            $result = $this->request($messageId === null ? 'sendMessage' : 'editMessageText', $data);
+            return is_array($result) ? $result : [];
+        } catch (Throwable $error) { return []; }
         finally { $this->transport=$transport; }
     }
 
-    private function operatorInvite(string $target,string $recipient,string $action,string $template=''): bool
+    private function operatorInvite(string $target,string $recipient,string $action,string $template='',?int $expires=null): bool
     {
         $token=bin2hex(random_bytes(16)); $digest=hash('sha256',$token);
-        $invite=['actor'=>(string)$this->input['from'],'version'=>$this->adminVersion,'recipient'=>$recipient,'target'=>$target,'action'=>$action,'template'=>$template,'expires'=>time()+600];
+        $expires ??= time() + 600;
+        if ($expires <= time()) throw new DomainException('Delivery expired');
+        $invite=['actor'=>(string)$this->input['from'],'version'=>$this->adminVersion,'recipient'=>$recipient,'target'=>$target,'action'=>$action,'template'=>$template,'expires'=>$expires];
         $this->pacConfUpdate(static function(&$c)use($digest,$invite){
             $c['operator_invites']=array_filter($c['operator_invites']??[],static fn($i)=>($i['expires']??0)>time());
             if(count($c['operator_invites'])>=2048)throw new RuntimeException('Pending invitation limit');
             $c['operator_invites'][$digest]=$invite;
         });
-        $sent = $this->operatorDirect($recipient,$this->t('Получите свой профиль в течение 10 минут.','Claim your profile within 10 minutes.'),[$this->operatorButton($this->t('Получить профиль', 'Get profile'),"/opclaim $token")]);
-        $this->pacConfUpdate(static function (&$pac) use ($sent, $digest, $invite) {
+        $text = $this->t('Получите свой профиль до ', 'Claim your profile by ') . gmdate('H:i:s', $expires) . ' UTC.';
+        $message = $this->operatorTelegramMessage($recipient, $text, [$this->operatorButton($this->t('Получить профиль', 'Get profile'), "/opclaim $token")]);
+        $sent = !empty($message['ok']);
+        $messageId = (int) ($message['result']['message_id'] ?? 0);
+        $this->pacConfUpdate(static function (&$pac) use ($sent, $messageId, $digest, $invite) {
             $actor = $invite['actor']; $target = $invite['target'];
-            if ($sent) { unset($pac['operator_pending_delivery'][$actor][$target]); return; }
+            if ($sent) {
+                if ($messageId > 0 && isset($pac['operator_invites'][$digest])) $pac['operator_invites'][$digest]['message_id'] = $messageId;
+                unset($pac['operator_pending_delivery'][$actor][$target]);
+                return;
+            }
             unset($pac['operator_invites'][$digest]);
             $pending = array_filter($pac['operator_pending_delivery'][$actor] ?? [], static fn($row) => $row['expires'] > time());
             $pending[$target] = $invite;
@@ -306,7 +322,7 @@ trait BotOperatorAccounts
             $actor = (string) $this->input['from'];
             $invite = $this->getPacConf()['operator_pending_delivery'][$actor][$target] ?? [];
             if (($invite['version'] ?? '') !== $this->adminVersion || !$this->operatorDeliveryAllowed($cfg, $invite, $invite['recipient'])) throw new DomainException('Delivery expired');
-            $sent = $this->operatorInvite($target, $invite['recipient'], $invite['action'], $invite['template']);
+            $sent = $this->operatorInvite($target, $invite['recipient'], $invite['action'], $invite['template'], $invite['expires']);
             $this->operatorAudit('deliver', $target, $sent ? 'completed' : 'delivery_pending');
             $this->operatorNotice($sent ? $this->t('Приглашение доставлено.', 'Invitation delivered.') : $this->t('Telegram не подтвердил доставку.', 'Telegram did not confirm delivery.'));
         });
@@ -314,36 +330,80 @@ trait BotOperatorAccounts
 
     private function operatorClaim(string $token): void
     {
-        if($this->transport || !$this->administrativeDialog()) { $this->privateAdminNotice(); return; }
-        $recipient=(string)$this->input['from']; $digest=hash('sha256',$token);
-        $invite=$this->pacConfUpdate(static function(&$c)use($recipient,$digest){
-            $i=$c['operator_invites'][$digest]??null;
-            if(!is_array($i) || ($i['recipient']??'')!==$recipient || ($i['expires']??0)<=time()) return null;
-            unset($c['operator_invites'][$digest]); return $i;
-        });
+        if ($this->transport || !$this->administrativeDialog()) { $this->privateAdminNotice(); return; }
+        $recipient = (string) $this->input['from'];
+        $digest = hash('sha256', $token);
+        $retryable = false;
         try {
-            if(!$invite)throw new DomainException('Invitation unavailable');
-            AdminAccess::authorised(__DIR__.'/config.php',$invite['actor'],$invite['version'],fn($cfg)=>$this->operatorResourcesLocked(function()use($cfg,$recipient,$invite){
-                if (!$this->operatorDeliveryAllowed($cfg, $invite, $recipient)) throw new DomainException('Permission changed');
-                $key = $invite['target'];
-                [$kind,$id]=explode('.',$key,2);
-                if($kind==='device') {
-                    $device = $this->getXray()['vpnbot_devices'][$id] ?? [];
-                    if (AdminAccess::id($device['owner'] ?? null) !== $recipient || (!empty($device['operator_expires']) && $device['operator_expires'] <= time())) throw new DomainException('Device unavailable');
-                    $out='/devices';
-                }
-                elseif($kind==='hy') { $out=$this->hyPersonalLink($id); }
-                elseif($kind==='xr') {
-                    $u=$this->uniqueGroupXrayClients($this->getXray()['inbounds'][0]['settings']['clients']??[])[$id][1]??null;
-                    if(!$u || !empty($u['off']) || empty($u['subtoken']) || (!empty($u['time'])&&$u['time']<=time()) || !$this->getDomain()) throw new DomainException('Inactive profile');
-                    $out='https://'.$this->getDomain().'/pac'.$this->getHashBot().'?'.http_build_query(['t'=>'s','s'=>$u['subtoken']]+(!empty($u['operator_route'])?['relay'=>$u['operator_route']]:[]),'','&',PHP_QUERY_RFC3986);
-                } else {
-                    $store=$this->accessStore($kind); $s=$store->read(); $u=$s['users'][$id]??null;
-                    if(!$u || isset($u['xray_source']) || empty($s['enabled']) || !$this->protocolModuleEnabled($kind) || !$store->allowed($u,$id) || !$this->getDomain()) throw new DomainException('Inactive profile');
-                    $out='https://'.$this->getDomain().'/pac'.$this->getHashBot().'/protocol/'.$kind.'/'.$u['token'].'/'.(in_array($kind,['snolc','masque'],true)?'native':'mihomo');
-                }
-                if($out==='' || !$this->operatorDirect($recipient,'<code>'.self::esc($out).'</code>'))throw new DomainException('Profile unavailable');
-            }));
-        } catch(Throwable $e) { $this->operatorNotice($this->t('Приглашение недоступно. Запросите новое.','Invitation unavailable. Request a new one.')); }
+            $invite = $this->getPacConf()['operator_invites'][$digest] ?? null;
+            if (($invite['recipient'] ?? '') !== $recipient || ($invite['expires'] ?? 0) <= time()) throw new DomainException('Invitation unavailable');
+            AdminAccess::authorised(__DIR__ . '/config.php', $invite['actor'], $invite['version'], function ($cfg) use ($invite, $recipient, $digest, &$retryable) {
+                $retryable = true;
+                $this->operatorResourcesLocked(function () use ($cfg, $invite, $recipient, $digest, &$retryable) {
+                    $current = $this->getPacConf()['operator_invites'][$digest] ?? [];
+                    if (($current['actor'] ?? '') !== $invite['actor'] || ($current['version'] ?? '') !== $invite['version']
+                        || !$this->operatorDeliveryAllowed($cfg, $current, $recipient)) {
+                        $retryable = false;
+                        throw new DomainException('Permission changed');
+                    }
+                    $profile = $this->operatorProfileForRecipient($current['target'], $recipient);
+                    if ($profile === '') throw new DomainException('Profile unavailable');
+                    $messageId = (int) ($current['message_id'] ?? 0);
+                    if ($messageId <= 0) {
+                        // A pre-upgrade invitation has no saved message ID. Bind one private card before writing any profile.
+                        $messageId = (int) ($this->input_raw['callback_query']['message']['message_id'] ?? 0);
+                        if ($messageId <= 0) {
+                            $placeholder = $this->operatorTelegramMessage($recipient, $this->t('Подготовка профиля.', 'Preparing your profile.'));
+                            $messageId = !empty($placeholder['ok']) ? (int) ($placeholder['result']['message_id'] ?? 0) : 0;
+                        }
+                        if ($messageId <= 0) throw new RuntimeException('Private delivery unavailable');
+                        $this->pacConfUpdate(static function (&$pac) use ($digest, $current, $messageId) {
+                            if (($pac['operator_invites'][$digest] ?? null) !== $current) throw new DomainException('Invitation changed');
+                            $pac['operator_invites'][$digest]['message_id'] = $messageId;
+                        });
+                    }
+                    if ($current['expires'] <= time()) { $retryable = false; throw new DomainException('Invitation expired'); }
+                    // Editing one stable message makes Telegram retries idempotent even when the first acknowledgement was lost.
+                    $reply = $this->operatorTelegramMessage($recipient, '<code>' . self::esc($profile) . '</code>', [], $messageId);
+                    $alreadyApplied = ($reply['error_code'] ?? 0) === 400 && str_starts_with((string) ($reply['description'] ?? ''), 'Bad Request: message is not modified');
+                    if (empty($reply['ok']) && !$alreadyApplied) throw new RuntimeException('Private delivery unconfirmed');
+                    $this->pacConfUpdate(static function (&$pac) use ($digest) { unset($pac['operator_invites'][$digest]); });
+                });
+            });
+        } catch (Throwable $error) {
+            $this->operatorNotice($retryable
+                ? $this->t('Профиль пока недоступен или доставка не подтверждена. Повторите нажатие в этом приглашении до указанного срока.', 'Profile unavailable or delivery unconfirmed. Retry this invitation before its deadline.')
+                : $this->t('Приглашение недоступно. Запросите новое.', 'Invitation unavailable. Request a new one.'));
+        }
+    }
+
+    private function operatorProfileForRecipient(string $key, string $recipient): string
+    {
+        [$kind, $id] = explode('.', $key, 2);
+        if ($kind === 'device') {
+            $device = $this->getXray()['vpnbot_devices'][$id] ?? [];
+            if (AdminAccess::id($device['owner'] ?? null) !== $recipient
+                || (!empty($device['operator_expires']) && $device['operator_expires'] <= time())) throw new DomainException('Device unavailable');
+            return '/devices';
+        }
+        if ($kind === 'hy') return $this->hyPersonalLink($id);
+        $domain = $this->getDomain();
+        if (!$domain) throw new DomainException('Profile address unavailable');
+        $base = 'https://' . $domain . '/pac' . $this->getHashBot();
+        if ($kind === 'xr') {
+            $clients = $this->uniqueGroupXrayClients($this->getXray()['inbounds'][0]['settings']['clients'] ?? []);
+            $user = $clients[$id][1] ?? null;
+            if (!$user || !empty($user['off']) || empty($user['subtoken']) || (!empty($user['time']) && $user['time'] <= time())) throw new DomainException('Inactive profile');
+            $query = ['t'=>'s', 's'=>$user['subtoken']];
+            if (!empty($user['operator_route'])) $query['relay'] = $user['operator_route'];
+            return $base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        }
+        $store = $this->accessStore($kind);
+        $state = $store->read();
+        $user = $state['users'][$id] ?? null;
+        if (!$user || isset($user['xray_source']) || empty($state['enabled']) || !$this->protocolModuleEnabled($kind)
+            || !$store->allowed($user, $id)) throw new DomainException('Inactive profile');
+        $format = in_array($kind, ['snolc','masque'], true) ? 'native' : 'mihomo';
+        return $base . '/protocol/' . $kind . '/' . $user['token'] . '/' . $format;
     }
 }
