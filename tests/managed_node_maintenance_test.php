@@ -40,12 +40,15 @@ echo "PASS certificate evidence and failure notices\n";
 
 class CertificateNoticeFixture extends ManagedFixtureBot {
     public array $sent=[];
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public function send($chat,$text,?int $to=0,$button=false,$reply=false,$mode='HTML',$disable_notification=false) {$this->sent[]=$text;return ['ok'=>true];}
 }
 foreach(['renewed','unchanged','failed'] as $case) {
     $b=new CertificateNoticeFixture();
     $b->pacState['managed_nodes']['aabbccdd']['job']['operation']='renew';
     $b->pacState['managed_nodes']['aabbccdd']['job']['origin']=['chat'=>1,'message_id'=>5];
+    $b->pacState['managed_nodes']['aabbccdd']['job']['authority'] = ['actor'=>'1', 'channel'=>'telegram',
+        'version'=>AdminAccess::version(['admin'=>[1]], 1), 'node'=>'aabbccdd', 'operation'=>'renew'];
     if($case==='renewed') {
         $b->remoteJob['result']['certificate_result']='renewed';
         $b->remoteJob['result']['certificate_fingerprint']=str_repeat('a',64);

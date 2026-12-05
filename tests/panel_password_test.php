@@ -24,14 +24,11 @@ function panelPswdAssert(bool $condition, string $message): void
 $dir = sys_get_temp_dir() . '/panel_pswd_test_' . bin2hex(random_bytes(4));
 mkdir($dir, 0700, true);
 register_shutdown_function(function () use ($dir) {
-    foreach (glob("$dir/files/*") ?: [] as $f) {
-        @unlink($f);
+    $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+    foreach ($files as $file) {
+        if ($file->isDir()) rmdir($file->getPathname()); else unlink($file->getPathname());
     }
-    @rmdir("$dir/files");
-    foreach (glob("$dir/*") ?: [] as $f) {
-        @unlink($f);
-    }
-    @rmdir($dir);
+    rmdir($dir);
 });
 putenv("PANEL_DIR=$dir");
 
@@ -39,11 +36,14 @@ putenv("PANEL_DIR=$dir");
  * pac.json — в памяти, request() уходит в файловый транспорт, не в сеть. */
 class PanelPswdTestBot extends Bot
 {
+    protected function administrativeConfig(): array { return ['admin'=>[777]]; }
     public $conf = [];
 
     public function __construct()
     {
         $this->admin = true;
+        $this->panelActor = '777';
+        $this->panelGrant = AdminAccess::version($this->administrativeConfig(), 777);
         // Копия пароля для просмотра шифруется ключом из токена бота.
         $this->key   = 'test-token:AAH';
     }
@@ -72,7 +72,7 @@ $transport = new PanelTransport($store);
 $bot            = new PanelPswdTestBot();
 $bot->transport = $transport;
 $bot->file      = $store->filesDir();
-$bot->input     = ['chat' => 777, 'message_id' => 1, 'username' => 'admin', 'callback_id' => 'cb1'];
+$bot->input     = ['from' => 777, 'chat' => 777, 'message_id' => 1, 'username' => 'admin', 'callback_id' => 'cb1'];
 
 // ── setPanelPassword(): формат хеша совместим с Panel::login() ──────────────
 $bot->setPanelPassword('correct horse battery staple');
@@ -89,9 +89,9 @@ panelPswdAssert(
 // Тот же хеш обязан пускать через реальный Panel::authed() (не только "голый"
 // password_verify) — полный путь: HMAC-кука подписана текущим хешем пароля.
 $panel = new Panel($bot, ['key' => 'test-token:AAH', 'admin' => [111]], $store);
-$sign  = new ReflectionMethod(Panel::class, 'sign');
+require_once __DIR__ . '/panel_fixture_session.php';
 $exp              = time() + 3600;
-$_COOKIE['panel'] = $exp . '.' . $sign->invoke($panel, $exp);
+$_COOKIE['panel'] = panelFixtureSession($panel, $exp, 111);
 panelPswdAssert($panel->authed(), 'пароль, установленный Bot::setPanelPassword(), не пускает через Panel::authed()');
 unset($_COOKIE['panel']);
 
@@ -115,7 +115,7 @@ for ($i = 0; $i < 20; $i++) {
 $bot2            = new PanelPswdTestBot();
 $bot2->transport = $transport;
 $bot2->file      = $store->filesDir();
-$bot2->input     = ['chat' => 777, 'message_id' => 1, 'username' => 'admin', 'callback_id' => ''];
+$bot2->input     = ['from' => 777, 'chat' => 777, 'message_id' => 1, 'username' => 'admin', 'callback_id' => ''];
 $bot2->panelPswdSet('short', true);
 panelPswdAssert(!isset($bot2->conf['panelpswd']), 'panelPswdSet: пароль короче 8 символов не должен применяться');
 

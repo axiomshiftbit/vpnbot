@@ -267,6 +267,14 @@ python3 scripts/ci_unit_tests.py --stage native --report /results/unit.json --lo
  ledger=json.loads((ledger_result/'results.json').read_text())
  check('native','xray-ledger-failure-complete',ledger['cleanup'] and not ledger['error'] and len(ledger['checks'])>=12 and all(r['ok'] for r in ledger['checks']))
  counts['native']+=len(ledger['checks'])
+ fixtures = a.checkout / 'tests/integration/fixtures'
+ for name, command in (
+  ('ike-profile-ports', ['python3', str(fixtures/'ipsec-android-ports.py'), '--image', candidate['images']['ipsec'], '--php-image', candidate['images']['php']]),
+  ('adguard-client-id', ['python3', str(fixtures/'adguard-client-id.py'), '--image', candidate['images']['ad'], '--php-image', candidate['images']['php']]),
+  ('node-paused-channels', ['unshare', '--net', 'python3', str(fixtures/'node-paused-channels.py')]),
+ ):
+  run(name, command + ['--source', str(a.checkout)], timeout=300)
+  check('native', name, True)
  native('native-before-restore')
  # The ordinary importer must restore previously issued profiles, including
  # a real apply failure followed by retry. No fresh client credentials here.

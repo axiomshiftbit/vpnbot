@@ -40,7 +40,7 @@ def run_case(name, ctx):
         run(name, ['python3', str(ROOT / 'mieru-idle/run.py'), str(ctx['checkout']), images['mieru'], images['php'],
                    str(ROOT / 'stand/bin/mieru-previous'), str(out / 'mieru-idle')], timeout=150)
         rows = json.loads((out / 'mieru-idle/results.json').read_text())
-        check('native', 'Mieru-idle-old-client', len(rows) == 9 and all(x['passed'] for x in rows))
+        check('native', 'Mieru-idle-old-client', len(rows) == 11 and all(x['passed'] for x in rows))
         counts['native'] += len(rows)
     elif name == 'ocserv-upgrade':
         run(name, ['python3', str(ROOT / 'ocserv-upgrade/run.py'), images['oc'], CLIENT_IMAGE,

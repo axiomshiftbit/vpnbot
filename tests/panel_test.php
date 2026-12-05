@@ -10,6 +10,7 @@
 
 require_once __DIR__ . '/../app/bot.php';
 require_once __DIR__ . '/../app/panel/Panel.php';
+require_once __DIR__ . '/panel_fixture_session.php';
 
 function panelAssert(bool $condition, string $message): void
 {
@@ -21,14 +22,9 @@ function panelAssert(bool $condition, string $message): void
 $dir = sys_get_temp_dir() . '/panel_test_' . bin2hex(random_bytes(4));
 mkdir($dir, 0700, true);
 register_shutdown_function(function () use ($dir) {
-    foreach (glob("$dir/files/*") ?: [] as $f) {
-        @unlink($f);
-    }
-    @rmdir("$dir/files");
-    foreach (glob("$dir/*") ?: [] as $f) {
-        @unlink($f);
-    }
-    @rmdir($dir);
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+    foreach ($it as $f) { if ($f->isDir()) rmdir($f); else unlink($f); }
+    rmdir($dir);
 });
 
 /** Бот без конструктора: /config недоступен, а он тут и не нужен. */
@@ -140,34 +136,17 @@ panelAssert(!empty($del[0]['deleted']), 'удаление доезжает до 
 $panel = new Panel($bot, ['key' => 'test-token:AAH', 'admin' => [111]], $store);
 $panel->setPassword('correct horse');
 
-$sign = (new ReflectionMethod(Panel::class, 'sign'));
 $exp = time() + 3600;
-
-$_COOKIE['panel'] = $exp . '.' . $sign->invoke($panel, $exp);
-panelAssert($panel->authed(), 'валидная кука пускает');
-
-$_COOKIE['panel'] = $exp . '.' . str_repeat('0', 64);
-panelAssert(!$panel->authed(), 'подделанная подпись не пускает');
-
-$old              = time() - 10;
-$_COOKIE['panel'] = $old . '.' . $sign->invoke($panel, $old);
-panelAssert(!$panel->authed(), 'просроченная кука не пускает');
-
-$_COOKIE['panel'] = $exp . '.' . $sign->invoke($panel, $exp);
+$_COOKIE['panel'] = panelFixtureSession($panel, $exp, 111);
+panelAssert($panel->authed(), 'персональная сессия действительна');
+$_COOKIE['panel'] = panelFixtureSession($panel, time() - 10, 111);
+panelAssert(!$panel->authed(), 'просроченная сессия отклонена');
+$_COOKIE['panel'] = panelFixtureSession($panel, $exp, 111);
 $panel->setPassword('another one');
-panelAssert(!$panel->authed(), 'смена пароля сбрасывает выданные сессии');
-
-// Пока пароля нет, подпись куки считается по "panel|<exp>|" и ключу бота — на
-// свежей установке он пуст, то есть кука подделывается кем угодно.
-$noPass                  = new PanelTestBot();
-$noPass->transport       = $transport;
-$blank                   = new Panel($noPass, ['key' => 'test-token:AAH', 'admin' => [111]], $store);
-$blankSign               = $sign->invoke($blank, $exp);
-$_COOKIE['panel']        = $exp . '.' . $blankSign;
-panelAssert(!$blank->authed(), 'без заданного пароля кука не пускает');
-$noKey            = new Panel($bot, ['key' => '', 'admin' => [111]], $store);
-$_COOKIE['panel'] = $exp . '.' . $sign->invoke($noKey, $exp);
-panelAssert(!$noKey->authed(), 'без ключа бота кука не пускает');
+panelAssert(!$panel->authed(), 'смена пароля отзывает сессии');
+$noKey = new Panel($bot, ['key'=>'', 'admin'=>[111]], $store);
+$_COOKIE['panel'] = panelFixtureSession($noKey, $exp, 111);
+panelAssert(!$noKey->authed(), 'без ключа сессия запрещена');
 unset($_COOKIE['panel']);
 
 // pac.json недоступен/битый → getPacConf() отдаёт null. Записать поверх него
@@ -364,31 +343,27 @@ $multi = new Panel($bot, ['key' => 'test-token:AAH', 'admin' => [111, 222]], $st
 $sign2 = new ReflectionMethod(Panel::class, 'sign');
 
 $exp2 = time() + 3600;
-$_COOKIE['panel'] = $exp2 . '.222.' . $sign2->invoke($multi, $exp2, 222);
+$_COOKIE['panel'] = panelFixtureSession($multi, $exp2, 222);
 panelAssert($multi->authed(), 'валидная кука с явным admin=222 пускает');
 
 $chatId2 = new ReflectionMethod(Panel::class, 'chatId');
 panelAssert(222 === $chatId2->invoke($multi), 'chatId() отражает выбранного при логине админа');
 
-$_COOKIE['panel'] = $exp2 . '.999.' . $sign2->invoke($multi, $exp2, 999);
+$_COOKIE['panel'] = panelFixtureSession($multi, $exp2, 999);
 panelAssert(!$multi->authed(), 'id вне $c[admin] не пускает, даже с верной по форме подписью');
 
 // Подмена id в куке без пересчёта HMAC не должна давать доступ от чужого имени.
-$validCookie      = $exp2 . '.111.' . $sign2->invoke($multi, $exp2, 111);
+$validCookie      = panelFixtureSession($multi, $exp2, 111);
 [$e2, , $sig2]     = explode('.', $validCookie, 3);
 $_COOKIE['panel'] = "$e2.222.$sig2";
 panelAssert(!$multi->authed(), 'подмена admin в куке без пересчёта подписи отклоняется');
 
-// Старый двухчастный формат (единственный админ) на мультиадминной панели
-// по-прежнему аутентифицирует, но всегда как admins[0] — иначе апгрейд с
-// одного админа на двух молча выкинул бы всех, у кого кука ещё старого вида.
-$_COOKIE['panel'] = $exp2 . '.' . $sign2->invoke($multi, $exp2);
-panelAssert($multi->authed(), 'легаси-кука (2 части) валидна и на мультиадминной панели');
-panelAssert(111 === $chatId2->invoke($multi), 'легаси-кука всегда резолвится в admins[0]');
+$_COOKIE['panel'] = $exp2 . '.' . str_repeat('0', 64);
+panelAssert(!$multi->authed(), 'старый формат не подтверждает личность');
 unset($_COOKIE['panel']);
 
 // ── диагностика панели ───────────────────────────────────────────────────────
-$_COOKIE['panel'] = $exp2 . '.222.' . $sign2->invoke($multi, $exp2, 222);
+$_COOKIE['panel'] = panelFixtureSession($multi, $exp2, 222);
 panelAssert($multi->authed(), 'кука для diag()-проверки валидна');
 $diag = new ReflectionMethod(Panel::class, 'diag');
 ob_start();
@@ -401,8 +376,9 @@ panelAssert(($diagOut['ttl'] ?? 0) > 0 && $diagOut['ttl'] <= 3600, 'diag() от�
 unset($_COOKIE['panel']);
 
 // ── удаление одного сообщения из ленты (dismiss) ─────────────────────────────
-$dismissId = $store->put(['text' => 'уберите меня']);
-panelAssert(!($store->read()['messages'][$dismissId]['deleted'] ?? false), 'сообщение перед dismiss() ещё живое');
+$dismissStore = $panel->store();
+$dismissId = $dismissStore->put(['text' => 'уберите меня']);
+panelAssert(!($dismissStore->read()['messages'][$dismissId]['deleted'] ?? false), 'сообщение перед dismiss() ещё живое');
 $_POST      = ['message_id' => $dismissId];
 $dismiss    = new ReflectionMethod(Panel::class, 'dismiss');
 ob_start();
@@ -410,7 +386,7 @@ $dismiss->invoke($panel);
 $dismissOut = json_decode((string) ob_get_clean(), true);
 $_POST      = [];
 panelAssert(true === ($dismissOut['ok'] ?? null), 'dismiss() отвечает ok');
-panelAssert(!empty($store->read()['messages'][$dismissId]['deleted']), 'dismiss() помечает сообщение удалённым, как и Store::delete()');
+panelAssert(!empty($dismissStore->read()['messages'][$dismissId]['deleted']), 'dismiss() помечает сообщение удалённым, как и Store::delete()');
 
 // ── login() на мультиадминной панели требует известный admin в POST ─────────
 $clear->invoke($multi); // счётчик попыток общий с $panel — сбрасываем перед проверкой
@@ -420,14 +396,14 @@ $_POST = ['password' => 'another one', 'admin' => 222];
 ob_start();
 $login->invoke($multi);
 $loginOut = json_decode((string) ob_get_clean(), true);
-panelAssert(true === ($loginOut['ok'] ?? null) && 222 === ($loginOut['admin'] ?? null), 'login() с известным admin пускает и возвращает его id');
+panelAssert(false === ($loginOut['ok'] ?? null), 'общий пароль с ID не подтверждает личность');
 
 $clear->invoke($multi);
 $_POST = ['password' => 'another one', 'admin' => 555];
 ob_start();
 $login->invoke($multi);
 $loginOut2 = json_decode((string) ob_get_clean(), true);
-panelAssert(false === ($loginOut2['ok'] ?? null) && 'unknown admin' === ($loginOut2['error'] ?? null), 'login() с чужим admin отклоняется, не выдавая куку');
+panelAssert(false === ($loginOut2['ok'] ?? null), 'login() с чужим admin отклоняется, не выдавая куку');
 $_POST = [];
 $clear->invoke($multi);
 
@@ -455,7 +431,7 @@ panelAssert(empty($restored3['panelpswd']), 'нет текущего парол�
 // со строками второй админ получал «unknown admin», а JSON.parse на странице
 // падал на &quot;.
 $legacy = new Panel($bot, ['key' => 'test-token:AAH', 'admin' => ['111', '222']], $store);
-$_COOKIE['panel'] = $exp2 . '.222.' . $sign2->invoke($legacy, $exp2, 222);
+$_COOKIE['panel'] = panelFixtureSession($legacy, $exp2, 222);
 panelAssert($legacy->authed(), 'строковые id: кука второго админа пускает');
 panelAssert(222 === $chatId2->invoke($legacy), 'строковые id: chatId() целый');
 unset($_COOKIE['panel']);
@@ -463,13 +439,14 @@ $_SERVER = ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_HOST' => '127.0.0.1:8090', 'REQU
 ob_start();
 $legacy->route('/paneldeadbeef/');
 $page = (string) ob_get_clean();
-panelAssert(str_contains($page, 'JSON.parse("[111,222]")'), 'строковые id: список админов на странице — разбираемый JSON');
+panelAssert(!str_contains($page, '[111,222]') && str_contains($page, '/panelcode'), 'панель предлагает персональный вход и не показывает состав');
 $_SERVER = [];
 
 // ── действия бота выполняются по очереди ─────────────────────────────────────
 // Telegram-бот читает апдейты polling'ом по одному, а панель обслуживают
 // несколько воркеров unit: параллельные «прочитать pac.json → записать» теряли
 // запись (проверено на стенде).
+$_COOKIE['panel'] = panelFixtureSession($panel, time() + 300, 111);
 $serial = new ReflectionMethod(Panel::class, 'serial');
 panelAssert('done' === $serial->invoke($panel, fn () => 'done'), 'serial() выполняет действие и возвращает его результат');
 $probe = fopen($store->dir() . '/dispatch.lock', 'c');
@@ -494,8 +471,8 @@ panelAssert((int) ($unit['settings']['http']['max_body_size'] ?? 0) >= (int) ($p
 // Подписанная кука не хранится на сервере: прежде удаление в браузере не
 // мешало её копии работать до конца срока (12 ч).
 $expL = time() + 3600;
-$sessionA = $expL . '.' . $sign->invoke($panel, $expL);
-$sessionB = ($expL + 1) . '.' . $sign->invoke($panel, $expL + 1);
+$sessionA = panelFixtureSession($panel, $expL, 111);
+$sessionB = panelFixtureSession($panel, $expL + 1, 111);
 $_COOKIE['panel'] = $sessionA;
 panelAssert($panel->authed(), 'сессия до выхода действует');
 $logout = new ReflectionMethod(Panel::class, 'logout');

@@ -14,6 +14,11 @@ trait BotConnectionExports
                 || ($this->getPacConf()['transport'] ?? '') === 'xhttp') unset($formats['si']);
         }
         if ($protocol !== 'shadowtls') $formats['uri'] = $this->t('Ссылка · TXT', 'Link · TXT');
+        if ($protocol === 'mieru') {
+            $native = $this->protocolStore('mieru')->formats();
+            $formats = array_intersect_key($native, ['native' => true, 'native-uri' => true]) + $formats;
+            if (!isset($native['uri'])) unset($formats['uri']);
+        }
         if ($protocol !== 'vless') $formats['sr'] = $this->t('Shadowrocket · параметры TXT', 'Shadowrocket · TXT parameters');
         return $formats;
     }
@@ -85,11 +90,13 @@ trait BotConnectionExports
         $this->syncXrayProtocolUsers();
         $store = $this->protocolStore($protocol); $state = $store->read();
         if (!$this->protocolModuleEnabled($protocol) || !$state['enabled']) throw new RuntimeException($this->t('Сначала включите сервис этого протокола.', 'Enable this protocol\'s service first.'));
-        if (!$this->protocolPortApplied($protocol, $state)) throw new RuntimeException($this->t('Внешний порт ещё не применён. Проверьте Settings → Ports.', 'The external port is not applied yet. Check Settings → Ports.'));
+        $issue = $this->protocolReadinessIssue($store, $state);
+        if ($issue !== '') throw new RuntimeException($issue);
         foreach ($state['users'] as $id => $user) {
             if (($user['xray_source'] ?? '') !== $source || !hash_equals($user['xray_credential'], ManagedProtocol::xrayCredential($client))) continue;
             if ($protocol === 'masque') return $store->profile($id, 'native', $state);
             if ($protocol === 'snolc') return $store->profileDocument($id, 'native', $state)['body'];
+            if ($protocol === 'mieru' && in_array($format, ['native', 'native-uri'], true)) return $store->profile($id, $format, $state);
             if ($format === 'uri') return $store->connectionUri($id, $state);
             $profile = $store->profile($id, $type === 'cl' ? 'mihomo' : 'singbox', $state);
             return self::connectionNodes($profile, $type, name: $client['email'] . ' · ' . ManagedProtocol::NAMES[$protocol]);
@@ -156,7 +163,7 @@ trait BotConnectionExports
             }
             if ($format !== '') {
                 $value = $this->connectionExport($source, $protocol, $format);
-                $extension = in_array($format, ['uri', 'sr'], true) ? 'txt' : ($format === 'cl' ? 'yaml' : 'json');
+                $extension = in_array($format, ['uri', 'native-uri', 'sr'], true) ? 'txt' : ($format === 'cl' ? 'yaml' : 'json');
                 if ($protocol === 'snolc') $extension = 'zip';
                 $body = is_string($value) ? $value : ($format === 'cl' ? yaml_emit($value, YAML_UTF8_ENCODING)
                     : json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
@@ -171,6 +178,7 @@ trait BotConnectionExports
             $text = [$this->t('Отдельные подключения · ', 'Separate connections · ') . self::esc($this->xrayClientLabel($client)),
                 $this->t('JSON/YAML содержит только подключение в proxies/outbounds, без DNS, маршрутов, rule-set, TUN и локальных портов. Добавьте эти записи в свою конфигурацию и выберите прокси в её группе или правилах.', 'The JSON/YAML contains only the connection in proxies/outbounds, without DNS, routes, rule-set, TUN or local ports. Add these entries to your configuration and select the proxy in its group or rules.'),
                 $this->t('Это файлы для ручного импорта, не подписка. Сохраните файл до следующего нажатия: временные сообщения удаляются.', 'These are files for manual import, not a subscription. Save the file before the next tap: temporary messages are deleted.')];
+            if ($protocol === 'mieru') $text[1] = $this->t('Выберите формат для вашего клиента.', 'Choose a format for your client.');
             if ($protocol === 'snolc') $text = ['snolc SSH + Noise · ' . self::esc($this->xrayClientLabel($client)),
                 $this->t('Архив для нативного клиента Linux x86_64 с glibc и Python 3.11+. Внутри профиль, проверенные версии модулей и инструкция запуска. SOCKS5 передаёт TCP и UDP. Сохраните архив до следующего нажатия.', 'An archive for the native Linux x86_64 client with glibc and Python 3.11+. Inside are the profile, tested module versions and launch instructions. SOCKS5 carries TCP and UDP. Save the archive before the next tap.'),
                 $this->t('В Mihomo, sing-box и текущий импорт snolcNG этот архив не добавляется.', 'This archive is not added to Mihomo, sing-box or the current snolcNG import.')];
@@ -194,7 +202,7 @@ trait BotConnectionExports
                 } elseif ($protocol === 'shadowtls') {
                     $text[] = $this->t('ShadowTLS + Shadowsocks: переносимой короткой ссылки для этой связки нет. JSON sing-box содержит обе связанные записи; скопируйте обе. Для Shadowrocket есть отдельная памятка.', 'ShadowTLS + Shadowsocks: there is no portable short link for this pair. The sing-box JSON contains both linked entries; copy both. Shadowrocket has a separate cheat sheet.');
                 }
-                if ($protocol === 'mieru') $text[] = $this->t('Mieru поддерживается Mihomo и нативным Mieru; обычный sing-box его не поддерживает.', 'Mieru is supported by Mihomo and native Mieru; ordinary sing-box does not support it.');
+                if ($protocol === 'mieru') $text[] = $this->t('Для нативного Mieru скачайте полный JSON или mieru:// TXT. Оба формата сохраняют локальные порты и настройки клиента. Фрагменты Mihomo предназначены для раздела proxies.', 'For native Mieru download the full JSON or mieru:// TXT. Both formats preserve local ports and client settings. Mihomo fragments belong in proxies.');
                 if ($protocol === 'vless' && !isset($formats['si'])) $text[] = $this->t('Текущий VLESS несовместим с обычным sing-box. Используйте Xray или Mihomo.', 'The current VLESS is incompatible with ordinary sing-box. Use Xray or Mihomo.');
                 foreach ($formats as $key => $label) {
                     $buttons[] = [['text' => $key === 'sr' ? 'Shadowrocket · iOS' : '⬇️ ' . $label,

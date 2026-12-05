@@ -16,7 +16,7 @@ import time
 from snolc_config import PATCH_VERSION, install_patches, write_config, write_private
 
 
-def prepare(profile, root, packages=None, socks_port=1080):
+def prepare(profile, root, packages=None, socks_port=1080, tried=None):
     if profile.get("schema") != "vpnbot.snolc.v1" or profile.get("version") != "0.0.4":
         raise ValueError("Неподдерживаемая версия профиля.")
     server = profile["server"]
@@ -31,7 +31,17 @@ def prepare(profile, root, packages=None, socks_port=1080):
     root = Path(root).resolve()
     addresses = socket.getaddrinfo(server["host"], server["port"], type=socket.SOCK_STREAM)
     addresses.sort(key=lambda item: item[0] != socket.AF_INET)
-    host = str(ipaddress.ip_address(addresses[0][4][0]))
+    hosts = list(dict.fromkeys(str(ipaddress.ip_address(row[4][0])) for row in addresses
+                               if row[0] in (socket.AF_INET, socket.AF_INET6)))
+    if not hosts:
+        raise socket.gaierror("No TCP addresses")
+    if tried is None:
+        tried = set()
+    tried.intersection_update(hosts)
+    if len(tried) == len(hosts):
+        tried.clear()
+    host = next(host for host in hosts if host not in tried)
+    tried.add(host)
     endpoint = f"[{host}]:{server['port']}" if ":" in host else f"{host}:{server['port']}"
     state = root / "state"
     write_private(state / "ssh-public", server["ssh_public_key"] + "\n")
@@ -40,9 +50,15 @@ def prepare(profile, root, packages=None, socks_port=1080):
                         credential=profile["credential"], socks_port=socks_port)
 
 
-def run_client(binary, path, reconnect_timeout=20):
+def run_client(binary, config, reconnect_timeout=20):
     """Bound a stuck SSH reconnect in upstream 0.0.4; never relax server pins."""
     while True:
+        try:
+            path = config() if callable(config) else config
+        except socket.gaierror:
+            print("Не удалось разрешить адрес сервера. Повтор через секунду.", flush=True)
+            time.sleep(1)
+            continue
         process = subprocess.Popen([str(binary), "run", str(path)], stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         try:
@@ -99,21 +115,25 @@ def main():
                 raise RuntimeError("Скачайте полный ZIP после запуска сервиса snolc.")
             install_patches(root, bundle, install_base=True)
         profile = json.loads(Path(args.profile).read_text())
-        path = prepare(profile, root, socks_port=args.socks_port)
         binary = root / "bin/snolc"
         if not binary.is_file():
             raise RuntimeError("Сначала выполните python3 client.py --install --prepare")
         version = subprocess.run([str(binary), "--version"], capture_output=True, timeout=5, check=True)
         if version.stdout.strip() != f"snolc {PATCH_VERSION} wire 1".encode():
             raise RuntimeError("Установите исправленный клиент из нового ZIP.")
-        checked = subprocess.run([str(binary), "validate", str(path)], capture_output=True, timeout=15)
-        if checked.returncode:
-            raise RuntimeError("Ядро отклонило конфигурацию. Проверьте версию клиента и права файлов.")
+        tried = set()
+        def config():
+            path = prepare(profile, root, socks_port=args.socks_port, tried=tried)
+            checked = subprocess.run([str(binary), "validate", str(path)], capture_output=True, timeout=15)
+            if checked.returncode:
+                raise RuntimeError("Ядро отклонило конфигурацию. Проверьте версию клиента и права файлов.")
+            return path
         if args.prepare:
+            config()
             print("Конфигурация проверена.")
             return
         print(f"SOCKS5: 127.0.0.1:{args.socks_port}; TCP и UDP. Для остановки нажмите Ctrl+C.", flush=True)
-        run_client(binary, path)
+        run_client(binary, config)
     except KeyboardInterrupt:
         return
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):

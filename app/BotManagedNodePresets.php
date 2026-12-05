@@ -104,7 +104,7 @@ trait BotManagedNodePresets
                 || (int) ($node['awg_rotation_attempt'] ?? 0)+3600 > time()) return;
             $this->managedNodeWrite($id, static function (&$node) { $node['awg_rotation_attempt'] = time(); });
             $options = $this->managedNodeAmneziaGenerated($options, $awg['template'] ?? self::awgTemplateForVer('standard_3',(int)($awg['version']??'3.1')));
-            $this->managedNodeSubmitLocked($id, 'configure', $options);
+            $this->managedNodeSubmitLocked($id, 'configure', $options, null, false);
         });
     }
 }

@@ -69,6 +69,21 @@ $bot->customPage = false;
 $defaultPage = $view();
 $check(str_contains($defaultPage, 'https://vpn.example.test/') && str_contains($defaultPage, 'Happ')
     && !str_contains($defaultPage, 'page-credential'), 'built-in subscription page offers only HTTPS imports');
+$bot->account['operator_route'] = 'office';
+$bot->settings['relays'] = ['office'=>['address'=>'office.example.test'], 'other'=>['address'=>'other.example.test']];
+$routePage = $view();
+$check(str_contains($routePage, 'relay=office') && !str_contains($routePage, 'relay=other'), 'Assigned route is included in every offered import');
+foreach (['office'=>'profile', 'other'=>'rejected', ''=>'rejected'] as $route=>$result) {
+    $_GET = ['t'=>'vl','s'=>'page-locator'];
+    if ($route !== '') $_GET['relay'] = $route;
+    try { $bot->subVless(); $actual='unexpected'; } catch (LogicException $e) { $actual=$e->getMessage(); }
+    $check($actual === $result, 'Assigned route checked before VLESS profile output');
+    if ($route !== 'office') {
+        $_GET['t']='s';
+        $check($bot->subscription(true) === '', 'Other subscription formats enforce the same assigned route');
+    }
+}
+unset($bot->account['operator_route']);
 
 $legacy = new class extends Bot {
     public bool $failWrite = false;

@@ -22,6 +22,6 @@ try:
  if r.returncode:raise RuntimeError('Mieru idle probe failed')
 finally:
  if created:need('docker','rm','-f',NAME)
- for name in ('server.json','client.json','live-client.json','enabled.json','disabled.json','initial-state.json','reset-state.json','restored-state.json'):(ROOT/name).unlink(missing_ok=True)
+ for name in ('server.json','client.json','linked.json','linked-uri.txt','linked.pb','live-client.json','enabled.json','disabled.json','initial-state.json','reset-state.json','restored-state.json'):(ROOT/name).unlink(missing_ok=True)
  # Synthetic accounts are private test data, not an artifact of the run.
  if (ROOT/'state').exists():shutil.rmtree(ROOT/'state')

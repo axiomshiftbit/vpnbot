@@ -34,6 +34,7 @@ foreach (["[metrics]\naddress = \"127.0.0.1:8000\"\nper_client_metrics = false\n
 }
 class TtStatsMenuBot extends Bot
 {
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public array $users = ['alice' => 'secret<&>'];
     public string $response = '';
     public array $screen = [];
@@ -41,7 +42,8 @@ class TtStatsMenuBot extends Bot
     public bool $enabled = true;
     public function __construct(array $strings) {
         $this->i18n = $strings; $this->language = 'ru';
-        $this->input = ['chat' => 1, 'message_id' => 2];
+        $this->input = ['from' => 1, 'chat' => 1, 'message_id' => 2];
+        $this->input_raw = ['message'=>['chat'=>['type'=>'private','id'=>1]]];
     }
     public function getClientsTt() { return $this->users; }
     public function ttDomain() { return 'vpn.example'; }

@@ -164,7 +164,7 @@ ipsecAssert(
 // ── 6. .sswan: схема по документации strongSwan ────────────────────────────
 // Ключи и допустимые значения — androidVpnClientProfiles.html:
 // remote{addr,port,id,cert}, local{eap_id,shared_secret}, type=ikev2-eap.
-// remote.port — порт СЕРВЕРА (default 500), то есть IKE-порт, не NAT-T.
+// Сокеты стандартной и нестандартной конфигурации проверяет ipsec_profiles_test.php.
 $profile = [
     'uuid'   => $box->ikev2Uuid('x'),
     'name'   => 'vpnbot u',
@@ -180,10 +180,6 @@ ipsecAssert(
 ipsecAssert($box->ikev2Uuid('x') === $box->ikev2Uuid('x'), 'uuid детерминирован — повторная выдача обновляет профиль, а не дублирует');
 
 $botSrc = file_get_contents(__DIR__ . '/../app/bot.php');
-ipsecAssert(
-    strpos($botSrc, "if (\$ports['ike'] !== 500) {\n            \$profile['remote']['port'] = \$ports['ike'];") !== false,
-    '.sswan указывает IKE-порт сервера, а не NAT-T'
-);
 ipsecAssert(
     strpos($botSrc, "\$profile['local']['shared_secret']") !== false,
     '.sswan несёт пароль, как и .mobileconfig'

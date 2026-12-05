@@ -133,6 +133,32 @@ class PanelStore
         $this->writeFile($this->file, $json);
     }
 
+    /** Return the revocation state, or persist a revocation when given an expiry. */
+    public function sessionRevocation(string $cookie, int $until): bool
+    {
+        $lock = @fopen($this->dir . '/revoked.lock', 'c');
+        if (!$lock) throw new PanelStoreWriteException('Cannot open session registry');
+        try {
+            if (!flock($lock, $until ? LOCK_EX : LOCK_SH)) throw new PanelStoreWriteException('Cannot lock session registry');
+            $path = $this->dir . '/revoked.json';
+            $list = [];
+            if (is_link($path) || (file_exists($path) && !is_file($path))) throw new PanelStoreWriteException('Invalid session registry');
+            if (is_file($path)) {
+                $raw = @file_get_contents($path);
+                $list = $raw === false ? null : json_decode($raw, true);
+                if (!is_array($list)) throw new PanelStoreWriteException('Cannot read session registry');
+            }
+            $id = hash('sha256', $cookie);
+            if (!$until) return ($list[$id] ?? 0) >= time();
+            $list = array_filter($list, fn ($expiry) => is_int($expiry) && $expiry >= time());
+            $list[$id] = $until;
+            $this->writeFile($path, json_encode($list, JSON_THROW_ON_ERROR));
+            return true;
+        } finally {
+            fclose($lock);
+        }
+    }
+
     private function writeFile(string $path, string $contents): void
     {
         $tmp = $path . '.' . bin2hex(random_bytes(8)) . '.tmp';

@@ -53,7 +53,8 @@ if ($dohPath === "/dns-query$hash" || str_starts_with($dohPath, "/dns-query$hash
 
 // Проверка initData вынесена в Bot::webappAuth(): подпись + окно жизни
 // auth_date + сверка user.id со списком админов. Подробности — там же.
-$webapp = $bot->webappAuth($_GET, $c['key'], (array) ($c['admin'] ?? []));
+$webOwner = !empty($_GET['hash']) ? AdminAccess::owner(AdminAccess::read(__DIR__ . '/config.php')) : null;
+$webapp = $webOwner !== null && $bot->webappAuth($_GET, $c['key'], [$webOwner]);
 
 switch (true) {
     case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash")
@@ -144,7 +145,7 @@ switch (true) {
         // сертификата cookie с ним не сохранится, и вход в панель сломается).
         // Пропуск — подписанный ключом бота токен со сроком, а не публичный
         // hash из ссылок подписки (его мог выставить себе любой подписчик).
-        $cookie = $bot->adguardTokenUntil('cookie', (int) $_GET['auth_date'] + Bot::ADGUARD_GATE_TTL);
+        $cookie = $bot->adguardTokenUntil('cookie', (int) $_GET['auth_date'] + Bot::ADGUARD_GATE_TTL, $webOwner);
         if (!$bot->adguardSetGateCookie($hash, $cookie)) {
             http_response_code(403);
             break;

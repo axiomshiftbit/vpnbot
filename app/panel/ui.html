@@ -128,9 +128,9 @@ footer{flex:0 0 auto;background:var(--panel);border-top:1px solid var(--line);pa
 <div id="login">
   <form id="loginform">
     <h1>Панель управления</h1>
-    <select id="adminpick"></select>
-    <input id="pass" type="password" placeholder="пароль" autocomplete="current-password">
-    <button type="submit">Войти</button>
+    <p id="loginhelp" hidden></p>
+    <input id="pass" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Одноразовый код из Telegram" hidden>
+    <button id="loginbutton" type="submit">Начать вход</button>
     <div class="err" id="loginerr"></div>
     <div class="note">{{NOTE}}</div>
   </form>
@@ -138,7 +138,7 @@ footer{flex:0 0 auto;background:var(--panel);border-top:1px solid var(--line);pa
 
 <script>
 const PREFIX = "{{PREFIX}}";
-const ADMINS = JSON.parse("{{ADMINS}}");
+let loginRequest = null;
 let rev = 0, replyTo = 0, replyHint = "", timer = null, inflight = false, ttl = 0, uploadLimit = 0;
 
 const $ = id => document.getElementById(id);
@@ -345,8 +345,9 @@ async function send(){
 
 function upload(f){
   // Больше лимита сервер оборвёт соединение, не дочитав тело, — понятной
-  // ошибки браузер не получит. Лимит берётся из /diag.
-  if (uploadLimit && f.size > uploadLimit){
+  // ошибки браузер не получит. Лимит задаёт сервер для текущего пользователя.
+  if (!uploadLimit) return Promise.resolve();
+  if (f.size > uploadLimit){
     toast("файл больше " + (uploadLimit / 1048576).toFixed(1) + " МиБ", true);
     return Promise.resolve();
   }
@@ -383,17 +384,19 @@ function fmtTtl(s){
 function tickWho(){
   ttl = Math.max(0, ttl - 1);
   const who = $("who");
-  who.textContent = (ADMINS.length > 1 ? "от " + who.dataset.admin + " · " : "") + "сессия: " + fmtTtl(ttl);
+  who.textContent = ("от " + who.dataset.admin + " · ") + "сессия: " + fmtTtl(ttl);
   if (ttl <= 0) clearInterval(ttlTimer);
 }
-async function loadDiag(){
+async function loadSession(){
   try{
-    const r = await api("diag");
+    const r = await api("session");
     if (!r.ok) return;
     const d = await r.json();
     if (!d.ok) return;
     ttl = d.ttl;
     uploadLimit = d.upload_limit || 0;
+    $("file").parentElement.hidden = !uploadLimit;
+    $("upcap").hidden = !uploadLimit;
     $("who").dataset.admin = d.admin;
     tickWho();
     clearInterval(ttlTimer);
@@ -403,13 +406,18 @@ async function loadDiag(){
 
 function showLogin(){
   $("login").className = "on"; clearInterval(timer); timer = null; clearInterval(ttlTimer);
-  $("pass").focus();
+  loginRequest = null;
+  $("pass").value = ""; $("pass").hidden = true;
+  $("loginhelp").textContent = ""; $("loginhelp").hidden = true;
+  $("loginerr").textContent = ""; $("loginbutton").textContent = "Начать вход";
+  feed.replaceChildren(); state = {}; rev = 0; replyTo = 0;
+  $("loginbutton").focus();
 }
 function start(){
   $("login").className = "";
   if (!timer) timer = setInterval(poll, 1000);
   poll();
-  loadDiag();
+  loadSession();
 }
 
 $("send").onclick = send;
@@ -443,26 +451,33 @@ document.addEventListener("click", e => {
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
 
-if (ADMINS.length > 1){
-  const sel = $("adminpick");
-  for (const a of ADMINS){
-    const o = document.createElement("option");
-    o.value = a; o.textContent = "действовать как " + a;
-    sel.appendChild(o);
-  }
-} else {
-  $("adminpick").remove();
-}
-
 $("loginform").onsubmit = async e => {
   e.preventDefault();
+  const button = $("loginbutton");
+  button.disabled = true;
   $("loginerr").textContent = "";
-  const body = {password: $("pass").value};
-  if (ADMINS.length > 1) body.admin = $("adminpick").value;
-  const r = await api("login", form(body));
-  const d = await r.json().catch(() => ({}));
-  if (d.ok){ $("pass").value = ""; start(); }
-  else $("loginerr").textContent = r.status === 429 ? "слишком много попыток, подождите" : "неверный пароль";
+  try {
+    const action = loginRequest ? "login" : "login/start";
+    const fields = loginRequest ? {...loginRequest, code: $("pass").value} : {};
+    const response = await api(action, form(fields));
+    const data = await response.json();
+    if (!data.ok) {
+      $("loginerr").textContent = response.status === 429 ? "Слишком много попыток. Повторите через пять минут." : "Код недействителен. Проверьте код или обновите страницу для нового входа.";
+      return;
+    }
+    if (action === "login/start") {
+      loginRequest = {challenge: data.challenge, browser: data.browser};
+      $("loginhelp").hidden = false;
+      $("loginhelp").textContent = "Отправьте боту в личном чате команду /panelcode " + data.challenge;
+      $("pass").hidden = false;
+      $("pass").focus();
+      button.textContent = "Войти";
+    } else {
+      location.reload();
+    }
+  } catch {
+    $("loginerr").textContent = "Не удалось связаться с панелью. Повторите попытку.";
+  } finally { button.disabled = false; }
 };
 
 if ("{{AUTH}}" === "1") start(); else showLogin();

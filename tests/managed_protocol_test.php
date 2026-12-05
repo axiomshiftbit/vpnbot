@@ -12,7 +12,7 @@ class ManagedTestBot extends Bot {
     public array $conf = [];
     public bool $valid = true;
     public bool $applied = true;
-    public function __construct() {}
+    public function __construct(string $root) { $this->lockDir = "$root/"; }
     public function getPacConf() { return $this->conf + self::PAC_DEFAULTS; }
     public function getHashSubdomain($subdomain) { return substr(hash('sha256', $subdomain), 0, 8); }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
@@ -94,7 +94,7 @@ try {
     $beforeModules = $modules->read();
     try { $modules->setMany(['oc' => false, 'ovpn' => 'invalid']); throw new LogicException('invalid module set'); } catch (InvalidArgumentException $e) {}
     mpCheck($modules->read() === $beforeModules, 'Ошибка в групповом восстановлении не меняет часть модулей');
-    $bot = new ManagedTestBot(); $bot->protocolModulesFile = "$root/modules.json";
+    $bot = new ManagedTestBot($root); $bot->protocolModulesFile = "$root/modules.json";
     $modules->set('oc', false); $modules->set('ovpn', false);
     $buttons = $bot->filterProtocolButtons([[['text'=>'OC','callback_data'=>'/menu oc'],['text'=>'WG','callback_data'=>'/menu wg']], [['callback_data'=>'/menu ikev2']]]);
     mpCheck(count($buttons) === 1 && count($buttons[0]) === 1 && $buttons[0][0]['text'] === 'WG', 'Меню отключённых протоколов скрыто');

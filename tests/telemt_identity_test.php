@@ -1,12 +1,14 @@
 <?php
 require_once __DIR__ . '/../app/bot.php';
 class TelemtIdentityFixture extends Bot {
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public array $conf = [];
     public int $restarts = 0, $forgotten = 0;
     public bool $replaceBeforeLock = false;
     public function __construct() {
         $this->key = 'fixture'; $this->language = 'ru';
-        $this->input = ['chat'=>1,'message_id'=>1,'callback_id'=>1,'callback'=>'','message'=>''];
+        $this->input = ['from'=>1,'chat'=>1,'message_id'=>1,'callback_id'=>1,'callback'=>'','message'=>''];
+        $this->input_raw = ['callback_query'=>['message'=>['chat'=>['id'=>1,'type'=>'private']]]];
         $this->conf = ['telemt_users'=>['audit'=>str_repeat('a',32),'other'=>str_repeat('c',32)]];
     }
     public function getPacConf() { return $this->conf; }

@@ -1,5 +1,12 @@
 <?php
 
+function managedProtocolFixtureApplied(ManagedProtocol $store): void
+{
+    ManagedProtocol::writeJson($store->directory() . '/runtime/status.json', [
+        'time'=>time(), 'running'=>true, 'phase'=>'running', 'revision'=>$store->read()['revision'],
+    ]);
+}
+
 // Simulate a user saved by versions predating the shared VLESS subscriptions.
 function managedProtocolFixtureUser(ManagedProtocol $store, string $name): string
 {

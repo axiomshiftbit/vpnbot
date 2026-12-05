@@ -108,15 +108,20 @@ trait BotAccessGroups
             }
             unset($member);
             if ($edit) $edit($state, $rows);
-            if ($state !== $before) $this->pacConfUpdate(static function (&$pac) use ($before, $state) {
+            if ($state !== $before) $this->pacConfUpdate(static function (&$pac) use ($before, $state, $edit) {
                 if (($pac['access_groups'] ?? ['groups' => [], 'members' => []]) !== $before) throw new RuntimeException(Lang::t('Состав групп изменился. Повторите действие.', 'Group membership changed. Retry.'));
                 $pac['access_groups'] = $state;
+                if ($edit) foreach ($pac['operator_restored_scope'] ?? [] as $actor => $items) foreach ($items as $key => $group) {
+                    if (($state['members'][$key]['group'] ?? '-') === $group && ($before['members'][$key]['group'] ?? '-') !== $group) {
+                        unset($pac['operator_restored_scope'][$actor][$key]);
+                    }
+                }
             });
             return [$state, $rows];
         };
         // Xray ledgers use numeric indices. Hold the same lock as client deletion
         // while reading identities and stats, then take the group lock in that order.
-        $locked = fn() => $this->withLock('access-groups', $work, 15);
+        $locked = fn() => isset($this->heldLocks['access-groups']) ? $work() : $this->withLock('access-groups', $work, 15);
         $result = isset($this->heldLocks['xray']) ? $locked() : $this->withLock('xray', $locked, 20);
         if ($result === null) throw new RuntimeException($this->t('Группы временно заняты', 'Groups are temporarily busy'));
         return $result;

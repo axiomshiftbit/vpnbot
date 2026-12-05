@@ -11,6 +11,8 @@ class BackupErrorBot extends Bot {
     public bool $failProtocols = false;
     public int $applied = 0;
     public function __construct(public string $root, array $translations) {
+        $this->lockDir = $root . '/';
+        $this->clients = "$root/clients.json"; $this->clients1 = "$root/clients1.json";
         $this->i18n = $translations; $this->language = 'ru'; $this->update = "$root/local.json";
         $this->pac="$root/pac.json"; $this->file = "$root/"; $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => false, 'file_id' => 'synthetic-file'];
     }
@@ -102,6 +104,7 @@ try {
 } finally {
     ini_set('error_log', $oldLog);
     foreach (glob("$root/*") as $p) unlink($p);
+    foreach (glob("$root/.lock.*") as $p) unlink($p);
     @unlink("$root/.backup.lock");
     rmdir($root);
 }

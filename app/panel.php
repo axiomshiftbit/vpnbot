@@ -1,16 +1,17 @@
 <?php
 
 /**
- * CLI веб-панели: пароль, владелец, адрес, очистка ленты.
+ * Управление адресом панели, владельцем, входом через SSH и очисткой ленты.
  *
  *   docker compose exec php php panel.php url
  *   docker compose exec php php panel.php passwd [новый-пароль]
  *   docker compose exec php php panel.php admin <telegram-id>
- *   docker compose exec php php panel.php reset
+ *   docker compose exec php php panel.php owner-confirm <challenge>
+ *   docker compose exec php php panel.php reset [telegram-id]
  *
- * Пароль задаётся отсюда, а не из меню бота: панель нужна ровно тогда, когда
- * Telegram недоступен, и просить «нажмите кнопку в боте» было бы бессмысленно.
  */
+
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 
 require __DIR__ . '/timezone.php';
 require __DIR__ . '/bot.php';
@@ -34,14 +35,13 @@ set_exception_handler(function (Throwable $e) {
 
 switch ($cmd) {
     case 'url':
-        $plain = $panel->ensurePassword();
         echo Lang::t("Панель: http://127.0.0.1:$port{$panel->prefix()}/\n", "Panel: http://127.0.0.1:$port{$panel->prefix()}/\n");
         echo Lang::t("Порт наружу не открыт — пробросьте его по ssh:\n", "The port is not open to the outside; forward it over ssh:\n");
         echo Lang::t("  ssh -L $port:127.0.0.1:$port <сервер>\n", "  ssh -L $port:127.0.0.1:$port <server>\n");
-        if ($plain) {
-            echo Lang::t("\nСгенерирован пароль: $plain\n", "\nGenerated password: $plain\n");
-            echo Lang::t("Он же лежит в ", "It is also stored in ") . Panel::dataDir() . Lang::t("/initial_password.txt — файл удалится после первого входа.\n", "/initial_password.txt; the file is deleted after the first sign-in.\n");
-        }
+        echo Lang::t("Начните вход в браузере и подтвердите запрос в личном чате с ботом.\n",
+            "Start sign-in in the browser and confirm the request in a private chat with the bot.\n");
+        echo Lang::t("Если Telegram недоступен, владелец может получить одноразовый код по SSH командой php panel.php owner-confirm <challenge>.\n",
+            "If Telegram is unavailable, the owner can obtain a one-time code over SSH using php panel.php owner-confirm <challenge>.\n");
         if (empty($c['admin'])) {
             echo Lang::t("\nВНИМАНИЕ: в config.php пуст \$c['admin'] — бот никому не принадлежит.\n", "\nWARNING: \$c['admin'] is empty in config.php; the bot belongs to nobody.\n");
             echo Lang::t("Задайте владельца: php panel.php admin <telegram-id>\n", "Set the owner: php panel.php admin <telegram-id>\n");
@@ -67,25 +67,38 @@ switch ($cmd) {
         echo Lang::t("Пароль обновлён, все открытые сессии панели сброшены.\n", "Password updated, all open panel sessions are reset.\n");
         break;
 
+    case 'owner-confirm':
+        $roster = AdminAccess::read(__DIR__ . '/config.php');
+        $owner = AdminAccess::owner($roster);
+        $code = $owner === null ? null : (new PanelLogin(Panel::dataDir()))->confirm(
+            (string) ($argv[2] ?? ''), $owner, AdminAccess::version($roster, $owner)
+        );
+        if ($code === null) throw new RuntimeException('No pending owner sign-in request');
+        echo $code, "\n";
+        break;
+
     case 'admin':
         $id = $argv[2] ?? '';
-        if (!preg_match('~^-?\d+$~', (string) $id)) {
+        if (AdminAccess::id($id) === null) {
             fwrite(STDERR, Lang::t("Нужен числовой telegram-id: php panel.php admin <id>\n", "A numeric telegram-id is needed: php panel.php admin <id>\n"));
             exit(1);
         }
         $file = __DIR__ . '/config.php';
-        require $file;
-        $c['admin'] = array_values(array_unique(array_merge((array) ($c['admin'] ?? []), [(int) $id])));
-        file_put_contents($file, "<?php\n\n\$c = " . var_export($c, true) . ";\n");
+        AdminAccess::localAdd($file, $id);
+        $c = AdminAccess::read($file);
         echo Lang::t("Администраторы бота (первый — владелец): ", "Bot administrators (the first is the owner): ") . implode(', ', $c['admin']) . "\n";
         break;
 
     case 'reset':
-        $panel->store()->reset();
+        $roster = AdminAccess::read(__DIR__ . '/config.php');
+        $actor = AdminAccess::id($argv[2] ?? AdminAccess::owner($roster));
+        $version = AdminAccess::version($roster, $actor);
+        if ($actor === null || $version === '') throw new RuntimeException('Unknown panel administrator');
+        Panel::actorStore($panel->store(), $actor, $version)->reset();
         echo Lang::t("Лента панели очищена.\n", "The panel feed is cleared.\n");
         break;
 
     default:
-        fwrite(STDERR, Lang::t("Команды: url | passwd [пароль] | admin <id> | reset\n", "Commands: url | passwd [password] | admin <id> | reset\n"));
+        fwrite(STDERR, Lang::t("Команды: url | passwd [пароль] | admin <id> | owner-confirm <challenge> | reset\n", "Commands: url | passwd [password] | admin <id> | owner-confirm <challenge> | reset\n"));
         exit(1);
 }

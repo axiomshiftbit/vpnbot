@@ -12,8 +12,38 @@ trait BotHysteria
     public function hyPersonalReady(): bool
     {
         $status = $this->hysteriaUsersStore()->status();
-        return ($status['schema'] ?? null) === 1 && ($status['time'] ?? 0) >= time() - 15
+        return ($status['schema'] ?? null) === 1 && self::hyStatusFresh($status)
             && !empty($status['running']) && empty($status['error']);
+    }
+
+    private static function hyStatusFresh(array $status): bool
+    {
+        return is_int($status['time'] ?? null) && abs(time() - $status['time']) <= 15;
+    }
+
+    // true = applied, false = prior settings restored, null = restoration unconfirmed.
+    private function commitHysteriaSettings(array $keys, callable $edit, bool $notify = true): ?bool
+    {
+        $result = $this->withLock('hysteria', function () use ($keys, $edit) {
+            $before = $this->getPacConf();
+            $candidate = $before;
+            $edit($candidate);
+            if ($candidate === $before) return true;
+            try {
+                // Exports read pac.json. Publish the candidate only after the worker accepts its YAML.
+                if ($this->restartHysteriaLocked($candidate) && $this->restorePacFields($candidate, $before, $keys)) return true;
+            } catch (RuntimeException $e) {
+                error_log('Hysteria: could not commit the configuration change');
+            }
+            // A concurrent restore may have changed these fields; apply the current durable choice.
+            return $this->restartHysteriaLocked() ? false : null;
+        });
+        if ($notify && $result !== true) {
+            $this->send($this->input['chat'], $result === false
+                ? $this->t('Hysteria не применила изменение. Действуют сохранённые настройки.', 'Hysteria did not apply the change. The saved settings are in effect.')
+                : $this->t('Применение настроек Hysteria не подтверждено. Проверьте службу и повторите.', 'Hysteria has not confirmed its settings. Check the service and retry.'));
+        }
+        return $result;
     }
 
     public function hyUsers(int $page = 0): void
@@ -246,42 +276,37 @@ trait BotHysteria
     public function hyTune(string $action = ''): void
     {
         $notice = '';
-        [$before, $pac] = $this->pacConfUpdate(function (&$pac) use ($action, &$notice) {
-            $before = $pac;
-            switch ($action) {
-                case 'obfs':
-                    if (empty($pac['hysteria_obfs'])) break;
-                    if ($this->hyObfsType($pac) === 'salamander' && !$this->hyGeckoSupported()) {
-                        $notice = $this->t('Gecko требует ядро Hysteria 2.9.2 или новее: обновите образ.', 'Gecko needs Hysteria core 2.9.2 or newer: update the image.');
+        $keys = ['obfs' => 'hysteria_obfs_type', 'cc' => 'hysteria_cc', 'loss' => 'hysteria_no_loss_comp',
+            'ignorebw' => 'hysteria_ignore_client_bw', 'sniff' => 'hysteria_sniff'];
+        if (isset($keys[$action])) {
+            $result = $this->commitHysteriaSettings([$keys[$action]], function (&$pac) use ($action, &$notice, $keys) {
+                switch ($action) {
+                    case 'obfs':
+                        if (empty($pac['hysteria_obfs'])) break;
+                        if ($this->hyObfsType($pac) === 'salamander' && !$this->hyGeckoSupported()) {
+                            $notice = $this->t('Gecko требует ядро Hysteria 2.9.2 или новее: обновите образ.', 'Gecko needs Hysteria core 2.9.2 or newer: update the image.');
+                            break;
+                        }
+                        $pac['hysteria_obfs_type'] = $this->hyObfsType($pac) === 'gecko' ? 'salamander' : 'gecko';
                         break;
-                    }
-                    $pac['hysteria_obfs_type'] = $this->hyObfsType($pac) === 'gecko' ? 'salamander' : 'gecko';
-                    break;
-                case 'cc':
-                    $keys = array_keys(self::HY_CC);
-                    $pac['hysteria_cc'] = $keys[(array_search($this->hyCc($pac), $keys, true) + 1) % count($keys)];
-                    break;
-                case 'loss':
-                case 'ignorebw':
-                case 'sniff':
-                    $key = ['loss' => 'hysteria_no_loss_comp', 'ignorebw' => 'hysteria_ignore_client_bw', 'sniff' => 'hysteria_sniff'][$action];
-                    if (empty($pac[$key])) $pac[$key] = 1;
-                    else unset($pac[$key]);
-                    break;
-            }
-            return [$before, $pac];
-        });
-        if ($pac !== $before) {
-            if (!$this->restartHysteria()) {
-                // Конфиг не записан или ядро его не приняло: настройку не оставляем.
-                if (!$this->restorePacFields($before, $pac, ['hysteria_obfs_type', 'hysteria_cc', 'hysteria_no_loss_comp', 'hysteria_ignore_client_bw', 'hysteria_sniff'])) throw new RuntimeException($this->t('Настройки изменились; восстановление предыдущего состояния не подтверждено', 'Settings changed; restoration of the previous state is unconfirmed'));
-                // YAML на диске снова соответствует работающей конфигурации: иначе
-                // служба каждую секунду заново проверяла бы отвергнутый файл.
-                $this->restartHysteria();
-                $pac = $this->getPacConf();
-                $notice = $this->t('Не удалось применить настройку: конфигурация Hysteria не изменена.', 'Could not apply the setting: the Hysteria configuration is unchanged.');
-            }
+                    case 'cc':
+                        $modes = array_keys(self::HY_CC);
+                        $pac['hysteria_cc'] = $modes[(array_search($this->hyCc($pac), $modes, true) + 1) % count($modes)];
+                        break;
+                    case 'loss':
+                    case 'ignorebw':
+                    case 'sniff':
+                        $key = $keys[$action];
+                        if (empty($pac[$key])) $pac[$key] = 1;
+                        else unset($pac[$key]);
+                        break;
+                }
+            }, false);
+            if ($result !== true) $notice = $result === false
+                ? $this->t('Не удалось применить настройку. Действует сохранённая конфигурация Hysteria.', 'Could not apply the setting. The saved Hysteria configuration is in effect.')
+                : $this->t('Применение настроек Hysteria не подтверждено. Проверьте службу.', 'Hysteria has not confirmed its settings. Check the service.');
         }
+        $pac = $this->getPacConf();
         $brutal = !empty($pac['hysteria_bw_up']) && !empty($pac['hysteria_bw_down']);
         $obfs = !empty($pac['hysteria_obfs']);
         $on = fn($value) => $this->i18n($value ? 'on' : 'off');

@@ -50,6 +50,22 @@ try:
  profile['socks5Port']=18080;profile['rpcPort']=18081
  clientcfg=ROOT/'live-client.json';clientcfg.write_text(json.dumps(profile))
  client=launch(['/probe/mieru-client','run'],env|{'MIERU_CONFIG_JSON_FILE':str(clientcfg)},'client.log');ready(18080,client)
+ # Import the actual linked card into the native client and dial its configured SOCKS port.
+ native=env|{'HOME':str(ROOT),'MIERU_CONFIG_FILE':str(ROOT/'linked.pb')}
+ imported_config=subprocess.run(['/probe/mieru-client','import','config',(ROOT/'linked-uri.txt').read_text()],env=native,capture_output=True)
+ if imported_config.returncode:raise RuntimeError('native URI import failed')
+ decoded=json.loads(subprocess.run(['/probe/mieru-client','describe','config'],env=native,capture_output=True,check=True).stdout)
+ linked=json.loads((ROOT/'linked.json').read_text())
+ check('linked-native-import-keeps-ports-and-user',decoded['socks5Port']==linked['socks5Port']==18084
+       and decoded['rpcPort']==linked['rpcPort']==18085 and decoded['activeProfile']==linked['activeProfile']
+       and all(decoded['profiles'][0]['user'][field]==linked['profiles'][0]['user'][field] for field in ('name','password')))
+ linked_client=launch(['/probe/mieru-client','run'],native,'linked-client.log');ready(18084,linked_client)
+ with socket.create_connection(('127.0.0.1',18084),timeout=5) as imported:
+  imported.sendall(b'\x05\x01\x00');assert exact(imported,2)==b'\x05\x00'
+  imported.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('198.51.100.2')+struct.pack('!H',8081))
+  head=exact(imported,4);assert head[1]==0;exact(imported,6 if head[3]==1 else 18)
+  imported.sendall(b'linked-profile')
+  check('linked-native-import-transfers-bytes',exact(imported,14)==b'linked-profile')
  active=socket.create_connection(('127.0.0.1',18080),timeout=5);sockets.append(active)
  active.sendall(b'\x05\x01\x00');check('old-client-SOCKS',exact(active,2)==b'\x05\x00')
  active.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('198.51.100.2')+struct.pack('!H',8081))

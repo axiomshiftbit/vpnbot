@@ -16,7 +16,7 @@ class PanelTransport
     /** draft_id => message_id пузыря с ходом выполнения (см. draft()). */
     private $drafts = [];
 
-    public function __construct(PanelStore $store)
+    public function __construct(PanelStore $store, private ?string $recipient = null)
     {
         $this->store = $store;
     }
@@ -43,6 +43,10 @@ class PanelTransport
         }
         if (!is_array($data)) {
             $data = [];
+        }
+
+        if ($this->recipient !== null && isset($data['chat_id']) && (string) $data['chat_id'] !== $this->recipient) {
+            return ['ok'=>false, 'error_code'=>403, 'description'=>'Recipient outside this panel session'];
         }
 
         switch ($method) {

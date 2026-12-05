@@ -163,13 +163,13 @@ class IsolatedCaseTests(unittest.TestCase):
             directory = Path(directory)
 
             def run(name, cmd, timeout=180):
-                rows = [{'passed': True}] * {'mieru-idle': 9, 'naive-upgrade': 15, 'ocserv-upgrade': 15}[name]
+                rows = [{'passed': True}] * {'mieru-idle': 11, 'naive-upgrade': 15, 'ocserv-upgrade': 15}[name]
                 (directory / name).mkdir(exist_ok=True)
                 (directory / name / 'results.json').write_text(json.dumps(rows))
             ctx, counted, passed, _ = self.context(directory, run)
             for name in ('naive-upgrade', 'mieru-idle', 'ocserv-upgrade'):
                 cases.run_case(name, ctx)
-            self.assertEqual(counted['native'], 15 + 9 + 15 + 3)
+            self.assertEqual(counted['native'], 15 + 11 + 15 + 3)
             self.assertEqual(passed, ['Naive-H2-H3-auth-idle', 'Mieru-idle-old-client', 'ocserv-TLS13-DTLS-strict-config'])
 
     def test_short_or_failed_results_fail(self):

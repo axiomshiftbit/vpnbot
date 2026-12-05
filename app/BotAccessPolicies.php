@@ -88,7 +88,7 @@ trait BotAccessPolicies
     public function accessAlertAdmins(): array
     {
         require __DIR__ . '/config.php';
-        return array_values(array_unique($c['admin'] ?? []));
+        return AdminAccess::owners($c);
     }
 
     public function checkAccessPolicies(?int $now = null): void

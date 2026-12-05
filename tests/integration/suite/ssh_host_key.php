@@ -14,4 +14,10 @@ foreach(array_slice($argv,1) as $service){
  $result[$service]=['reachable'=>$reachable,'ok'=>$out==='VPNBOT_HOST_KEY_OK','failed'=>$b->sshFailed,'served'=>$served,
   'pinned'=>is_file($b->sshHostKeys."/$service/ssh_host_ed25519_key.pub")];
 }
-echo json_encode(['result'=>$result,'strict'=>is_dir($b->sshHostKeys),'warning_count'=>count($warnings)],JSON_UNESCAPED_UNICODE);
+$completion = [];
+if (in_array('xr', $argv, true) && ($result['xr']['ok'] ?? false)) {
+    foreach ([['printf 0','0',0], ['true','',0], ['exit 7','',7]] as [$command,$expected,$status]) {
+        $completion[] = $b->ssh($command,'xr') === $expected && $b->sshExitStatus === $status && $b->sshFailed === ($status !== 0);
+    }
+}
+echo json_encode(['result'=>$result,'completion'=>$completion,'strict'=>is_dir($b->sshHostKeys),'warning_count'=>count($warnings)],JSON_UNESCAPED_UNICODE);

@@ -91,13 +91,10 @@ try {
 
     $bot->conf = ['panelpswd' => password_hash('synthetic-password', PASSWORD_DEFAULT)];
     $panel = new Panel($bot, ['key' => 'synthetic-session-key', 'admin' => [900001]], new PanelStore($root . '/auth'));
-    $sign = new ReflectionMethod(Panel::class, 'sign');
-    $until = time() + 300;
-    foreach ([$until . '.' . $sign->invoke($panel, $until),
-              $until . '.900001.' . $sign->invoke($panel, $until, 900001)] as $cookie) {
-        $_COOKIE['panel'] = $cookie; verifyStateWeb($panel->authed(), 'plain legacy cookie still works');
-        $_COOKIE['panel'] = $cookie . "\n"; verifyStateWeb(!$panel->authed(), 'legacy cookie rejects trailing LF');
-    }
+    require_once __DIR__ . '/panel_fixture_session.php';
+    $cookie = panelFixtureSession($panel, time() + 300, 900001, [900001]);
+    $_COOKIE['panel'] = $cookie; verifyStateWeb($panel->authed(), 'personal session accepted');
+    $_COOKIE['panel'] = $cookie . "\n"; verifyStateWeb(!$panel->authed(), 'session rejects trailing LF');
     unset($_COOKIE['panel']);
     $rewrite = new ReflectionMethod(Panel::class, 'panelizeUrl');
     $_SERVER['HTTP_HOST'] = 'localhost:8443'; $_SERVER['HTTPS'] = 'on';

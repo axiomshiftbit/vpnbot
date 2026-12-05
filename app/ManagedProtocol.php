@@ -468,7 +468,7 @@ final class ManagedProtocol
     {
         $file = $this->directory() . '/runtime/status.json';
         $s = is_file($file) ? self::readJson($file) : [];
-        $s['stale'] = time() - ($s['time'] ?? 0) > 15;
+        $s['stale'] = !is_int($s['time'] ?? null) || abs(time() - $s['time']) > 15;
         return $s;
     }
 
@@ -651,10 +651,12 @@ final class ManagedProtocol
 
     private function tuicProfile(array $u, array $c, string $format): array|string
     {
+        // Older saved settings may specify only the server ALPN.
+        $alpn = $c['options']['client']['alpn'] ?? $c['options']['server']['tls']['alpn'] ?? ['h3'];
         if ($format === 'uri') {
             $host = str_contains($c['host'], ':') ? '[' . $c['host'] . ']' : $c['host'];
             return 'tuic://' . rawurlencode($u['uuid']) . ':' . rawurlencode($u['password']) . '@' . $host . ':' . $c['port'] . '?' . http_build_query([
-                'sni' => $c['sni'], 'alpn' => implode(',', $c['options']['client']['alpn'] ?? ['h3']),
+                'sni' => $c['sni'], 'alpn' => implode(',', $alpn),
                 'congestion_control' => $c['congestion'], 'udp_relay_mode' => $c['udp_mode'], 'allow_insecure' => 0,
             ], '', '&', PHP_QUERY_RFC3986) . '#' . rawurlencode($u['name']);
         }
@@ -664,12 +666,12 @@ final class ManagedProtocol
             'outbounds' => [['type' => 'tuic', 'tag' => 'VPN', 'server' => $c['host'], 'server_port' => $c['port'],
                 'uuid' => $u['uuid'], 'password' => $u['password'], 'congestion_control' => $c['congestion'],
                 'udp_relay_mode' => $c['udp_mode'], 'zero_rtt_handshake' => false, 'heartbeat' => '10s',
-                'tls' => ['enabled' => true, 'server_name' => $c['sni'], 'alpn' => ['h3']], 'domain_resolver' => 'bootstrap']],
+                'tls' => ['enabled' => true, 'server_name' => $c['sni'], 'alpn' => $alpn], 'domain_resolver' => 'bootstrap']],
             'route' => ['final' => 'VPN']];
         if ($format === 'mihomo') return ['mixed-port' => 1080, 'allow-lan' => false, 'log-level' => 'warning', 'mode' => 'rule',
             'proxies' => [['name' => 'VPN', 'type' => 'tuic', 'server' => $c['host'], 'port' => $c['port'],
                 'uuid' => $u['uuid'], 'password' => $u['password'], 'congestion-controller' => $c['congestion'], 'udp-relay-mode' => $c['udp_mode'],
-                'sni' => $c['sni'], 'alpn' => ['h3'], 'skip-cert-verify' => false, 'disable-sni' => false,
+                'sni' => $c['sni'], 'alpn' => $alpn, 'skip-cert-verify' => false, 'disable-sni' => false,
                 'reduce-rtt' => false, 'heartbeat-interval' => 10000, 'udp' => true]], 'rules' => ['MATCH,VPN', 'MATCH,REJECT']];
         throw new InvalidArgumentException(Lang::t('Для TUIC используйте полный профиль sing-box или mihomo', 'For TUIC use the full sing-box or mihomo profile'));
     }

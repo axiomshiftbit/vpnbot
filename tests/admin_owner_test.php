@@ -38,6 +38,7 @@ $check = static function (bool $ok, string $what) use (&$failed) {
 $as = static function ($from, bool $callback = true, bool $panel = false): AdminOwnerBot {
     $bot = new AdminOwnerBot();
     $bot->input = ['from' => $from, 'chat' => $from, 'message_id' => 7, 'username' => 'u'] + ($callback ? ['callback_id' => 'cb'] : []);
+    $bot->input_raw = ['message' => ['chat' => ['id' => $from, 'type' => 'private']]];
     if ($panel) $bot->transport = new stdClass();
     return $bot;
 };
@@ -58,17 +59,14 @@ try {
         $check($bot->isOwner() === false, "$label: не владелец");
     }
 
-    // ── список администраторов в настройках: видят все, первым — владелец ────
-    $lines = $as(200)->adminListLines();
-    $check(count($lines) === 4, 'заголовок и три ID');
-    $check((bool) preg_match('~^<code>100</code> — (владелец|owner)$~u', $lines[1]), 'первый — владелец: ' . $lines[1]);
-    $check((bool) preg_match('~^<code>200</code> — (вы|you)$~u', $lines[2]), 'текущий администратор отмечен: ' . $lines[2]);
-    $check($lines[3] === '<code>300</code>', 'остальные без пометок');
-    $check((bool) preg_match('~— (владелец, вы|owner, you)$~u', $as(100)->adminListLines()[1]), 'владелец видит себя');
-    $check(!preg_grep('~— (вы|you)~u', $as(100, true, true)->adminListLines()), 'в панели «вы» не ставится: личность не подтверждена');
+    $check($as(200)->adminListLines() === [], 'Состав скрыт от оператора');
+    $lines = $as(100)->adminListLines();
+    $check(count($lines) === 4, 'Владелец видит полный состав');
+    $check((bool) preg_match('~— (владелец, вы|owner, you)$~u', $lines[1]), 'Владелец видит свою роль');
+    $check($lines[2] === '<code>200</code>' && $lines[3] === '<code>300</code>', 'ID операторов доступны владельцу');
+    $check($as(100, true, true)->adminListLines() === [], 'Панель без подтверждённой сессии не читает состав');
     $setAdmins([]);
-    $empty = $as(100)->adminListLines();
-    $check(count($empty) === 2 && !str_contains($empty[1], '<id>'), 'пустой список объяснён, без сырого < > для HTML');
+    $check($as(100)->adminListLines() === [], 'Нельзя прочитать состав до назначения владельца');
     $setAdmins([100, '200; <b>', 300]);
     $check(count($as(100)->adminListLines()) === 3, 'нечисловой ID в config.php не выводится');
     $setAdmins([100, 200, 300]);
@@ -118,7 +116,7 @@ try {
     $press = static function (int $from, string $data) {
         $bot = new AdminOwnerBot();
         $bot->input(['callback_query' => ['id' => 'cb', 'data' => $data, 'from' => ['id' => $from, 'username' => 'u'],
-            'message' => ['message_id' => 7, 'text' => 'menu', 'chat' => ['id' => $from]]]]);
+            'message' => ['message_id' => 7, 'text' => 'menu', 'chat' => ['id' => $from, 'type' => 'private']]]]);
         return $bot;
     };
     $setAdmins([100, 200, 300]);

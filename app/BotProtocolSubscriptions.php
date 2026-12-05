@@ -195,8 +195,9 @@ trait BotProtocolSubscriptions
         } catch (RuntimeException | InvalidArgumentException $e) { $this->protocolError($e->getMessage(), '/xray'); }
     }
 
-    public function appendXrayProtocols(array &$config, array $client, string $type, int $index, ?array $relay = null, bool $keepPrimary = true): bool
+    public function appendXrayProtocols(array &$config, array $client, string $type, int $index, ?array $relay = null, bool $keepPrimary = true, ?string &$unavailable = null): bool
     {
+        $unavailable = null;
         if (!in_array($type, ['cl', 'si'], true) || !empty($client['off']) || ((int) ($client['time'] ?? 0) > 0 && $client['time'] <= time())) return false;
         $source = ManagedProtocol::xraySource($client); $nodes = []; $choices = [];
         $key = $type === 'cl' ? 'proxies' : 'outbounds'; $tag = $type === 'cl' ? 'name' : 'tag';
@@ -236,7 +237,7 @@ trait BotProtocolSubscriptions
             if (in_array($protocol, ['snolc', 'masque'], true)) continue; // Separate native profiles; bundled Mihomo/sing-box do not support them.
             if (($client['managed_protocols'][$protocol] ?? true) === false || ($type === 'si' && $protocol === 'mieru') || !$this->protocolModuleEnabled($protocol)) continue;
             $store = $this->protocolStore($protocol); $state = $store->read();
-            if (!$state['enabled'] || !$this->protocolPortApplied($protocol, $state)) continue;
+            if (!$state['enabled']) continue;
             $endpoint = null;
             if ($relay !== null) {
                 if (empty($relay[$protocol . '_address']) || empty($relay[$protocol . '_port'])) continue;
@@ -247,6 +248,11 @@ trait BotProtocolSubscriptions
                 if (($user['xray_source'] ?? '') !== $source || !$store->allowed($user, $id)) continue;
                 $epoch = ManagedProtocol::xrayCredential($client);
                 if (!hash_equals($user['xray_credential'], $epoch)) continue;
+                $issue = $this->protocolReadinessIssue($store, $state);
+                if ($issue !== '') {
+                    $unavailable ??= $label . ' · ' . $issue;
+                    break;
+                }
                 $profile = $store->profile($id, $type === 'cl' ? 'mihomo' : 'singbox', $state, $endpoint);
                 $names = [];
                 foreach ($profile[$key] as $node) $names[$node[$tag]] = $unique($label . ($node[$tag] === 'VPN' ? '' : ' · TLS'));
@@ -266,6 +272,7 @@ trait BotProtocolSubscriptions
             }
         }
         if (!$choices) return false;
+        $unavailable = null;
         $name = $primary[$tag]; $original = $unique($name . ' · ' . strtoupper($primary['type'] ?? 'VLESS'));
         $primary[$tag] = $original;
         // Preserve existing chained outbounds (including WARP SOCKS): their

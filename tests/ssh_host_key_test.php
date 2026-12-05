@@ -35,7 +35,7 @@ $bot = new HostKeyBot();
 $bot->sshHostKeys = "$root/hosts"; $bot->dnsttHostKey = "$root/dnstt/ssh_host_ed25519_key.pub";
 // До первой выдачи ключей (обновление: новый код, старые контейнеры) каталога нет.
 $legacy = new HostKeyBot(); $legacy->sshHostKeys = "$root/absent"; $legacy->dnsttHostKey = "$root/absent.pub";
-$check($legacy->sshHostKeyTrusted('xr', $print($third)), 'до выдачи ключей бот работает как раньше');
+$check(!$legacy->sshHostKeyTrusted('xr', $print($third)), 'отсутствие хранилища закрывает подключение');
 $check(!$legacy->sshHostKeyTrusted('../xr', $print($third)), 'и до выдачи имя сервиса проверяется');
 $check(!$legacy->sshHostKeyTrusted('xr', ''), 'и до выдачи нужен отпечаток');
 try {

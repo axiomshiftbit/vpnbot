@@ -50,6 +50,15 @@ for proto,file,boundary in [('anytls','integration_anytls.py',"\ndriver('cards')
    ok,body=c.request('https://anytls.test:8443/',https=True);check(proto+'/'+engine+'/restored-profile-HTTPS',ok and body==b'VPNBOT-PROTOCOL-TARGET\n')
    check(proto+'/'+engine+'/internal-network-isolated',isolated(c.port))
    if proto=='mieru':check(proto+'/'+engine+'/restored-profile-UDP',udp_echo(c.port))
+ if proto=='tuic':
+  previous=ns['driver']('server-alpn','["h2"]')['previous']
+  try:
+   ns['wait_applied']();ns['driver']('cards')
+   for engine in CLIENTS[proto]:
+    with ns['Client'](engine) as c:
+     ok,body=c.request();check(proto+'/'+engine+'/inherited-server-ALPN',ok and body==b'VPNBOT-PROTOCOL-TARGET\n')
+  finally:
+   ns['driver']('server-alpn',json.dumps(previous));ns['wait_applied']();ns['driver']('cards')
 # MASQUE использует реальный основной контейнер, прежнего пользователя и TLS.
 attach('masque-audit')
 code="require '/app/ManagedProtocol.php';$s=new ManagedProtocol('masque','/config/protocols');foreach($s->read()['users'] as $id=>$u){if($s->allowed($u,$id)){file_put_contents('/logs/audit-masque-afterrestore.json',json_encode($s->profile($id,'native')));exit;}}exit(1);"

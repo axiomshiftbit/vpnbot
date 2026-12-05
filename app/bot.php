@@ -1,5 +1,6 @@
 <?php
 
+require_once __DIR__ . '/ComposePorts.php';
 require_once __DIR__ . '/Lang.php';
 require_once __DIR__ . '/ClashTemplateValidator.php';
 require_once __DIR__ . '/VlessEncryption.php';
@@ -31,9 +32,12 @@ require_once __DIR__ . '/BotTelegramApi.php';
 require_once __DIR__ . '/BotWireguardState.php';
 require_once __DIR__ . '/BotXrayStats.php';
 require_once __DIR__ . '/BotDeviceSubscriptions.php';
+require_once __DIR__ . '/AdminAccess.php';
+require_once __DIR__ . '/BotOperators.php';
 
 class Bot
 {
+    use BotOperators;
     use BotProtocols;
     use BotHysteria;
     use BotAccessPolicies;
@@ -171,6 +175,7 @@ class Bot
     // Нужен, потому что ssh() возвращает "" и по возвращаемому значению
     // «команда не выполнилась» неотличимо от «команда не дала вывода».
     public $sshFailed = false;
+    public ?int $sshExitStatus = null;
     // Только начальная настройка service.php ждёт поднимающиеся контейнеры.
     public int $sshStartupWait = 0;
     private ?string $sshInputData = null;
@@ -268,6 +273,11 @@ class Bot
     // api.telegram.org; объект с методом call($method, $data, $json_header) —
     // локальная панель.
     public $transport;
+    public ?string $panelActor = null;
+    public string $panelGrant = '';
+    public string $adminRole = 'none';
+    public string $adminVersion = '';
+    private bool $administrativeUpdate = false;
     public $admin;
     public $ports;
     public $warpprofile;
@@ -325,6 +335,13 @@ class Bot
 
     public function input($data = false)
     {
+        $this->administrativeUpdate = true;
+        try { return $this->processUpdate($data); }
+        finally { $this->administrativeUpdate = false; }
+    }
+
+    private function processUpdate($data)
+    {
         $this->chatNavigationActive = false;
         $this->admin     = false;
         // Пер-запросный инстанс WG обязан сбрасываться вместе с $this->admin:
@@ -366,7 +383,35 @@ class Bot
             'new_member_status' => $input['my_chat_member']['new_chat_member']['status'] ?? false,
         ];
         $this->auth();
+        if ($this->panelActor !== null && $this->transport && $this->adminRole === 'none') return;
+        $adminCommand = (string) (($this->input['callback'] ?? '') ?: $this->input['message']);
+        if (preg_match('~^/opclaim ([a-f0-9]{32})$~D', $adminCommand, $claim)) {
+            $this->operatorClaim($claim[1]);
+            $this->callbackCheck();
+            return;
+        }
+        if (!$this->transport && $this->adminRole !== 'none'
+            && ($input['message']['chat']['type'] ?? '') === 'private'
+            && (string) $this->input['from'] === (string) $this->input['chat']
+            && preg_match('~\A/panelcode ([a-f0-9]{24})\z~', (string) ($input['message']['text'] ?? ''), $login)) {
+            require_once __DIR__ . '/panel/PanelLogin.php';
+            $code = (new PanelLogin(getenv('PANEL_DIR') ?: '/config/panel'))->confirm($login[1], (string) $this->input['from'], $this->adminVersion);
+            $this->send($this->input['from'], $code === null ? $this->t('Запрос входа истёк', 'Sign-in request expired')
+                : $this->t('Введите код в том браузере, где вы начали вход', 'Enter this code in the browser where you started signing in') . ": <code>$code</code>");
+            return;
+        }
+
+        if ($this->adminRole !== 'none' && !$this->administrativeDialog()) {
+            $this->offerPrivateAdminDialog($adminCommand);
+            $this->callbackCheck();
+            return;
+        }
         if ($this->deviceTelegramUpdate()) {
+            $this->callbackCheck();
+            return;
+        }
+        if ($this->adminRole === 'operator') {
+            $this->operatorUpdate();
             $this->callbackCheck();
             return;
         }
@@ -379,7 +424,13 @@ class Bot
             // stashReply()/takeReply() (reopen → write/read → close).
             session_write_close();
             try {
-                $this->action();
+                if (preg_match('~^/operatorSettings ([1-9][0-9]{0,15})$~D', $adminCommand, $operator)) {
+                    $this->operatorSettings($operator[1]);
+                } elseif (preg_match('~^/operatorCatalog ([1-9][0-9]{0,15}) ([0-9]{1,5})$~D', $adminCommand, $operator)) {
+                    $this->operatorCatalog($operator[1], (int) $operator[2]);
+                } elseif (preg_match('~^/operatorRequest (review|apply) ([a-f0-9]{24})$~D', $adminCommand, $request)) {
+                    $this->operatorOwnerRequest($request[1], $request[2]);
+                } else $this->action();
             } catch (Throwable $error) {
                 $this->actionFailed($error);
             }
@@ -523,27 +574,22 @@ class Bot
 
     public function auth()
     {
-        $file = __DIR__ . '/config.php';
-        require $file;
-        if (empty($c['admin'])) {
-            // Владелец задаётся при установке (VPNBOT_ADMIN_ID). Раньше права
-            // владельца получал первый написавший боту — любой посторонний,
-            // успевший раньше настоящего владельца. ID отправителя пишется в
-            // журнал, чтобы владелец мог вписать свой: 'admin' => [ID].
-            if (!empty($this->input['from']) && is_scalar($this->input['from']) && preg_match('~^[1-9][0-9]{0,15}$~D', (string) $this->input['from'])) {
-                error_log('vpnbot: owner is not configured; ignored Telegram ID ' . $this->input['from']
-                    . ". To make it the owner add 'admin' => [" . $this->input['from'] . '] to app/config.php');
-            }
+        $this->admin = false;
+        $this->adminRole = 'none';
+        $this->adminVersion = '';
+        $actor = AdminAccess::id($this->input['from'] ?? null);
+        if ($actor === null || ($this->transport && $this->panelActor !== $actor)) return;
+        $config = AdminAccess::read(__DIR__ . '/config.php');
+        if (AdminAccess::owner($config) === null) {
+            error_log('vpnbot: owner is not configured; ignored Telegram ID ' . $actor);
             return;
-        } elseif (!is_array($c['admin'])) {
-            $c['admin'] = [$c['admin']];
-            file_put_contents($file, "<?php\n\n\$c = " . var_export($c, true) . ";\n");
         }
-        // Строгое сравнение: addAdmin() кладёт в список СЫРОЙ текст ответа, то
-        // есть там может лежать строка, а не int.
-        if (in_array((int) $this->input['from'], array_map('intval', (array) $c['admin']), true)) {
-            $this->admin = true;
-        }
+        $version = AdminAccess::version($config, $actor);
+        if ($this->transport && ($version === '' || !hash_equals($this->panelGrant, $version))) return;
+        $this->adminRole = AdminAccess::role($config, $actor);
+        $this->adminVersion = $version;
+        // The legacy administrative console includes unrestricted operations.
+        $this->admin = $this->adminRole === 'owner';
     }
 
     public function callbackCheck()
@@ -557,10 +603,21 @@ class Bot
         }
     }
 
+    private function openDialogSession(): void
+    {
+        // Old sessions used only the Telegram ID, which both channels share.
+        $id = 'vpnbot2-' . hash('sha256', implode('|', [__DIR__, $this->input['from'], $this->operatorChannel(), $this->adminVersion]));
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            if (session_id() === $id) return;
+            session_write_close();
+        }
+        session_id($id);
+        if (!@session_start()) throw new RuntimeException('Dialog storage unavailable');
+    }
+
     public function session()
     {
-        session_id($this->input['from']);
-        @session_start();
+        $this->openDialogSession();
         if (!empty($_SESSION['reply'])) {
             if (empty($this->input['reply'])) {
                 $pending = [];
@@ -601,16 +658,11 @@ class Bot
     // короткий reopen → write → close, лок держится миллисекунды.
     protected function sessionApply(callable $fn)
     {
-        $reopened = false;
-        if (session_status() !== PHP_SESSION_ACTIVE) {
-            session_id((string) $this->input['from']);
-            @session_start();
-            $reopened = true;
-        }
-        $fn();
-        if ($reopened) {
-            session_write_close();
-        }
+        $previous = session_status() === PHP_SESSION_ACTIVE ? session_id() : null;
+        $this->openDialogSession();
+        $reopened = $previous !== session_id();
+        try { return $fn(); }
+        finally { if ($reopened) session_write_close(); }
     }
 
     public function stashReply($r, array $state)
@@ -622,6 +674,10 @@ class Bot
             $state['xray_source'] = $this->xrayActionSource ?? '';
         }
         $state['chat'] = $this->input['chat'];
+        if ($this->adminVersion !== '') {
+            $state['actor_version'] = $this->adminVersion;
+            $state['channel'] = $this->operatorChannel();
+        }
         $state['time'] = time();
         if ($this->protocolReturnMain && in_array($state['callback'] ?? '', ['protocolReply', 'protocolOptionReply', 'protocolRelayReply'], true)) {
             $state['protocol_main'] = true;
@@ -649,6 +705,8 @@ class Bot
                 unset($_SESSION['reply'][$key]);
                 return;
             }
+            if ($this->adminVersion !== '' && isset($_SESSION['reply'][$key]) && (($_SESSION['reply'][$key]['actor_version'] ?? '') !== $this->adminVersion
+                || ($_SESSION['reply'][$key]['channel'] ?? '') !== $this->operatorChannel())) unset($_SESSION['reply'][$key]);
             if (isset($_SESSION['reply'][$key]) && is_array($_SESSION['reply'][$key])
                 && (string) $_SESSION['reply'][$key]['chat'] === (string) $this->input['chat']) {
                 $state = $_SESSION['reply'][$key];
@@ -746,6 +804,8 @@ class Bot
 
     public function action()
     {
+        if ($this->adminRole === 'operator') { $this->operatorUpdate(); return; }
+        if ($this->administrativeUpdate && !$this->admin) return;
         $previous = $this->xrayActionSource;
         $this->xrayActionSource = null;
         try { return $this->actionDispatch(); }
@@ -864,7 +924,7 @@ class Bot
             case preg_match('~^/xp ([a-f0-9]{32})(?: (anytls|mieru|tuic|shadowtls|snolc|masque))?$~D', $this->input['callback'], $m):
                 $this->xrayProtocolsMenu($m[1], $m[2] ?? '');
                 break;
-            case preg_match('~^/xc ([a-f0-9]{32})(?: (vless|anytls|mieru|tuic|shadowtls|snolc|masque))?(?: (cl|clj|si|s|uri|sr|ios|native))?$~D', $this->input['callback'], $m):
+            case preg_match('~^/xc ([a-f0-9]{32})(?: (vless|anytls|mieru|tuic|shadowtls|snolc|masque))?(?: (cl|clj|si|s|uri|sr|ios|native|native-uri))?$~D', $this->input['callback'], $m):
                 $this->connectionExports($m[1], $m[2] ?? '', $m[3] ?? '');
                 break;
             case preg_match('~^/protocol (anytls|mieru|tuic|shadowtls|snolc|masque)(?: ([a-z-]+))?(?: ([a-f0-9]{16}|[0-9]{1,6}))?(?: (singbox|mihomo|uri|native|native-uri))?$~D', $this->input['callback'], $m):
@@ -1818,13 +1878,13 @@ class Bot
             case preg_match('~^/changeOcDomain$~', $this->input['callback'], $m):
                 $this->changeOcDomain();
                 break;
-            case preg_match('~^/changeOcPass (\d+)$~', $this->input['callback'], $m):
+            case preg_match('~^/changeOcPass (u[a-f0-9]{32})$~', $this->input['callback'], $m):
                 $this->changeOcPass($m[1]);
                 break;
             case preg_match('~^/changeOcPass$~', $this->input['callback'], $m):
                 $this->menu('oc');
                 break;
-            case preg_match('~^/genOcPass (\d+)$~', $this->input['callback'], $m):
+            case preg_match('~^/genOcPass (u[a-f0-9]{32})$~', $this->input['callback'], $m):
                 $this->genOcPass($m[1]);
                 break;
             case preg_match('~^/genOcPass$~', $this->input['callback'], $m):
@@ -2224,7 +2284,7 @@ class Bot
                 if (!empty($this->input['callback_id'])) $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
                 $this->menu('oc');
                 break;
-            case preg_match('~^/ocUser (\d+)$~', $this->input['callback'], $m):
+            case preg_match('~^/ocUser (u[a-f0-9]{32})$~', $this->input['callback'], $m):
                 $this->ocUser($m[1]);
                 break;
             case preg_match('~^/userXr (\d+)$~', $this->input['callback'], $m):
@@ -3121,7 +3181,7 @@ class Bot
         }
         // Первая ступень отката — свой сайт-приманка: адрес задаёт администратор,
         // и его доступность от бота не зависит. Возвращаем встроенную страницу.
-        if ($web && !$probe && !$this->sshFailed && $decoy !== null) {
+        if ($web && !$probe && (!$this->sshFailed || $this->sshExitStatus === 1) && $decoy !== null) {
             error_log('restartTelemt: telemt не поднялся со своим сайтом-приманкой — возвращаем встроенную страницу');
             $conf = $this->telemtSave(static function (&$current) {
                 unset($current['telemt_web_decoy']);
@@ -3142,7 +3202,7 @@ class Bot
         // подбюджет и резерв соединений, обучение — >= 3 записей). Если такая
         // связка когда-нибудь разъедется, дешевле потерять подбор, чем весь
         // WEB: без carriers конфиг заведомо проще и валиден.
-        if ($web && !$probe && !$this->sshFailed && $this->telemtWebCandidates($conf)) {
+        if ($web && !$probe && (!$this->sshFailed || $this->sshExitStatus === 1) && $this->telemtWebCandidates($conf)) {
             error_log('restartTelemt: telemt не поднялся с авто-негоциацией carrier — снимаем её и пробуем снова');
             $conf = $this->telemtSave(static function (&$current) {
                 $current['telemt_web_negotiation'] = 'off';
@@ -3158,7 +3218,7 @@ class Bot
         // sshFailed отделяет «процесс не поднялся» от «контейнер недоступен»:
         // во втором случае выключать WEB не за что, там не работает вообще
         // ничего, и следующий рестарт всё равно всё переделает.
-        if ($web && !$probe && !$this->sshFailed) {
+        if ($web && !$probe && (!$this->sshFailed || $this->sshExitStatus === 1)) {
             error_log('restartTelemt: telemt не поднялся с секцией [web] — откатываем WEB и стартуем без него');
             $conf = $this->telemtSave(static function (&$current) {
                 $current['telemt_web'] = 0;
@@ -4860,11 +4920,12 @@ class Bot
 
     public function panelPswdShow(): void
     {
+        if (!$this->requireOwnerScreen()) return;
         if (!$this->admin) return;
         $hash = (string) ($this->getPacConf()['panelpswd'] ?? '');
         $pass = PanelPasswordVault::reveal(getenv('PANEL_DIR') ?: '/config/panel', $hash, (string) $this->key);
         $text = $pass === null
-            ? $this->t('Для текущего пароля сохранён только хеш. Войдите в веб-панель с действующим паролем или задайте новый — после этого здесь будет доступен просмотр.', 'Only a hash is stored for the current password. Sign in to the web panel with the current password or set a new one; then viewing becomes available here.')
+            ? $this->t('Для текущего пароля сохранён только хеш. Задайте новый пароль, чтобы отозвать открытые сессии панели.', 'Only a hash is stored for the current password. Set a new password to revoke open panel sessions.')
             : $this->t("Пароль веб-панели:\n<span class=\"tg-spoiler\">", "Web panel password:\n<span class=\"tg-spoiler\">") . self::esc($pass) . '</span>';
         $this->send($this->input['chat'], $text, $this->input['message_id'],
             [[['text' => $this->i18n('back'), 'callback_data' => '/menu config']]]);
@@ -4872,6 +4933,7 @@ class Bot
 
     public function panelPswdPrompt()
     {
+        if (!$this->requireOwnerScreen()) return;
         if (!$this->admin) return;
         $r = $this->send(
             $this->input['chat'],
@@ -4896,6 +4958,7 @@ class Bot
     // HTML-разметку сообщения, либо портит сам пароль в отображении.
     private function sendPanelPasswordCopy(string $pass): void
     {
+        if (!$this->requireOwnerScreen()) return;
         $safe = htmlspecialchars($pass, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $this->send(
             $this->input['chat'],
@@ -4909,6 +4972,7 @@ class Bot
     // callback_id здесь нет (тот же принцип, что у sspwdch()).
     public function panelPswdSet($pass, $nomenu = false)
     {
+        if (!$this->requireOwnerScreen()) return;
         if (!$this->admin) return;
         $pass = trim((string) $pass);
         if (strlen($pass) < 8 || strlen($pass) > 72) {
@@ -4924,6 +4988,7 @@ class Bot
 
     public function panelPswdGen()
     {
+        if (!$this->requireOwnerScreen()) return;
         if (!$this->admin) return;
         $pass = bin2hex(random_bytes(16));
         $this->setPanelPassword($pass);
@@ -4989,9 +5054,10 @@ class Bot
         ]);
     }
 
-    public function changeOcPass($i = null)
+    public function changeOcPass($account = null)
     {
         $clients = $this->getClientsOc();
+        $i = $this->ocAccountIndex($account, $clients);
         if ($i === null || !isset($clients[$i])) {
             $this->menu('oc');
             return;
@@ -5008,7 +5074,7 @@ class Bot
             'start_message'  => $this->input['message_id'],
             'start_callback' => $this->input['callback_id'],
             'callback'       => 'chocpass',
-            'args'           => [$i],
+            'args'           => [$account],
         ]);
     }
 
@@ -5453,13 +5519,14 @@ class Bot
         }, 20, false) === true;
     }
 
-    protected function saveOcPassword(string $user, ?string $pass): bool
+    protected function saveOcPassword(string $user, ?string $pass, bool $existing = false): bool
     {
-        return $this->withLock('oc-users', function () use ($user, $pass) {
-            return $this->withLock('pac', function () use ($user, $pass) {
+        return $this->withLock('oc-users', function () use ($user, $pass, $existing) {
+            return $this->withLock('pac', function () use ($user, $pass, $existing) {
                 if (!$this->recoverOcPasswordUpdateLocked()) return false;
                 $raw = @file_get_contents($this->ocPasswordPath()); $pac = $this->getPacConf();
                 if ($raw === false || !is_array($pac)) return false;
+                if ($existing && !preg_match('~^' . preg_quote($user, '~') . ':~m', $raw)) return false;
                 $hash = $pass === null ? null : crypt($pass, '$6$' . bin2hex(random_bytes(8)) . '$');
                 if ($hash !== null && !str_starts_with($hash, '$6$')) return false;
                 $users = is_array($pac[self::OC_USERS] ?? null) ? $pac[self::OC_USERS] : [];
@@ -5470,13 +5537,17 @@ class Bot
         }, 20, false) === true;
     }
 
-    protected function setOcUserPassword(string $user, string $pass): bool
+    protected function setOcUserPassword(string $user, string $pass, bool $existing = false): bool
     {
-        if (!$this->saveOcPassword($user, $pass)) {
+        if (!$this->saveOcPassword($user, $pass, $existing)) {
             $this->send($this->input['chat'], $this->t('OpenConnect: не удалось сохранить пароль', 'OpenConnect: could not save the password'));
             return false;
         }
-        $this->restartOcserv(file_get_contents('/config/ocserv.conf'));
+        $config = @file_get_contents('/config/ocserv.conf');
+        if ($config === false || !$this->restartOcserv($config)) {
+            $this->send($this->input['chat'], $this->t('OpenConnect: пароль сохранён, служба не подтвердила готовность. Повторите перезапуск.', 'OpenConnect saved the password. The service did not become ready. Retry the restart.'));
+            return false;
+        }
         return true;
     }
 
@@ -5539,14 +5610,20 @@ class Bot
         }
         if (!$this->writePrivateKey('/config/ocserv.conf', $conf)) return false;
         if (!$this->protocolModuleEnabled('oc')) return true;
-        $this->ssh('pkill ocserv', 'oc');
+        $this->ssh('pkill -x ocserv; rc=$?; [ "$rc" -le 1 ] || exit "$rc"; '
+            . 'i=0; while pgrep -x ocserv >/dev/null; do [ "$i" -lt 30 ] || exit 1; i=$((i+1)); sleep 0.2; done', 'oc');
+        if ($this->sshFailed) return false;
         $pac = $this->getPacConf();
         $ocUsers = is_array($pac[self::OC_USERS] ?? null)
             ? array_filter($pac[self::OC_USERS], fn ($pass) => (string) $pass !== '')
             : [];
         if ((!empty($pac['ocserv']) || !empty($ocUsers)) && !empty($this->getHashSubdomain('oc'))) {
-            $this->ssh('mkdir -p /logs; touch /logs/ocserv.log', 'oc');
+            $this->ssh('mkdir -p /logs && touch /logs/ocserv.log', 'oc');
+            if ($this->sshFailed) return false;
             $this->ssh('ocserv -f -c /etc/ocserv/ocserv.conf', 'oc', false, '/logs/ocserv.log');
+            if ($this->sshFailed) return false;
+            $this->ssh('i=0; until occtl show status >/dev/null 2>&1; do [ "$i" -lt 40 ] || exit 1; i=$((i+1)); sleep 0.25; done', 'oc');
+            if ($this->sshFailed) return false;
         }
         return true;
     }
@@ -5708,12 +5785,12 @@ class Bot
         do {
             clearstatcache(true, $file);
             $status = json_decode((string) @file_get_contents($file), true);
-            if (is_array($status)) {
+            if (is_array($status) && self::hyStatusFresh($status)) {
                 // Служба прежнего образа не сообщает, какой файл работает.
-                if (!array_key_exists('config_sha256', $status)) return true;
                 $error = (string) ($status['error'] ?? '');
-                if ($status['config_sha256'] === $sha && !empty($status['running']) && $error === '') return true;
-                if ($error !== '' && ($status['checked_sha256'] ?? null) === $sha && $status['config_sha256'] !== $sha) {
+                if (!empty($status['running']) && $error === ''
+                    && (!array_key_exists('config_sha256', $status) || $status['config_sha256'] === $sha)) return true;
+                if ($error !== '' && ($status['checked_sha256'] ?? null) === $sha && ($status['config_sha256'] ?? null) !== $sha) {
                     error_log('Hysteria: the service rejected the new configuration; the previous one keeps running');
                     return false;
                 }
@@ -5729,9 +5806,9 @@ class Bot
         return $this->withLock('hysteria', fn() => $this->restartHysteriaLocked());
     }
 
-    private function restartHysteriaLocked(): bool
+    protected function restartHysteriaLocked(?array $pac = null): bool
     {
-        $pac = $this->getPacConf();
+        $pac ??= $this->getPacConf();
         $c = @yaml_parse_file($this->hysteriaConf);
         if (!is_array($c)) {
             error_log('Hysteria: configuration could not be read; running core preserved');
@@ -5978,20 +6055,15 @@ class Bot
 
     public function chhypass($pass)
     {
-        [$before, $after] = $this->pacConfUpdate(function (&$pac) use ($pass) {
-            $before = $pac;
+        $result = $this->commitHysteriaSettings(['hysteria_pass'], function (&$pac) use ($pass) {
             if (!empty($pass)) {
                 $pac['hysteria_pass'] = $pass;
             } else {
                 unset($pac['hysteria_pass']);
             }
-            return [$before, $pac];
-        });
-        if (!$this->restartHysteria()) {
-            // Служба не приняла пароль и работает со старым: настройки и YAML
-            // возвращаются к нему, чтобы ссылки клиентов совпадали с сервером.
-            $restored = $this->restorePacFields($before, $after, ['hysteria_pass']) && $this->restartHysteria();
-            $this->send($this->input['chat'], $restored
+        }, false);
+        if ($result !== true) {
+            $this->send($this->input['chat'], $result === false
                 ? $this->t('Hysteria не приняла новый пароль: действует прежний.', 'Hysteria rejected the new password: the previous one stays in effect.')
                 : $this->t('Hysteria не приняла новый пароль; возврат прежнего не подтверждён — проверьте службу.', 'Hysteria rejected the new password; restoring the previous one is unconfirmed — check the service.'));
         }
@@ -6030,11 +6102,10 @@ class Bot
     {
         $name = trim($name);
         if ($name !== '' && $name !== '0' && !preg_match('~^[A-Za-z0-9.-]+$~D', $name)) return $this->menu('hy');
-        $this->pacConfUpdate(function (&$pac) use ($name) {
+        $this->commitHysteriaSettings(['hysteria_sni'], function (&$pac) use ($name) {
             if ($name === '' || $name === '0') unset($pac['hysteria_sni']);
             else $pac['hysteria_sni'] = $name;
         });
-        $this->restartHysteria();
         $this->menu('hy');
     }
 
@@ -6043,7 +6114,7 @@ class Bot
     // же секрет) — просто помечаем выключенным пустым значением.
     public function toggleHyObfs()
     {
-        $this->pacConfUpdate(function (&$pac) {
+        $this->commitHysteriaSettings(['hysteria_obfs', 'hysteria_obfs_saved'], function (&$pac) {
             if (!empty($pac['hysteria_obfs'])) {
                 $pac['hysteria_obfs_saved'] = $pac['hysteria_obfs'];
                 unset($pac['hysteria_obfs']);
@@ -6051,7 +6122,6 @@ class Bot
                 $pac['hysteria_obfs'] = $pac['hysteria_obfs_saved'] ?? bin2hex(random_bytes(12));
             }
         });
-        $this->restartHysteria();
         $this->menu('hy');
     }
 
@@ -6059,12 +6129,9 @@ class Bot
     // все клиенты должны обновить obfs-password из новой hy2://-ссылки.
     public function genHyObfs()
     {
-        $changed = $this->pacConfUpdate(function (&$pac) {
-            if (empty($pac['hysteria_obfs'])) return false;
-            $pac['hysteria_obfs'] = bin2hex(random_bytes(12));
-            return true;
+        $this->commitHysteriaSettings(['hysteria_obfs'], function (&$pac) {
+            if (!empty($pac['hysteria_obfs'])) $pac['hysteria_obfs'] = bin2hex(random_bytes(12));
         });
-        if ($changed) $this->restartHysteria();
         $this->menu('hy');
     }
 
@@ -6329,10 +6396,9 @@ NFT;
         if (!isset($presets[$i])) {
             return $this->hyMasqMenu();
         }
-        $this->pacConfUpdate(function (&$pac) use ($presets, $i) {
+        $this->commitHysteriaSettings(['hysteria_sni'], function (&$pac) use ($presets, $i) {
             $pac['hysteria_sni'] = $presets[$i];
         });
-        $this->restartHysteria();
         $this->hyMasqMenu();
     }
 
@@ -6352,21 +6418,31 @@ NFT;
         ]);
     }
 
-    // Парсим "up down" в mbps. Пусто/0 → удаляем bandwidth (Brutal off → BBR).
+    // Один положительный лимит применяется в обе стороны. Только явный 0 включает BBR.
     public function chHyBw($text)
     {
-        $this->pacConfUpdate(function (&$pac) use ($text) {
-            $nums = preg_split('~[\s,]+~', trim((string) $text), -1, PREG_SPLIT_NO_EMPTY);
-            $up   = (int) ($nums[0] ?? 0);
-            $down = (int) ($nums[1] ?? $nums[0] ?? 0);
-            if ($up <= 0 || $down <= 0) {
+        $input = trim((string) $text);
+        $limits = [];
+        if ($input !== '0') {
+            if (preg_match('/\A(\d+)(?:(?:\s*,\s*|\s+)(\d+))?\z/D', $input, $m)) {
+                foreach ([$m[1], $m[2] ?? $m[1]] as $value) {
+                    $limit = filter_var(ltrim($value, '0'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                    if ($limit === false) break;
+                    $limits[] = "$limit mbps";
+                }
+            }
+            if (count($limits) !== 2) {
+                $this->send($this->input['chat'], $this->t('Введите положительную полосу в Мбит/с для отдачи и приёма, например 40 80. Для сброса введите 0.', 'Enter positive upload and download rates in Mbps, e.g. 40 80. Enter 0 to reset.'));
+                return $this->menu('hy');
+            }
+        }
+        $this->commitHysteriaSettings(['hysteria_bw_up', 'hysteria_bw_down'], function (&$pac) use ($limits) {
+            if (!$limits) {
                 unset($pac['hysteria_bw_up'], $pac['hysteria_bw_down']);
             } else {
-                $pac['hysteria_bw_up']   = "$up mbps";
-                $pac['hysteria_bw_down'] = "$down mbps";
+                [$pac['hysteria_bw_up'], $pac['hysteria_bw_down']] = $limits;
             }
         });
-        $this->restartHysteria();
         $this->menu('hy');
     }
 
@@ -6420,9 +6496,10 @@ NFT;
         $this->restartOcserv($t);
     }
 
-    public function chocpass($pass, $i = null)
+    public function chocpass($pass, $account = null)
     {
         $clients = $this->getClientsOc();
+        $i = $this->ocAccountIndex($account, $clients);
         if ($i === null || !isset($clients[$i])) {
             $this->menu('oc');
             return;
@@ -6431,12 +6508,15 @@ NFT;
         $pass = $this->normalizeOcPassword($pass);
         if ($pass === false) {
             $this->send($this->input['chat'], $this->t('Пароль OpenConnect: 1–128 символов, без переводов строк', 'OpenConnect password: use 1-128 chars, no new lines'));
-            $this->ocUser($i);
+            $this->ocUser($account);
             return;
         }
 
-        $this->setOcUserPassword($clients[$i], $pass);
-        $this->ocUser($i);
+        if (!$this->setOcUserPassword($clients[$i], $pass, true)) {
+            $this->menu('oc');
+            return;
+        }
+        $this->ocUser($account);
     }
 
     public function genOcPass($i)
@@ -6745,7 +6825,7 @@ NFT;
                     . ";EncryptionMethod=" . ($ck['EncryptionMethod'] ?? 'aes-256-gcm')
                     . ";NumConn=" . ($ck['NumConn'] ?? 4)
                     . ";BrowserSig=" . ($ck['BrowserSig'] ?? 'chrome');
-            return $b64 . "@$domain:$ckPort/?plugin=" . urlencode($opts);
+            return $b64 . '@' . $this->relayHostPort($domain, $ckPort) . '/?plugin=' . urlencode($opts);
         }
 
         if (!empty($st['Enabled'])) {
@@ -6755,18 +6835,18 @@ NFT;
             // иначе TLS-handshake провалится. LE-бандл валидируется штатно.
             $ssl     = $this->nginxGetTypeCert();
             $opts    = "simple-tls;n=$stSrv" . ($ssl === 'letsencrypt' ? '' : ';no-verify');
-            return $b64 . "@$domain:$stPort/?plugin=" . urlencode($opts);
+            return $b64 . '@' . $this->relayHostPort($domain, $stPort) . '/?plugin=' . urlencode($opts);
         }
 
         if (!empty($ss['plugin'])) {
             $ssl  = $this->nginxGetTypeCert();
             $port = $ssl ? 443 : 80;
             $opts = "v2ray-plugin;path=/v2ray$hash;host=$domain" . ($ssl ? ';tls' : '');
-            return $b64 . "@$domain:$port/?plugin=" . urlencode($opts);
+            return $b64 . '@' . $this->relayHostPort($domain, $port) . '/?plugin=' . urlencode($opts);
         }
 
         $ports = $this->getPorts();
-        return $b64 . "@$domain:{$ports['ss']['port']}/";
+        return $b64 . '@' . $this->relayHostPort($domain, $ports['ss']['port']) . '/';
     }
 
     public function setCloakConfig(array $c)
@@ -8033,7 +8113,7 @@ NFT;
                             }
                         }
                         if ($pac['silence'] == 0 || $pac['silence'] == 1) {
-                            foreach ($c['admin'] as $k => $v) {
+                            foreach (AdminAccess::owners($c) as $k => $v) {
                                 $this->send($v, $this->t("найдены подозрительные IP: $text", "suspicious ips found: $text") . ($ban ? "\nbanned:$ban" : ''), button: $ips ?: [[
                                     [
                                         'text'          => $this->i18n('analyze'),
@@ -8135,7 +8215,7 @@ NFT;
         });
         if ($last > 0 && is_file(__DIR__ . '/config.php')) {
             require __DIR__ . '/config.php';
-            foreach (($c['admin'] ?? []) as $admin) $this->send($admin, $this->t('vless: статистика сброшена', 'vless: reset stats'));
+            foreach (AdminAccess::owners($c) as $admin) $this->send($admin, $this->t('vless: статистика сброшена', 'vless: reset stats'));
         }
     }
 
@@ -8258,7 +8338,7 @@ NFT;
                     if (!empty($diff)) {
                         $hash   = $this->getHashBot();
                         $domain = $this->getPacConf()['domain'] ?: $this->ip;
-                        foreach ($c['admin'] as $k => $v) {
+                        foreach (AdminAccess::owners($c) as $k => $v) {
                             $this->send($v, implode("\n", $diff), 0, [
                                 [
                                     [
@@ -8365,7 +8445,7 @@ NFT;
                 $this->time2 = time();
                 $cert = $this->expireCert();
                 if (!empty($cert) && $cert - 60 * 60 * 24 * 14 < time()) {
-                    foreach ($c['admin'] as $k => $v) {
+                    foreach (AdminAccess::owners($c) as $k => $v) {
                         $this->send($v, "certificate expire: " . date('Y-m-d H:i:s', $cert));
                     }
                 }
@@ -9158,6 +9238,7 @@ NFT;
 
     private function withoutPanelGrants(array $pac): array
     {
+        unset($pac['operator_invites'], $pac['operator_places'], $pac['operator_requests'], $pac['operator_pending_delivery'], $pac['operator_restored_scope']);
         unset($pac['adg_panel_epoch'], $pac['adg_browser_epoch']);
         foreach (array_keys((array) ($pac['managed_nodes'] ?? [])) as $id) {
             if (is_array($pac['managed_nodes'][$id])) unset($pac['managed_nodes'][$id]['adguard_panel']);
@@ -9173,6 +9254,23 @@ NFT;
         $incoming = $this->preservePanelPswd($incoming, $current);
         // Restoring a backup never reinstates invitations or web sessions.
         $incoming = $this->withoutPanelGrants($incoming);
+        if (isset($current['operator_places'])) $incoming['operator_places'] = $current['operator_places'];
+        $scope = $current['operator_restored_scope'] ?? [];
+        if (!empty($incoming['access_groups']['members'])) {
+            // Restore all VPN membership and usage. Preserve the existing boundary of each delegated group separately.
+            $roster = $this->administrativeConfig();
+            foreach ((array) ($roster['admin'] ?? []) as $actor) {
+                if (AdminAccess::role($roster, $actor) !== 'operator') continue;
+                $policy = AdminAccess::policy($roster, $actor);
+                if (!$policy['groups']) continue;
+                foreach ($incoming['access_groups']['members'] as $key => $member) {
+                    if (!in_array($member['group'], $policy['groups'], true) || in_array($key, $policy['clients'], true)) continue;
+                    $live = AdminAccess::clientGroup($current, $actor, $key);
+                    if (!in_array($live, $policy['groups'], true)) $scope[$actor][$key] = $member['group'];
+                }
+            }
+        }
+        if ($scope) $incoming['operator_restored_scope'] = $scope;
         $incoming['adg_panel_epoch'] = bin2hex(random_bytes(16));
         if (!empty($current['adg_panel_closed'])) $incoming['adg_panel_closed'] = true;
         foreach ([self::OC_USERS, 'ocserv', 'amnezia', 'wg1_amnezia'] as $key) {
@@ -11379,62 +11477,41 @@ NFT;
             }
             return;
         }
-        [$orig, $c, $amnezia] = $this->pacConfUpdate(function (&$c) use ($reset, $reduce, $apply) {
-            $orig = $c;
-            switch (true) {
-                case !empty($reset):
-                    $amnezia = 1;
-                    unset($c[$this->getInstanceWG(1) . 'amnezia_keys']);
-                    unset($c[$this->getInstanceWG(1) . 'presharedkey']);
-                    unset($c[$this->getInstanceWG(1) . 'amnezia_keepalive']);
-                    break;
-                case !empty($reduce):
-                    // Понижение до 1.x: снимаем 2.0-, 3.0- и 3.1-поля. Оставить
-                    // HeaderProtectionKey без S3/S4 нельзя — конфиг был бы отвергнут.
-                    // AWG_KEYS_31 сюда же: тумблеры RandomTrailers/DisableCookies
-                    // включаются только при amneziaProtoVer() === 3 (см. toggleRandomTrailers/
-                    // toggleDisableCookies) — оставшись висеть на «1.x»-наборе, они бы
-                    // нарушили этот инвариант и продолжали молча уезжать в wg0.conf.
-                    $amnezia = 1;
-                    foreach (array_merge(self::AWG_KEYS_2, self::AWG_KEYS_3, self::AWG_KEYS_31) as $j) {
-                        unset($c[$this->getInstanceWG(1) . 'amnezia_keys'][$j]);
-                    }
-                    break;
-                case !empty($apply):
-                    // Caller (applyAmneziaTemplate) has already set keys + amnezia=1.
-                    $amnezia = 1;
-                    break;
-
-                default:
-                    $amnezia = $c[$this->getInstanceWG(1) . 'amnezia'] = ($c[$this->getInstanceWG(1) . 'amnezia'] ?? false) ? 0 : 1;
-                    break;
-            }
-            return [$orig, $c, $amnezia];
-        });
-
-        // presharedKey() отдаёт '' только когда контейнер не ответил (см. там же).
-        // Писать конфиги с пустым PresharedKey нельзя, а pac.json к этому моменту
-        // уже переключён — откатываем его к исходному снимку, иначе меню показывало
-        // бы amnezia включённой при неизменившихся конфигах.
-        $pk = $this->presharedKey();
-        if (!empty($amnezia) && $pk === '') {
-            $prefix = $this->getInstanceWG(1);
-            if (!$this->restorePacFields($orig, $c, array_map(fn($key) => $prefix . $key, ['amnezia', 'amnezia_keys', 'presharedkey', 'amnezia_keepalive']))) throw new RuntimeException($this->t('Настройки изменились; восстановление предыдущего состояния не подтверждено', 'Settings changed; restoration of the previous state is unconfirmed'));
-            if (empty($silent)) {
-                $this->send(
-                    $this->input['chat'] ?? '',
-                    $this->t('wireguard: не удалось получить presharedkey (контейнер не отвечает), amnezia не переключена', 'wireguard: could not get the presharedkey (the container does not respond), amnezia not switched'),
-                    $this->input['message_id'] ?? null,
-                );
-            }
-            return;
+        $prefix = $this->getInstanceWG(1);
+        $current = $this->getPacConf();
+        $settings = [];
+        foreach (['amnezia_keys', 'presharedkey', 'amnezia_keepalive'] as $name) {
+            if (array_key_exists($prefix . $name, $current)) $settings[$name] = $current[$prefix . $name];
         }
-        $ak = $this->amneziaKeysEffective();
+        $wasAmnezia = !empty($current[$prefix . 'amnezia']);
+        $amnezia = $reset || $reduce || $apply || !$wasAmnezia;
+        if ($reset) $settings = [];
+        if ($reduce) {
+            foreach (array_merge(self::AWG_KEYS_2, self::AWG_KEYS_3, self::AWG_KEYS_31) as $key) {
+                unset($settings['amnezia_keys'][$key]);
+            }
+        }
+        $settings['amnezia'] = (int) $amnezia;
+        $ak = [];
+        if ($amnezia) {
+            $pk = ($settings['presharedkey'] ?? '') ?: $this->generateWgPresharedKey();
+            if ($pk === '') {
+                if (!$silent) $this->send($this->input['chat'] ?? '',
+                    $this->t('Не удалось получить presharedkey WireGuard.', 'Could not obtain the WireGuard preshared key.'),
+                    $this->input['message_id'] ?? null);
+                return false;
+            }
+            $settings['presharedkey'] = $pk;
+            if (empty($settings['amnezia_keys'])) {
+                $settings['amnezia_keys'] = $this->generateAmneziaKeys($current[$prefix . 'amnezia_tpl'] ?? 'standard_2');
+            }
+            $ak = self::amneziaKeysUsable($settings['amnezia_keys'], $this->awgSupports3(), $this->awgSupports31());
+        }
         // Списки чистки — из awgKeyNames(), а не перечислением: иначе каждый
         // новый параметр протокола пришлось бы дописывать в двух местах, и
         // забытый ключ остался бы в конфиге «хвостом» от прошлой версии.
         $strip   = self::awgKeyNames();
-        $keepal  = $this->awgKeepalive();
+        $keepal  = $amnezia && !$reset ? $this->awgKeepalive() : 20;
         $clients = $this->readClients();
         foreach ($clients as $k => $v) {
             unset($clients[$k]['peers'][0]['PresharedKey']);
@@ -11453,7 +11530,6 @@ NFT;
                 $clients[$k]['peers'][0]['PersistentKeepalive'] = !empty($amnezia) ? $keepal : 20;
             }
         }
-        $this->saveClients($clients);
 
         foreach ($strip as $j) {
             unset($wg['interface'][$j]);
@@ -11471,10 +11547,13 @@ NFT;
                 unset($wg['peers'][$k]['PresharedKey']);
             }
         }
-        $this->restartWG($this->createConfig($wg), !$reset && !$reduce && !$apply);
+        if (!$this->stageWireguardConfig($this->createConfig($wg), $clients, $amnezia !== $wasAmnezia, [], $settings)) {
+            throw new RuntimeException($this->t('WireGuard: изменение режима не подтверждено; повторите применение.', 'WireGuard: mode change is unconfirmed; retry the operation.'));
+        }
         if (!$silent) {
             $this->menu('wg', $page);
         }
+        return true;
     }
 
     // ── Массовая ротация ключей клиентов (WG/AWG) ─────────────────────────────
@@ -11660,8 +11739,7 @@ NFT;
 
     // Применение изменений, которые способны сделать конфиг невалидным
     // (3.0-поля, header protection, ручные диапазоны). amneziawg-tools отвергают
-    // весь файл целиком при любой ошибке, а restartWG() успех `up` не проверяет —
-    // поэтому: снимок → правка → применение → проверка линка → при неудаче откат.
+    // весь файл целиком при ошибке. Возвращаем сохранённый рабочий конфиг и пиры.
     //
     // Снимок ограничен amnezia-ключами инстанса, а не всем pac.json: параллельный
     // воркер (cron, другой чат) мог тем временем поменять несвязанные поля, и
@@ -11685,20 +11763,46 @@ NFT;
             $prefix . 'amnezia_last_rotation',
         ];
         $before = $this->getPacConf();
+        $previous = $this->readConfig();
+        if (empty($previous['interface'])) return false;
+        $previousClients = $this->readClients();
 
         $mutate();
         $expected = $this->getPacConf();
-        $this->switchAmnezia($page, false, false, 1, true);
+        try {
+            $accepted = $this->switchAmnezia($page, false, false, 1, true) && $this->awgLinkUp();
+        } catch (RuntimeException $error) {
+            if (!$this->hasWireguardPending()) throw $error;
+            $accepted = false;
+        }
 
-        if ($this->awgLinkUp()) {
+        if ($accepted) {
             if (!$silent) {
                 $this->menu('wg', $page);
             }
             return true;
         }
 
-        if (!$this->restorePacFields($before, $expected, $snapKeys)) throw new RuntimeException($this->t('Настройки Amnezia изменились; откат отменён', 'Amnezia settings changed; rollback cancelled'));
-        $this->switchAmnezia($page, false, false, 1, true);
+        $latest = $this->getPacConf();
+        foreach ($snapKeys as $key) {
+            if (array_key_exists($key, $latest) !== array_key_exists($key, $expected)
+                || ($latest[$key] ?? null) !== ($expected[$key] ?? null)) {
+                throw new RuntimeException($this->t('Настройки Amnezia изменились; откат отменён', 'Amnezia settings changed; rollback cancelled'));
+            }
+        }
+        // Replace only our own failed attempt, under the same instance lock.
+        // If the controller stops during rollback the cron resumes the previous working configuration.
+        $settings = ['amnezia' => (int) !empty($before[$prefix . 'amnezia']), 'guarded_metadata' => []];
+        foreach (['amnezia_keys','amnezia_keepalive','presharedkey'] as $key) {
+            if (array_key_exists($prefix . $key, $before)) $settings[$key] = $before[$prefix . $key];
+        }
+        foreach (['amnezia_tpl', 'amnezia_last_rotation'] as $key) {
+            if (array_key_exists($prefix . $key, $before)) $settings['guarded_metadata'][$key] = $before[$prefix . $key];
+        }
+        $pending = $this->readWireguardPending();
+        if (!$this->stageWireguardConfig($this->createConfig($previous), $previousClients, !$settings['amnezia'], [], $settings, $pending['id'] ?? null)) {
+            throw new RuntimeException($this->t('Откат Amnezia ожидает подтверждения.', 'Amnezia rollback is awaiting confirmation.'));
+        }
         if (!$silent) {
             // Не alert-попапом: сюда приходят и нажатия кнопок, и ответы на
             // промпты, а в reply() callback_id подменён на message_id меню —
@@ -12199,6 +12303,8 @@ NFT;
 
     public function reply()
     {
+        if ($this->adminRole === 'operator') { $this->operatorUpdate(); return; }
+        if ($this->administrativeUpdate && !$this->admin) return;
         // Не используем загруженную в session() копию: параллельный повтор
         // webhook мог получить ту же копию до того, как первый воркер закончил
         // callback. takeReply() перечитывает state под локом и сразу удаляет.
@@ -12867,69 +12973,50 @@ NFT;
             $this->send($this->input['from'], $this->t('ClientID не принят: строчные латинские буквы, цифры и дефис, до 63 символов. «-» — убрать ClientID.', 'ClientID rejected: lowercase Latin letters, digits and hyphens, up to 63 characters. "-" removes the ClientID.'));
             return $this->menu('adguard');
         }
-        $old = (string) (($this->getPacConf() ?: [])['adguardkey'] ?? '');
-        $this->pacConfUpdate(function (&$c) use ($key) {
-            $c['adguardkey'] = $key;
-        });
-        // Список разрешённых уже ведётся — меняем в нём прежний ClientID на
-        // новый сразу: иначе новый адрес DoH/DoT из меню не работал бы до
-        // ручного «заполнить».
-        $conf = $this->adguardConf();
-        $list = $conf['dns']['allowed_clients'] ?? [];
-        if ($old !== $key && is_array($list) && $list) {
-            $next = array_values(array_filter($list, static fn($v) => (string) $v !== $old || $old === ''));
-            if ($key !== '' && !in_array($key, $next, true)) {
-                $next[] = $key;
-            }
-            if ($next !== array_values($list)) {
-                $conf['dns']['allowed_clients'] = $next;
-                $this->stopAd();
-                $this->adguardWrite($conf);
-                $this->startAd();
-            }
+        try {
+            $ok = $this->withLock('adguard-client-id', function () use ($key) {
+                $old = (string) ($this->getPacConf()['adguardkey'] ?? '');
+                $conf = $this->adguardConf();
+                $list = $conf['dns']['allowed_clients'] ?? [];
+                if ($conf === null || !is_array($list)) return false;
+                if ($list) {
+                    $next = array_values(array_filter($list, static fn($v) => $old === '' || $old === $key || (string) $v !== $old));
+                    if ($key !== '' && !in_array($key, $next, true)) $next[] = $key;
+                    $next = $next ?: ['127.0.0.1/32', '::1/128'];
+                    if ($next !== array_values($list)) {
+                        $conf['dns']['allowed_clients'] = $next;
+                        $this->stopAd();
+                        try { if (!$this->adguardWrite($conf)) return false; }
+                        finally { $this->startAd(); }
+                    } elseif ($old !== $key) {
+                        // An earlier attempt may have replaced the YAML but failed to start the daemon.
+                        $this->startAd();
+                    }
+                }
+                $this->pacConfUpdate(static function (&$c) use ($key) { $c['adguardkey'] = $key; });
+                return true;
+            }, 20, false);
+        } catch (Throwable $error) {
+            $ok = false;
         }
+        if (!$ok) $this->send($this->input['from'], $this->t('Не удалось применить ClientID в AdGuard. Повторите изменение.', 'Could not apply the AdGuard ClientID. Retry the change.'));
         $this->menu('adguard');
     }
 
-    // Владелец — первый в списке администраторов: его назначает первое
-    // обращение к ничейному боту (auth()) или `php panel.php admin <id>`.
-    // Состав администраторов меняет только он. Остальным достаточно было
-    // добавить свой второй аккаунт или удалить владельца, чтобы закрепиться
-    // либо отобрать бота: любой администратор выгружает xray.json и ключи.
-    // В панели личность не подтверждена Telegram — общий пароль даёт войти от
-    // имени любого администратора, включая владельца, — поэтому оттуда состав
-    // не меняется вовсе.
+    // Менять состав и полномочия может только установочный владелец в личном Telegram.
     public function isOwner(): bool
     {
-        $from = $this->input['from'] ?? null;
-        // Только целое или строка из цифр: (int) '100abc' и (int) 100.9 дают 100.
-        // preg_match, а не ctype_digit: расширения ctype в образе php нет.
-        if ($this->transport || !(is_int($from) || (is_string($from) && preg_match('/^\d+$/D', $from))) || (int) $from <= 0) {
-            return false;
-        }
-        $file = __DIR__ . '/config.php';
-        if (function_exists('opcache_invalidate')) {
-            opcache_invalidate($file);
-        }
-        require $file;
-        $admins = array_values((array) ($c['admin'] ?? []));
-
-        return $admins !== [] && (int) $admins[0] === (int) $from;
+        return !$this->transport && $this->administrativeOwner();
     }
 
-    // Кто управляет ботом: ID администраторов для меню настроек, первым —
-    // владелец. Видят все администраторы, менять состав может только владелец.
     public function adminListLines(): array
     {
-        $file = __DIR__ . '/config.php';
-        if (function_exists('opcache_invalidate')) {
-            opcache_invalidate($file);
-        }
-        require $file;
-        $from  = $this->transport ? null : ($this->input['from'] ?? null);
+        if (!$this->administrativeOwner()) return [];
+        $c = $this->administrativeConfig();
+        $from = $this->input['from'];
         $lines = [$this->t('Администраторы бота (ID Telegram):', 'Bot administrators (Telegram ID):')];
         foreach (array_values((array) ($c['admin'] ?? [])) as $n => $id) {
-            if (!is_int($id) && !(is_string($id) && preg_match('/^-?\d+$/D', $id))) {
+            if (AdminAccess::id($id) === null) {
                 continue;
             }
             $marks = [];
@@ -12940,9 +13027,6 @@ NFT;
                 $marks[] = $this->t('вы', 'you');
             }
             $lines[] = "<code>$id</code>" . ($marks ? ' — ' . implode(', ', $marks) : '');
-        }
-        if (count($lines) === 1) {
-            $lines[] = $this->t('не заданы — бот никому не принадлежит (php panel.php admin &lt;id&gt;)', 'none: the bot belongs to nobody (php panel.php admin &lt;id&gt;)');
         }
         return $lines;
     }
@@ -14070,66 +14154,30 @@ NFT;
 
     public function addAdmin($id)
     {
-        // Проверка и здесь, а не только у кнопки: это обработчик ответа на
-        // приглашение, и ответить на него может не тот, кто его вызвал.
-        if (!$this->isOwner()) {
-            return $this->denyAdminChange();
-        }
-        $file = __DIR__ . '/config.php';
-        require $file;
-        // $id — сырой текст ответа на промпт. Раньше он клался в config.php как
-        // есть, и в списке админов оказывалась строка, из-за чего сравнения
-        // приходилось делать нестрогими. Telegram id — положительное целое.
-        $id = (int) trim((string) $id);
-        if ($id <= 0) {
+        if (!$this->isOwner()) return $this->denyAdminChange();
+        $id = is_string($id) ? trim($id) : $id;
+        if (AdminAccess::id($id) === null) {
             $this->send($this->input['chat'], 'wrong id', $this->input['message_id']);
-
             return $this->menu('config');
         }
-        if (in_array($id, array_map('intval', (array) ($c['admin'] ?? [])), true)) {
-            return $this->menu('config');
-        }
-        $c['admin'][] = $id;
-        file_put_contents($file, "<?php\n\n\$c = " . var_export($c, true) . ";\n");
+        AdminAccess::add(__DIR__ . '/config.php', $this->input['from'], $id);
         $this->menu('config');
     }
 
     public function delAdmin($id)
     {
-        if (!$this->isOwner()) {
-            return $this->denyAdminChange();
-        }
+        if (!$this->isOwner()) return $this->denyAdminChange();
         $file = __DIR__ . '/config.php';
-        require $file;
-        // Тот же класс, что в allowIp, но цена выше: при промахе
-        // array_search удалялся admin[0] — ГЛАВНЫЙ администратор, получатель
-        // pinBackup, checkVersion и всех уведомлений. Достижимо кнопкой из
-        // устаревшего меню и двойным кликом.
-        // Строго и по int — как и auth(): нестрогий поиск по разнотипному
-        // списку легко попадал не в ту запись.
-        $i = array_search((int) $id, array_map('intval', (array) ($c['admin'] ?? [])), true);
-        if ($i === false) {
-            return $this->menu('config');
+        $actor = $this->input['from'];
+        $config = AdminAccess::read($file);
+        if (AdminAccess::role($config, $id) === 'owner') {
+            $notice = count((array) $config['admin']) === 1
+                ? $this->t('нельзя удалить последнего администратора', 'cannot remove the last admin')
+                : $this->t('нельзя удалить владельца', 'cannot remove the owner');
+            $this->answer($this->input['callback_id'] ?? '', $notice, true);
+        } elseif (AdminAccess::role($config, $id) === 'operator') {
+            AdminAccess::remove($file, $actor, $id);
         }
-        // Последнего админа удалять нельзя. auth() при пустом admin работает по
-        // схеме trust-on-first-use и назначает админом автора СЛЕДУЮЩЕГО
-        // апдейта — кто бы это ни был. Юзернейм бота публичен, он отвечает на
-        // /start, так что «ничейный» бот захватывается одним сообщением:
-        // это выгрузка xray.json со всеми uuid и subtoken'ами, выпуск
-        // сертификатов, правка маршрутов и nginx-конфигов. Кнопки «delete» в
-        // меню идут подряд и подтверждения не имеют — хватало промаха пальцем.
-        if (count((array) $c['admin']) <= 1) {
-            $this->answer($this->input['callback_id'], $this->t('нельзя удалить последнего администратора', 'cannot remove the last admin'), true);
-            return $this->menu('config');
-        }
-        // Владелец себя не удаляет: владельцем молча стал бы следующий в списке.
-        if ($i === 0) {
-            $this->answer($this->input['callback_id'], $this->t('нельзя удалить владельца', 'cannot remove the owner'), true);
-            return $this->menu('config');
-        }
-        unset($c['admin'][$i]);
-        $c['admin'] = array_values($c['admin']);
-        file_put_contents($file, "<?php\n\n\$c = " . var_export($c, true) . ";\n");
         $this->menu('config');
     }
 
@@ -16606,7 +16654,7 @@ DNS-over-HTTPS with IP:
         $navigation = $this->chatNavigationActive;
         $this->chatNavigationActive = false;
         try {
-            foreach ((array) ($c['admin'] ?? []) as $admin) {
+            foreach (AdminAccess::owners($c) as $admin) {
                 $this->send($admin, $text);
             }
         } finally {
@@ -19852,6 +19900,7 @@ DNS-over-HTTPS with IP:
 
     public function telemtUserCard(string $name, string $relay = '', int $page = 0): void
     {
+        if (!$this->requireOwnerScreen()) return;
         $conf = $this->getPacConf();
         if (!isset($conf['telemt_users'][$name])) { $this->telemtUsers($relay, $page); return; }
         $rl = $this->telemtRelay($relay);
@@ -21144,6 +21193,7 @@ DNS-over-HTTPS with IP:
 
     public function dnstt($update = false)
     {
+        if (!$this->requireOwnerScreen()) return;
         if (!$this->protocolModuleEnabled('dnstt')) { $this->protocolModulesMenu(); return; }
         $c      = $this->getPacConf();
         $pubkey = is_file('/config/dnstt/server.pub') ? file_get_contents('/config/dnstt/server.pub') : '';
@@ -21234,7 +21284,7 @@ DNS-over-HTTPS with IP:
         foreach ($this->ports as $k => $v) {
             $r[$k] = [
                 'port'   => !empty($c['services'][$k]['ports'])
-                    ? explode(':', $c['services'][$k]['ports'][0])[0]
+                    ? (ComposePorts::forTarget($c['services'][$k]['ports'], (int) $v) ?? (self::PORT_FALLBACK[$k] ?? explode('/', $v)[0]))
                     : (self::PORT_FALLBACK[$k] ?? explode('/', $v)[0]),
                 'enable' => !empty($c['services'][$k]['ports']),
             ];
@@ -21693,8 +21743,8 @@ DNS-over-HTTPS with IP:
                     $this->i18n('on') . ' 443',
                     $this->i18n('on') . ' 443',
                     $this->i18n($ports['hy']['enable'] ? 'on' : 'off') . ($ports['hy']['enable'] ? ' ' . $ports['hy']['port'] : ' port unavailable'),
-                    $this->i18n($st['tt'] ? 'on' : 'off') . ' ' . (isset($c['tt']['ports'][0]) ? explode(':', $c['tt']['ports'][0])[0] : getenv('TTPORT')),
-                    $this->i18n($st['ovpn'] ? 'on' : 'off') . ' ' . (isset($c['ovpn']['ports'][0]) ? explode(':', $c['ovpn']['ports'][0])[0] : getenv('OVPNPORT')),
+                    $this->i18n($st['tt'] ? 'on' : 'off') . ' ' . (ComposePorts::forTarget($c['tt']['ports'] ?? [], 8443) ?? (getenv('TTPORT') ?: 2443)),
+                    $this->i18n($st['ovpn'] ? 'on' : 'off') . ' ' . (ComposePorts::forTarget($c['ovpn']['ports'] ?? [], 1194) ?? (getenv('OVPNPORT') ?: 1194)),
                     $this->i18n($st['l2tp'] ? 'on' : 'off') . " {$ipsecPorts['ike']},{$ipsecPorts['natt']}",
                     $this->i18n($st['ikev2'] ? 'on' : 'off') . " {$ipsecPorts['ike']},{$ipsecPorts['natt']}",
                     $this->i18n($ports['ad']['enable'] ? 'on' : 'off') . ($ports['ad']['enable'] ? ' ' . $ports['ad']['port'] : ' port unavailable'),
@@ -26764,7 +26814,7 @@ DNS-over-HTTPS with IP:
         $client = $i === null ? null : $xr['inbounds'][0]['settings']['clients'][$i];
         // Срок и лимит — как в subscription(): cron выключает такого клиента
         // не мгновенно, а base64-подписка до этого выдавала ему ссылки.
-        if ($client === null || !empty($client['off'])
+        if ($client === null || !empty($client['off']) || !$this->operatorRouteAllowed($client, $pac, $_GET['relay'] ?? '')
             || ((int) ($client['time'] ?? 0) > 0 && $client['time'] <= time())
             || $this->xrayQuotaUnavailableOrExhausted($client, $i)) {
             // Ведро промахов — как в sub()/subscription(): без него перебор sid
@@ -26792,7 +26842,7 @@ DNS-over-HTTPS with IP:
         if (!empty($_GET['relay']) && !empty($pac['relays'][$_GET['relay']])) {
             // Explicit relay requested: serve only that relay's node (unchanged).
             $links = [$this->relaySwapLink($native, $pac['relays'][$_GET['relay']], $client['email'], (string) $_GET['relay'])];
-        } elseif (!empty($pac['relay_aggregate']) && empty($client['exit_relay'])) {
+        } elseif (!array_key_exists('operator_route', $client) && !empty($pac['relay_aggregate']) && empty($client['exit_relay'])) {
             // Aggregated sub: origin node + one node per enabled & reachable relay,
             // so a single link exposes every exit as a selectable node.
             foreach ($this->activeRelaysForSub($pac) as $name => $relay) {
@@ -28492,11 +28542,11 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/addOcUser",
             ],
         ];
-        foreach ($clients as $k => $v) {
+        foreach ($clients as $v) {
             $data[] = [
                 [
                     'text'          => (!empty($online[$v]) ? '🟢 ' : '🔴 ') . $v,
-                    'callback_data' => "/ocUser $k",
+                    'callback_data' => "/ocUser " . $this->ocAccountId($v),
                 ],
             ];
         }
@@ -28513,10 +28563,12 @@ DNS-over-HTTPS with IP:
         ];
     }
 
-    public function ocUser($i)
+    public function ocUser($account)
     {
+        if (!$this->requireOwnerScreen()) return;
         $clients = $this->getClientsOc();
-        if (!isset($clients[$i])) {
+        $i = $this->ocAccountIndex($account, $clients);
+        if ($i === null) {
             $this->menu('oc');
             return;
         }
@@ -28539,11 +28591,11 @@ DNS-over-HTTPS with IP:
         $data[] = [
             [
                 'text'          => $this->i18n('change password'),
-                'callback_data' => "/changeOcPass $i",
+                'callback_data' => "/changeOcPass " . $this->ocAccountId($clients[$i]),
             ],
             [
                 'text'          => $this->i18n('generate password'),
-                'callback_data' => "/genOcPass $i",
+                'callback_data' => "/genOcPass " . $this->ocAccountId($clients[$i]),
             ],
         ];
         $data[] = [
@@ -28574,6 +28626,19 @@ DNS-over-HTTPS with IP:
         $t = preg_replace('~^expose-iroutes[^\n]+~sm', "expose-iroutes = " . ($m[1] == 'true' ? 'false' : 'true'), $c);
         $this->restartOcserv($t);
         $this->menu('oc');
+    }
+
+    private function ocAccountId(string $name): string
+    {
+        return 'u' . substr(hash('sha256', 'oc-user|' . $name), 0, 32);
+    }
+
+    private function ocAccountIndex($account, array $clients): ?int
+    {
+        foreach ($clients as $index => $name) {
+            if ($this->ocAccountId($name) === $account) return (int) $index;
+        }
+        return null;
     }
 
     public function ocClientToken(string $name): string
@@ -28609,7 +28674,7 @@ DNS-over-HTTPS with IP:
 
     public function delxr($i, $menu = true, ?string $expectedSource = null)
     {
-        $ok = $this->withLock('xray', fn() => $this->withXrayApplyLock(function () use ($i, $expectedSource) {
+        $remove = fn() => $this->withXrayApplyLock(function () use ($i, $expectedSource) {
             if (!$this->xrayClientMatches((int) $i)) return false;
             $r = $this->getXray();
             $client = $r['inbounds'][0]['settings']['clients'][$i] ?? null;
@@ -28643,7 +28708,8 @@ DNS-over-HTTPS with IP:
             $this->deleteWarpClient($client['email'] ?? '');
             $this->adguardXrayClients();
             return true;
-        }));
+        });
+        $ok = isset($this->heldLocks['xray']) ? $remove() : $this->withLock('xray', $remove);
         if ($menu) {
             if (!$ok) $this->send($this->input['chat'], $this->t('Удаление пользователя Xray не подтверждено. Проверьте состояние пользователя.', 'Xray user deletion is unconfirmed. Check the user state.'));
             $this->xray();
@@ -28653,7 +28719,7 @@ DNS-over-HTTPS with IP:
 
     public function getClientsOc()
     {
-        $users = array_filter(explode("\n", file_get_contents('/config/ocserv.passwd')), fn ($e) => !empty($e));
+        $users = array_filter(explode("\n", (string) @file_get_contents($this->ocPasswordPath())), fn ($e) => $e !== '');
         return array_map(fn($e) => explode(':', $e)[0], $users);
     }
 
@@ -28668,19 +28734,16 @@ DNS-over-HTTPS with IP:
 
         $clients = $this->getClientsOc();
         if (in_array($user, $clients, true)) {
-            $this->ocUser(array_search($user, $clients, true));
+            $this->ocUser($this->ocAccountId($user));
             return;
         }
 
-        $this->setOcUserPassword($user, $this->genOcPassword());
-        $clients = $this->getClientsOc();
-        $i = array_search($user, $clients, true);
-        if ($i === false) {
+        if (!$this->setOcUserPassword($user, $this->genOcPassword())) {
             $this->menu('oc');
             return;
         }
 
-        $this->ocUser($i);
+        $this->ocUser($this->ocAccountId($user));
     }
 
     public function addxrus($users)
@@ -31115,9 +31178,14 @@ DNS-over-HTTPS with IP:
     {
         $this->withLock('warp-control', function () use ($action) {
             $chat = $this->input['chat'];
-            if (!$this->warpCommand('test -e /etc/warp/.bak')) {
+            $pending = $this->getPacConf()['warp_registration'] ?? null;
+            if (is_array($pending)) {
+                $want = $pending['decision'] === 'commit' ? 'drop' : 'restore';
+                $ok = $action === $want && $this->finishWarpRegistration($pending);
+                $this->send($chat, $this->i18n($ok ? ($want === 'drop' ? 'warp backup dropped' : 'warp backup restored') : 'warp backup failed'));
                 return;
             }
+            if (!$this->warpCommand('test -e /etc/warp/.bak')) return;
             // Оборванная смена ключа в режиме MASQUE могла оставить и новое
             // устройство MASQUE неподтверждённым: его судьба та же, что у копии.
             // Отказ вложенного сценария — отказ всей операции: копия остаётся.
@@ -31136,14 +31204,41 @@ DNS-over-HTTPS with IP:
             if ($ok && !$off && $this->warpMode($p) === 'wireguard') {
                 $ok = $this->warpCommand(self::WARP_UP);
             }
-            if ($ok) {
-                $this->warpCommand('rm -rf /etc/warp/.bak');
-                $this->warpKick();
-            }
+            if ($ok) $ok = $this->warpCommand('rm -rf /etc/warp/.bak');
+            if ($ok) $this->warpKick();
             $this->warpprofile = null;
             $this->send($chat, $this->i18n($ok ? 'warp backup restored' : 'warp backup failed'));
         });
         $this->warp();
+    }
+
+    // The decision is durable before MASQUE finalization. Retrying the same decision
+    // also handles a lost SSH acknowledgement after the device already committed.
+    private function finishWarpRegistration(array $pending): bool
+    {
+        $commit = $pending['decision'] === 'commit';
+        if (empty($pending['cleanup']) && $commit) {
+            if ($pending['masque'] && !$this->warpCommand('sh /warp_masque.sh commit')) return false;
+        } elseif (empty($pending['cleanup'])) {
+            $masque = $pending['registered'] ? 'sh /warp_masque.sh rollback && ' : '';
+            if (!$this->warpCommand(self::WARP_STOP . '; cd /etc/warp && test -d .bak && ' . $masque . 'for f in wgcf-profile.conf wgcf-account.toml; do '
+                . 'if [ -f ".bak/$f" ]; then cp -p ".bak/$f" "$f" || exit 1; else rm -f "$f" || exit 1; fi; done')) return false;
+            if (!$pending['off'] && !$pending['masque'] && !$this->warpCommand(self::WARP_UP)) return false;
+        }
+        $this->pacConfUpdate(static function (&$pac) use ($commit, $pending) {
+            if ($pending['off'] === null) unset($pac['warpoff']);
+            else $pac['warpoff'] = $pending['off'];
+            if ($commit) {
+                if ($pending['key'] === '') unset($pac['warp']);
+                else $pac['warp'] = $pending['key'];
+            }
+            $pac['warp_registration']['cleanup'] = true;
+        });
+        if (!$this->warpCommand('rm -rf /etc/warp/.bak')) return false;
+        $this->pacConfUpdate(static function (&$pac) { unset($pac['warp_registration']); });
+        $this->warpprofile = null;
+        $this->warpKick();
+        return true;
     }
 
     // SSH возвращает только stdout: пустой вывод не доказывает exit 0.
@@ -31165,11 +31260,12 @@ DNS-over-HTTPS with IP:
         // контейнера, обрыв связи). Раньше любая следующая смена молча
         // упиралась в неё навсегда; удалять её сами не можем — в ней может
         // лежать единственный экземпляр оплаченного аккаунта.
-        if ($this->warpCommand('test -e /etc/warp/.bak')) {
-            $this->send($this->input['chat'], '⚠️ ' . $this->i18n('warp backup found'), button: [[
-                ['text' => $this->i18n('warp backup restore'), 'callback_data' => '/warpBackup restore'],
-                ['text' => $this->i18n('warp backup drop'), 'callback_data' => '/warpBackup drop'],
-            ]]);
+        $decision = $this->getPacConf()['warp_registration']['decision'] ?? null;
+        if ($decision !== null || $this->warpCommand('test -e /etc/warp/.bak')) {
+            $buttons = [];
+            if ($decision !== 'commit') $buttons[] = ['text' => $this->i18n('warp backup restore'), 'callback_data' => '/warpBackup restore'];
+            if ($decision !== 'restore') $buttons[] = ['text' => $this->i18n('warp backup drop'), 'callback_data' => '/warpBackup drop'];
+            $this->send($this->input['chat'], '⚠️ ' . $this->i18n('warp backup found'), button: [$buttons]);
             return;
         }
         $this->withLock('warp-control', function () use ($key) {
@@ -31188,18 +31284,7 @@ DNS-over-HTTPS with IP:
                 $this->sendDraft($chat, 1, $log);
                 return $ok;
             };
-            // Меняем только свои поля, перечитывая pac под общей блокировкой.
-            $save = function ($disabled, $commit = false) use ($before, $key) {
-                $this->pacConfUpdate(function (&$p) use ($disabled, $commit, $before, $key) {
-                    if ($disabled) $p['warpoff'] = 1;
-                    elseif (array_key_exists('warpoff', $before)) $p['warpoff'] = $before['warpoff'];
-                    else unset($p['warpoff']);
-                    if ($commit) {
-                        if ($key === '') unset($p['warp']);
-                        else $p['warp'] = $key;
-                    }
-                });
-            };
+            $pending = ['off' => $before['warpoff'] ?? null, 'masque' => $masque, 'registered' => false, 'key' => $key, 'decision' => 'restore'];
             // Не удаляем оставшийся после аварии backup: в нём может быть
             // единственная копия оплаченного аккаунта. Копируем до остановки.
             if (!$step('backing up old profile', 'cd /etc/warp && test ! -e .bak && mkdir -m 700 .bak && '
@@ -31207,32 +31292,16 @@ DNS-over-HTTPS with IP:
                 $this->send($chat, $log);
                 return;
             }
-            $stopped = false;
-            // Откатывать устройство MASQUE можно, только если эта смена ключа
-            // сама его зарегистрировала: отметка «не подтверждено» могла
-            // остаться от другой оборванной операции, и откат по ней убрал бы
-            // рабочее устройство.
-            $registered = false;
-            $restore = function () use ($off, $masque, $save, $chat, &$log, &$stopped, &$registered) {
-                $ok = !$stopped || $this->warpCommand('pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; '
-                    . 'wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true; '
-                    . ($registered ? 'sh /warp_masque.sh rollback; ' : '')
-                    . 'cd /etc/warp && for f in wgcf-profile.conf wgcf-account.toml; do '
-                    . 'if [ -f ".bak/$f" ]; then cp -p ".bak/$f" "$f" || exit 1; else rm -f "$f" || exit 1; fi; done');
-                if ($ok && $stopped && !$off && !$masque) $ok = $this->warpCommand(self::WARP_UP);
-                if ($ok) {
-                    $save($off);
-                    $this->warpCommand('rm -rf /etc/warp/.bak');
-                }
-                $this->warpprofile = null;
-                if ($ok) $this->warpKick();
-                $log .= $ok ? "previous account restored\n" : "restore failed; backup retained, WARP disabled\n";
+            $restore = function () use ($chat, &$log, &$pending) {
+                $ok = $this->finishWarpRegistration($pending);
+                $log .= $ok ? "previous account restored\n" : "restore failed; backup retained, retry restoration\n";
                 $this->send($chat, $log);
             };
+            $this->pacConfUpdate(static function (&$pac) use ($pending) {
+                $pac['warpoff'] = 1;
+                $pac['warp_registration'] = $pending;
+            });
             try {
-                // Watchdog не должен поднимать туннель во время смены аккаунта.
-                $save(true);
-                $stopped = true;
                 if (!$step('stopping warp', 'pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; '
                     . 'wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true')) { $restore(); return; }
                 if (!$step('registering WARP account', 'umask 077; cd /etc/warp && '
@@ -31245,18 +31314,23 @@ DNS-over-HTTPS with IP:
                 if ($masque) {
                     // Прежнее устройство MASQUE хранится до commit: rollback в
                     // $restore() вернёт его вместе с аккаунтом WireGuard.
+                    if (!$step('checking previous MASQUE registration', 'test ! -e /etc/warp/masque/.pending')) { $restore(); return; }
+                    // После потери ответа SSH новое устройство уже может быть установлено.
+                    // Удерживаем право отката до удалённого вызова, проверив чужую незавершённую регистрацию.
+                    $pending['registered'] = true;
+                    $this->pacConfUpdate(static function (&$pac) { $pac['warp_registration']['registered'] = true; });
                     if (!$step('registering MASQUE device', "WARP_LICENSE_KEY='$key' WARP_LICENSE_STRICT=1 sh /warp_masque.sh register")) { $restore(); return; }
-                    $registered = true;
                     if (!$off && !$step('checking MASQUE connection', 'sh /warp_masque.sh check ' . ($this->warpMasqueH2($before) ? 'h2' : 'h3 ' . ($this->warpSelectedPort(['warp_mode' => 'masque'] + $before) ?? 443)))) { $restore(); return; }
                 } elseif (!$off && !$step('starting warp', self::WARP_UP)) { $restore(); return; }
-                $save($off, true);
+                $pending['decision'] = 'commit';
+                $this->pacConfUpdate(static function (&$pac) { $pac['warp_registration']['decision'] = 'commit'; });
             } catch (\Throwable $e) {
+                // A failed write of the local decision precedes the remote commit.
+                $pending['decision'] = 'restore';
                 $restore();
                 throw $e;
             }
-            $this->warpprofile = null;
-            $this->warpCommand(($masque ? 'sh /warp_masque.sh commit; ' : '') . 'rm -rf /etc/warp/.bak');
-            $this->warpKick();
+            if (!$this->finishWarpRegistration($pending)) $log .= "confirmation failed; backup retained, retry confirmation\n";
             $this->send($chat, $log);
         });
         $this->warp();
@@ -31371,7 +31445,7 @@ DNS-over-HTTPS with IP:
         $c = [];
         require __DIR__ . '/config.php';
         $buttons = $this->xrayIdentityButtons([[['text' => $this->i18n('on'), 'callback_data' => "/switchXr $client"]]], $this->getXray());
-        foreach ((array) ($c['admin'] ?? []) as $admin) {
+        foreach (AdminAccess::owners($c) as $admin) {
             $this->send($admin, $text, button: $buttons);
         }
     }
@@ -32864,12 +32938,14 @@ DNS-over-HTTPS with IP:
         // The optional PHP template receives raw connection profiles. A browser
         // without a registered device may see only links back to the guarded endpoints.
         $page = $this->subscriptionPageTemplate();
-        if ($linksOnly || !is_file($page)) {
+        $fixedRoute = array_key_exists('operator_route', $client);
+        if ($fixedRoute && !$this->operatorRouteAllowed($client, $pac, $client['operator_route'])) $this->subNotFound('Relay not found.');
+        if ($fixedRoute || $linksOnly || !is_file($page)) {
             header('Content-Type: text/html; charset=utf-8');
             echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
                 self::esc($client['email']), '</title><h1>', self::esc($client['email']), '</h1>',
                 $linksOnly ? $this->t('Обязательный HWID. Для зашифрованной подписки откройте /devices в боте.', 'HWID is required. Open /devices in the bot for an encrypted subscription.') : '',
-                implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email'], '', $linksOnly));
+                implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email'], $client['operator_route'] ?? '', $linksOnly));
             return;
         }
         try { $st = $this->getXrayStats(); }
@@ -34176,7 +34252,7 @@ DNS-over-HTTPS with IP:
         $k      = $deviceSlot === null ? $this->findClientBySid($xr, $sid, (!empty($pac['subtoken_strict']) || !empty($pac['hwid_limit_enabled'])))
             : $this->deviceClientIndex($xr, $deviceSlot);
         $client = $k === null ? null : $xr['inbounds'][0]['settings']['clients'][$k];
-        if ($client === null || !empty($client['off'])
+        if ($client === null || !empty($client['off']) || !$this->operatorRouteAllowed($client, $pac, $_GET['relay'] ?? '')
             || ($mihomoAge && !DeviceProfileCrypto::recipient((string) ($client['age_recipient'] ?? '')))
             || ((int) ($client['time'] ?? 0) > 0 && $client['time'] <= time())
             || $this->xrayQuotaUnavailableOrExhausted($client, $k)) {
@@ -34251,18 +34327,23 @@ DNS-over-HTTPS with IP:
         };
         $compatibilityError = $ruleSetReq ? '' : $this->subscriptionCompatibilityError($xr, $pac, $targetFormat);
         $replacement = false;
+        $unavailable = null;
         if (!$connectionOnly && !$ruleSetReq && $targetFormat === 'si' && ($compatibilityError !== '' || ($pac['transport'] ?? '') === 'xhttp')
             && (!$isDeepLink || in_array($_GET['r'], ['si', 'k'], true))) {
             $candidate = $tpl;
             foreach ($candidate['outbounds'] ?? [] as $n => $node) if (($node['tag'] ?? '') === '~outbound~' || ($node['tag'] ?? '') === ($pac['outbound'] ?: 'proxy')) {
                 $replacement = $this->appendXrayProtocols($candidate, $client, 'si', $n,
-                    !empty($_GET['relay']) ? ($pac['relays'][$_GET['relay']] ?? []) : null, false);
+                    !empty($_GET['relay']) ? ($pac['relays'][$_GET['relay']] ?? []) : null, false, $unavailable);
                 break;
             }
         }
         if ($compatibilityError !== '' && !$replacement) {
             if ($return) {
                 return '';
+            }
+            if ($unavailable !== null) {
+                $this->subscriptionTransportUnavailable($unavailable);
+                return;
             }
             $this->subNotFound($this->i18n($compatibilityError));
         }
@@ -34853,7 +34934,12 @@ DNS-over-HTTPS with IP:
                 $this->applyAwgRelay($c, $pac['relays'][$_GET['relay']]);
             }
         }
-        if (!$ruleSetReq) $this->appendXrayProtocols($c, $client, (string) $_GET['t'], (int) $index, $relayCfg, !$replacement);
+        if (!$ruleSetReq && !$this->appendXrayProtocols($c, $client, (string) $_GET['t'], (int) $index, $relayCfg, !$replacement, $unavailable) && $replacement) {
+            // Readiness can change between template selection and final serialization.
+            if ($return) return '';
+            $this->subscriptionTransportUnavailable($unavailable ?? $this->t('Транспорт временно недоступен.', 'The transport is temporarily unavailable.'));
+            return;
+        }
         if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index, self::fullDnsTunnel($pac, $relayCfg !== null) && self::fullDnsServerActive($xr))) {
             if ($return) return '';
             $this->subSecurityHeaders();
@@ -35043,6 +35129,15 @@ DNS-over-HTTPS with IP:
         }
     }
 
+    private function subscriptionTransportUnavailable(string $reason): void
+    {
+        $this->subSecurityHeaders();
+        http_response_code(503);
+        header('Retry-After: 30');
+        header('Content-Type: text/plain; charset=utf-8');
+        echo $reason;
+    }
+
     // A missing/disabled/expired subscription must not look like a server crash:
     // return a clean 404 with a short description so the client shows "not found"
     // instead of treating a 500 as a transient error and hammering retries.
@@ -35081,6 +35176,14 @@ DNS-over-HTTPS with IP:
             return false;
         }
 
+        // Older clients.json entries used an unbracketed IPv6 literal followed by the port.
+        $endpoint = (string) ($cl['peers'][0]['Endpoint'] ?? '');
+        $separator = strrpos($endpoint, ':');
+        if ($separator === false) return false;
+        $host = trim(substr($endpoint, 0, $separator), '[]');
+        $port = substr($endpoint, $separator + 1);
+        if ($host === '' || !preg_match('~^[0-9]{1,5}$~D', $port) || (int) $port < 1 || (int) $port > 65535) return false;
+
         return [
             // Блок 3.0 уезжает в mihomo только при включённом тумблере
             // mihomo_awg3: его понимают лишь свежие сборки, а нужные ИМЕНА
@@ -35103,8 +35206,8 @@ DNS-over-HTTPS with IP:
             // Диапазон приводится к числу уже на месте сборки прокси
             // (keepaliveInt): ssh сюда звать нельзя — это путь подписки.
             "persistent-keepalive" => $c["{$container}amnezia_keepalive"] ?? 20,
-            "server"            => explode(':', $cl['peers'][0]['Endpoint'])[0],
-            "port"              => explode(':', $cl['peers'][0]['Endpoint'])[1],
+            "server"            => $host,
+            "port"              => (int) $port,
             "ip"                => explode('/', $cl['interface']['Address'])[0],
             "private-key"       => $cl['interface']['PrivateKey'],
             "public-key"        => $cl['peers'][0]['PublicKey'],
@@ -36432,18 +36535,22 @@ DNS-over-HTTPS with IP:
         });
     }
 
-    private function adguardSignature(string $kind, int $exp, string $nonce, array $conf): string
+    private function adguardSignature(string $kind, int $exp, string $nonce, array $conf, mixed $actor): string
     {
+        $id = AdminAccess::id($actor);
+        $roster = $this->administrativeConfig();
+        if ($id === null || AdminAccess::role($roster, $id) !== 'owner') return '';
+        $version = AdminAccess::version($roster, $id);
         $epoch = $conf['adg_panel_epoch'] ?? 'initial';
         if (!empty($conf['adg_panel_closed']) || !is_string($epoch) || (string) $this->key === '') return '';
         $browser = in_array($kind, ['link', 'browser'], true) ? ($conf['adg_browser_epoch'] ?? 'initial') : '';
         if (!is_string($browser)) return '';
-        return substr(hash_hmac('sha256', "vpnbot-adguard-v2|$kind|$epoch|$browser|$exp|$nonce", (string) $this->key), 0, 40);
+        return substr(hash_hmac('sha256', "vpnbot-adguard-v3|$kind|$id|$version|$epoch|$browser|$exp|$nonce", (string) $this->key), 0, 40);
     }
 
     public function adguardGateSign(string $kind, int $exp, string $nonce): string
     {
-        return $this->adguardSignature($kind, $exp, $nonce, $this->getPacConf());
+        return $this->adguardSignature($kind, $exp, $nonce, $this->getPacConf(), $this->input['from'] ?? null);
     }
 
     public function adguardGateToken(string $kind, int $ttl): string
@@ -36451,21 +36558,23 @@ DNS-over-HTTPS with IP:
         return $this->adguardTokenUntil($kind, $this->adguardGateNow() + $ttl);
     }
 
-    public function adguardTokenUntil(string $kind, int $deadline): string
+    public function adguardTokenUntil(string $kind, int $deadline, mixed $actor = null): string
     {
         $exp = min($this->adguardGateNow() + self::ADGUARD_GATE_TTL, $deadline);
         $nonce = bin2hex(random_bytes(8));
-        return "$exp.$nonce." . $this->adguardGateSign($kind, $exp, $nonce);
+        $actor = AdminAccess::id($actor ?? $this->input['from'] ?? null);
+        $signature = $this->adguardSignature($kind, $exp, $nonce, $this->getPacConf(), $actor);
+        return $signature === '' ? '' : "$exp.$actor.$nonce.$signature";
     }
 
     public function adguardGateCheck(string $token, string $kind): bool
     {
         if ((string) $this->key === '' || !in_array($kind, ['cookie', 'link'], true)) return false;
         $now = $this->adguardGateNow();
-        if (!preg_match('~^(\d{10})\.([a-f0-9]{16})\.([a-f0-9]{40})$~D', $token, $m) || (int) $m[1] <= $now || (int) $m[1] > $now + self::ADGUARD_GATE_TTL) return false;
+        if (!preg_match('~^(\d{10})\.([1-9][0-9]{0,15})\.([a-f0-9]{16})\.([a-f0-9]{40})$~D', $token, $m) || (int) $m[1] <= $now || (int) $m[1] > $now + self::ADGUARD_GATE_TTL) return false;
         $conf = $this->getPacConf();
-        if (hash_equals($this->adguardSignature($kind, (int) $m[1], $m[2], $conf), $m[3])) return true;
-        return $kind === 'cookie' && !empty($conf['adgbrowser']) && hash_equals($this->adguardSignature('browser', (int) $m[1], $m[2], $conf), $m[3]);
+        if (hash_equals($this->adguardSignature($kind, (int) $m[1], $m[3], $conf, $m[2]), $m[4])) return true;
+        return $kind === 'cookie' && !empty($conf['adgbrowser']) && hash_equals($this->adguardSignature('browser', (int) $m[1], $m[3], $conf, $m[2]), $m[4]);
     }
 
     // Ссылка действует один раз: случайная часть запоминается до истечения
@@ -36473,7 +36582,7 @@ DNS-over-HTTPS with IP:
     public function adguardLinkConsume(string $token): bool
     {
         if (!$this->adguardGateCheck($token, 'link')) return false;
-        [$exp, $nonce] = explode('.', $token);
+        [$exp, , $nonce] = explode('.', $token);
         $f = $this->adguardLinksFile();
         if (is_link($f) || is_link($f . '.lock')) return false;
         $lock = @fopen($f . '.lock', 'c');
@@ -36516,11 +36625,12 @@ DNS-over-HTTPS with IP:
     {
         $conf = $this->getPacConf();
         if (empty($conf['adgbrowser']) || !$this->adguardLinkConsume($token)) return null;
-        [$exp, $linkNonce, $linkSig] = explode('.', $token);
+        [$exp, $actor, $linkNonce, $linkSig] = explode('.', $token);
         // A concurrent close/reopen must never issue a cookie under a new epoch.
-        if (!hash_equals($this->adguardSignature('link', (int) $exp, $linkNonce, $conf), $linkSig)) return null;
+        if (!hash_equals($this->adguardSignature('link', (int) $exp, $linkNonce, $conf, $actor), $linkSig)) return null;
         $nonce = bin2hex(random_bytes(8));
-        return "$exp.$nonce." . $this->adguardSignature('browser', (int) $exp, $nonce, $conf);
+        $signature = $this->adguardSignature('browser', (int) $exp, $nonce, $conf, $actor);
+        return $signature === '' ? null : "$exp.$actor.$nonce.$signature";
     }
 
     public function adguardSetGateCookie(string $hash, string $token): bool
@@ -37378,6 +37488,13 @@ DNS-over-HTTPS with IP:
             opcache_invalidate($file);
             require $file;
             foreach (array_slice(array_values((array) $c['admin']), 1) as $v) {
+                if (AdminAccess::id($v) !== null) $data[] = [[
+                    'text' => $this->t('Права оператора ', 'Operator permissions ') . $v,
+                    'callback_data' => "/operatorSettings $v",
+                ], [
+                    'text' => $this->t('Назначаемые объекты', 'Assignable resources'),
+                    'callback_data' => "/operatorCatalog $v 0",
+                ]];
                 $data[] = [
                     [
                         'text'          => $this->i18n('delete') . " $v",
@@ -37453,11 +37570,11 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/changePort hy",
             ]],
             [[
-                'text'          => $this->i18n('on') . ' ' . (isset($c['tt']['ports'][0]) ? explode(':', $c['tt']['ports'][0])[0] : getenv('TTPORT')) . ' TrustTunnel',
+                'text'          => $this->i18n('on') . ' ' . (ComposePorts::forTarget($c['tt']['ports'] ?? [], 8443) ?? (getenv('TTPORT') ?: 2443)) . ' TrustTunnel',
                 'callback_data' => "/changePort tt",
             ]],
             [[
-                'text'          => $this->i18n($this->ssh('pgrep openvpn', 'ovpn') ? 'on' : 'off') . ' ' . (isset($c['ovpn']['ports'][0]) ? explode(':', $c['ovpn']['ports'][0])[0] : getenv('OVPNPORT')) . ' OpenVPN',
+                'text'          => $this->i18n($this->ssh('pgrep openvpn', 'ovpn') ? 'on' : 'off') . ' ' . (ComposePorts::forTarget($c['ovpn']['ports'] ?? [], 1194) ?? (getenv('OVPNPORT') ?: 1194)) . ' OpenVPN',
                 'callback_data' => "/changePort ovpn",
             ]],
         ];
@@ -37597,10 +37714,14 @@ DNS-over-HTTPS with IP:
 
         // Изменяем структуру
         if (!empty($port) && is_numeric($port) && !in_array($port, $reserved, true) && $port != ($disable[$container] ?? 0) && !empty($ports[$container])) {
-            $c['services'][$container]['ports'] = array_map(
-                fn($p) => "$port:$p",
-                $ports[$container]
-            );
+            $targets = [];
+            foreach ($ports[$container] as $target) {
+                [$number, $protocol] = array_pad(explode('/', $target, 2), 2, 'tcp');
+                $targets[(int) $number][] = $protocol;
+            }
+            $entries = $c['services'][$container]['ports'] ?? [];
+            foreach ($targets as $target => $protocols) $entries = ComposePorts::update($entries, $target, $protocols, $port);
+            $c['services'][$container]['ports'] = $entries;
             if (!empty($forceOverride[$container])) {
                 $overrides[$container] = true;
             }
@@ -38620,7 +38741,7 @@ DNS-over-HTTPS with IP:
                         $host = $relay['awg_address'];
                         $port = $relay['awg_portmap'][$port] ?? $port;
                     }
-                    $peer['Endpoint'] = "$host:$port";
+                    $peer['Endpoint'] = $this->relayHostPort($host, $port);
                 }
                 foreach ($peer as $k => $v) {
                     $conf[] = "$k = $v";
@@ -38646,12 +38767,18 @@ DNS-over-HTTPS with IP:
         $key = $this->getInstanceWG(1) . 'presharedkey';
         $c = $this->getPacConf();
         if (!empty($c[$key])) return $c[$key];
-        $psk = trim($this->ssh("{$this->getWGType()} genpsk", $this->getInstanceWG()));
-        if ($this->sshFailed || !preg_match('~^[A-Za-z0-9+/]{43}=$~D', $psk)) return '';
+        $psk = $this->generateWgPresharedKey();
+        if ($psk === '') return '';
         return $this->pacConfUpdate(function (&$c) use ($key, $psk) {
             if (empty($c[$key])) $c[$key] = $psk;
             return $c[$key];
         });
+    }
+
+    private function generateWgPresharedKey(): string
+    {
+        $psk = trim((string) $this->ssh("{$this->getWGType()} genpsk", $this->getInstanceWG()));
+        return !$this->sshFailed && preg_match('~^[A-Za-z0-9+/]{43}=$~D', $psk) ? $psk : '';
     }
 
     // ВАЖНО — симметрия server↔client.
@@ -39131,7 +39258,7 @@ DNS-over-HTTPS with IP:
     {
         $c      = $this->getPacConf();
         $ports  = $this->getPorts();
-        $domain = ($c['domain'] ?: $this->ip) . ":" . $ports[$this->getInstanceWG()]['port'];
+        $domain = $this->relayHostPort(($c['domain'] ?? '') ?: $this->ip, $ports[$this->getInstanceWG()]['port']);
         foreach ($clients as $k => $v) {
             $clients[$k]['peers'][0]['Endpoint'] = $domain;
         }
@@ -39155,7 +39282,7 @@ DNS-over-HTTPS with IP:
     {
         // ?? false — на свежей установке pac.json = {} и ключа amnezia нет;
         // без фолбэка каждый вызов сыпал «Undefined array key» (ср. getInstanceWG).
-        $wg = $this->getPacConf()[$this->getInstanceWG(1) . 'amnezia'] ?? false;
+        $wg = $this->wireguardTargetMode ?? ($this->getPacConf()[$this->getInstanceWG(1) . 'amnezia'] ?? false);
         return ($revert ? !$wg : $wg) ? 'awg' : 'wg';
     }
 
@@ -39188,6 +39315,10 @@ DNS-over-HTTPS with IP:
         }
         $log = $this->getInstanceWG() === 'wg1' ? '/logs/wireguard1' : '/logs/wireguard';
         $this->ssh("mkdir -p /logs; {$this->getWGType((int) $switch)}-quick down wg0 >>$log 2>&1", $this->getInstanceWG());
+        if ($switch && $this->wireguardTargetMode !== null) {
+            // A retry may follow a successful up whose reply or local client commit was lost.
+            $this->ssh("{$this->getWGType()}-quick down wg0 >>$log 2>&1", $this->getInstanceWG());
+        }
         $up = $this->ssh("{$this->getWGType()}-quick up wg0 >>$log 2>&1 && printf VPNBOT_WG_READY", $this->getInstanceWG());
         return !$this->sshFailed && trim($up) === 'VPNBOT_WG_READY';
     }
@@ -39242,10 +39373,7 @@ DNS-over-HTTPS with IP:
     public function sshHostKeyTrusted(string $service, string $fingerprint): bool
     {
         if (!preg_match('/^[a-z0-9]+$/', $service) || strlen($fingerprint) !== 20) return false;
-        // Обновление: новый код бота начинает работать сразу после git pull, а
-        // контейнеры пересоздаются позже. Пока php ни разу не выдал ключи,
-        // каталога нет и бот ведёт себя как раньше; после выдачи — только строго.
-        if (!is_dir($this->sshHostKeys)) return true;
+        if (!is_dir($this->sshHostKeys)) return false;
         $pin = "$this->sshHostKeys/$service/ssh_host_ed25519_key.pub";
         $known = self::sshHostKeyFingerprint((string) @file_get_contents($pin));
         if ($known !== null && hash_equals($known, $fingerprint)) return true;
@@ -39282,6 +39410,7 @@ DNS-over-HTTPS with IP:
     {
         $data = "";
         $this->sshFailed = false;
+        $this->sshExitStatus = null;
         if (!$this->protocolModuleEnabled($service)) return '';
         try {
             // Compose service_started не гарантирует готовность sshd. Ждём
@@ -39339,10 +39468,15 @@ DNS-over-HTTPS with IP:
                 // Только для синхронных команд читаем вывод
                 stream_set_blocking($s, true);
                 stream_set_timeout($s, max(60, (int) ini_get('default_socket_timeout')));
-                while ($buf = fread($s, 4096)) {
+                while (($buf = fread($s, 4096)) !== false && $buf !== '') {
                     $data .= $buf;
                 }
-                if (stream_get_meta_data($s)['timed_out']) throw new RuntimeException('SSH command timeout');
+                $meta = stream_get_meta_data($s);
+                if ($buf === false || !$meta['eof'] || $meta['timed_out'] || !isset($meta['exit_status'])) {
+                    throw new RuntimeException('SSH command did not finish');
+                }
+                $this->sshExitStatus = $meta['exit_status'];
+                $this->sshFailed = $this->sshExitStatus !== 0;
             } else {
                 // Для фоновых команд просто даем время запуститься
                 stream_set_blocking($s, false);
@@ -40293,7 +40427,7 @@ DNS-over-HTTPS with IP:
         if (is_file($f)) {
             $c = yaml_parse_file($f)['services'] ?? [];
             if (isset($c['tt']['ports'][0])) {
-                return (int) explode(':', $c['tt']['ports'][0])[0];
+                return ComposePorts::forTarget($c['tt']['ports'] ?? [], 8443) ?? (int) (getenv('TTPORT') ?: 2443);
             }
         }
         return (int) (getenv('TTPORT') ?: 2443);
@@ -40304,6 +40438,7 @@ DNS-over-HTTPS with IP:
     // (в том числе группового) при каждом открытии меню.
     public function ttClientMenu($user)
     {
+        if (!$this->requireOwnerScreen()) return;
         $user  = preg_replace('~[^a-zA-Z0-9_.\-]~', '', (string) $user);
         $users = $this->getClientsTt();
         if ($user === '' || !isset($users[$user])) {
@@ -40630,7 +40765,7 @@ DNS-over-HTTPS with IP:
         if (is_file($f)) {
             $c = yaml_parse_file($f)['services'] ?? [];
             if (isset($c['ovpn']['ports'][0])) {
-                return (int) explode(':', $c['ovpn']['ports'][0])[0];
+                return ComposePorts::forTarget($c['ovpn']['ports'] ?? [], 1194) ?? (int) (getenv('OVPNPORT') ?: 1194);
             }
         }
         return (int) (getenv('OVPNPORT') ?: 1194);
@@ -40683,7 +40818,7 @@ DNS-over-HTTPS with IP:
         $p = $this->ovpnPaths();
         $f = $p['ccd'] . '/' . $user;
         return file_exists($f)
-            && (bool) preg_match('~^[ \t]*disable[ \t]*$~m', (string) file_get_contents($f));
+            && (bool) preg_match(self::OVPN_DISABLE_LINE, (string) file_get_contents($f));
     }
 
     public function getOvpnStatus()
@@ -41162,9 +41297,10 @@ DNS-over-HTTPS with IP:
         if (empty($user) || !in_array($user, $this->getOvpnUsers(), true)) {
             return $this->menu('ovpn');
         }
-        $p = $this->ovpnPaths();
-        @mkdir($p['ccd'], 0755, true);
-        file_put_contents($p['ccd'] . '/' . $user, "disable\n");
+        if (!$this->ovpnSetDisabled($user, true)) {
+            $this->send($this->input['chat'], $this->t('Ошибка записи OpenVPN CCD', 'OpenVPN CCD write failed'));
+            return $this->ovpnClientMenu($user);
+        }
         $this->ovpnMgmt(["kill $user", 'exit']);
         $this->ovpnClientMenu($user);
     }
@@ -41180,8 +41316,9 @@ DNS-over-HTTPS with IP:
             $this->send($this->input['chat'], '🚫 ' . $this->i18n('ovpn limit enable'));
             return $this->ovpnClientMenu($user);
         }
-        $p = $this->ovpnPaths();
-        @unlink($p['ccd'] . '/' . $user);
+        if (!$this->ovpnSetDisabled($user, false)) {
+            $this->send($this->input['chat'], $this->t('Ошибка записи OpenVPN CCD', 'OpenVPN CCD write failed'));
+        }
         $this->ovpnClientMenu($user);
     }
 
@@ -41315,8 +41452,7 @@ DNS-over-HTTPS with IP:
         if (!isset($c['services']['ovpn']['ports'][0])) {
             return;
         }
-        $host  = (int) explode(':', $c['services']['ovpn']['ports'][0])[0];
-        $c['services']['ovpn']['ports'] = array_map(static fn($proto) => "$host:1194/$proto", $this->ovpnListenProtos());
+        $c['services']['ovpn']['ports'] = ComposePorts::update($c['services']['ovpn']['ports'], 1194, $this->ovpnListenProtos(), null);
         file_put_contents($f, $this->emitComposeWithOverrides($c, $overrides));
     }
 
@@ -41955,9 +42091,9 @@ DNS-over-HTTPS with IP:
     public function restartIpsecMenu($menu = 'l2tp')
     {
         $menu = $menu === 'ikev2' ? 'ikev2' : 'l2tp';
-        $this->restartIpsec();
+        $ok = $this->restartIpsec();
         if (!empty($this->input['callback_id'])) {
-            $this->answer($this->input['callback_id'], '♻️ ' . $this->i18n('restart'));
+            $this->answer($this->input['callback_id'], $ok ? '♻️ ' . $this->i18n('restart') : $this->t('Ошибка перезапуска IPsec', 'IPsec restart failed'), !$ok);
         }
         $this->menu($menu);
     }
@@ -43028,15 +43164,11 @@ XML;
                 'eap_id' => $user,
             ],
         ];
-        // remote.port по документации strongSwan — порт СЕРВЕРА, куда клиент
-        // шлёт IKE_SA_INIT, дефолт 500. Раньше сюда писался NAT-T-порт и только
-        // при нестандартном NAT-T: если админ менял IKE-порт, профиль всё равно
-        // вёл на 500, где уже никто не слушает. Пишем IKE-порт.
-        // (strongSwan-клиент на любом порту, кроме 500, сразу инкапсулирует в
-        // UDP, поэтому дальше он попадёт на NAT-T-порт сервера сам.)
+        // На нестандартный порт Android отправляет и IKE, и ESP-in-UDP.
+        // Оба вида трафика принимает сокет charon.port_nat_t.
         $ports = $this->ipsecPorts();
-        if ($ports['ike'] !== 500) {
-            $profile['remote']['port'] = $ports['ike'];
+        if ($ports['ike'] !== 500 || $ports['natt'] !== 4500) {
+            $profile['remote']['port'] = $ports['natt'];
         }
         // Пароль кладём в профиль: .mobileconfig для iOS уже несёт AuthPassword,
         // держать Android в другом режиме — лишний повод для «а какой пароль?».

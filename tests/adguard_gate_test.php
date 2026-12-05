@@ -47,6 +47,7 @@ class GateBot extends Bot
         $this->linksFile = sys_get_temp_dir() . '/adg-links-' . bin2hex(random_bytes(4)) . '.json';
     }
     public function getPacConf() { return $this->conf; }
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public function setPacConf(array $conf) { $this->conf = $conf; return true; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->sent[] = $text; $this->recipients[] = [$chat, $to]; return ['result' => ['message_id' => 3]]; }
     public function menu($type = false, $arg = false, $return = false) {}
@@ -66,16 +67,16 @@ $other = new GateBot('123456:secret-key-B');
 
 // ── 1. Проверка токена ───────────────────────────────────────────────────────
 $t = $bot->adguardGateToken('cookie', 3600);
-agCheck((bool) preg_match('~^\d{10}\.[a-f0-9]{16}\.[a-f0-9]{40}$~', $t), 'формат токена');
+agCheck((bool) preg_match('~^\d{10}\.1\.[a-f0-9]{16}\.[a-f0-9]{40}$~', $t), 'пропуск привязан к ID владельца');
 agCheck($bot->adguardGateCheck($t, 'cookie'), 'верный пропуск проходит');
 agCheck(!$other->adguardGateCheck($t, 'cookie'), 'токен другого ключа бота не проходит');
 agCheck(!$bot->adguardGateCheck($t, 'link'), 'пропуск не годится как ссылка (вид входит в подпись)');
-[$exp, $nonce, $sig] = explode('.', $t);
-foreach ([($exp + 100000) . ".$nonce.$sig", "$exp." . str_repeat('0', 16) . ".$sig", "$exp.$nonce." . str_repeat('a', 40),
-    "$exp.$nonce.$sig.", " $t", 'abcd1234', '', "$exp.$nonce"] as $bad) {
+[$exp, $actor, $nonce, $sig] = explode('.', $t);
+foreach ([($exp + 100000) . ".$actor.$nonce.$sig", "$exp.$actor." . str_repeat('0', 16) . ".$sig", "$exp.$actor.$nonce." . str_repeat('a', 40),
+    "$exp.$actor.$nonce.$sig.", " $t", 'abcd1234', '', "$exp.$nonce"] as $bad) {
     agCheck(!$bot->adguardGateCheck($bad, 'cookie'), 'подделка не проходит: ' . substr($bad, 0, 30));
 }
-$expired = (time() - 10) . ".$nonce." . $bot->adguardGateSign('cookie', time() - 10, $nonce);
+$expired = (time() - 10) . ".$actor.$nonce." . $bot->adguardGateSign('cookie', time() - 10, $nonce);
 agCheck(!$bot->adguardGateCheck($expired, 'cookie'), 'истёкший пропуск не проходит');
 agCheck(!$bot->adguardGateCheck($bot->conf['hashbot'], 'cookie'), 'прежняя cookie c=<hash> больше ничего не открывает');
 
@@ -163,7 +164,7 @@ $bot->adguardBrowserLink();
 agCheck($bot->sent === [], 'без режима «сторонний браузер» ссылка не выдаётся');
 $bot->conf['adgbrowser'] = 1;
 $bot->adguardBrowserLink();
-agCheck(count($bot->sent) === 1 && preg_match('~https://vpn\.example\.org/webappabcd1234/adg\?t=(\d{10}\.[a-f0-9]{16}\.[a-f0-9]{40})~', $bot->sent[0], $m)
+agCheck(count($bot->sent) === 1 && preg_match('~https://vpn\.example\.org/webappabcd1234/adg\?t=(\d{10}\.1\.[a-f0-9]{16}\.[a-f0-9]{40})~', $bot->sent[0], $m)
     && $bot->adguardGateCheck($m[1], 'link') && (int) explode('.', $m[1])[0] - time() <= Bot::ADGUARD_LINK_TTL, 'ссылка на 15 минут уходит администратору');
 agCheck($bot->recipients === [[1, 0]] || $bot->recipients === [[1, null]], 'ссылка из группового чата выслана только администратору без привязки к сообщению группы');
 agCheck(str_contains($bot->sent[0], 'один раз'), 'в сообщении сказано про одноразовость');

@@ -14,6 +14,9 @@ os.umask(0o077)
 R = pathlib.Path('/opt/vpnbot-hosted-ci/stand'); O = R / 'results/panel'; O.mkdir(mode=0o700, exist_ok=True)
 PHP = 'php-audit'
 results = []
+isolated_paths = {}
+challenges = set()
+backup_suffix = '.ci-' + secrets.token_hex(12)
 
 
 def run(*a, timeout=60): return subprocess.run(list(map(str, a)), capture_output=True, text=True, timeout=timeout)
@@ -25,6 +28,39 @@ def check(n, v):
 
 
 def php(code): r = run('docker', 'exec', PHP, 'php', '-r', code); r.check_returncode(); return r.stdout
+
+
+def isolate_path(path, existed):
+    if path in isolated_paths:
+        return
+    backup = path + backup_suffix if existed else ''
+    if backup:
+        run('docker', 'exec', PHP, 'mv', '--', path, backup).check_returncode()
+    isolated_paths[path] = backup
+
+
+def isolate_actor(actor):
+    # actorStore() creates an empty store. Remember whether a real feed existed before that call.
+    path, existed = json.loads(php('require "/app/panel/Panel.php"; $root=new PanelStore(Panel::dataDir());'
+        '$existing=glob($root->dir()."/actors/*", GLOB_ONLYDIR) ?: []; $r=AdminAccess::read("/app/config.php");'
+        f'$id="{int(actor)}"; $dir=Panel::actorStore($root,$id,AdminAccess::version($r,$id))->dir();'
+        'echo json_encode([$dir,in_array($dir,$existing,true)]);'))
+    isolate_path(path, existed)
+
+
+def restore_panel_fixtures():
+    failed = False
+    if challenges:
+        failed = run('docker', 'exec', PHP, 'rm', '-f', '--',
+                     *(panel_dir+'/challenges/'+c for c in challenges)).returncode != 0
+    for path, backup in reversed(list(isolated_paths.items())):
+        result = run('docker', 'exec', PHP, 'sh', '-ec',
+                     'if [ -n "$2" ]; then test -e "$2"; fi; rm -rf -- "$1"; '
+                     'if [ -n "$2" ]; then mv -- "$2" "$1"; fi', 'restore-fixture', path, backup)
+        if result.returncode != 0:
+            failed = True
+    if failed:
+        raise RuntimeError('Could not restore the test panel storage')
 
 
 def req(method, path, body=None, headers=None, host='127.0.0.1:8090', timeout=120):
@@ -40,11 +76,26 @@ def req(method, path, body=None, headers=None, host='127.0.0.1:8090', timeout=12
 FORM = {'Content-Type': 'application/x-www-form-urlencoded'}
 
 
-def login(password, admin=None):
-    f = {'password': password}
-    if admin is not None: f['admin'] = admin
-    s, _, ck, d = req('POST', P + '/login', urlencode(f).encode(), dict(FORM, **{'X-Panel': '1'}))
-    return s, next((x for x in ck if x.startswith('panel=')), ''), d
+def submit_login(fields):
+    status, _, cookies, body = post('', 'login', fields)
+    return status, next((c for c in cookies if c.startswith('panel=')), ''), body
+
+
+def login(actor=None):
+    status, _, _, body = post('', 'login/start', {})
+    if status != 200:
+        return status, '', body
+    proof = json.loads(body)
+    challenge = proof['challenge']
+    assert re.fullmatch(r'[a-f0-9]{24}', challenge)
+    challenges.add(challenge)
+    actor = int(original_admins[0] if actor is None else actor)
+    isolate_actor(actor)
+    # Only the test process impersonates Telegram confirmation for its synthetic roster.
+    code = php('require "/app/panel/Panel.php"; $r=AdminAccess::read("/app/config.php");'
+               f'$actor="{actor}"; echo (new PanelLogin(Panel::dataDir()))->confirm('
+               f'"{challenge}",$actor,AdminAccess::version($r,$actor));').strip()
+    return submit_login({'challenge': challenge, 'browser': proof['browser'], 'code': code})
 
 
 def post(cookie, action, fields, timeout=300):
@@ -102,8 +153,11 @@ PASSWORD = 'audit-' + secrets.token_hex(12)
 r = run('docker', 'exec', '-w', '/app', PHP, 'php', 'panel.php', 'passwd', PASSWORD); r.check_returncode()
 P = re.search(r'http://127\.0\.0\.1:8090(/panel[0-9a-f]+)/', run('docker', 'exec', '-w', '/app', PHP, 'php', 'panel.php', 'url').stdout).group(1)
 original_admins = admins(); original_browser = pac('adgbrowser')
-php('@unlink("/config/panel/login_attempts.json");')
+panel_dir = php('require "/app/panel/Panel.php"; echo Panel::dataDir();').strip()
 try:
+    for name in ('login_attempts.json', 'revoked.json'):
+        path = panel_dir + '/' + name
+        isolate_path(path, run('docker', 'exec', PHP, 'test', '-e', path).returncode == 0)
     # ── источник запроса и имя в Host ─────────────────────────────────────────
     s, h, _, body = req('GET', P + '/')
     check('host-loopback-login-page', s == 200 and b'id="loginform"' in body and b'if ("0" === "1")' in body)
@@ -143,13 +197,13 @@ try:
 
     # ── перебор пароля ────────────────────────────────────────────────────────
     with cf.ThreadPoolExecutor(12) as ex:
-        codes = list(ex.map(lambda _: login('wrong-' + secrets.token_hex(8))[0], range(12)))
+        codes = list(ex.map(lambda _: submit_login({'password': 'wrong-' + secrets.token_hex(8)})[0], range(12)))
     check('parallel-guessing-limited-to-5', codes.count(403) <= 5 and codes.count(429) >= 7)
-    check('right-password-during-lockout-429', login(PASSWORD)[0] == 429)
+    check('personal-login-during-lockout-429', login()[0] == 429)
     php('@unlink("/config/panel/login_attempts.json");')
 
     # ── вход и кука ───────────────────────────────────────────────────────────
-    s, ck, d = login(PASSWORD)
+    s, ck, d = login()
     check('login', s == 200 and json.loads(d).get('ok'))
     low = ck.lower()
     check('cookie-flags', 'httponly' in low and 'samesite=strict' in low and f'path={P.lower()}/' in low)
@@ -204,8 +258,12 @@ try:
     check('upload-9MiB-accepted', upload(C, 'nine.bin', b'0' * (9 * 1048576))[0] == 200)
     check('upload-over-limit-refused', upload(C, 'big.bin', b'0' * (25 * 1048576))[0] != 200)
     check('upload-array-field-400', upload(C, 'a.txt', b'x', 'file[]')[0] == 400)
-    files = run('docker', 'exec', PHP, 'ls', '/config/panel/files').stdout.split()
-    check('stored-names-sanitized', all(re.fullmatch(r'[0-9a-f]{16}_[\w.-]+', f) for f in files))
+    store_dir = php('require "/app/panel/Panel.php";$r=AdminAccess::read("/app/config.php");$id=AdminAccess::owner($r);'
+                    'echo Panel::actorStore(new PanelStore(Panel::dataDir()),$id,AdminAccess::version($r,$id))->filesDir();').strip()
+    listing = run('docker', 'exec', PHP, 'ls', store_dir)
+    files = listing.stdout.split()
+    check('stored-names-sanitized', listing.returncode == 0 and bool(files)
+          and all(re.fullmatch(r'[0-9a-f]{16}_[\w.-]+', f) for f in files))
     for action, body in [('click', 'message_id=1&data[]=x'), ('text', 'text[]=x'), ('dismiss', 'message_id[]=1'),
                          ('tsave', 'name[]=x&type=xray&json=%7B%7D'), ('tload', 'ty[]=x')]:
         s = req('POST', f'{P}/{action}', body.encode(), dict(FORM, **{'X-Panel': '1', 'Cookie': C}))[0]
@@ -230,28 +288,34 @@ try:
     texts = [x.get('text') or '' for x in feed(fresh)[1].get('messages', [])] if fresh else []
     gen = next((g.group(1) for t in texts for g in [re.search(r'<code>([0-9a-f]{32})</code>', t)] if g), None)
     check('generated-password-shown-in-feed', bool(gen))
-    check('generated-password-logs-in', bool(gen) and login(gen)[0] == 200)
+    check('generated-password-alone-denied', bool(gen) and submit_login({'password': gen})[0] == 403)
     check('display-copy-key-not-stored-beside', run('docker', 'exec', PHP, 'test', '-e', '/config/panel/password-display.key').returncode != 0)
     C = fresh or C
     run('docker', 'exec', '-w', '/app', PHP, 'php', 'panel.php', 'passwd', PASSWORD).check_returncode()
     check('cli-password-change-ends-sessions', req('GET', P + '/state', headers={'Cookie': C})[0] == 401)
-    s, ck, _ = login(PASSWORD); C = ck.split(';')[0]
+    s, ck, _ = login(); C = ck.split(';')[0]
 
     # ── несколько администраторов ─────────────────────────────────────────────
     owner = int(original_admins[0])
     set_admins(f'[{owner}, 222222]')
-    check('multi-admin-login-requires-choice', login(PASSWORD)[0] == 400)
-    s, ck2, _ = login(PASSWORD, 222222); C2 = ck2.split(';')[0]
+    check('claimed-owner-with-shared-password-denied', submit_login({'password': PASSWORD, 'admin': owner})[0] == 403)
+    s, ck2, _ = login(222222); C2 = ck2.split(';')[0]
     check('multi-admin-second-admin-login', s == 200)
-    lit = re.search(rb'JSON\.parse\("(.*?)"\)', req('GET', P + '/')[3])
-    check('multi-admin-list-on-login-page', lit and lit.group(1) == f'[{owner},222222]'.encode())
-    m = open_menu(C2, 'config')
+    page = req('GET', P + '/')[3]
+    check('login-page-hides-roster', b'222222' not in page and b'const ADMINS' not in page)
+    check('operator-session-scope', json.loads(req('GET', P + '/session', headers={'Cookie': C2})[3])['upload_limit'] == 0)
+    check('operator-global-diagnostics-denied', req('GET', P + '/diag', headers={'Cookie': C2})[0] == 403)
+    check('operator-editor-denied', req('GET', P + '/editor', headers={'Cookie': C2})[0] == 403)
+    marker = 'personal-feed-' + secrets.token_hex(6)
+    post(C, 'text', {'text': marker})
+    check('owner-feed-hidden-from-operator', marker not in json.dumps(feed(C2)[1]))
+    m = open_menu(C2)
     check('second-admin-no-add-admin-button', '/addadmin' not in json.dumps(m))
     post(C2, 'click', {'message_id': m['id'], 'data': '/addadmin'})
-    check('second-admin-add-admin-refused', 'only the owner' in json.dumps(feed(C2)[1], ensure_ascii=False))
+    check('second-admin-add-admin-refused', admins() == [owner, 222222] and '/deladmin ' not in json.dumps(last_bot(C2)))
     post(C2, 'click', {'message_id': m['id'], 'data': f'/deladmin {owner}'})
     check('second-admin-cannot-remove-owner', admins() == [owner, 222222])
-    s, ck1, _ = login(PASSWORD, owner); C1 = ck1.split(';')[0]
+    s, ck1, _ = login(owner); C1 = ck1.split(';')[0]
     m = open_menu(C1, 'config')
     post(C1, 'click', {'message_id': m['id'], 'data': '/deladmin 222222'})
     check('panel-as-owner-cannot-change-admins', admins() == [owner, 222222])
@@ -259,19 +323,21 @@ try:
     v[1] = str(owner)
     check('admin-id-swap-in-cookie-401', req('GET', P + '/state', headers={'Cookie': 'panel=' + '.'.join(v)})[0] == 401)
     set_admins(f"['{owner}', '222222']")  # так их хранили старые версии addAdmin()
-    lit = re.search(rb'JSON\.parse\("(.*?)"\)', req('GET', P + '/')[3])
-    check('legacy-string-ids-login-page', lit and b'&quot;' not in lit.group(1))
-    check('legacy-string-ids-login', login(PASSWORD, 222222)[0] == 200)
+    page = req('GET', P + '/')[3]
+    check('legacy-string-ids-hidden-on-login-page', b'222222' not in page)
+    check('legacy-string-ids-login', login(222222)[0] == 200)
     set_admins(json.dumps(original_admins))
-    s, ck, _ = login(PASSWORD); C = ck.split(';')[0]
+    s, ck, _ = login(); C = ck.split(';')[0]
     s, _, ck, _ = post(C, 'logout', {})
     check('logout-clears-cookie', s == 200 and any(x.startswith('panel=') and 'max-age=0' in x.lower() for x in ck))
     check('logout-revokes-copied-cookie', req('GET', P + '/state', headers={'Cookie': C})[0] == 401)
     check('revoked-list-private', run('docker', 'exec', PHP, 'stat', '-c', '%a', '/config/panel/revoked.json').stdout.strip() == '600')
 finally:
-    if admins() != original_admins: set_admins(json.dumps(original_admins))
-    if bool(pac('adgbrowser')) != bool(original_browser):
-        php('$f="/config/pac.json";$c=json_decode(file_get_contents($f),true);$c["adgbrowser"]=' + ('1' if original_browser else '0') + ';file_put_contents($f,json_encode($c,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));')
-    php('@unlink("/config/panel/login_attempts.json"); @unlink("/config/panel/revoked.json"); foreach (glob("/config/panel/files/*") ?: [] as $f) @unlink($f); @unlink("/config/panel/state.json");')
+    try:
+        if admins() != original_admins: set_admins(json.dumps(original_admins))
+        if bool(pac('adgbrowser')) != bool(original_browser):
+            php('$f="/config/pac.json";$c=json_decode(file_get_contents($f),true);$c["adgbrowser"]=' + ('1' if original_browser else '0') + ';file_put_contents($f,json_encode($c,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));')
+    finally:
+        restore_panel_fixtures()
 print(json.dumps({'passed': sum(x['passed'] for x in results), 'total': len(results)}))
 raise SystemExit(0 if all(x['passed'] for x in results) else 1)

@@ -191,4 +191,14 @@ foreach (['l2tp profile ports', 'ikev2 on demand', 'ikev2 on demand hint'] as $k
     foreach (['en', 'ru'] as $language) { $bot->language = $language; check($bot->i18n($key) !== $key && $bot->i18n($key) !== '', "translation $key/$language"); }
 }
 
+// The Android profile has one destination port. The NAT-T socket carries encrypted ESP on custom ports.
+foreach ([[500,4500,null], [1500,4500,4500], [500,14500,14500], [1500,14500,14500]] as [$ike,$natt,$expected]) {
+    $bot = new IpsecProfileBot();
+    $bot->t_ports = ['ike'=>$ike, 'natt'=>$natt];
+    check($bot->sendIkev2Sswan('alice'), 'Android profile delivered');
+    $file = $bot->t_files[0][1];
+    $profile = json_decode($file->data,true,512,JSON_THROW_ON_ERROR);
+    check($file->postname === 'alice.sswan' && ($profile['remote']['port'] ?? null) === $expected, "Android profile UDP socket for $ike/$natt");
+}
+
 echo "ipsec profiles: $checks checks passed\n";

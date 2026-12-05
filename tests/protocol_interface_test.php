@@ -18,7 +18,8 @@ class ProtocolInterfaceTransport {
     }
 }
 class ProtocolInterfaceBot extends Bot {
-    public function __construct(array $translations) {
+    public function __construct(array $translations, string $root) {
+        $this->lockDir = $root . '/';
         $this->admin = true; $this->i18n = $translations; $this->language = 'ru';
         $this->ip = '192.0.2.1'; $this->transport = new ProtocolInterfaceTransport();
         $this->input = ['chat' => 1, 'message_id' => 1];
@@ -32,7 +33,13 @@ class ProtocolInterfaceBot extends Bot {
     public function getSSConfig() { return []; }
     public function getCloakConfig() { return []; }
     public function getStlsConfig() { return []; }
-    public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { return str_contains($cmd, 'telemt_state.py') ? 'TELEMT_STATE_OK' : ''; }
+    public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
+        if (str_contains($cmd, 'telemt_state.py')) return 'TELEMT_STATE_OK';
+        foreach (['VPNBOT_STAGED', 'VPNBOT_VALID', 'VPNBOT_APPLIED'] as $marker) {
+            if ($service === 'up' && str_contains($cmd, $marker)) return $marker;
+        }
+        return '';
+    }
     public function telemtWriteServiceState(bool $enabled): void {}
     public function telemtWriteToml(string $toml): void {}
     protected function sessionApply(callable $fn) { $fn(); }
@@ -65,9 +72,10 @@ function snolcDeniedUi(callable $call, string $name): void
     uiCheck(false, $name);
 }
 try {
-    $bot = new ProtocolInterfaceBot($i);
+    $bot = new ProtocolInterfaceBot($i, $root);
     $bot->protocolRoot = "$root/protocols"; $bot->protocolModulesFile = "$root/protocol-services.json";
-    $bot->upstreamFile = "$root/no-live-upstream.conf";
+    $bot->upstreamFile = "$root/upstream.conf";
+    file_put_contents($bot->upstreamFile, "#anytls\n# disabled\n#anytls\n");
     $modules = new ProtocolModules($bot->protocolModulesFile);
     $bot->protocolModulesMenu(); [$text, $buttons] = uiLast($bot);
     foreach (array_diff_key(ManagedProtocol::NAMES, ['snolc' => true, 'masque' => true]) as $key => $label) uiCheck(in_array("/protocol $key", uiCallbacks($buttons), true), "$key: настройка доступна до включения");

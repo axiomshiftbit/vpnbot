@@ -120,7 +120,7 @@ def lab():
                 'options': {'admin': {'display_errors': '0', 'log_errors': '0'}}}}}
         put('config', json.dumps(config).encode())
         running = {'http': 'http://127.0.0.1:18090', 'https': 'https://127.0.0.1:18443',
-                   'context': context, 'cookies': cookies}
+                   'context': context, 'cookies': cookies, 'env': env}
         assert_control(request(running['https'] + '/__audit/health', context)[0] == 200)
         yield running
     finally:
@@ -134,6 +134,16 @@ def lab():
             path.unlink(missing_ok=True)
 
 
+def personal_login(lab, base, jar):
+    started = request(base + PREFIX + '/login/start', lab['context'], jar=jar, data={})
+    assert_control(started[0] == 200)
+    proof = decoded(started[2])
+    confirmation = subprocess.run(['php', '/probe/router.php', 'confirm', proof['challenge']],
+        env=lab['env'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=10)
+    return request(base + PREFIX + '/login', lab['context'], jar=jar,
+        data={'challenge': proof['challenge'], 'browser': proof['browser'], 'code': confirmation.stdout.decode()})
+
+
 def web03(lab):
     context = lab['context']
     base = lab['https']
@@ -143,7 +153,7 @@ def web03(lab):
     parser_ok = lf[1].get('X-Audit-Cookie-LF') == '1' and crlf[1].get('X-Audit-Cookie-CRLF') == '1'
     assert_control(parser_ok)
     jar = CookieJar()
-    login = request(base + PREFIX + '/login', context, jar=jar, data={'password': PASSWORD})
+    login = personal_login(lab, base, jar)
     assert_control(login[0] == 200 and decoded(login[2]).get('ok') is True)
     assert_control(authenticated(request(base + PREFIX + '/state', context, jar=jar)))
     modern = next(cookie.value for cookie in jar if cookie.name == 'panel')
@@ -185,7 +195,7 @@ def web04(lab):
     assert_control(login_page[0] == 200 and b'<html' in login_page[2].lower()
         and b'{{AUTH}}' not in login_page[2])
     jar = CookieJar()
-    login = request(base + PREFIX + '/login', context, jar=jar, data={'password': PASSWORD})
+    login = personal_login(lab, base, jar)
     assert_control(login[0] == 200 and decoded(login[2]).get('ok') is True)
     secure = next(cookie for cookie in jar if cookie.name == 'panel').secure
     assert_control(secure)
@@ -224,7 +234,7 @@ def web04(lab):
         follow_error = True
     # Контроль штатного HTTP-входа: Secure не ставится, авторизация работает.
     http_jar = CookieJar()
-    http_login = request(lab['http'] + PREFIX + '/login', context, jar=http_jar, data={'password': PASSWORD})
+    http_login = personal_login(lab, lab['http'], http_jar)
     assert_control(http_login[0] == 200 and decoded(http_login[2]).get('ok') is True)
     assert_control(not next(cookie for cookie in http_jar if cookie.name == 'panel').secure)
     assert_control(authenticated(request(lab['http'] + PREFIX + '/state', context, jar=http_jar)))

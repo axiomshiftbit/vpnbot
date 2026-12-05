@@ -53,12 +53,23 @@ secAssert(substr_count($src, 'self::safeFileName(') >= 2,
     'общий санитайзер используется и в upload(), и в sendQr()');
 
 // ── 2. Последний админ ──────────────────────────────────────────────────────
-// Окно в БАЙТАХ: комментарии кириллицей — по два байта на символ.
-$delAdmin = substr($src, strpos($src, 'public function delAdmin('), 3200);
-secAssert((bool) preg_match("~count\(\(array\) \\\$c\['admin'\]\) <= 1~", $delAdmin),
-    'delAdmin() отказывается удалять последнего админа');
-secAssert(strpos($delAdmin, 'cannot remove the last admin') < strpos($delAdmin, "unset(\$c['admin']"),
-    'проверка стоит ДО unset, иначе она бесполезна');
+$auditDir = sys_get_temp_dir() . '/vpnbot-auth-regression-' . bin2hex(random_bytes(8));
+mkdir($auditDir, 0700);
+$roster = "$auditDir/test-roster.php";
+file_put_contents($roster, '<?php $c = ["admin" => [101]];');
+register_shutdown_function(static function () use ($auditDir, $roster) {
+    foreach ([$roster, $roster . '.lock', $auditDir . '/.lock.selftest'] as $file) {
+        if (is_file($file)) unlink($file);
+    }
+    rmdir($auditDir);
+});
+try {
+    AdminAccess::remove($roster, '101', '101');
+    secAssert(false, 'Единственный владелец защищён от удаления');
+} catch (DomainException $e) {
+    secAssert(AdminAccess::owners(AdminAccess::read($roster)) === [101], 'Состав после отказа сохраняет владельца');
+}
+secAssert(str_contains($src, 'AdminAccess::remove($file, $actor, $id)'), 'Удаление из Telegram проходит через защищённую операцию');
 
 // ── 3. allow/deny фронтового nginx ─────────────────────────────────────────
 $ok = ['1.2.3.4', '10.0.0.0/8', '0.0.0.0/0', '2001:db8::1', '2001:db8::/32', '255.255.255.255'];
@@ -118,7 +129,9 @@ secAssert((bool) preg_match('~"Server config:.*?htmlspecialchars\(\$conf~s', $sr
 
 // Экранирование и валидация relay/dnstt.
 secAssert(Bot::esc('a<b & "c"') === 'a&lt;b &amp; &quot;c&quot;', 'esc() экранирует HTML');
-$bot = (new ReflectionClass(Bot::class))->newInstanceWithoutConstructor();
+$bot = new class($auditDir) extends Bot {
+    public function __construct(string $dir) { $this->lockDir = $dir . '/'; }
+};
 foreach (['example.com', 'relay-1.example.org', '203.0.113.7', '2001:db8::1'] as $v) {
     secAssert($bot->isHostOrIp($v), "адрес relay должен приниматься: $v");
 }
@@ -172,12 +185,17 @@ secAssert(!preg_match('~echo \{\$conf\[\x27interface\x27\]\[\x27PrivateKey\x27\]
     'ключ WireGuard не идёт в argv контейнера (виден в ps)');
 secAssert(substr_count($src, 'printf \'%s\'') >= 1, 'значение передаётся переменной окружения');
 
-// Админы сравниваются строго и хранятся числами.
-secAssert(str_contains($src, "in_array((int) \$this->input['from'], array_map('intval'"),
-    'auth() сравнивает id админа строго');
-$addAdmin = substr($src, strpos($src, 'public function addAdmin('), 2200);
-secAssert(str_contains($addAdmin, '$id = (int) trim((string) $id);'),
-    'addAdmin() приводит id к int и отвергает мусор');
+// Строгое сопоставление Telegram ID и полноправная роль только у владельца.
+secAssert(AdminAccess::role(['admin' => [101, 202]], '101') === 'owner'
+    && AdminAccess::role(['admin' => [101, 202]], '202') === 'operator'
+    && AdminAccess::role(['admin' => [101, 202]], '101suffix') === 'none',
+    'Роль определяется по полному каноническому ID');
+try {
+    AdminAccess::add($roster, '101', '202suffix');
+    secAssert(false, 'Неканонический ID при добавлении отклоняется');
+} catch (InvalidArgumentException $e) {
+    secAssert(AdminAccess::role(AdminAccess::read($roster), '202') === 'none', 'Неверный ID не изменил состав');
+}
 
 // Единственный exec() с неэкранированными значениями из апдейта.
 $pacU = substr($src, strpos($src, 'public function pacUpdate('), 1800);

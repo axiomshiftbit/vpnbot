@@ -424,6 +424,38 @@ trait BotOvpn
         return self::ovpnTrafficTotal($row) + ['since' => is_array($saved) ? $row['since'] : 0, 'limit' => $row['limit'], 'limited' => $row['limited']];
     }
 
+    private const OVPN_DISABLE_LINE = '~^[ \t]*(?:--)?disable[ \t]*(?:[#;][^\r\n]*)?(?:\r?\n|\z)~m';
+
+    private function ovpnSetDisabled(string $user, bool $disabled): bool
+    {
+        if (!preg_match('/\A[A-Za-z0-9_.-]+\z/', $user) || $user === '.' || $user === '..') return false;
+        return $this->withLock('ovpn-ccd', function () use ($user, $disabled) {
+            $dir = $this->ovpnPaths()['ccd'];
+            if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) return false;
+            $path = "$dir/$user";
+            if (is_link($path)) return false;
+            $old = file_exists($path) ? file_get_contents($path) : '';
+            if ($old === false) return false;
+            if ($disabled) {
+                if (preg_match(self::OVPN_DISABLE_LINE, $old)) return true;
+                $next = "disable\n" . $old;
+            } else {
+                $next = preg_replace(self::OVPN_DISABLE_LINE, '', $old);
+                if ($next === $old) return true;
+                if ($next === '') return unlink($path);
+            }
+            $mode = file_exists($path) ? fileperms($path) & 0777 : 0644;
+            $tmp = tempnam($dir, '.ccd-');
+            if ($tmp === false) return false;
+            try {
+                return file_put_contents($tmp, $next) === strlen($next)
+                    && chmod($tmp, $mode) && rename($tmp, $path);
+            } finally {
+                if (file_exists($tmp)) unlink($tmp);
+            }
+        }, 10, false) === true;
+    }
+
     // Шаг cron: обновляет счётчики и блокирует исчерпавших лимит. Решение
     // принимается по состоянию, а не по моменту превышения: лимит могли
     // уменьшить из меню, и это превышение увидел бы не cron.
@@ -436,9 +468,7 @@ trait BotOvpn
             if ($this->isOvpnUserDisabled($user)) {
                 continue;
             }
-            $p = $this->ovpnPaths();
-            @mkdir($p['ccd'], 0755, true);
-            file_put_contents($p['ccd'] . '/' . $user, "disable\n");
+            if (!$this->ovpnSetDisabled($user, true)) continue;
             $this->ovpnMgmt(["kill $user", 'exit']);
             $admin = $this->ovpnAdminChat();
             if ($admin) {

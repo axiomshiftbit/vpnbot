@@ -36,7 +36,7 @@ class RoutesBehaviorBot extends Bot
     public function subscriptionCompatibilityError(array $xr, array $pac, string $type): string { return ''; }
     public function smuxActive(?array $p = null): bool { return false; }
     public function subTemplate(string $template, string $type, array $pac) { return $this->templates[$type]; }
-    public function appendXrayProtocols(array &$config, array $client, string $type, int $index, ?array $relay = null, bool $keepPrimary = true): bool { return false; }
+    public function appendXrayProtocols(array &$config, array $client, string $type, int $index, ?array $relay = null, bool $keepPrimary = true, ?string &$unavailable = null): bool { return false; }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->updates[] = [$text, $button]; return []; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->messages[] = $text; return []; }
     public function i18n(string $menu): string { return $menu; }

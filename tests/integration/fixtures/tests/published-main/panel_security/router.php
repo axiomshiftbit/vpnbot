@@ -19,13 +19,20 @@ const AUDIT_ADMIN = 900001;
 const AUDIT_HASH = 'auditfixturev1';
 
 try {
+    $roster = ['admin' => [AUDIT_ADMIN]];
+    if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'confirm') {
+        $code = (new PanelLogin($root . '/panel'))->confirm($argv[2] ?? '', (string) AUDIT_ADMIN, AdminAccess::version($roster, AUDIT_ADMIN));
+        if ($code === null) exit(1);
+        echo $code;
+        exit;
+    }
     if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'init') {
         $hash = password_hash(AUDIT_PASSWORD, PASSWORD_DEFAULT);
         $pac = ['hashbot' => AUDIT_HASH, 'panelpswd' => $hash,
             'singtemplates' => ['audit_template' => ['fixture' => true, 'value' => 1]]];
         if (file_put_contents($root . '/pac.json', json_encode($pac, JSON_THROW_ON_ERROR)) === false) throw new RuntimeException('fixture');
         chmod($root . '/pac.json', 0600);
-        $store = new PanelStore($root . '/panel');
+        $store = Panel::actorStore(new PanelStore($root . '/panel'), (string) AUDIT_ADMIN, AdminAccess::version($roster, AUDIT_ADMIN));
         $response = (new PanelTransport($store))->call('sendMessage', ['chat_id' => AUDIT_ADMIN,
             'text' => 'Синтетический редактор', 'reply_markup' => ['inline_keyboard' => [[[
                 'text' => 'Редактор', 'web_app' => ['url' => 'https://example.invalid/pacfixture?t=te&ty=sing&te=audit_template'],

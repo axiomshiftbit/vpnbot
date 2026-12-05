@@ -22,7 +22,7 @@ class HyHelpBot extends Bot
     public function protocolModuleEnabled(string $key): bool { return true; }
     public function flagName(string $name, string|array $hosts, bool $cacheOnly = true): string { return $name; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
-    public function restartHysteria() { $this->restarts++; return true; }
+    protected function restartHysteriaLocked(?array $pac = null): bool { $this->restarts++; return true; }
     public function hysteriaVersion(): string { return 'v2.13.0'; }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { $this->ssh++; return ''; }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->screen = ['text' => $text, 'buttons' => is_array($button) ? $button : []]; }

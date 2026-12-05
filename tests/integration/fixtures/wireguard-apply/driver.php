@@ -7,9 +7,10 @@ class NativeWgApply extends Bot {
     public bool $amnezia;
     public function __construct(bool $amnezia) {
         $this->amnezia = $amnezia; $this->wg = 0; $this->clients = '/config/clients.json'; $this->clients1 = '/config/clients1.json';
+        $this->pac = '/config/pac.json'; $this->ip = '192.0.2.1';
         $this->language = 'ru'; $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'synthetic'];
     }
-    public function getPacConf() { return array_replace(self::PAC_DEFAULTS, ['wg_instance' => 0, 'amnezia' => $this->amnezia]); }
+    public function getPacConf() { return is_file($this->pac) ? parent::getPacConf() : array_replace(self::PAC_DEFAULTS, ['wg_instance' => 0, 'amnezia' => $this->amnezia]); }
     public function getPorts() { return ['wg' => ['port' => 51820]]; }
     public function menu($type = false, $arg = false, $return = false) {}
     public function wgConfUnavailable(string $why): void {}
@@ -36,6 +37,7 @@ $failed = false; $mode = $argv[1] ?? 'wg'; $b = new NativeWgApply($mode === 'awg
 $assert = static function(bool $ok, string $label) use (&$checks) { $checks[$label] = $ok; };
 $seed = static function() use($b) {
     foreach (glob('/config/*') as $p) @unlink($p);
+    $b->setPacConf(['wg_instance'=>0, 'amnezia'=>(int)$b->amnezia, 'domain'=>'node.example.test']);
     $b->fault = false;
     $keys = [];
     for ($i=0; $i<3; $i++) {
@@ -54,6 +56,7 @@ $seed = static function() use($b) {
 };
 try {
     [$a,$other]=$seed(); $assert(count($b->peers())===2,'healthy_two_peer_control');
+    $originalBackend=$mode==='awg' && file_exists('/run/amneziawg/wg0.sock')?'amneziawg-go':'kernel';
     $b->fault=true; $b->shutdownClient();
     $assert(empty($b->readClients()[0]['# off']) && isset($b->readClients()[0]['interface']['## time']),'failed_expiry_not_published');
     $assert(in_array($a,$b->peers(),true),'failure_injection_keeps_real_peer');
@@ -63,8 +66,21 @@ try {
     $assert(count($b->readClients())===2 && in_array($a,$b->peers(),true),'failed_delete_keeps_identity');
     $b->fault=false; $b->shutdownClient();
     $assert(count($b->readClients())===1 && !in_array($a,$b->peers(),true) && in_array($other,$b->peers(),true),'delete_retry_revokes_real_peer_only');
+    [$a,$other]=$seed();
+    $originalMode=$b->getWGType();
+    $b->fault=true;
+    try { $b->switchAmnezia(silent:true); } catch (RuntimeException $error) {}
+    $realPeers=trim($b->execSynthetic([$originalMode,'show','wg0','peers']));
+    $assert($b->hasWireguardPending() && $b->getWGType()===$originalMode && str_contains($realPeers,$a), 'failed_mode_change_preserves_runtime_and_confirmed_mode');
+    $b->fault=false;
+    $retried=$b->retryWireguardApply();
+    $assert($retried && $b->getWGType()!==$originalMode && !$b->hasWireguardPending(), 'retry_finishes_protocol_switch');
+    $checkPeers=trim($b->execSynthetic([$b->getWGType(),'show','wg0','peers']));
+    $profile=$b->readClients()[0];
+    $assert(!$b->sshFailed && str_contains($checkPeers,$a) && str_contains($checkPeers,$other)
+        && isset($profile['peers'][0]['PresharedKey'])===($b->getWGType()==='awg'), 'new_protocol_has_real_peers_and_matching_profile');
     $failed = in_array(false,$checks,true);
-    echo json_encode(['mode'=>$mode,'checks'=>$checks,'status'=>$failed?'FAIL':'PASS','transport'=>'local-exec-original-commands','backend'=>$mode==='wg'?'kernel':(file_exists('/run/amneziawg/wg0.sock')?'amneziawg-go':'kernel')]), "\n";
+    echo json_encode(['mode'=>$mode,'checks'=>$checks,'status'=>$failed?'FAIL':'PASS','transport'=>'local-exec-original-commands','backend'=>$originalBackend]), "\n";
 } catch(Throwable $e) { echo json_encode(['mode'=>$mode,'status'=>'ERROR','exception'=>get_class($e),'line'=>$e->getLine(),'checks'=>$checks]), "\n"; exit(2);
 } finally { $b->fault=false; $b->ssh($b->getWGType().'-quick down wg0 >/dev/null 2>&1'); }
 

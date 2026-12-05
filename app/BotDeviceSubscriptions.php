@@ -266,7 +266,7 @@ trait BotDeviceSubscriptions
 
     private static function deviceIdle(array $record): array
     {
-        return array_intersect_key($record, array_flip(['owner', 'name', 'relay', 'owner_tag', 'self'])) + ['state' => 'idle'];
+        return array_intersect_key($record, array_flip(['owner', 'name', 'relay', 'owner_tag', 'self', 'operator_expires', 'operator_quota'])) + ['state' => 'idle'];
     }
 
     private function deviceRelayReady(string $relay, array $routes): bool
@@ -458,6 +458,7 @@ trait BotDeviceSubscriptions
                 return true;
             }
             $approve = $decision === 'approve';
+            if ($approve && isset($d['operator_expires']) && (int) $d['operator_expires'] <= time()) return false;
             if ($approve && (!in_array($d['state'], ['pending','applying'], true)
                 || ($d['state'] === 'pending' && $d['expires'] <= time()))) return false;
             if (!$approve && ($decision !== 'revoke' || !in_array($d['state'], ['active','applying','revoking'], true))) return false;
@@ -473,6 +474,11 @@ trait BotDeviceSubscriptions
                 if (in_array($email, array_map(static fn($c) => strtolower((string) ($c['email'] ?? '')), $clients), true)) throw new RuntimeException('Device account collision');
                 $clients[] = ['device_slot' => $slot, 'email' => $email, 'protocol_source' => bin2hex(random_bytes(16))];
                 $index = array_key_last($clients);
+                if (isset($d['operator_expires'], $d['operator_quota'])) {
+                    $clients[$index]['time'] = (int) $d['operator_expires'];
+                    $clients[$index]['traffic'] = (int) $d['operator_quota'];
+                    $clients[$index]['operator_route'] = $d['relay'];
+                }
                 $pac = $this->getPacConf();
                 if (($pac['transport'] ?? '') === 'Reality') $clients[$index]['flow'] = 'xtls-rprx-vision';
                 if ($nodes = $this->exitAutoNodes($pac)) $clients[$index]['exit'] = $nodes;

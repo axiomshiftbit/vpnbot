@@ -7,6 +7,7 @@ foreach (glob(__DIR__ . '/../app/*.php') as $source) {
 }
 register_shutdown_function(static function () use ($dir) {
     foreach (glob($dir . '/*') as $file) unlink($file);
+    foreach (glob($dir . '/.lock.*') as $file) unlink($file);
     rmdir($dir);
 });
 file_put_contents("$dir/config.php", '<?php $c = ["admin" => [123, 456]];');
@@ -26,8 +27,10 @@ class XrayMenuAlertFixture extends Bot
         $this->i18n = $translations;
         $this->language = 'ru';
         $this->admin = true;
+        $this->lockDir = $dir . '/';
         $this->limit = 10;
-        $this->input = ['chat' => 123, 'message_id' => 1, 'callback' => '', 'message' => ''];
+        $this->input = ['from' => 123, 'chat' => 123, 'message_id' => 1, 'callback' => '', 'message' => ''];
+        $this->input_raw = ['callback_query' => ['message' => ['chat' => ['id' => 123, 'type' => 'private']]]];
         $this->settings = self::PAC_DEFAULTS + ['transport' => 'Reality'];
         $this->clients = $this->clients1 = "$dir/clients.json";
     }
@@ -75,12 +78,12 @@ foreach (['ru', 'en'] as $language) {
     $bot = new XrayMenuAlertFixture($i, $dir);
     $bot->language = $language;
     $bot->notifyLimit(7);
-    if (array_column($bot->sent, 0) !== [123, 456]) throw new RuntimeException('Limit notification must reach every administrator');
+    if (array_column($bot->sent, 0) !== [123]) throw new RuntimeException('Unredacted limit notification belongs to the owner only');
     foreach ($bot->sent as [$chat, $text, $buttons]) {
         $bot->input['callback'] = $buttons[0][0]['callback_data'];
         $bot->action();
     }
-    if ($bot->selected !== [7, 7]) throw new RuntimeException('Limit notification must select the affected client');
+    if ($bot->selected !== [7]) throw new RuntimeException('Owner notification must select the affected client once');
     $checks++;
 }
 echo "PASS $checks main Xray menu and alert dispatch scenarios\n";

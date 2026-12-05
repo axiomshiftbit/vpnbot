@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../app/bot.php';
+require_once __DIR__ . '/managed_protocol_fixture.php';
 require_once __DIR__ . '/../app/i18n.php';
 
 class ConnectionExportTransport {
@@ -73,12 +74,17 @@ try {
     ManagedProtocol::writeJson("$root/protocol-services.status.json", ['bindings' => $bindings]);
     $source = ManagedProtocol::xraySource($client); $prefix = "/xc $source";
     $bot->syncXrayProtocolUsers(); $profiles = [];
+    foreach (array_keys(ManagedProtocol::NAMES) as $protocol) managedProtocolFixtureApplied($bot->protocolStore($protocol));
     foreach (['vless' => 'VLESS'] + ManagedProtocol::NAMES as $p => $_) {
         foreach ($bot->connectionFormats($p) as $format => $_) {
             $value = $bot->connectionExport($source, $p, $format); $profiles[$p][$format] = $value;
             if ($p === 'masque') { connectionCheck($value['inbounds'][0]['listen'] === '127.0.0.1' && $value['outbounds'][0]['protocol'] === 'masque', 'MASQUE выдаёт полный нативный профиль'); continue; }
             if ($p === 'snolc') { connectionCheck(is_string($value) && str_starts_with($value, 'PK'), 'snolc выдаёт настоящий ZIP'); continue; }
-            if (in_array($format, ['uri', 'sr'], true)) continue;
+            if ($p === 'mieru' && $format === 'native') {
+                connectionCheck($value['activeProfile'] === $client['email'] && $value['socks5Port'] === 1080, 'Нативный Mieru содержит имя и локальные порты');
+                continue;
+            }
+            if (in_array($format, ['uri', 'native-uri', 'sr'], true)) continue;
             $key = in_array($format, ['cl', 'clj'], true) ? 'proxies' : 'outbounds';
             connectionCheck(array_keys($value) === [$key], "$p/$format: только подключение");
             connectionCheck(count($value[$key]) === ($p === 'shadowtls' && $format === 'si' ? 2 : 1), "$p/$format: все необходимые звенья");
@@ -108,12 +114,15 @@ try {
         connectionCheck($uri['host'] === '[2001:db8::1]' && rawurldecode($uri[$p === 'anytls' ? 'user' : 'pass']) === 'p@:/#%?+', 'IPv6 и символы пароля URI не искажаются');
     }
     $bot->protocolStore('anytls')->configureOption('client.fingerprint', 'firefox');
+    managedProtocolFixtureApplied($bot->protocolStore('anytls'));
     connectionCheck($bot->connectionExport($source, 'anytls', 'cl')['proxies'][0]['client-fingerprint'] === 'firefox', 'Fingerprint сохранён');
     connectionCheck(str_contains($bot->connectionExport($source, 'anytls', 'sr'), 'firefox'), 'Fingerprint доступен для ручного ввода Shadowrocket');
     connectionCheck(str_starts_with($bot->connectionExport($source, 'anytls', 'uri'), 'anytls://'), 'Базовая ссылка доступна отдельно от расширенных параметров');
     $bot->protocolStore('tuic')->configureOption('client.heartbeat', '20s');
+    managedProtocolFixtureApplied($bot->protocolStore('tuic'));
     connectionCheck($bot->connectionExport($source, 'tuic', 'si')['outbounds'][0]['heartbeat'] === '20s', 'Расширенные настройки TUIC сохранены');
     $bot->protocolStore('shadowtls')->configureOption('multiplex.enabled', true);
+    managedProtocolFixtureApplied($bot->protocolStore('shadowtls'));
     connectionCheck($bot->connectionExport($source, 'shadowtls', 'si')['outbounds'][0]['multiplex']['enabled'], 'ShadowTLS mux сохранён');
     foreach (['Reality', 'Websocket', 'xhttp', 'trojan-grpc'] as $transport) {
         $bot->conf['transport'] = $transport;
@@ -156,7 +165,10 @@ try {
                 $file = $files[0]['document'];
                 connectionCheck(!str_contains($file->postname, '/') && !str_contains($file->postname, '?'), 'Имя файла безопасно');
                 if ($p === 'snolc') { connectionCheck($file->mime === 'application/zip' && str_starts_with($file->data, 'PK'), 'Нативный ZIP отправлен без изменения байтов'); }
-                elseif (!in_array($format, ['uri', 'sr'], true)) {
+                elseif ($format === 'native-uri') {
+                    connectionCheck($file->mime === 'text/plain' && str_ends_with($file->postname, '.txt')
+                        && str_starts_with($file->data, 'mieru://'), 'Полная нативная ссылка Mieru отправлена текстовым файлом');
+                } elseif (!in_array($format, ['uri', 'sr'], true)) {
                     $parsed = $format === 'cl' ? yaml_parse($file->data) : json_decode($file->data, true, 512, JSON_THROW_ON_ERROR);
                     connectionCheck($parsed === $bot->connectionExport($source, $p, $format), 'Файл действительно содержит выбранный формат');
                 }

@@ -174,7 +174,8 @@ trait BotProtocols
         if ($protocol === 'anytls') $settings += ['cover_host' => $domain, 'port' => 443];
         $current = $store->read()['settings'];
         foreach ($settings as $key => $value) if (($current[$key] ?? null) !== $value) {
-            $store->configure($settings);
+            if ($protocol === 'anytls') $this->applyAnyTlsSettings($settings);
+            else $store->configure($settings);
             break;
         }
     }
@@ -220,6 +221,26 @@ trait BotProtocols
             if ($sni !== '' && ManagedProtocol::hostname($sni) && !filter_var($sni, FILTER_VALIDATE_IP)) $names[] = $sni;
         }
         return array_values(array_unique($names));
+    }
+
+    private function protocolReadinessIssue(ManagedProtocol $store, array $state, ?array $status = null): string
+    {
+        try {
+            if (!$this->protocolPortApplied($store->protocol, $state)) {
+                return $this->t('Внешний порт ещё не применён. Проверьте Settings → Ports.', 'The external port is not applied yet. Check Settings → Ports.');
+            }
+            $status ??= $store->status();
+            if (!$status['stale']) {
+                if (($status['phase'] ?? '') === 'error') {
+                    return $this->t('Служба не применила текущую конфигурацию. Проверьте состояние протокола.', 'The service has not applied the current configuration. Check the protocol status.');
+                }
+                if (!empty($status['running']) && ($status['revision'] ?? null) === $state['revision']
+                    && ($status['phase'] ?? 'running') === 'running') return '';
+            }
+        } catch (RuntimeException $e) {
+            // A temporarily unreadable optional status must leave the primary subscription usable.
+        }
+        return $this->t('Служба пока не подтвердила работу этой ревизии. Повторите позже.', 'The service has not confirmed this revision is running. Try again later.');
     }
 
     public function managedProtocolDomainLines(): array
@@ -471,6 +492,11 @@ trait BotProtocols
             $state = $store->read();
             $on = !$state['enabled'];
             if ($on && !empty($state['settings']['self_hosted'])) $this->prepareProtocolSelfHost();
+            if ($protocol === 'anytls') {
+                $this->applyAnyTlsSettings([], $on);
+                $this->syncXrayProtocolUsers();
+                return;
+            }
             $store->configure([], $on);
             try {
                 (new ProtocolModules($this->protocolModulesFile))->set($protocol, $on);
@@ -744,8 +770,12 @@ trait BotProtocols
                 }
                 if (in_array($protocol, ['anytls', 'shadowtls'], true)) $settings['self_hosted'] = false;
                 if ($protocol === 'anytls') $settings['cover_host'] = '';
-                $store->configure($settings + ['blocked_ips' => filter_var($this->ip, FILTER_VALIDATE_IP) ? [$this->ip] : []]);
-                $this->syncManagedUpstreams();
+                $settings['blocked_ips'] = filter_var($this->ip, FILTER_VALIDATE_IP) ? [$this->ip] : [];
+                if ($protocol === 'anytls') $this->applyAnyTlsSettings($settings);
+                else {
+                    $store->configure($settings);
+                    $this->syncManagedUpstreams();
+                }
             } else throw new InvalidArgumentException($this->t('Неизвестное поле', 'Unknown field'));
             $this->protocolMenu($protocol, $id);
         } catch (Throwable $e) {
@@ -880,22 +910,75 @@ trait BotProtocols
 
     public function syncManagedUpstreams(): void
     {
+        if (!is_file($this->upstreamFile)) return;
+        if (!$this->withLock('anytls-route', function () {
+            $this->writeAnyTlsRoute($this->protocolStore('anytls')->read());
+            return true;
+        })) throw new RuntimeException($this->t('Не удалось заблокировать настройки AnyTLS', 'Could not lock the AnyTLS settings'));
+    }
+
+    private function applyAnyTlsSettings(array $settings, ?bool $enabled = null): void
+    {
+        $committed = $this->withLock('anytls-route', function () use ($settings, $enabled) {
+            $store = $this->protocolStore('anytls');
+            $modules = new ProtocolModules($this->protocolModulesFile);
+            $previousModule = $enabled === null ? null : $modules->enabled('anytls');
+            $routeApplied = false;
+            try {
+                // change holds the state lock through validation and the final desired.json write.
+                $store->change(function (&$state) use ($store, $settings, $enabled, $modules, &$routeApplied) {
+                    $state['settings'] = array_replace($state['settings'], $settings);
+                    if ($enabled !== null) $state['enabled'] = $enabled;
+                    $store->validate($state);
+                    $this->writeAnyTlsRoute($state, isset($settings['sni']));
+                    $routeApplied = true;
+                    if ($enabled !== null) $modules->set('anytls', $enabled);
+                });
+            } catch (Throwable $error) {
+                if ($routeApplied) {
+                    // The file write may already have reached disk; reconcile from the durable state.
+                    $current = $store->read();
+                    try {
+                        $this->writeAnyTlsRoute($current);
+                    } finally {
+                        if ($enabled !== null && $current['enabled'] !== $enabled && $modules->enabled('anytls') === $enabled) {
+                            $modules->set('anytls', $previousModule);
+                        }
+                    }
+                }
+                throw $error;
+            }
+            return true;
+        });
+        if (!$committed) throw new RuntimeException($this->t('Не удалось заблокировать настройки AnyTLS', 'Could not lock the AnyTLS settings'));
+    }
+
+    protected function writeAnyTlsRoute(array $s, bool $checkSni = false): void
+    {
         $path = $this->upstreamFile;
-        if (!is_file($path)) return;
-        $s = $this->protocolStore('anytls')->read();
         $sni = $s['settings']['sni'];
-        if ($sni !== '' && (!ManagedProtocol::hostname($sni) || filter_var($sni, FILTER_VALIDATE_IP))) return;
         $pac = $this->getPacConf();
         $reserved = array_merge([(string) ($pac['domain'] ?? '')], $pac['domain_aliases'] ?? []);
-        $conf = file_get_contents($path);
-        preg_match_all('~^\s*([^#\s;]+)\s+(?:reality|naive|ocserv)\s*;~m', $conf, $matches);
-        $reserved = array_merge($reserved, $matches[1]);
-        if ($s['enabled'] && in_array(strtolower($sni), array_map('strtolower', $reserved), true)) {
-            throw new RuntimeException($this->t('Это SNI уже используется другим сервисом', 'This SNI is already used by another service'));
+        $edit = function (string $conf) use ($s, $sni, $reserved, $checkSni) {
+            if (($s['enabled'] || $checkSni) && $sni !== '') {
+                preg_match_all('~^\s*([^#\s;]+)\s+(?:reality|naive|ocserv)\s*;~mi', $conf, $matches);
+                if (in_array(strtolower($sni), array_map('strtolower', array_merge($reserved, $matches[1])), true)) {
+                    throw new InvalidArgumentException($this->t('Это SNI уже используется другим сервисом', 'This SNI is already used by another service'));
+                }
+            }
+            if (preg_match_all('/^\s*#anytls\s*$/m', $conf) !== 2) {
+                throw new RuntimeException($this->t('Не найдены границы маршрута AnyTLS в NGINX', 'The AnyTLS route markers are missing in NGINX'));
+            }
+            return self::upstreamReplace($conf, '#anytls', $s['enabled'] && $sni !== '' ? "$sni anytls_bridge;" : '# disabled');
+        };
+        if (!is_file($path) && !$s['enabled']) {
+            // Initial setup may precede installation of the managed upstream template.
+            if ($checkSni && $sni !== '' && in_array(strtolower($sni), array_map('strtolower', $reserved), true)) {
+                throw new InvalidArgumentException($this->t('Это SNI уже используется другим сервисом', 'This SNI is already used by another service'));
+            }
+            return;
         }
-        $body = $s['enabled'] && $sni !== '' ? "$sni anytls_bridge;" : '# disabled';
-        if (preg_match_all('/^\s*#anytls\s*$/m', $conf) !== 2
-            || !$this->editUpstream(fn($conf) => self::upstreamReplace($conf, '#anytls', $body))) {
+        if (!$this->editUpstream($edit)) {
             throw new RuntimeException($this->t('Маршрут AnyTLS не применён. Проверьте миграцию и доступность NGINX', 'The AnyTLS route is not applied. Check the migration and NGINX availability'));
         }
     }
@@ -1040,10 +1123,8 @@ trait BotProtocols
             }
             if (!$this->allowSubscriptionFetch($account)) return;
             $status = $store->status();
-            if ($status['stale'] || empty($status['running']) || ($status['revision'] ?? null) !== $s['revision']
-                || !$this->protocolPortApplied($protocol, $s)) {
-                throw new RuntimeException($this->t('Состояние ещё не применено', 'The state is not applied yet'));
-            }
+            $issue = $this->protocolReadinessIssue($store, $s, $status);
+            if ($issue !== '') throw new RuntimeException($issue);
             $document = $store->profileDocument($id, $format, $s, $endpoint);
             $u = $s['users'][$id]; $usage = $store->usage();
             header('Profile-Title: base64:' . base64_encode($u['name']));

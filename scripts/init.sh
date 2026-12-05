@@ -71,7 +71,9 @@ normalize_admin_id() {
     if [ -z "$ADMIN_ID" ] && [ -t 0 ]; then
         read -r -p 'Telegram ID владельца бота (число, например от @userinfobot): ' ADMIN_ID || true
     fi
-    ADMIN_ID="$(printf '%s' "$ADMIN_ID" | tr -d ' \t\r\n')"
+    # Trim only surrounding whitespace. Embedded characters are never digits.
+    ADMIN_ID="${ADMIN_ID#"${ADMIN_ID%%[![:space:]]*}"}"
+    ADMIN_ID="${ADMIN_ID%"${ADMIN_ID##*[![:space:]]}"}"
     if ! [[ "$ADMIN_ID" =~ ^[1-9][0-9]{0,15}$ ]]; then
         echo "Укажите владельца бота: VPNBOT_ADMIN_ID=<ваш числовой Telegram ID> (узнать можно у @userinfobot)" >&2
         exit 1

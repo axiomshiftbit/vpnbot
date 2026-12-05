@@ -3,8 +3,10 @@ require '/app/config.php'; require '/app/bot.php'; require '/app/i18n.php'; requ
 $warnings=[];
 set_error_handler(function($s,$m) use (&$warnings){if(error_reporting()&$s)$warnings[]=$m;return true;});
 class TtProofTransport {public array $calls=[];public function call($method,$data,$json=0){$this->calls[]=[$method,$data];return ['ok'=>true,'result'=>['message_id'=>1,'chat'=>['id'=>1]]];}}
-$b=new Bot($c['key'],$i);$b->transport=new TtProofTransport();$b->language='ru';$b->admin=true;
-$b->input=['chat'=>1,'from'=>1,'message_id'=>1,'callback_id'=>'audit','username'=>'audit','message'=>'','callback'=>''];
+$owner=AdminAccess::owner($c);
+if ($owner===null) throw new RuntimeException('Synthetic stand owner required');
+$b=new Bot($c['key'],$i);$b->transport=new TtProofTransport();$b->panelActor=$owner;$b->panelGrant=AdminAccess::version($c,$owner);$b->language='ru';$b->admin=true;
+$b->input=['chat'=>(int)$owner,'from'=>(int)$owner,'message_id'=>1,'callback_id'=>'audit','username'=>'audit','message'=>'','callback'=>''];
 if(($argv[1]??'')==='stats')$result=$b->ttClientStats();
 elseif(($argv[1]??'')==='restart')$result=$b->restartTt();
 elseif(($argv[1]??'')==='menu'){

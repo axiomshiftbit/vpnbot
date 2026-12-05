@@ -251,7 +251,12 @@ trait BotManagedNodes
                 if ($operation === 'restore' && ($request['request']['value']['tls'] ?? null) === []) $request['request']['value']['tls'] = (object) [];
             }
         }
-        return $this->managedNodeTransport($id, 'rpc', $request);
+        if (!$this->administrativeUpdate) return $this->managedNodeTransport($id, 'rpc', $request);
+        $actor = $this->input['from'] ?? null;
+        return AdminAccess::authorised(__DIR__.'/config.php', $actor, $this->adminVersion, function ($config) use ($id, $actor, $request) {
+            if (!$this->administrativeDialog() || !AdminAccess::nodePermitted($config, $actor, $this->adminVersion, $id, $request)) throw new DomainException('Node action not permitted');
+            return $this->managedNodeTransport($id, 'rpc', $request);
+        });
     }
 
     /**
@@ -433,14 +438,19 @@ trait BotManagedNodes
         }
         // Only the node's explicit lists_missing (NodeListsDigestException) triggers a full resend;
         // a timeout or a busy node may have queued the first request.
+        $authority = $this->administrativeUpdate
+            ? ['actor' => (string) $this->input['from'], 'version' => $this->adminVersion, 'channel' => $this->operatorChannel()]
+            : ['actor' => 'system', 'channel' => 'service'];
+        $authority += ['node' => $id, 'operation' => $operation];
+        if ($this->scheduledNodeWork && $operation !== 'configure') throw new DomainException('Unscheduled node operation');
         $job = $this->managedNodeRpc($id, $request);
         if (!preg_match('~^[a-f0-9]{32}$~D', (string) ($job['job'] ?? ''))) throw new RuntimeException('Invalid node job');
         $before = array_intersect_key($exit, array_flip(['link', 'managed_profile', 'policy']));
         $draft = $usesDraft ? array_intersect_key($node, array_flip(['draft', 'draft_generation'])) : [];
         $origin = array_intersect_key($this->input ?? [], array_flip(['chat','message_id']));
         $subject = $operation === 'rotate' && is_string($value) ? $value : '';
-        $this->managedNodeWrite($id, static function (&$node) use ($job, $before, $operation, $origin, $subject, $draft, $listsSent, $autoLists) {
-            $node['job'] = ['id' => $job['job'], 'operation' => $operation, 'before' => $before, 'phase' => 'waiting', 'started' => time(), 'origin' => $origin, 'subject' => $subject, 'draft' => $draft];
+        $this->managedNodeWrite($id, static function (&$node) use ($job, $before, $operation, $origin, $subject, $draft, $listsSent, $autoLists, $authority) {
+            $node['job'] = ['id' => $job['job'], 'operation' => $operation, 'authority' => $authority, 'before' => $before, 'phase' => 'waiting', 'started' => time(), 'origin' => $origin, 'subject' => $subject, 'draft' => $draft];
             if ($listsSent !== null) $node['job']['lists_sent'] = $listsSent;
             if ($autoLists !== null) $node['job']['lists_auto'] = $autoLists;
             if ($draft && ($node['draft'] ?? null) === $draft['draft']) unset($node['draft'], $node['draft_generation']);
@@ -526,11 +536,25 @@ trait BotManagedNodes
         if (!$pending) {
             // A remote restart discards WireGuard's ephemeral session even
             // when its long-term keys and exported profile stay unchanged.
-            if (in_array($this->exitNodes()[$id]['managed_profile']['channel'] ?? '', ['wireguard', 'amnezia'], true)) {
-                $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
-                if ($this->managedNodeUseProfile($id, $profile, $status['options'] ?? []) !== '') throw new RuntimeException('Client configuration rejected');
+            try {
+                if (in_array($this->exitNodes()[$id]['managed_profile']['channel'] ?? '', ['wireguard', 'amnezia'], true)) {
+                    $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
+                    if ($this->managedNodeUseProfile($id, $profile, $status['options'] ?? []) !== '') throw new RuntimeException('Client configuration rejected');
+                }
+                if (!$this->managedNodeTrafficReady($id)) throw new RuntimeException('Restarted node traffic probe failed');
+            } catch (Throwable $error) {
+                if (($saved['operation'] ?? '') !== 'restart' || ($job['result']['restarted'] ?? false) !== true || !empty($status['pending'])) throw $error;
+                // A restart has no generation to confirm. Allow time for the data path to reconnect.
+                if (time() - (int) ($saved['started'] ?? 0) < 120) return;
+                $this->managedNodeFinish($id, $saved, static function (&$node) use ($status) {
+                    $node['job'] = null;
+                    $node['status'] = $status;
+                    $node['checked'] = time();
+                    $node['error'] = 'restart_traffic_unavailable';
+                    unset($node['error_stage'], $node['error_reason']);
+                });
+                return;
             }
-            if (!$this->managedNodeTrafficReady($id)) throw new RuntimeException('Restarted node traffic probe failed');
         }
         $status = $this->managedNodeRpc($id, ['action' => 'status']);
         // The change is confirmed: report it now. A failed copy keeps the previous one and
@@ -577,6 +601,10 @@ trait BotManagedNodes
     /** What the node or the traffic check refused, and what to do about it. */
     private function managedNodeFailureText(array $node): string
     {
+        if (($node['error'] ?? '') === 'restart_traffic_unavailable') {
+            return $this->t('Нода перезапущена, но трафик через неё недоступен. Проверьте соединение или восстановите настройки из копии.',
+                'The node restarted, but traffic through it is unavailable. Check connectivity or restore the saved settings.');
+        }
         $what = match (($node['error'] ?? '') === 'probe_failed' ? 'probe_failed' : (string) ($node['error_reason'] ?? '')) {
             'probe_failed' => $this->t('нода применила изменение, но проверка трафика через неё не прошла. Нода сама возвращается к прежним настройкам',
                 'the node applied the change, but the traffic check through it failed. The node returns to its previous settings by itself'),
@@ -656,6 +684,7 @@ trait BotManagedNodes
     }
 
     private int $managedNodeJobsAt = 0;
+    private bool $scheduledNodeWork = false;
 
     /**
      * Poll only nodes with a running job, at most every 5 seconds and not before the node
@@ -673,6 +702,13 @@ trait BotManagedNodes
     }
 
     public function checkManagedNodes(): void
+    {
+        $this->scheduledNodeWork = true;
+        try { $this->maintainManagedNodes(); }
+        finally { $this->scheduledNodeWork = false; }
+    }
+
+    private function maintainManagedNodes(): void
     {
         if ($this->managedNodeCronAt && time() - $this->managedNodeCronAt < 15) return;
         $this->managedNodeCronAt = time();
@@ -922,15 +958,20 @@ trait BotManagedNodes
                 $before = $this->managedNodes()[$id] ?? null;
                 if (!$before || !$before['connected']) throw new RuntimeException('Node not enrolled');
                 $parts = preg_split('~\s+~', trim((string) $text));
-                if (count($parts) !== 4 || !preg_match('~^[0-9]{1,5}$~D', $parts[1]) || $this->exitAddressProblem($parts[0]) !== '') throw new RuntimeException('Invalid endpoint');
+                if (count($parts) !== 4 || !filter_var($parts[0], FILTER_VALIDATE_IP)
+                    || !preg_match('~^[0-9]{1,5}$~D', $parts[1]) || (int) $parts[1] < 1 || (int) $parts[1] > 65535
+                    || $this->exitAddressProblem($parts[0]) !== '') throw new RuntimeException('Invalid endpoint');
                 if (str_contains($parts[0], ':') && !$this->exitIpv6Network()) throw new RuntimeException('IPv6 is not prepared');
-                $this->managedNodeTransport($id, 'restore-source');
+                $target = ['address' => $parts[0], 'port' => (int) $parts[1], 'host_key' => $parts[2] . ' ' . $parts[3]];
+                // The local helper checks the candidate against the very same endpoint/host-key
+                // parser as rebind, before the durable recovery flag or any connection attempt.
+                $this->managedNodeTransport($id, 'restore-source', $target);
                 // Persist protection before changing the endpoint. A crash must
                 // never let cron overwrite the recovery source with defaults.
                 $this->managedNodeWrite($id, static function (&$node) { $node['recovery_required'] = true; });
                 // A lost helper reply is ambiguous: the endpoint may already
                 // have changed. Keep recovery protection even on failure.
-                $reply = $this->managedNodeTransport($id, 'rebind', ['address' => $parts[0], 'port' => (int) $parts[1], 'host_key' => $parts[2] . ' ' . $parts[3]]);
+                $reply = $this->managedNodeTransport($id, 'rebind', $target);
                 $this->managedNodeWrite($id, static function (&$node) use ($reply) {
                     $node['status'] = $reply['status']; $node['checked'] = time(); $node['job'] = null;
                     unset($node['draft'], $node['draft_generation'], $node['error']);
@@ -1010,6 +1051,20 @@ trait BotManagedNodes
     private function managedNodeOperationScreen(string $id, array $job): void
     {
         if (empty($job['origin']['chat']) || empty($job['origin']['message_id'])) return;
+        $authority = $job['authority'] ?? null;
+        if ($authority !== null && ($authority['actor'] ?? 'system') === 'system') return;
+        try {
+            $config = $this->administrativeConfig();
+            // Pre-migration jobs have no trusted actor or transport. Show the private owner a neutral notice.
+            if (!$authority || !AdminAccess::nodePermitted($config, $authority['actor'], $authority['version'] ?? '', $id, ['action'=>'submit'])
+                || (string) $job['origin']['chat'] !== $authority['actor'] || ($authority['channel'] ?? '') === 'panel' && $this->panelActor !== $authority['actor']) {
+                if ($owner = AdminAccess::owner($config)) $this->operatorDirect($owner, $this->t('Задание ноды завершено. Проверьте состояние в личном кабинете.', 'Node job completed. Review its status in the private console.'));
+                return;
+            }
+        } catch (Throwable $error) {
+            error_log('managed node: completion notice unavailable');
+            return;
+        }
         $input = $this->input;
         try {
             $this->input = array_replace($input ?? [], array_intersect_key($job['origin'], array_flip(['chat', 'message_id'])));
@@ -1019,8 +1074,11 @@ trait BotManagedNodes
                 // notice instead of replacing the menu they are working in.
                 $this->send($this->input['chat'], self::esc($node['name'])."\n".(empty($node['error'])
                     ? $this->t('✅ Завершено: ', '✅ Completed: ').self::esc($this->managedNodeOperationLabel($job))
-                    : (($node['error'] ?? '') === 'code_upgrade_failed' ? $this->managedNodeUpgradeFailure((string) ($node['error_stage'] ?? ''))
-                    : $this->t('↩️ Не применено, нода вернула прежнее состояние: ', '↩️ Not applied, the node restored its previous state: ').self::esc($this->managedNodeOperationLabel($job)))));
+                    : match ($node['error']) {
+                        'code_upgrade_failed' => $this->managedNodeUpgradeFailure((string) ($node['error_stage'] ?? '')),
+                        'restart_traffic_unavailable' => $this->managedNodeFailureText($node),
+                        default => $this->t('↩️ Не применено, нода вернула прежнее состояние: ', '↩️ Not applied, the node restored its previous state: ').self::esc($this->managedNodeOperationLabel($job)),
+                    }));
             } else {
                 $this->managedNodeMenu($id);
             }

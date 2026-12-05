@@ -3,6 +3,7 @@
 trait BotWireguardState
 {
     private bool $wireguardApplyCommit = false;
+    private ?bool $wireguardTargetMode = null;
 
     protected function wireguardPendingPath(): string
     {
@@ -25,7 +26,10 @@ trait BotWireguardState
             || !preg_match('~^[a-f0-9]{32}$~D', $intent['id'] ?? '') || !is_string($intent['config'] ?? null)
             || !in_array($intent['phase'] ?? '', ['pending', 'applied'], true) || !is_bool($intent['switch'] ?? null)
             || !array_key_exists('clients', $intent) || ($intent['clients'] !== null && !is_array($intent['clients']))
-            || !is_array($intent['remap'] ?? null)) throw new RuntimeException('WireGuard pending state is invalid');
+            || !is_array($intent['remap'] ?? null)
+            || (isset($intent['amnezia']) && (!is_array($intent['amnezia']) || !in_array($intent['amnezia']['amnezia'] ?? null, [0, 1], true)))) {
+            throw new RuntimeException('WireGuard pending state is invalid');
+        }
         return $intent;
     }
 
@@ -75,11 +79,31 @@ trait BotWireguardState
     private function applyWireguardPendingLocked(array $intent): bool
     {
         if ($intent['phase'] !== 'applied') {
-            if ($this->restartWG($intent['config'], $intent['switch']) === false || !$this->verifyWireguardPeers($intent['config'])) return false;
-            $this->wireguardApplyCommit = true;
+            $settings = $intent['amnezia'] ?? null;
+            $this->wireguardTargetMode = $settings === null ? null : (bool) $settings['amnezia'];
             try {
+                if ($this->restartWG($intent['config'], $intent['switch']) === false || !$this->verifyWireguardPeers($intent['config'])) return false;
+                $this->wireguardApplyCommit = true;
                 if ($intent['clients'] !== null && $this->saveClients($intent['clients']) === false) return false;
-            } finally { $this->wireguardApplyCommit = false; }
+                if ($settings !== null) {
+                    $prefix = $this->getInstanceWG(1);
+                    $this->pacConfUpdate(static function (&$pac) use ($settings, $prefix) {
+                        foreach (['amnezia', 'amnezia_keys', 'presharedkey', 'amnezia_keepalive'] as $name) {
+                            if (array_key_exists($name, $settings)) $pac[$prefix . $name] = $settings[$name];
+                            else unset($pac[$prefix . $name]);
+                        }
+                        if (isset($settings['guarded_metadata'])) {
+                            foreach (['amnezia_tpl', 'amnezia_last_rotation'] as $name) {
+                                if (array_key_exists($name, $settings['guarded_metadata'])) $pac[$prefix . $name] = $settings['guarded_metadata'][$name];
+                                else unset($pac[$prefix . $name]);
+                            }
+                        }
+                    });
+                }
+            } finally {
+                $this->wireguardApplyCommit = false;
+                $this->wireguardTargetMode = null;
+            }
             $intent['phase'] = 'applied';
             if (!$this->writeWireguardPending($intent)) return false;
         }
@@ -88,10 +112,16 @@ trait BotWireguardState
 
     public function applyWgConfig(string $conf, ?array $clients = null, bool $switch = false, array $remap = []): bool
     {
-        return $this->withWireguardLock(function () use ($conf, $clients, $switch, $remap) {
-            if ($this->hasWireguardPending() || empty($this->parseWireGuardConfig($conf)['interface'])) return false;
+        return $this->stageWireguardConfig($conf, $clients, $switch, $remap);
+    }
+
+    private function stageWireguardConfig(string $conf, ?array $clients, bool $switch, array $remap, ?array $amnezia = null, ?string $replaceIntent = null): bool
+    {
+        return $this->withWireguardLock(function () use ($conf, $clients, $switch, $remap, $amnezia, $replaceIntent) {
+            if (($this->readWireguardPending()['id'] ?? null) !== $replaceIntent || empty($this->parseWireGuardConfig($conf)['interface'])) return false;
             $intent = ['version' => 1, 'id' => bin2hex(random_bytes(16)), 'service' => $this->getInstanceWG(),
                 'phase' => 'pending', 'config' => $conf, 'clients' => $clients, 'switch' => $switch, 'remap' => $remap];
+            if ($amnezia !== null) $intent['amnezia'] = $amnezia;
             // Intent появляется раньше SSH и раньше изменения clients.json.
             if (!$this->writeWireguardPending($intent)) return false;
             return $this->applyWireguardPendingLocked($intent);

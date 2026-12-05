@@ -8,6 +8,8 @@ class NodeScreenFixture extends Bot {
     public array $menus = [];
     public array $sent = [];
     public function __construct() {}
+    protected function administrativeConfig(): array { return ['admin'=>[777]]; }
+    protected function operatorDirect(string $recipient,string $text,array $buttons=[]):bool { $this->sent[]=[(int)$recipient,$text]; return true; }
     public function getPacConf() { return $this->state; }
     public function setPacConf(array $state) { $this->state = $state; return true; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
@@ -19,6 +21,7 @@ class NodeScreenFixture extends Bot {
 $checks = 0;
 $check = static function ($ok, $name) use (&$checks) { $checks++; if (!$ok) throw new RuntimeException('FAIL '.$name); };
 $job = ['id' => str_repeat('a', 32), 'operation' => 'configure', 'subject' => '', 'origin' => ['chat' => 777, 'message_id' => 50]];
+$job['authority'] = ['actor'=>'777','version'=>AdminAccess::version(['admin'=>[777]],777),'node'=>'aabbccdd','operation'=>'configure','channel'=>'telegram'];
 $fresh = static fn() => ['managed_nodes' => ['aabbccdd' => ['name' => 'yt', 'connected' => true, 'job' => $job]]];
 
 $bot = new NodeScreenFixture();

@@ -17,6 +17,7 @@ class ToggleFixtureBot extends Bot {
     public function protocolMenu(string $protocol, string $id = '', int $page = 0): void {}
     public function protocolError(string $message, string $back = '/protocolModules', string $retry = ''): void { throw new RuntimeException($message); }
     public function syncManagedUpstreams(): void {}
+    protected function writeAnyTlsRoute(array $state, bool $checkSni = false): void {}
     public function syncXrayProtocolUsers(): void {}
     public function getPacConf() { return self::PAC_DEFAULTS; }
     public function prepareProtocolSelfHost(): void {

@@ -415,10 +415,10 @@ trait BotNodeRoutes
         if (!$list || (!$list['routes'] && !$list['rulesets'])) { $this->nodeRoutesMenu($id, $kind, 0, $this->t('Экспортировать нечего', 'Nothing to export')); return; }
         $name = trim((string) preg_replace('~[^A-Za-z0-9._-]+~', '_', (string) $node['name']), '_.') ?: $id;
         $text = $this->exitExportText(['name' => $node['name'] . ' · ' . $kind, 'routes' => $list['routes'], 'rulesets' => $list['rulesets']]);
-        $this->sendFile($this->input['chat'], new CURLStringFile($text, "node-$kind-$name.txt", 'text/plain'),
+        $result = $this->sendFile($this->input['chat'], new CURLStringFile($text, "node-$kind-$name.txt", 'text/plain'),
             $this->t('Список ноды. Импорт: «📥 Импорт» в списке любой ноды, в маршрутах узла выхода или в списке основного бота.',
                 'Node list. Import: 📥 Import in any node list, in exit node routes or in a main-bot list.'));
-        $this->nodeRoutesMenu($id, $kind, 0, $this->t('Файл отправлен', 'File sent'));
+        $this->nodeRoutesMenu($id, $kind, 0, $this->exitExportNotice($result));
     }
 
     public function nodeRoutesClear(string $id, string $kind, bool $confirmed): void

@@ -11,17 +11,26 @@ function vaultCheck(bool $ok, string $label): void {
 }
 class VaultDisplayTransport {
     public array $calls = [];
+    public function lastText(): array {
+        foreach (array_reverse($this->calls) as [$method, $data]) {
+            if ($method === 'sendMessage' || $method === 'editMessageText') return $data;
+        }
+        throw new RuntimeException('Missing fixture message');
+    }
     public function call($method, $data, $json = 0) {
         $this->calls[] = [$method, $data];
         return ['ok' => true, 'result' => ['message_id' => count($this->calls)]];
     }
 }
 class VaultDisplayBot extends Bot {
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public array $conf = [];
     public bool $writable = true;
     public function __construct(array $i) {
         $this->admin = true; $this->i18n = $i; $this->language = 'ru'; $this->key = 'fixture:bot-token';
-        $this->input = ['chat' => 1, 'message_id' => 1, 'message' => '', 'reply' => false];
+        $this->panelActor = '1';
+        $this->panelGrant = AdminAccess::version($this->administrativeConfig(), 1);
+        $this->input = ['from' => 1, 'chat' => 1, 'message_id' => 1, 'message' => '', 'reply' => false];
         $this->transport = new VaultDisplayTransport();
     }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
@@ -49,7 +58,7 @@ try {
         vaultCheck((fileperms("$dir/$file") & 0777) === 0600, 'Закрытые права файла');
     }
     $bot->input['callback'] = '/panelShowPswd'; $bot->action();
-    [, $data] = end($bot->transport->calls);
+    $data = $bot->transport->lastText();
     vaultCheck(str_contains($data['text'], '<span class="tg-spoiler">Fixture &lt; &amp; &gt; password</span>'), 'Реальный callback отдаёт экранированный спойлер');
     vaultCheck(!str_contains($data['text'], $hash), 'Хеш не выдаётся вместо пароля');
     $calls = count($bot->transport->calls); $bot->admin = false;
@@ -91,7 +100,7 @@ try {
     }
     vaultCheck($bot->conf['panelpswd'] === $hash, 'Длина пароля не допускает усечение bcrypt');
     unlink("$dir/password-display.json");
-    $bot->input['callback'] = '/panelShowPswd'; $bot->action(); [, $data] = end($bot->transport->calls);
+    $bot->input['callback'] = '/panelShowPswd'; $bot->action(); $data = $bot->transport->lastText();
     vaultCheck(str_contains($data['text'], 'только хеш') && !str_contains($data['text'], $plain), 'Старый пароль не выдумывается из хеша');
     file_put_contents("$dir/initial_password.txt", "stale fixture\n"); chmod("$dir/initial_password.txt", 0600);
     vaultCheck(PanelPasswordVault::reveal($dir, $hash, $bot->key) === null, 'Устаревший bootstrap пароль не выдаётся');
@@ -102,9 +111,15 @@ try {
     file_put_contents("$dir/initial_password.txt", $plain . "\n"); chmod("$dir/initial_password.txt", 0600);
     $panel = new Panel($bot, ['key' => $bot->key, 'admin' => [1]], new PanelStore($dir));
     $_SERVER['REMOTE_ADDR'] = '127.0.0.1'; $_POST = ['password' => $plain];
-    $login = new ReflectionMethod(Panel::class, 'login'); $login->invoke($panel);
-    vaultCheck(PanelPasswordVault::reveal($dir, $hash, $bot->key) === $plain, 'Успешный настоящий вход восстанавливает копию для просмотра');
-    vaultCheck(!file_exists("$dir/initial_password.txt"), 'Стартовый пароль в открытом виде удаляется после входа');
+    $login = new ReflectionMethod(Panel::class, 'login'); ob_start(); $login->invoke($panel);
+    vaultCheck(!(json_decode(ob_get_clean(), true)['ok'] ?? true), 'общий пароль не выдаёт персональную сессию');
+    $challenges = new PanelLogin($dir);
+    $request = $challenges->start();
+    $_POST = $request + ['code' => $challenges->confirm($request['challenge'], '1', AdminAccess::version(['admin'=>[1]], '1'))];
+    ob_start(); $login->invoke($panel);
+    vaultCheck((json_decode(ob_get_clean(), true)['ok'] ?? false), 'Личный код выдаёт сессию');
+    vaultCheck(PanelPasswordVault::reveal($dir, $hash, $bot->key) === $plain, 'Миграция стартового пароля в защищённую копию');
+    vaultCheck(!file_exists("$dir/initial_password.txt"), 'Миграция удаляет открытый стартовый пароль');
     $bot->writable = false;
     try { $panel->setPassword('CLI write failure fixture'); throw new LogicException('write succeeded'); }
     catch (RuntimeException $e) {}
@@ -112,7 +127,7 @@ try {
     $bot->writable = true;
     $panel->setPassword('CLI replacement fixture');
     vaultCheck(PanelPasswordVault::reveal($dir, $bot->conf['panelpswd'], $bot->key) === 'CLI replacement fixture', 'Смена через Panel/CLI обновляет копию');
-    $bot->panelPswdSet('generated view fixture', true); [, $data] = end($bot->transport->calls);
+    $bot->panelPswdSet('generated view fixture', true); $data = $bot->transport->lastText();
     vaultCheck(str_contains($data['text'], 'tg-spoiler'), 'Новый пароль тоже скрыт спойлером');
 } finally {
     ob_end_clean(); putenv($oldDirectory === false ? 'PANEL_DIR' : 'PANEL_DIR=' . $oldDirectory);

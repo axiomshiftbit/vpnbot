@@ -258,10 +258,12 @@ class Manager:
             if 'xray' in data or data.get('cover') or data.get('warp_mode', 'off') != 'off' or any(data.get(channel, {}).get('enabled') for channel in ('wireguard', 'amnezia')):
                 self.runtime.ensure_keys(value)
         elif name == 'peers':
+            active_before = {(peer['id'], peer.get('channel', 'vless')) for peer in value['peers'] if peer['enabled']}
             value['peers'] = data
             for peer in data:
-                channel=peer.get('channel','vless')
-                if channel != 'vless': value['options'].setdefault(channel,{})['enabled']=True
+                channel = peer.get('channel', 'vless')
+                if channel != 'vless' and peer['enabled'] and (peer['id'], channel) not in active_before:
+                    value['options'].setdefault(channel, {})['enabled'] = True
             if any(peer.get('channel','vless') != 'vless' for peer in data): self.runtime.ensure_keys(value)
         elif name == 'rotate':
             if data == 'controller':

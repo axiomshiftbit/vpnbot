@@ -1,6 +1,8 @@
 <?php
 
 require_once __DIR__ . '/PanelTransport.php';
+require_once __DIR__ . '/PanelLogin.php';
+require_once __DIR__ . '/../AdminAccess.php';
 
 /**
  * Веб-панель управления ботом — полноценная замена Telegram-интерфейса.
@@ -11,7 +13,7 @@ require_once __DIR__ . '/PanelTransport.php';
  *
  * Доступ — только с отдельного слушателя unit (порт PANEL_PORT), который
  * проброшен на 127.0.0.1 хоста: снаружи панели нет вообще, ходить в неё
- * полагается через `ssh -L`. Пароль — второй барьер, а не единственный.
+ * полагается через `ssh -L`. Для входа требуется личное подтверждение администратора.
  */
 class Panel
 {
@@ -24,12 +26,16 @@ class Panel
     private const SERIAL_WAIT = 30;
 
     /** Действия, меняющие состояние: только POST (см. route()). */
-    private const MUTATING = ['login', 'logout', 'click', 'text', 'upload', 'reset', 'tload', 'tsave', 'dismiss'];
+    private const MUTATING = ['login', 'login/start', 'logout', 'click', 'text', 'upload', 'reset', 'tload', 'tsave', 'dismiss'];
 
     private $bot;
     private $key;
     private $admins;
     private $store;
+    private PanelStore $rootStore;
+    private array $roster;
+    private ?string $rosterFile;
+    private string $actingVersion = '';
     private $transport;
     private $prefix;
     /** Чьей личностью действует текущая сессия — заполняет authed(), см. §1 плана мультиадминства. */
@@ -39,12 +45,11 @@ class Panel
     {
         $this->bot       = $bot;
         $this->key       = (string) ($c['key'] ?? '');
-        // Старые версии addAdmin() клали в config.php сырой текст ответа, то
-        // есть id строкой. Строгие in_array() ниже и список на странице входа
-        // ждут целые: со строками второй админ получал «unknown admin», а
-        // JSON.parse на странице падал на &quot;. Bot::auth() сравнивает так же.
         $this->admins    = array_values(array_map('intval', (array) ($c['admin'] ?? [])));
         $this->store     = $store ?: new PanelStore(self::dataDir());
+        $this->rootStore = $this->store;
+        $this->roster = array_intersect_key($c, ['admin'=>true, 'admin_access'=>true]);
+        $this->rosterFile = $store === null ? __DIR__ . '/../config.php' : null;
         $this->transport = new PanelTransport($this->store);
         $this->prefix    = '/panel' . $bot->getHashBot();
     }
@@ -326,6 +331,11 @@ class Panel
             return $this->json(['ok' => false, 'error' => 'method not allowed'], 405);
         }
 
+        if ('login/start' === $action && $post) {
+            if ($this->key === '' || !$this->rateHit()) return $this->json(['ok'=>false], 429);
+            return $this->json(['ok'=>true] + (new PanelLogin($this->rootStore->dir()))->start());
+        }
+
         if ('login' === $action && $post) {
             return $this->login();
         }
@@ -336,6 +346,11 @@ class Panel
             }
 
             return $this->json(['ok' => false, 'error' => 'auth'], 401);
+        }
+
+        if (in_array($action, ['editor','tload','tsave','diag','upload'], true)
+            && AdminAccess::role($this->currentRoster(), $this->actingAdmin) !== 'owner') {
+            return $this->json(['ok'=>false, 'error'=>'access denied'], 403);
         }
 
         // Статика редактора шаблонов лежит в /app/webapp и наружу отдаётся
@@ -362,6 +377,9 @@ class Panel
 
             case 'state':
                 return $this->state();
+
+            case 'session':
+                return $this->json($this->sessionInfo());
 
             case 'diag':
                 return $this->diag();
@@ -392,40 +410,16 @@ class Panel
 
     // ── аутентификация ──────────────────────────────────────────────────────
 
-    /**
-     * Пароль хранится хешем в pac.json (как adpswd у AdGuard). Если его ещё
-     * нет — генерируем и кладём открытый текст в файл рядом со стором: до
-     * первого входа других каналов доставки нет, а SSH-доступ у владельца по
-     * условию есть.
-     */
-    public function ensurePassword()
-    {
-        $plain = $this->bot->pacConfUpdate(function (&$conf) {
-            if (!empty($conf['panelpswd'])) return null;
-            $plain = bin2hex(random_bytes(9));
-            $conf['panelpswd'] = password_hash($plain, PASSWORD_DEFAULT);
-            if ('' !== $this->key && !PanelPasswordVault::remember($this->store->dir(), $plain, $conf['panelpswd'], $this->key)) throw new RuntimeException(Lang::t('Не удалось сохранить защищённую копию пароля', 'Could not save the protected password copy'));
-            return $plain;
-        });
-        if ($plain === null) return null;
-        $f = $this->store->dir() . '/initial_password.txt';
-        @touch($f);
-        @chmod($f, 0600);
-        file_put_contents($f, "$plain\n");
-
-        return $plain;
-    }
-
     public function setPassword($plain)
     {
         if (strlen((string) $plain) < 8 || strlen((string) $plain) > 72) throw new InvalidArgumentException(Lang::t('Пароль панели: от 8 до 72 байт', 'Panel password: 8 to 72 bytes'));
         $hash = $this->bot->pacConfUpdate(function (&$conf) use ($plain) {
             $conf['panelpswd'] = password_hash((string) $plain, PASSWORD_DEFAULT);
-            if ('' !== $this->key && !PanelPasswordVault::remember($this->store->dir(), (string) $plain, $conf['panelpswd'], $this->key)) throw new RuntimeException(Lang::t('Не удалось сохранить защищённую копию пароля', 'Could not save the protected password copy'));
+            if ('' !== $this->key && !PanelPasswordVault::remember($this->rootStore->dir(), (string) $plain, $conf['panelpswd'], $this->key)) throw new RuntimeException(Lang::t('Не удалось сохранить защищённую копию пароля', 'Could not save the protected password copy'));
             return $conf['panelpswd'];
         });
-        @unlink($this->store->dir() . '/initial_password.txt');
-        PanelPasswordVault::settle($this->store->dir(), $hash);
+        @unlink($this->rootStore->dir() . '/initial_password.txt');
+        PanelPasswordVault::settle($this->rootStore->dir(), $hash);
     }
 
     private function passwordHash()
@@ -435,45 +429,32 @@ class Panel
         return (string) (is_array($conf) ? ($conf['panelpswd'] ?? '') : '');
     }
 
+    private function currentRoster(): array
+    {
+        return $this->rosterFile === null ? $this->roster : AdminAccess::read($this->rosterFile);
+    }
+
     private function login()
     {
-        // Попытку считаем ДО проверки пароля и одной операцией под локом:
-        // «прочитать счётчик → проверить → записать» разными вызовами — это
-        // check-then-act, а панель обслуживают до 4 воркеров unit, так что
-        // параллельные POST'ы видели один и тот же счётчик и лимит 5/300с
-        // превращался в «5 на каждый одновременный запрос».
-        if (!$this->rateHit()) {
-            return $this->json(['ok' => false, 'error' => 'too many attempts'], 429);
-        }
-        $hash = $this->passwordHash();
-        $pass = (string) ($_POST['password'] ?? '');
-        if ('' === $hash || !password_verify($pass, $hash)) {
-            // Пауза сглаживает перебор и разницу во времени между «пароль не
-            // задан» и «пароль неверный».
-            usleep(300000);
-
-            return $this->json(['ok' => false, 'error' => 'wrong password'], 403);
-        }
-        // Пароль общий на всю панель, а вот действовать после входа можно от
-        // имени любого из настроенных админов (мультиадминство): при одном
-        // админе выбора нет.
-        $admin = $this->admins[0] ?? 0;
-        if (count($this->admins) > 1) {
-            $chosen = (int) ($_POST['admin'] ?? 0);
-            if (!in_array($chosen, $this->admins, true)) {
-                return $this->json(['ok' => false, 'error' => 'unknown admin'], 400);
-            }
-            $admin = $chosen;
+        if (!$this->rateHit()) return $this->json(['ok'=>false, 'error'=>'too many attempts'], 429);
+        $challenge = $_POST['challenge'] ?? '';
+        $browser = $_POST['browser'] ?? '';
+        $code = $_POST['code'] ?? '';
+        if (!is_string($challenge) || !is_string($browser) || !is_string($code)) return $this->json(['ok'=>false], 400);
+        $proof = (new PanelLogin($this->rootStore->dir()))->consume($challenge, $browser, $code);
+        if ($this->key === '' || $proof === null
+            || !hash_equals(AdminAccess::version($this->currentRoster(), $proof['actor']), $proof['version'])) {
+            return $this->json(['ok'=>false, 'error'=>'personal confirmation required'], 403);
         }
         $this->rateClear();
-        // Вход подтвердил действующий хеш: копия для просмотра в боте
-        // обновляется, а записи старого формата и стартовый пароль удаляются.
-        if (PanelPasswordVault::remember($this->store->dir(), $pass, $hash, $this->key)) {
-            PanelPasswordVault::settle($this->store->dir(), $hash);
+        $initial = $this->rootStore->dir() . '/initial_password.txt';
+        if (is_file($initial)) {
+            PanelPasswordVault::reveal($this->rootStore->dir(), $this->passwordHash(), $this->key);
+            @unlink($initial);
         }
-        $this->issueSession($admin);
-
-        return $this->json(['ok' => true, 'admin' => $admin]);
+        $this->actingVersion = $proof['version'];
+        $this->issueSession((int) $proof['actor']);
+        return $this->json(['ok'=>true, 'admin'=>(int) $proof['actor']]);
     }
 
     /** Подписанная кука сессии от имени $admin на TTL от текущего момента. */
@@ -483,7 +464,7 @@ class Panel
         // Входы в одну секунду должны отзываться независимо. Одного срока
         // и admin ID недостаточно: выход отзывал сразу обе одинаковые куки.
         $nonce = bin2hex(random_bytes(16));
-        $value = $exp . '.' . $admin . '.' . $nonce . '.' . $this->sign($exp, $admin, $nonce);
+        $value = $exp . '.' . $admin . '.' . $nonce . '.' . $this->sign($exp, $admin, $nonce, $this->actingVersion);
         setcookie(self::COOKIE, $value, [
             'expires'  => $exp,
             'path'     => $this->prefix . '/',
@@ -511,7 +492,7 @@ class Panel
         // Вышедшую сессию запоминаем как отозванную до её истечения.
         $v = (string) ($_COOKIE[self::COOKIE] ?? '');
         if (preg_match('~^(\d+)\.~', $v, $m)) {
-            $this->revoked($v, (int) $m[1]);
+            if (!$this->revoked($v, (int) $m[1])) return $this->json(['ok'=>false, 'error'=>'logout unavailable'], 503);
         }
         setcookie(self::COOKIE, '', [
             'expires'  => 1,
@@ -526,109 +507,46 @@ class Panel
         return $this->json(['ok' => true]);
     }
 
-    /**
-     * Подпись куки завязана и на токен бота, и на текущий хеш пароля: смена
-     * пароля разом обнуляет все выданные сессии.
-     *
-     * $admin входит в подпись начиная с мультиадминства — иначе один
-     * авторизованный админ мог бы переписать себе cookie на чужой id и
-     * действовать от чужого имени без пароля. По умолчанию — admins[0], чтобы
-     * старый однопараметрический вызов (в т.ч. в тестах) остался рабочим.
-     */
-    private function sign($exp, $admin = null, string $nonce = '')
+    /** Changing either the personal grant or the panel password invalidates the signature. */
+    private function sign($exp, $admin, string $nonce, string $version): string
     {
-        $admin ??= $this->admins[0] ?? 0;
-
-        return hash_hmac('sha256', "panel|$exp|$admin|" . $this->passwordHash() . ($nonce !== '' ? '|' . $nonce : ''), $this->key);
+        return hash_hmac('sha256', "personal-panel|$exp|$admin|$nonce|$version|" . $this->passwordHash(), $this->key);
     }
 
     public function authed()
     {
-        // Секрет подписи — токен бота, соль — хеш пароля. Пока пароля нет,
-        // login() всё равно никого не пускает, но кука проверялась бы по
-        // "panel|<exp>|" с ключом $c['key'] — а на свежей установке (config.php
-        // ещё без токена) он пуст, то есть подпись считается из одних лишь
-        // общеизвестных данных и подделывается тривиально. Нет пароля или
-        // ключа — нет и сессий.
-        if ('' === $this->key || '' === $this->passwordHash()) {
-            return false;
-        }
-        $v = (string) ($_COOKIE[self::COOKIE] ?? '');
-        if (preg_match('~^(\d+)\.(-?\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$~D', $v, $m)) {
-            $exp = (int) $m[1]; $admin = (int) $m[2];
-            if ($exp < time() || !in_array($admin, $this->admins, true)
-                || !hash_equals($this->sign($exp, $admin, $m[3]), $m[4]) || $this->revoked($v)) return false;
-            $this->actingAdmin = $admin;
-            return true;
-        }
-        // Трёхчастная кука — мультиадминство (exp.adminId.hmac). Двухчастная —
-        // прежний формат для установок с одним админом: он не менялся, чтобы
-        // не рвать уже выданные сессии там, где выбирать всё равно не из чего.
-        if (preg_match('~^(\d+)\.(-?\d+)\.([0-9a-f]{64})$~D', $v, $m)) {
-            $exp   = (int) $m[1];
-            $admin = (int) $m[2];
-            if ($exp < time() || !in_array($admin, $this->admins, true)) {
-                return false;
-            }
-            if (!hash_equals($this->sign($exp, $admin), $m[3]) || $this->revoked($v)) {
-                return false;
-            }
-            $this->actingAdmin = $admin;
-
-            return true;
-        }
-        if (preg_match('~^(\d+)\.([0-9a-f]{64})$~D', $v, $m)) {
-            $exp = (int) $m[1];
-            if ($exp < time() || !hash_equals($this->sign($exp), $m[2]) || $this->revoked($v)) {
-                return false;
-            }
-            $this->actingAdmin = $this->admins[0] ?? 0;
-
-            return true;
-        }
-
-        return false;
+        $this->actingAdmin = null;
+        $this->actingVersion = '';
+        $cookie = (string) ($_COOKIE[self::COOKIE] ?? '');
+        if ($this->key === '' || !preg_match('~\A(\d+)\.([1-9]\d{0,15})\.([a-f0-9]{32})\.([a-f0-9]{64})\z~', $cookie, $m)) return false;
+        $version = AdminAccess::version($this->currentRoster(), $m[2]);
+        if ($version === '' || (int) $m[1] <= time() || !hash_equals($this->sign($m[1], $m[2], $m[3], $version), $m[4])
+            || $this->revoked($cookie)) return false;
+        $this->actingAdmin = (int) $m[2];
+        $this->actingVersion = $version;
+        // A grant change also hides content retained under the old scope.
+        $this->store = self::actorStore($this->rootStore, $m[2], $version);
+        $this->transport = new PanelTransport($this->store, $m[2]);
+        return true;
     }
 
-    /**
-     * Список вышедших сессий: отпечаток куки => её срок. С $until запись
-     * добавляется, без него — только проверка. Истёкшие записи выбрасываются
-     * при каждом обращении, так что список не длиннее числа выходов за TTL.
-     * Если файл не открыть, сессия не считается отозванной: иначе сломанный
-     * файл запер бы панель, а проверка подписи остаётся.
-     */
+    public static function actorStore(PanelStore $root, string $actor, string $version): PanelStore
+    {
+        return new PanelStore($root->dir() . '/actors/' . hash('sha256', $actor . '|' . $version));
+    }
+
     private function revoked($cookie, $until = 0)
     {
-        $f = $this->store->dir() . '/revoked.json';
-        if (!$until && !is_file($f)) {
-            return false;
+        try {
+            return $this->rootStore->sessionRevocation((string) $cookie, (int) $until);
+        } catch (PanelStoreWriteException $e) {
+            return !$until;
         }
-        $h = @fopen($f, 'c+');
-        if (!$h) {
-            return false;
-        }
-        @chmod($f, 0600);
-        flock($h, $until ? LOCK_EX : LOCK_SH);
-        $list = json_decode((string) stream_get_contents($h), true);
-        $list = array_filter(is_array($list) ? $list : [], fn ($exp) => is_int($exp) && $exp >= time());
-        $id   = hash('sha256', (string) $cookie);
-        $hit  = isset($list[$id]);
-        if ($until) {
-            $list[$id] = (int) $until;
-            rewind($h);
-            ftruncate($h, 0);
-            fwrite($h, (string) json_encode($list));
-            fflush($h);
-        }
-        flock($h, LOCK_UN);
-        fclose($h);
-
-        return $hit;
     }
 
     private function rateFile()
     {
-        return $this->store->dir() . '/login_attempts.json';
+        return $this->rootStore->dir() . '/login_attempts.json';
     }
 
     /**
@@ -641,11 +559,7 @@ class Panel
     {
         $f = $this->rateFile();
         $h = @fopen($f, 'c+');
-        if (!$h) {
-            // Посчитать не вышло — пускаем к проверке пароля: иначе сломанный
-            // файл запер бы админа снаружи навсегда, а барьер пароля остаётся.
-            return true;
-        }
+        if (!$h) return false;
         @chmod($f, 0600);
         flock($h, LOCK_EX);
         $t   = json_decode((string) stream_get_contents($h), true);
@@ -676,6 +590,13 @@ class Panel
     // JSON (вместе с кавычками или угловыми скобками, чтобы не задеть
     // комментарии и код).
     private const UI_EN = [
+        ['ru' => 'Начать вход', 'en' => 'Start sign-in'],
+        ['ru' => 'Одноразовый код из Telegram', 'en' => 'One-time code from Telegram'],
+        ['ru' => 'Войти', 'en' => 'Sign in'],
+        ['ru' => 'Слишком много попыток. Повторите через пять минут.', 'en' => 'Too many attempts. Try again in five minutes.'],
+        ['ru' => 'Код недействителен. Проверьте код или обновите страницу для нового входа.', 'en' => 'Invalid code. Check the code or reload this page to start again.'],
+        ['ru' => 'Отправьте боту в личном чате команду /panelcode ', 'en' => 'Send this command in a private chat with the bot: /panelcode '],
+        ['ru' => 'Не удалось связаться с панелью. Повторите попытку.', 'en' => 'Could not reach the panel. Try again.'],
         ['ru' => 'lang="ru"', 'en' => 'lang="en"'],
         ['ru' => '>очистить<', 'en' => '>clear<'],
         ['ru' => '>выход<', 'en' => '>sign out<'],
@@ -733,19 +654,11 @@ class Panel
         header('Cache-Control: no-store');
         self::csp();
         $html = self::localize((string) file_get_contents(__DIR__ . '/ui.html'));
-        // Список id — не секрет: те же id уже видны любому админу в
-        // configMenu() бота. Отдаём его только когда есть из чего выбирать —
-        // однo-админские установки страницу логина не меняют вовсе.
-        $admins = count($this->admins) > 1 ? $this->admins : [];
         echo strtr($html, [
             '{{PREFIX}}' => htmlspecialchars($this->prefix, ENT_QUOTES),
             '{{AUTH}}'   => $authed ? '1' : '0',
             '{{NOTE}}'   => htmlspecialchars($this->bootNote(), ENT_QUOTES),
-            // HEX_TAG/HEX_AMP на случай, если id когда-нибудь перестанут быть
-            // строго числовыми (сейчас гарантируют это CLI и auto-bootstrap в
-            // Bot::auth()) — иначе "</script>" в значении вырвался бы из
-            // JS-строки, а htmlspecialchars() сам по себе "/" не трогает.
-            '{{ADMINS}}' => htmlspecialchars(json_encode($admins, JSON_HEX_TAG | JSON_HEX_AMP), ENT_QUOTES),
+
         ]);
     }
 
@@ -768,10 +681,6 @@ class Panel
         if (empty($this->admins)) {
             return Lang::t('Бот ещё не присвоен: в config.php пуст $c[\'admin\']. Задайте свой Telegram-id: php panel.php admin <id>', 'The bot is not assigned yet: $c[\'admin\'] is empty in config.php. Set your Telegram id: php panel.php admin <id>');
         }
-        if ('' === $this->passwordHash()) {
-            return Lang::t('Пароль не задан: php panel.php passwd', 'No password set: php panel.php passwd');
-        }
-
         return '';
     }
 
@@ -801,24 +710,27 @@ class Panel
      * меню, тут дублировать нечего). ttl — единственное, что браузер не может
      * узнать сам: кука httponly и JS её не читает.
      */
+    private function sessionInfo(): array
+    {
+        $expiry = (int) explode('.', (string) ($_COOKIE[self::COOKIE] ?? ''))[0];
+        $owner = AdminAccess::role($this->currentRoster(), $this->actingAdmin) === 'owner';
+        return [
+            'ok' => true,
+            'admin' => $this->chatId(),
+            'ttl' => max(0, $expiry - time()),
+            'upload_limit' => $owner ? $this->uploadLimit() : 0,
+        ];
+    }
+
     private function diag()
     {
-        $exp = 0;
-        if (preg_match('~^(\d+)\.~', (string) ($_COOKIE[self::COOKIE] ?? ''), $m)) {
-            $exp = (int) $m[1];
-        }
         $state = $this->store->read();
-
-        return $this->json([
-            'ok'           => true,
-            'admin'        => $this->chatId(),
-            'admin_count'  => count($this->admins),
-            'ttl'          => max(0, $exp - time()),
-            'messages'     => count($state['messages']),
-            'rev'          => $state['rev'],
-            'store_bytes'  => @filesize($this->store->dir() . '/state.json') ?: 0,
-            'disk_free'    => @disk_free_space($this->store->dir()),
-            'upload_limit' => $this->uploadLimit(),
+        return $this->json($this->sessionInfo() + [
+            'admin_count' => count($this->admins),
+            'messages' => count($state['messages']),
+            'rev' => $state['rev'],
+            'store_bytes' => @filesize($this->store->dir() . '/state.json') ?: 0,
+            'disk_free' => @disk_free_space($this->store->dir()),
         ]);
     }
 
@@ -1259,7 +1171,7 @@ class Panel
 
     private function chatId()
     {
-        return $this->actingAdmin ?? $this->admins[0] ?? 0;
+        return $this->actingAdmin ?? 0;
     }
 
     /**
@@ -1322,11 +1234,10 @@ class Panel
      */
     private function serial(callable $fn)
     {
-        $f = $this->store->dir() . '/dispatch.lock';
+        $f = $this->rootStore->dir() . '/dispatch.lock';
         $h = @fopen($f, 'c');
         if (!$h) {
-            // Как в rateHit(): сломанный файл блокировки не должен запирать панель.
-            return $fn();
+            return $this->json(['ok'=>false, 'error'=>'dispatch unavailable'], 503);
         }
         @chmod($f, 0600);
         $until = microtime(true) + self::SERIAL_WAIT;
@@ -1339,6 +1250,7 @@ class Panel
             usleep(200000);
         }
         try {
+            if (!$this->authed()) return $this->json(['ok'=>false, 'error'=>'auth'], 401);
             return $fn();
         } finally {
             flock($h, LOCK_UN);
@@ -1349,6 +1261,8 @@ class Panel
     /** Подключает панельный транспорт к боту (и путь скачивания файлов). */
     public function attach()
     {
+        $this->bot->panelActor = $this->actingAdmin === null ? null : (string) $this->actingAdmin;
+        $this->bot->panelGrant = $this->actingVersion;
         $this->bot->transport = $this->transport;
         $this->bot->file      = $this->store->filesDir();
     }

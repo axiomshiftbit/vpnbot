@@ -14,6 +14,8 @@ def expected_checks():
         checks = ['restored-profile-HTTP', 'restored-profile-HTTPS', 'internal-network-isolated']
         if protocol == 'mieru':
             checks.append('restored-profile-UDP')
+        if protocol == 'tuic':
+            checks.append('inherited-server-ALPN')
         names.update(f'{protocol}/{client}/{check}' for client in clients for check in checks)
     for http in ('h2', 'h3'):
         names.update((f'masque/{http}/restored-profile-TCP', f'masque/{http}/internal-network-isolated'))

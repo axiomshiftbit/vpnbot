@@ -18,6 +18,7 @@ class ProtocolDisableBot extends Bot
     public function protocolModulesMenu(): void {}
     public function protocolMenu(string $protocol, string $id = '', int $page = 0): void {}
     public function syncManagedUpstreams(): void {}
+    protected function writeAnyTlsRoute(array $state, bool $checkSni = false): void {}
     public function syncXrayProtocolUsers(): void {}
     public function protocolError(string $message, string $back, string $retry = ''): void { throw new RuntimeException($message); }
 }

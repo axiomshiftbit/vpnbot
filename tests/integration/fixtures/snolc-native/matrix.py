@@ -1,5 +1,6 @@
 """Матрица snolc: клиент из ZIP бота против контейнера проверяемого образа."""
 from pathlib import Path
+from failover import check_failover
 import concurrent.futures, contextlib, copy, hashlib, json, os, signal, socket, statistics, struct, subprocess, sys, threading, time, zipfile
 
 LAB = Path(__file__).resolve().parent
@@ -372,6 +373,8 @@ def main():
     binary = (CLIENT / 'runtime/bin/snolc').read_bytes()
     check('client-is-glibc-build', b'/lib64/ld-linux-x86-64.so.2' in binary[:4096])
     check('client-version', subprocess.run([str(CLIENT / 'runtime/bin/snolc'), '--version'], capture_output=True).stdout.strip() == VERSION)
+    failover = check_failover(CLIENT, PUBLIC)
+    check('client-failover-to-second-DNS-answer', failover['ok'], failover)
 
     start('main', profile(a), 1085)
     check('tcp-small', recover())

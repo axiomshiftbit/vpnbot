@@ -27,6 +27,7 @@ class OcTransactionFixture extends Bot {
         return $ok;
     }
     public function change(string $pass): bool { return $this->saveOcPassword('synthetic-user', $pass); }
+    public function changeExisting(string $user, string $pass): bool { return $this->saveOcPassword($user, $pass, true); }
     public function recover(): array { return $this->syncOcUsers(['synthetic-user']); }
 }
 if (($argv[1] ?? '') === 'crash-worker') {
@@ -45,6 +46,10 @@ try {
     $initial = ['ocserv_users' => ['synthetic-user' => $old], 'unrelated' => ['preserved' => true]];
     $raw = 'synthetic-user:*:' . crypt($old, '$6$synthetic$') . "\n";
     $seed = static function () use ($bot, $initial, $passwordFile, $raw) { $bot->setPacConf($initial); file_put_contents($passwordFile, $raw); };
+    $seed();
+    $before = $bot->getPacConf();
+    $assert(!$bot->changeExisting('removed-fixture', $next), 'a user removed before the write lock is never re-created');
+    $assert(file_get_contents($passwordFile) === $raw && $bot->getPacConf() === $before, 'stale target preserves both files');
     $seed(); $assert($bot->change($next), 'healthy update succeeds');
     $hash = explode(':', trim(file_get_contents($passwordFile)), 3)[2];
     $assert(hash_equals($hash, crypt($next, $hash)) && $bot->getPacConf()['ocserv_users']['synthetic-user'] === $next, 'both healthy states agree');

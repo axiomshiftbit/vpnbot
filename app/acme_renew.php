@@ -87,7 +87,7 @@ switch ($cmd) {
         }
         $text = $bot->acmeNotifyText($state, $result);
         $sent = 0;
-        foreach ((array) ($c['admin'] ?? []) as $admin) {
+        foreach (AdminAccess::owners($c) as $admin) {
             $r = $bot->send($admin, $text);
             $sent += !empty($r['ok']) ? 1 : 0;
         }

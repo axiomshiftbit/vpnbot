@@ -1,6 +1,10 @@
+import errno
 import json
 import os
 from pathlib import Path
+import select
+import signal
+import socket
 import sys
 import tempfile
 import subprocess
@@ -13,6 +17,7 @@ from snolc_service import SnolcSupervisor
 from snolc_config import install, install_patches, toml, main_config, PRIVATE_NETS, PATCHED
 from build_patches import build
 import protocol_modules
+import client as snolc_client
 import tomllib
 
 
@@ -198,6 +203,69 @@ class SnolcTests(unittest.TestCase):
         config = main_config(root, root / 'packages', root / 'state', False)
         self.assertEqual({'mode': 'off'}, config['control'])
         self.assertEqual('unix', main_config(root, root / 'packages', root / 'state', True)['control']['mode'])
+
+    def test_exported_client_retries_dns_addresses_and_keeps_both_pins(self):
+        # Only DNS and the native executable are doubled. The second address has a real TCP listener.
+        for family, working in [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')]:
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as directory:
+                try:
+                    target = socket.socket(family)
+                    self.addCleanup(target.close)
+                    target.bind((working, 0))
+                except OSError as exc:
+                    if family == socket.AF_INET6 and exc.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                        self.skipTest('IPv6 loopback is unavailable')
+                    raise
+                root = Path(directory)
+                target.listen()
+                port = target.getsockname()[1]
+                profile = {'schema': 'vpnbot.snolc.v1', 'version': '0.0.4', 'credential': '9' * 64,
+                           'server': {'host': 'two.snolc.test', 'port': port, 'ssh_public_key': 'ssh-ed25519 ' + 'A' * 68,
+                                      'noise_public_key': '8' * 64, 'ssh_password': 'fixture', 'server_id': 'fixture'}}
+                path = root / 'profile.json'; path.write_text(json.dumps(profile))
+                core = root / 'bin/snolc'; core.parent.mkdir()
+                core.write_text(
+                    '#!/usr/bin/env python3\nimport sys,socket,tomllib\nfrom pathlib import Path\n'
+                    'from urllib.parse import urlsplit\n'
+                    + f'if sys.argv[1] == "--version": print("snolc {snolc_client.PATCH_VERSION} wire 1"); sys.exit()\n'
+                    + 'if sys.argv[1] == "validate": sys.exit()\n'
+                    'cfg=Path(sys.argv[2]).parent\n'
+                    'line=tomllib.loads((cfg/"carrier.toml").read_text())["options"]\n'
+                    'noise=tomllib.loads((cfg/"protection.toml").read_text())["options"]\n'
+                    'assert Path(line["server_host_key"]).read_text().strip()=="ssh-ed25519 "+"A"*68\n'
+                    'assert Path(noise["server_public_key_file"]).read_text().strip()=="8"*64\n'
+                    'ep=urlsplit("//"+line["endpoint_ip"])\n'
+                    'with (cfg/"attempts").open("a") as f: print(ep.hostname,file=f)\n'
+                    'socket.create_connection((ep.hostname,ep.port),1).close()\n')
+                core.chmod(0o700)
+                lookups = []
+                def resolve(host, server_port, **kwargs):
+                    self.assertEqual('two.snolc.test', host); self.assertEqual(port, server_port)
+                    lookups.append(host)
+                    if len(lookups) == 2:
+                        raise socket.gaierror('temporary DNS failure')
+                    return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port)),
+                            (family, socket.SOCK_STREAM, 6, '', (working, port))]
+                connected = []
+                def retry(_delay):
+                    if select.select([target], [], [], 0)[0]:
+                        with target.accept()[0]:
+                            connected.append(True)
+                        raise KeyboardInterrupt
+                    attempts = root / 'config/attempts'
+                    if attempts.exists() and len(attempts.read_text().splitlines()) >= 3:
+                        raise KeyboardInterrupt
+                old_signal = signal.getsignal(signal.SIGTERM); old_mask = os.umask(0o077)
+                try:
+                    with patch.object(sys, 'argv', ['client.py', '--profile', str(path), '--directory', str(root)]), \
+                            patch.object(socket, 'getaddrinfo', side_effect=resolve), \
+                            patch.object(snolc_client.time, 'sleep', side_effect=retry):
+                        snolc_client.main()
+                finally:
+                    signal.signal(signal.SIGTERM, old_signal); os.umask(old_mask)
+                self.assertTrue(connected)
+                self.assertGreaterEqual(len(lookups), 3)
+                self.assertEqual(['127.0.0.2', working], (root / 'config/attempts').read_text().splitlines())
 
     def test_toml_roundtrip_does_not_inject_paths_or_keys(self):
         value = {'method': 'credential.add', 'value': '"\n[options]\r\\',

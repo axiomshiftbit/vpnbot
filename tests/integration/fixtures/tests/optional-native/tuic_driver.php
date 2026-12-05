@@ -26,6 +26,10 @@ if($action==='init') {
     $m->configure(['udp_mode'=>$argv[2]]);$result=['changed'=>true];
 } elseif($action==='congestion') {
     $m->configure(['congestion'=>$argv[2]]);$result=['changed'=>true];
+} elseif($action==='server-alpn') {
+    $previous=$m->read()['settings']['options']['server']['tls']['alpn']??null;
+    $m->configureOption('server.tls.alpn',json_decode($argv[2],true,flags:JSON_THROW_ON_ERROR));
+    $result=['previous'=>$previous];
 } elseif($action==='port') {
     $m->configure(['port'=>(int)$argv[2]]);$result=['changed'=>true];
 } elseif($action==='module') {

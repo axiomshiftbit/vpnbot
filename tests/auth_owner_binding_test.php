@@ -12,7 +12,7 @@ $check = static function (bool $ok, string $what) use (&$failed, &$count) { $cou
 $ref = new ReflectionMethod(Bot::class, 'auth');
 $lines = file($ref->getFileName());
 $body = implode('', array_slice($lines, $ref->getStartLine() - 1, $ref->getEndLine() - $ref->getStartLine() + 1));
-file_put_contents("$root/AuthFixture.php", "<?php class AuthFixture { public \$input = []; public \$admin = false;\n$body\n}\n");
+file_put_contents("$root/AuthFixture.php", "<?php class AuthFixture extends Bot { public function __construct() {}\n$body\n}\n");
 require "$root/AuthFixture.php";
 $log = "$root/errors.log";
 ini_set('log_errors', '1'); ini_set('display_errors', '0'); ini_set('error_log', $log);

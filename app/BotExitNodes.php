@@ -2911,9 +2911,15 @@ AWK;
         if ($node === null) { $this->exitNodesMenu($this->t('Узел не найден', 'Node not found')); return; }
         if (!$node['routes'] && !$node['rulesets']) { $this->exitRoutesMenu($id, 0, $this->t('Экспортировать нечего: маршрутов и наборов нет', 'Nothing to export: no routes or sets')); return; }
         $file = 'exit-routes-' . (trim((string) preg_replace('~[^A-Za-z0-9._-]+~', '_', $node['name']), '_.') ?: $id) . '.txt';
-        $this->sendFile($this->input['chat'], new CURLStringFile($this->exitExportText($node), $file, 'text/plain'),
+        $result = $this->sendFile($this->input['chat'], new CURLStringFile($this->exitExportText($node), $file, 'text/plain'),
             $this->t('Маршруты узла ', 'Routes of node ') . $this->exitName($id, $node) . $this->t('. Импорт: Маршруты → «Импорт» на любом узле или сервере.', '. Import: Routes → Import on any node or server.'));
-        $this->exitRoutesMenu($id, 0, $this->t('Файл отправлен', 'File sent'));
+        $this->exitRoutesMenu($id, 0, $this->exitExportNotice($result));
+    }
+
+    private function exitExportNotice($result): string
+    {
+        return ($result['ok'] ?? false) === true ? $this->t('Файл отправлен', 'File sent')
+            : $this->t('Telegram не подтвердил отправку файла. Повторите экспорт.', 'Telegram did not confirm file delivery. Retry the export.');
     }
 
     public function exitImportPrompt(string $id): void

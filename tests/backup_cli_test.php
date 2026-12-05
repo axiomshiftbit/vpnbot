@@ -19,6 +19,8 @@ class CliBot extends BackupCli
     public int $applied = 0;
     public function __construct(public string $root, array $translations, string $language = 'ru')
     {
+        $this->lockDir = $root . '/';
+        $this->clients = "$root/clients.json"; $this->clients1 = "$root/clients1.json";
         $this->i18n = $translations; $this->language = $language; Lang::$en = $language === 'en';
         $this->key = '1234567890:' . SECRET; $this->update = "$root/update.json"; $this->pac = "$root/pac.json";
         $this->cliOut = fopen('php://memory', 'w+'); $this->cliErr = fopen('php://memory', 'w+');

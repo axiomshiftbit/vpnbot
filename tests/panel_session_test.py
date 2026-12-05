@@ -65,7 +65,12 @@ $panel->route($_SERVER['REQUEST_URI']);
                             connection.close()
 
                     def login():
-                        status, cookie, body = request('login', fields={'password': 'fixture-password', 'admin':111})
+                        status, _, body = request('login/start', fields={})
+                        self.assertEqual(200, status)
+                        challenge = json.loads(body)
+                        runner = "require $argv[1].'/app/panel/Panel.php'; echo (new PanelLogin($argv[2]))->confirm($argv[3], '111', AdminAccess::version(['admin'=>[111,222]], 111));"
+                        code = subprocess.check_output(['php', '-r', runner, str(ROOT), str(root/'store'), challenge['challenge']], text=True)
+                        status, cookie, body = request('login', fields={**challenge, 'code':code})
                         self.assertEqual(200, status, body)
                         self.assertTrue(json.loads(body)['ok'])
                         return cookie

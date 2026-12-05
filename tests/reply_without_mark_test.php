@@ -31,6 +31,11 @@ class ReplyMarkTestBot extends Bot
     {
         $this->calls[] = [$message, $tag];
     }
+
+    public function expirePrompt(string $key): void
+    {
+        $this->sessionApply(static function () use ($key) { $_SESSION['reply'][$key]['time'] = time() - 3600; });
+    }
 }
 
 ini_set('session.use_cookies', '0');
@@ -104,7 +109,7 @@ replyMarkAssert(count($bot->calls) === 1 && $bot->calls[0][1] === 'marked', 'о�
 $sid = 'replymark' . bin2hex(random_bytes(6));
 $bot = replyMarkBot(['from' => $sid, 'message_id' => 705, 'message' => 'привет']);
 replyMarkStash($bot, 701, 'stale');
-$bot->input['from'] = $sid; session_id($sid); session_start(); $_SESSION['reply']["$sid:701"]['time'] = time() - 3600; session_write_close();
+$bot->expirePrompt("$sid:701");
 $bot->session();
 session_write_close();
 replyMarkAssert($bot->input['reply'] === false && $bot->deleted === [701], 'устаревший запрос перехватил сообщение');

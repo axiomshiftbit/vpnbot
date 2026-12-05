@@ -254,6 +254,16 @@ class WarpMasqueScriptTest(unittest.TestCase):
         self.assertEqual(((self.dir / 'wgcf-account.toml').read_text(), Path(str(self.dir) + '.old').exists(), (self.dir / '.pending').exists()),
                          (second, False, False))
 
+    def test_interrupted_rollback_recovers_the_last_confirmed_device(self):
+        self.assertEqual(self.run_script('register').returncode, 0)
+        self.assertEqual(self.run_script('commit').returncode, 0)
+        confirmed = (self.dir / 'device.json').read_bytes()
+        self.dir.rename(Path(str(self.dir) + '.old'))
+        self.assertNotEqual(self.run_script('commit').returncode, 0)
+        self.assertEqual(self.run_script('rollback').returncode, 0)
+        self.assertEqual((self.dir / 'device.json').read_bytes(), confirmed)
+        self.assertEqual(self.run_script('rollback').returncode, 0)
+
     def test_rollback_skips_a_registration_that_was_never_confirmed(self):
         self.run_script('register')
         self.run_script('commit')

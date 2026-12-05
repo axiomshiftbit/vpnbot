@@ -688,7 +688,9 @@ def main():
             result = client.request(value['value'])
         elif value['action'] == 'saved' and value['value'] is None:
             result = client.saved()
-        elif value['action'] == 'restore-source' and value['value'] is None:
+        elif value['action'] == 'restore-source':
+            if value['value'] is not None:
+                endpoint(value['value'])
             result = client.saved(True)
         elif value['action'] == 'import-clear':
             result = {'cleared': client.clear_import(value['value'])}

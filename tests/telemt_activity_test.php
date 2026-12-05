@@ -11,6 +11,7 @@ set_error_handler(static function ($level, $message, $file, $line) {
 
 class TelemtActivityBot extends Bot
 {
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public array $conf = [], $screen = [], $feed = [], $answers = [], $geoCalls = [];
     public string $root;
     public bool $module = true, $running = true;
@@ -19,7 +20,8 @@ class TelemtActivityBot extends Bot
         $this->root = $root; $this->i18n = $strings; $this->language = 'ru'; $this->admin = true;
         $this->ip = '203.0.113.10'; $this->key = 'fixture';
         $this->conf = ['telemt_users' => ['alice' => str_repeat('ab', 16), 'bob' => str_repeat('cd', 16), '<b>x</b>' => str_repeat('ef', 16), 'carol' => str_repeat('12', 16)], 'telemt_web' => 0];
-        $this->input = ['chat' => 1, 'message_id' => 2, 'callback_id' => 3, 'callback' => '', 'message' => ''];
+        $this->input = ['from' => 1, 'chat' => 1, 'message_id' => 2, 'callback_id' => 3, 'callback' => '', 'message' => ''];
+        $this->input_raw = ['message'=>['chat'=>['type'=>'private','id'=>1]]];
     }
     public function getPacConf() { return $this->conf; }
     public function getWgMsg() { return null; }
@@ -36,6 +38,7 @@ class TelemtActivityBot extends Bot
     public function update($chat, $message, $text, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->screen = ['text' => $text, 'buttons' => $button]; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->answers[] = $textNotify; }
     public function click(string $callback): void { $this->input['callback'] = $callback; $this->action(); }
+    protected function sessionApply(callable $fn) { return $fn(); }
 }
 
 $root = sys_get_temp_dir() . '/vpnbot-telemt-activity-' . bin2hex(random_bytes(6));

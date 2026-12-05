@@ -6,6 +6,7 @@ require_once __DIR__ . '/../app/i18n.php';
 class SharedProtocolBot extends Bot {
     public array $xr = []; public array $conf = []; public array $stats = []; public array $templates = [];
     public string $primaryError = '';
+    public ?Closure $afterReplacement = null;
     public function __construct() { $this->ip = '192.0.2.1'; $this->language = 'ru'; }
     public function getXray() { return $this->xr; }
     public function getPacConf() { return $this->conf + self::PAC_DEFAULTS; }
@@ -15,6 +16,14 @@ class SharedProtocolBot extends Bot {
     public function nginxGetTypeCert() { return false; }
     public function flagName(string $name, string|array $hosts, bool $cacheOnly = true): string { return $name; }
     public function subscriptionCompatibilityError(array $xr, array $pac, string $type): string { return $this->primaryError; }
+    public function appendXrayProtocols(array &$config, array $client, string $type, int $index, ?array $relay = null, bool $keepPrimary = true, ?string &$unavailable = null): bool {
+        $added = parent::appendXrayProtocols($config, $client, $type, $index, $relay, $keepPrimary, $unavailable);
+        if ($added && !$keepPrimary && $this->afterReplacement) {
+            ($this->afterReplacement)();
+            $this->afterReplacement = null;
+        }
+        return $added;
+    }
     public function smuxActive(?array $p = null): bool { return false; }
     public function subTemplate(string $template, string $type, array $pac) { return $this->templates[$type]; }
     public function warpClientProfile($email) { return ['server' => '192.0.2.2', 'private-key' => base64_encode(str_repeat('a', 32)), 'public-key' => base64_encode(str_repeat('b', 32)), 'ip' => '172.16.0.2']; }
@@ -60,6 +69,7 @@ try {
     }
     $bot->syncXrayProtocolUsers();
     $bindings = [];
+    foreach (array_keys(ManagedProtocol::NAMES) as $protocol) managedProtocolFixtureApplied($bot->protocolStore($protocol));
     foreach (array_keys(ManagedProtocol::NAMES) as $protocol) $bindings[$protocol] = $bot->protocolStore($protocol)->read()['settings']['port'];
     ManagedProtocol::writeJson("$root/protocol-services.status.json", ['bindings'=>$bindings]);
     $secrets = [];
@@ -144,6 +154,7 @@ try {
     $pending = $bot->protocolStore('tuic'); $oldPort = $pending->read()['settings']['port']; $pending->configure(['port'=>25443]);
     sharedCheck(!in_array('tuic', array_column(sharedProfile($bot, 'cl')['proxies'], 'type'), true), 'Не применённый внешний порт не попадает в общую подписку');
     $pending->configure(['port'=>$oldPort]);
+    managedProtocolFixtureApplied($pending);
     sharedCheck($sing['experimental']['clash_api']['external_controller'] === '127.0.0.1:9090', 'Выбор протокола доступен через локальный API sing-box');
     $bot->conf['transport'] = 'xhttp';
     $compatible = sharedProfile($bot, 'si');
@@ -159,6 +170,14 @@ try {
     foreach (array_keys(ManagedProtocol::NAMES) as $protocol) $modules->set($protocol, false);
     $_GET = ['s'=>$client['subtoken'],'t'=>'si'];
     sharedCheck($bot->subscription(true) === '', 'Без совместимого узла ошибка VLESS не подавляется');
+    $modules->set('tuic', true);
+    $bot->afterReplacement = static function () use ($pending) {
+        ManagedProtocol::writeJson($pending->directory() . '/runtime/status.json',
+            ['time'=>time(), 'running'=>false, 'phase'=>'error', 'revision'=>0]);
+    };
+    sharedCheck($bot->subscription(true) === '' && $bot->afterReplacement === null,
+        'TUIC, остановившийся при сборке подписки, не возвращает клиенту несовместимый VLESS');
+    managedProtocolFixtureApplied($pending);
     foreach (array_keys(ManagedProtocol::NAMES) as $protocol) $modules->set($protocol, true);
     $bot->primaryError = '';
     foreach (['missing', '', ['bad']] as $badRelay) {
@@ -171,9 +190,11 @@ try {
     sharedCheck(!in_array('anytls', array_column($relay['outbounds'], 'type'), true), 'Протокол без relay не раскрывает прямой маршрут');
     $store = $bot->protocolStore('anytls'); [$uid, $user] = sharedUser($store, $client);
     $store->configureOption('client.fingerprint', 'firefox');
+    managedProtocolFixtureApplied($store);
     $config = sharedProfile($bot, 'cl');
     sharedCheck(array_values(array_filter($config['proxies'], fn($p) => $p['type'] === 'anytls'))[0]['client-fingerprint'] === 'firefox', 'Дополнительные настройки попадают в общую подписку');
     $store->configureOption('client.udp', false);
+    managedProtocolFixtureApplied($store);
     sharedCheck($store->read()['config']['route']['rules'][0] === ['network'=>'udp','action'=>'reject'], 'UDP выключается только на сервере AnyTLS, общий маршрут других протоколов не блокируется');
     sharedCheck(sharedProfile($bot, 'si')['route'] === $plain['si']['route'], 'Запрет UDP AnyTLS сохраняет DNS и правила общего профиля');
     $store->configureOption('client.udp', null);

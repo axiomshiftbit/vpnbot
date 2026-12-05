@@ -258,15 +258,16 @@ register() {
 
 # Регистрация подтверждена: прежний аккаунт больше не нужен.
 commit() {
+    if [ ! -e "$DIR" ] && [ -e "$DIR.old" ]; then return 1; fi
     rm -rf "$DIR.old"
     rm -f "$DIR/.pending"
 }
 
 # Вернуть аккаунт, бывший до последней неподтверждённой регистрации.
 rollback() {
-    [ -e "$DIR/.pending" ] || return 0
-    rm -rf "$DIR"
-    if [ -e "$DIR.old" ]; then
+    if [ -e "$DIR/.pending" ]; then rm -rf "$DIR"; fi
+    # After interruption between removing the trial directory and restoring the old one.
+    if [ ! -e "$DIR" ] && [ -e "$DIR.old" ]; then
         mv "$DIR.old" "$DIR"
     fi
 }

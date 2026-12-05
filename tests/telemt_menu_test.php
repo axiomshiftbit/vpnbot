@@ -6,6 +6,7 @@ set_error_handler(static function ($level, $message, $file, $line) {
     return true;
 });
 class TelemtMenuBot extends Bot {
+    protected function administrativeConfig(): array { return ['admin'=>[1]]; }
     public array $conf = [];
     public array $screen = [];
     public array $qr = [];
@@ -13,7 +14,8 @@ class TelemtMenuBot extends Bot {
     public int $reloads = 0;
     public function __construct(array $strings) {
         $this->key = 'fixture'; $this->ip = '203.0.113.10'; $this->i18n = $strings; $this->language = 'ru';
-        $this->input = ['chat'=>1,'message_id'=>1,'callback_id'=>1,'callback'=>'','message'=>''];
+        $this->input = ['from'=>1,'chat'=>1,'message_id'=>1,'callback_id'=>1,'callback'=>'','message'=>''];
+        $this->input_raw = ['callback_query'=>['message'=>['chat'=>['id'=>1,'type'=>'private']]]];
     }
     public function getPacConf() { return $this->conf; }
     public function setPacConf(array $conf) { $this->conf = $conf; return true; }
