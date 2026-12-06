@@ -24334,18 +24334,25 @@ DNS-over-HTTPS with IP:
     private function moveHwidUser(string $from, string $to): void
     {
         if ($from === '' || $to === '' || $from === $to) return;
-        if ($this->store()) {
-            $this->storeTransaction(function (PDO $pdo) use ($from, $to) {
-                $pdo->prepare('DELETE FROM hwid WHERE uid = ? AND hwid IN (SELECT hwid FROM hwid WHERE uid = ?)')->execute([$to, $from]);
-                $pdo->prepare('UPDATE hwid SET uid = ? WHERE uid = ?')->execute([$to, $from]);
+        try {
+            if ($this->store()) {
+                $this->storeTransaction(function (PDO $pdo) use ($from, $to) {
+                    $pdo->prepare('DELETE FROM hwid WHERE uid = ? AND hwid IN (SELECT hwid FROM hwid WHERE uid = ?)')->execute([$to, $from]);
+                    $pdo->prepare('UPDATE hwid SET uid = ? WHERE uid = ?')->execute([$to, $from]);
+                });
+                return;
+            }
+            // A client without devices must not rewrite hwid.json.
+            if (empty($this->getHwidStorage()[$from])) return;
+            $this->hwidUpdate(function (array &$storage) use ($from, $to) {
+                if (empty($storage[$from])) return;
+                $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
+                unset($storage[$from]);
             });
-            return;
+        } catch (Throwable $error) {
+            // Xray already serves the new UUID: a registry failure must not report the applied change as failed.
+            error_log('moveHwidUser: HWID registry was not moved: ' . $error->getMessage());
         }
-        $this->hwidUpdate(function (array &$storage) use ($from, $to) {
-            if (empty($storage[$from])) return;
-            $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
-            unset($storage[$from]);
-        });
     }
 
     public function deleteHwidUser($uid)

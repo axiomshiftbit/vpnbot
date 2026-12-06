@@ -117,6 +117,24 @@ foreach ($modes as $mode) {
     $bot->call('regenAllXrLocked');
     $check(!$bot->fetch('bob', 'DEV-X') && $bot->fetch('bob', 'DEV-Y') && $bot->fetch('bob', 'DEV-Z') && !$bot->fetch('bob', 'DEV-W'), "$mode: full rotation keeps blocks and slots");
 
+    // A registry that cannot be written after Xray applied the new UUID does not turn the change into a failure.
+    if ($mode === 'json' && function_exists('posix_getuid') && posix_getuid() !== 0) {
+        $bot = $make('readonly');
+        $bot->fetch('alice', 'DEV-A');
+        $before = $bot->x['inbounds'][0]['settings']['clients'][$bot->index('alice')]['id'];
+        chmod(dirname($bot->hwid), 0500);
+        $log = ini_set('error_log', '/dev/null');
+        try { $bot->call('regenIdXrLocked', $bot->index('alice')); $ok = true; } catch (Throwable $e) { $ok = false; }
+        ini_set('error_log', (string) $log); chmod(dirname($bot->hwid), 0700);
+        $check($ok && $bot->x['inbounds'][0]['settings']['clients'][$bot->index('alice')]['id'] !== $before, "$mode: unwritable registry does not fail an applied new UUID");
+    }
+    // A new UUID for a client without devices writes nothing.
+    $bot = $make('nodevices');
+    chmod(dirname($bot->hwid), 0500);
+    try { $bot->call('regenIdXrLocked', $bot->index('bob')); $ok = !file_exists($bot->hwid); } catch (Throwable $e) { $ok = false; }
+    chmod(dirname($bot->hwid), 0700);
+    $check($ok, "$mode: new UUID without devices leaves the registry untouched");
+
     // Deleting a client removes its devices, also while it is disabled.
     $bot = $make('delete');
     $bot->fetch('alice', 'DEV-A'); $bot->fetch('bob', 'DEV-X');
