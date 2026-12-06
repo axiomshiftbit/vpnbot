@@ -44,7 +44,7 @@ CONTENT = [
     ('private key', rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\\rn]+(?:[A-Za-z-]+: [^\n]+\s+)*[A-Za-z0-9+/=\s\\]{100,}?-----END'),
     ('OpenVPN static key', rb'-----BEGIN OpenVPN (?:Static key V1|tls-crypt-v2 (?:server|client) key)-----\s+[0-9A-Za-z+/=\s]{100,}?-----END'),
     ('PuTTY private key', rb'PuTTY-User-Key-File-\d: [^\n]+\n(?:[^\n]+\n){2,}?Private-Lines: \d+\s+[A-Za-z0-9+/=\s]{40,}'),
-    ('age secret key', rb'AGE-SECRET-KEY-1[0-9A-Z]{58}'),
+    ('age secret key', rb'AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{58}'),
     ('WireGuard key in a config', rb'(?m:^[ \t]*(?:PrivateKey|PresharedKey)[ \t]*=[ \t]*[A-Za-z0-9+/]{43}=)'),
     ('GitHub token', rb'\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{60,}'),
     ('GitLab token', rb'\bgl(?:pat|dt|rt|cbt|ptt)-[A-Za-z0-9_-]{20,}'),

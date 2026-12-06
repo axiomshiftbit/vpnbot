@@ -13,6 +13,8 @@ mkdir -p "$WARP_MASQUE_DIR" "$WARP_RUN_DIR"
 echo '{}' > "$WARP_PAC"
 masque() { sh /scripts/warp_masque.sh "$@"; }
 ok() { echo "ok: $1"; }
+# "! cmd" does not stop set -e: an expected refusal is checked explicitly.
+refuses() { if "$@" >/dev/null 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi; }
 
 # Оболочка образа разбирает скрипты режима.
 sh -n /scripts/start_wp.sh
@@ -24,9 +26,9 @@ ok 'scripts parse'
 ok "image has every tool and core $(warp-socks version | awk 'NR == 1 { print $2 }')"
 
 # Без устройства режим честно говорит, что его нет.
-! masque exists
-! masque endpoint >/dev/null 2>&1
-! masque config 1080 >/dev/null 2>&1
+refuses masque exists
+refuses masque endpoint
+refuses masque config 1080
 [ "$(masque status)" = '{}' ]
 ok 'no account: nothing is invented'
 
@@ -61,11 +63,11 @@ ok 'core accepts HTTP/3, HTTP/2 and the trial-connection config'
 
 # Проверка ядром не пустая: испорченный ключ и чужой метод оно отвергает.
 jq '.outbounds[0].streamSettings.masqueSettings.warp.privateKey = "garbage"' "$tmp/h3.json" > "$tmp/badkey.json"
-! warp-socks run -test -config "$tmp/badkey.json" >/dev/null 2>&1
+refuses warp-socks run -test -config "$tmp/badkey.json"
 jq '.outbounds[0].streamSettings.masqueSettings.warp.publicKey = "garbage"' "$tmp/h3.json" > "$tmp/badpublic.json"
-! warp-socks run -test -config "$tmp/badpublic.json" >/dev/null 2>&1
+refuses warp-socks run -test -config "$tmp/badpublic.json"
 jq 'del(.outbounds[0].streamSettings.security)' "$tmp/h3.json" > "$tmp/notls.json"
-! warp-socks run -test -config "$tmp/notls.json" >/dev/null 2>&1
+refuses warp-socks run -test -config "$tmp/notls.json"
 ok 'core rejects a damaged key, a damaged endpoint key and a config without TLS'
 
 # Прокси работает под отдельным пользователем и обязан прочитать конфиг,

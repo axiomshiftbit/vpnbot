@@ -15,10 +15,10 @@ case "$name/$version" in
         set -- xl2tpd ;;
     *) echo 'Missing reviewed Alpine backport' >&2; exit 1 ;;
 esac
-ref=42ba8ec62e02237ada5c2cd32db902a3f17942e5
+ref=9d880e4d52b41141cc81ecd3e4ad39d7eb607923
 apk add --no-cache alpine-sdk curl
 sh /build-tools/download-file.sh "https://codeload.github.com/alpinelinux/aports/tar.gz/$ref" /tmp/aports.tar.gz
-echo 'b8a2cd694f5261b5220641a14c3d11cd78d376718bf610a0fd5ca2e85537d614  /tmp/aports.tar.gz' | sha256sum -c -
+echo 'e5cc833c2276ed8c4ae8b21cc63d0cfef50139b02d011421ee5b8c8d38c52eed  /tmp/aports.tar.gz' | sha256sum -c -
 mkdir -p /work /out
 tar xzf /tmp/aports.tar.gz -C /work --strip-components=1 "aports-$ref/$port"
 cd "/work/$port"
@@ -39,9 +39,12 @@ chown -R build:abuild /work /home/build
 # The throwaway signing identity lives on the tmpfs mounted by the Dockerfile.
 apk update
 su build -c 'abuild-keygen -an >/dev/null 2>&1'
-cp /home/build/.abuild/*.pub /etc/apk/keys/
-su build -c 'abuild -r'
+# abuild 3.18 (Alpine 3.25) keeps keys and packages under XDG paths.
+keys=/home/build/.config/abuild
+ls "$keys"/*.pub >/dev/null
+cp "$keys"/*.pub /etc/apk/keys/
+su build -c 'REPODEST=/home/build/packages abuild -r'
 for package do
     cp "/home/build/packages/${port%/*}/$(apk --print-arch)/$package-$version-r0.apk" /out/
 done
-cp /home/build/.abuild/*.pub /out/
+cp "$keys"/*.pub /out/

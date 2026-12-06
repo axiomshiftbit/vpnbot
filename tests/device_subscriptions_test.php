@@ -535,6 +535,60 @@ dsCheck(count($tg->requests) === 2 && !isset($public['scope']) && !in_array('dev
     'the public command menu has no /devices');
 dsCheck(($own['scope'] ?? null) === ['type' => 'chat', 'chat_id' => 500] && in_array('devices', array_column($own['commands'] ?? [], 'command'), true)
     && in_array('menu', array_column($own['commands'] ?? [], 'command'), true), 'the main administrator menu lists /devices');
+// age recipients: hybrid post-quantum (age1pq1…, the default of age 1.4+ and the
+// Prizrak-Box generator) and classic X25519. -pq exists since age 1.3; an older
+// age-keygen (Ubuntu runner) only makes X25519 keys.
+$ageKey = static function (array $flags): ?array {
+    $identity = tempnam(sys_get_temp_dir(), 'device-age-');
+    $keys = proc_open(array_merge(['age-keygen'], $flags), [0 => ['file','/dev/null','r'], 1 => ['file',$identity,'w'], 2 => ['file','/dev/null','w']], $pipes);
+    if (!is_resource($keys) || proc_close($keys) !== 0) { unlink($identity); return null; }
+    return [$identity, trim((string) shell_exec('age-keygen -y ' . escapeshellarg($identity)))];
+};
+preg_match('~(\d+)\.(\d+)~', (string) shell_exec('age --version'), $ageVersion);
+$agePq = $ageVersion && [(int) $ageVersion[1], (int) $ageVersion[2]] >= [1, 3];
+$ageKeys = ['X25519' => $ageKey($agePq ? ['-pq=false'] : []), 'post-quantum' => $agePq ? $ageKey(['-pq']) : null];
+dsCheck($ageKeys['X25519'] !== null && ($agePq ? $ageKeys['post-quantum'] !== null : $ageVersion), 'age test identities generated');
+try {
+    foreach (array_filter($ageKeys) as $type => [$identity, $recipient]) {
+        dsCheck(DeviceProfileCrypto::recipient($recipient) && strlen($recipient) === ($type === 'X25519' ? 62 : 1959)
+            && str_starts_with($recipient, 'age1pq1') === ($type !== 'X25519'), "$type recipient accepted");
+        $dec = proc_open(['age','-d','-i',$identity], [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','w']], $pipes);
+        fwrite($pipes[0], DeviceProfileCrypto::encrypt("profile: $type\n", $recipient)); fclose($pipes[0]);
+        $plain = stream_get_contents($pipes[1]); fclose($pipes[1]);
+        dsCheck(proc_close($dec) === 0 && $plain === "profile: $type\n", "$type identity decrypts the profile");
+        foreach ([substr($recipient, 0, -1), $recipient . 'q', strtoupper($recipient), "$recipient\n"] as $bad) {
+            dsCheck(!DeviceProfileCrypto::recipient($bad), "$type recipient of a wrong form is refused");
+        }
+        $tg->person('500', true);
+        $place = $tg->allocateDevice('500', "age $type");
+        dsCheck($tg->telegram("/deviceage $place $recipient") && $tg->x['vpnbot_devices'][$place]['state'] === 'pending'
+            && $tg->x['vpnbot_devices'][$place]['binding'] === $recipient, "/deviceage takes a $type recipient");
+        $place = $tg->allocateDevice('500', "prizrak $type");
+        dsCheck($tg->telegram("/deviceprizrak $place $recipient") && $tg->x['vpnbot_devices'][$place]['state'] === 'invited'
+            && $tg->x['vpnbot_devices'][$place]['age_recipient'] === $recipient, "/deviceprizrak takes a $type recipient");
+        $account = array_values(array_filter($tg->x['inbounds'][0]['settings']['clients'], fn($c) => !isset($c['device_slot'])))[0];
+        $exported = static fn() => array_column($tg->x['inbounds'][0]['settings']['clients'], 'age_recipient', 'id')[$account['id']] ?? null;
+        $tg->telegram('/agekey ' . ManagedProtocol::xraySource($account) . " $recipient");
+        dsCheck($exported() === $recipient, "/agekey takes a $type recipient");
+        $tg->telegram('/agekey ' . ManagedProtocol::xraySource($account) . ' off');
+        dsCheck($exported() === null, "/agekey off removes the $type recipient");
+    }
+    // A well-formed string with a broken Bech32 checksum: age refuses to encrypt.
+    $forged = 'age1pq1' . str_repeat('q', 1952);
+    dsCheck(DeviceProfileCrypto::recipient($forged), 'the form check leaves the checksum to age');
+    dsReject(fn() => DeviceProfileCrypto::encrypt('x', $forged), 'age refuses a recipient with a broken checksum');
+} finally {
+    foreach (array_filter($ageKeys) as [$identity]) @unlink($identity);
+}
+// Many idle places split into several messages under Telegram's limits, mandatory HWID included.
+foreach ([true, false] as $strict) {
+    $menu = new DeviceTestBot; $menu->strict = $strict; $menu->person('900');
+    for ($n = 1; $n <= 40; $n++) $menu->x['vpnbot_devices'][sprintf('%016x', $n)] = ['owner' => '900', 'name' => "Phone $n", 'relay' => '', 'state' => 'idle'];
+    (new ReflectionMethod(Bot::class, 'deviceOwnerMenu'))->invoke($menu);
+    $buttons = array_map(static fn($m) => array_sum(array_map('count', $m['button'] ?: [])), $menu->sent);
+    dsCheck(count($menu->sent) > 1 && max($buttons) <= 100 && array_sum($buttons) === 40 * ($strict ? 3 : 5) + 2
+        && max(array_map(static fn($m) => mb_strlen($m['text']), $menu->sent)) <= 4096, 'owner menu splits 40 idle places' . ($strict ? ' with mandatory HWID' : ''));
+}
 $tg->requests = [];
 $tg->setcommands([]);
 dsCheck(count($tg->requests) === 1, 'no administrator yet: only the public menu');

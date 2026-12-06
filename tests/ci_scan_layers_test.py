@@ -104,6 +104,12 @@ SAMPLES = {
 
 
 class ContentRulesTest(unittest.TestCase):
+    def test_post_quantum_age_secret_key(self):
+        # age 1.4+ and Prizrak-Box generate hybrid ML-KEM-768 + X25519 identities.
+        sample = ('AGE-SECRET-' + 'KEY-PQ-1' + 'Q' * 58).encode()
+        found = scan({'/opt/app/data.bin': b'\0prefix\n' + sample + b'\nsuffix\0'})
+        self.assertEqual([row[0] for row in found], ['age secret key'])
+
     def test_every_rule_has_a_sample_and_finds_it(self):
         self.assertEqual(set(SAMPLES), {label for label, _ in layers.CONTENT})
         for label, sample in SAMPLES.items():

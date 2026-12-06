@@ -5,7 +5,7 @@ ARG RUST_VERSION=1.100.1
 ARG CARGO_AUDITABLE_VERSION=0.7.8
 # Закреплённый выпуск snolc (исходники в dockerfile/snolc-sources).
 ARG SNOLC_VERSION=0.0.4
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 
 # Исходники с исправлениями и все зависимости Cargo готовятся один раз; обе
 # сборки ниже идут без сети.

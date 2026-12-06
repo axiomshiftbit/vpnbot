@@ -2,10 +2,15 @@
 
 final class DeviceProfileCrypto
 {
-    /** X25519 public recipients only. age itself verifies the Bech32 checksum. */
+    /** Native public recipients: the hybrid ML-KEM-768 + X25519 one (age1pq1…),
+     * which age 1.4+ and Prizrak-Box generate by default, and classic X25519
+     * (age1…). Mihomo and Prizrak-Core decrypt both. age itself verifies the
+     * Bech32 checksum. */
+    public const RECIPIENT = 'age1(?:pq1[023456789acdefghjklmnpqrstuvwxyz]{1952}|[023456789acdefghjklmnpqrstuvwxyz]{58})';
+
     public static function recipient(string $value): bool
     {
-        return preg_match('~^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$~D', $value) === 1;
+        return preg_match('~^' . self::RECIPIENT . '$~D', $value) === 1;
     }
 
     public static function encrypt(string $plaintext, string $recipient): string

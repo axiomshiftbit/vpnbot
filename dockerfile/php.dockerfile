@@ -1,4 +1,4 @@
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 ARG PROTOCOL_GO_VERSION=1.27.4
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS helpers
 ARG DNSLOOKUP_VERSION=v1.12.0

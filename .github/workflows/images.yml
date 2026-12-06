@@ -354,7 +354,7 @@ jobs:
           expected=$(PYTHONPATH=app/snolc python3 -c 'from snolc_config import PATCH_VERSION; print(PATCH_VERSION)')
           # Сервер — Alpine, ядро и модули собраны под musl из закреплённых исходников.
           docker run --rm --network=none -e SNOLC_EXPECTED="$expected" --entrypoint sh "$image" -ec '
-            grep -Ex "3\\.24\\.[0-9]+" /etc/alpine-release
+            grep -Ex "3\\.25\\.[0-9]+" /etc/alpine-release
             test "$(/opt/snolc/runtime/bin/snolc --version)" = "snolc $SNOLC_EXPECTED wire 1"
             for module in adapter-direct carrier-ssh protection-noise policy-local; do
               grep -qx "\"target\" = \"x86_64-unknown-linux-musl\"" "/opt/snolc/runtime/packages/locks/owenewans/$module/0.0.4.toml"
@@ -400,10 +400,12 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}-${IMAGE_NAME}:candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           sh scripts/ci_retry.sh docker pull "$image"
           docker run --rm --network=none --entrypoint sh "$image" -ec '
-            grep -Ex "3\\.24\\.[0-9]+" /etc/alpine-release
+            grep -Ex "3\\.25\\.[0-9]+" /etc/alpine-release
             test -s /etc/apk/repositories
-            ! grep -Ev "^https?://[^ ]+/alpine/v3\\.24/(main|community)$|^#|^[[:space:]]*$" /etc/apk/repositories
-            ! command -v go
+            # Alpine 3.25 serves cdn.alpinelinux.org/v3.25/…, older bases …/alpine/v3.xx/….
+            # "! cmd" does not stop sh -e, so a stray repository fails explicitly.
+            if grep -Ev "^https?://[^ ]+/v3\\.25/(main|community)$|^#|^[[:space:]]*$" /etc/apk/repositories; then exit 1; fi
+            if command -v go; then exit 1; fi
           '
           if [[ "$IMAGE_NAME" == ipsec ]]; then
             # start_ipsec запускает charon по абсолютному пути. Проверка

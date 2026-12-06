@@ -90,6 +90,17 @@ try {
     // Перезагрузка — место, где ключ запоминается; без этого две замены подряд блокируют бота.
     $start = substr($source = file_get_contents(__DIR__ . '/../app/bot.php'), strpos($source, 'public function dnsttStart()'), 2800);
     $check(strpos($start, "start_dnstt.sh --reload") < strpos($start, '$this->sshHostKeyRememberDnstt();'), 'dnstt: ключ запоминается после успешной перезагрузки');
+    // Restore onto a new server: nothing is pinned yet and sshd serves the key it generated.
+    // The restore pins that key before writing the saved one, so the reload is accepted.
+    exec('rm -rf ' . escapeshellarg("$root/hosts/dnstt"));
+    file_put_contents($bot->dnsttHostKey, $line($third, 'dnstt'));
+    $bot->sshHostKeyRememberDnstt();
+    file_put_contents($bot->dnsttHostKey, $line($other, 'dnstt'));
+    $check($bot->sshHostKeyTrusted('dnstt', $print($third)), 'dnstt: на новом сервере ключ установки годится до перезагрузки восстановленного');
+    $check($bot->sshHostKeyTrusted('dnstt', $print($other)) && !$bot->sshHostKeyTrusted('dnstt', $print($third)), 'dnstt: после перезагрузки действует восстановленный ключ');
+    $restore = substr($source, strpos($source, "\$out[] = 'update dnstt certificates';"), 1200);
+    $pinAt = strpos($restore, '$this->sshHostKeyRememberDnstt();'); $writeAt = strpos($restore, "restoreBackupTree(\$keys, '/config/dnstt')");
+    $check($pinAt !== false && $writeAt !== false && $pinAt < $writeAt, 'dnstt: восстановление запоминает ключ установки до записи сохранённого');
 } finally {
     exec('rm -rf ' . escapeshellarg($root));
 }

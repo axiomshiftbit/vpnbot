@@ -11,7 +11,7 @@ ARG TT_REF=v1.3.1
 # 1.95, RUSTUP_TOOLCHAIN ниже его заменяет.
 ARG RUST_VERSION=1.100.1
 ARG CARGO_AUDITABLE_VERSION=0.7.8
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 
 FROM rust:${RUST_VERSION}-alpine AS build
 ARG TT_REF

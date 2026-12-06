@@ -1,4 +1,4 @@
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 FROM $image AS xl2tpd_apk
 ARG XL2TPD_VERSION=1.3.21
 COPY dockerfile/download-file.sh dockerfile/build-backport.sh /build-tools/
@@ -17,8 +17,8 @@ ARG STRONGSWAN_SHA256=fe6c97481298767213cfc2e9a1da29fdd8018d481ff4cb9cf028309965
 COPY dockerfile/download-file.sh /build-tools/download-file.sh
 COPY scripts/ipsec_credentials.py /ipsec_credentials.py
 
-# В Alpine пока strongSwan 6.0.7 без исправлений безопасности 6.1.0.
-# Собираем проверенный upstream; IKEv1 с 6.1 нужно включать явно для L2TP.
+# strongSwan собираем из проверенного upstream с нужными опциями (в Alpine 3.24
+# был 6.0.7 без исправлений безопасности 6.1.0); IKEv1 с 6.1 нужно включать явно для L2TP.
 # procps-ng сохраняет pgrep -x по имени charon при запуске по полному пути:
 # BusyBox стабильной Alpine иначе даёт ложный отказ проверки backup/restore.
 RUN --mount=type=bind,from=xl2tpd_apk,source=/out,target=/backport \

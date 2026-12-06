@@ -8804,6 +8804,7 @@ NFT;
             'xraystats'     => $xraySnapshot[1],
             'managed_protocols' => $this->exportManagedProtocols(),
             'telemt_quota' => $telemtBackup['telemt_quota'],
+            'ports'         => $this->backupPorts(),
             'extra_files' => array_diff_key($this->backupExtraFiles(false), ['stlsserver.json' => true]) + $ssSnapshot[4],
         ];
         foreach (['ad', 'hy', 'oc', 'ocu', 'tt'] as $key) {
@@ -9620,6 +9621,10 @@ NFT;
                 if (!empty($json['dnstt']['ssh_private']) && !empty($json['dnstt']['ssh_public'])) {
                     $keys['ssh_host_ed25519_key'] = $json['dnstt']['ssh_private'];
                     $keys['ssh_host_ed25519_key.pub'] = $json['dnstt']['ssh_public'];
+                    // sshd dnstt serves the installed key until the bot reloads it over SSH.
+                    // Pin that key first: on a new server nothing has pinned it yet, and the
+                    // reload of the restored key was refused as a host key mismatch.
+                    $this->sshHostKeyRememberDnstt();
                 }
                 $this->restoreBackupTree($keys, '/config/dnstt');
             }
@@ -9637,6 +9642,11 @@ NFT;
                 // основным доменом и оборвать восстановление на новом сервере.
                 try { $this->syncManagedUpstreams(); }
                 catch (Throwable $error) { $failed('NGINX AnyTLS'); }
+            }
+            if (array_key_exists('ports', $json)) {
+                try {
+                    if ($this->restoreBackupPorts($json['ports'])) $out[] = $this->t('Порты восстановлены: примените их кнопкой «Перезапуск» в меню портов.', 'Ports restored: apply them with the Restart button in the ports menu.');
+                } catch (Throwable $error) { $failed('Ports'); }
             }
             foreach ($this->verifyBackupServices($json) as $protocol) $failed($protocol);
             // nginx
@@ -24314,6 +24324,30 @@ DNS-over-HTTPS with IP:
         });
     }
 
+    /** HWID devices belong to the client's real UUID: a disabled client keeps it in 'off'. */
+    private static function hwidUid(array $client): string
+    {
+        return (string) (!empty($client['off']) ? $client['off'] : ($client['id'] ?? ''));
+    }
+
+    /** A new UUID keeps the subscription link, so its devices, blocks and enrollment order move with it. */
+    private function moveHwidUser(string $from, string $to): void
+    {
+        if ($from === '' || $to === '' || $from === $to) return;
+        if ($this->store()) {
+            $this->storeTransaction(function (PDO $pdo) use ($from, $to) {
+                $pdo->prepare('DELETE FROM hwid WHERE uid = ? AND hwid IN (SELECT hwid FROM hwid WHERE uid = ?)')->execute([$to, $from]);
+                $pdo->prepare('UPDATE hwid SET uid = ? WHERE uid = ?')->execute([$to, $from]);
+            });
+            return;
+        }
+        $this->hwidUpdate(function (array &$storage) use ($from, $to) {
+            if (empty($storage[$from])) return;
+            $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
+            unset($storage[$from]);
+        });
+    }
+
     public function deleteHwidUser($uid)
     {
         if ($this->store()) {
@@ -28707,7 +28741,7 @@ DNS-over-HTTPS with IP:
                     throw new RuntimeException($this->t('Не удалось вернуть статистику Xray', 'Could not restore Xray statistics'), self::BACKUP_PARTIAL);
                 }
             }
-            $this->deleteHwidUser($client['id']);
+            $this->deleteHwidUser(self::hwidUid($client));
             // Персональный WARP-профиль удаляем только после принятия конфига.
             $this->deleteWarpClient($client['email'] ?? '');
             $this->adguardXrayClients();
@@ -29145,11 +29179,14 @@ DNS-over-HTTPS with IP:
             return $this->xray();
         }
         $x['inbounds'][0]['settings']['clients'][$i]['protocol_source'] = ManagedProtocol::xraySource($x['inbounds'][0]['settings']['clients'][$i]);
+        $hwidFrom = self::hwidUid($x['inbounds'][0]['settings']['clients'][$i]);
         if (!empty($x['inbounds'][0]['settings']['clients'][$i]['off'])) {
             $x['inbounds'][0]['settings']['clients'][$i]['off'] = $this->guidv4();
         }
         $x['inbounds'][0]['settings']['clients'][$i]['id'] = $this->guidv4();
+        $hwidTo = self::hwidUid($x['inbounds'][0]['settings']['clients'][$i]);
         if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        $this->moveHwidUser($hwidFrom, $hwidTo);
         $this->userXrLocked($i);
     }
 
@@ -29179,15 +29216,18 @@ DNS-over-HTTPS with IP:
         // конфиге, где ключ потерялся) это был Undefined array key плюс
         // «foreach() argument must be of type array», а кнопка при этом
         // выглядела сработавшей.
+        $hwidMoves = [];
         foreach ($x['inbounds'][0]['settings']['clients'] ?? [] as $key => $v) {
             $x['inbounds'][0]['settings']['clients'][$key]['protocol_source'] = ManagedProtocol::xraySource($v);
             if (!empty($v['off'])) {
                 $x['inbounds'][0]['settings']['clients'][$key]['off'] = $this->guidv4();
             }
             $x['inbounds'][0]['settings']['clients'][$key]['id'] = $this->guidv4();
+            $hwidMoves[] = [self::hwidUid($v), self::hwidUid($x['inbounds'][0]['settings']['clients'][$key])];
         }
         $this->patchPacFields($p, ['reality', 'xray']);
         if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        foreach ($hwidMoves as [$from, $to]) $this->moveHwidUser($from, $to);
         $this->xray();
     }
 
@@ -31744,7 +31784,7 @@ DNS-over-HTTPS with IP:
         }
         $stok = $this->sidOf($c); // subscription locator (not the credential)
 
-        $devices      = $this->getHwidDevicesByUser($c['id']);
+        $devices      = $this->getHwidDevicesByUser(self::hwidUid($c));
         $hwidEnabled  = !empty($pac['hwid_limit_enabled']) && empty($c['hwid_disabled']);
         $defaultHwid  = max(1, (int) (($pac['hwid_device_count'] ?? 0) ?: 1));
         $hwidLimit    = !empty($c['hwid_limit']) ? (int) $c['hwid_limit'] : $defaultHwid;
@@ -32583,7 +32623,7 @@ DNS-over-HTTPS with IP:
         $client = $xray['inbounds'][0]['settings']['clients'][$i];
         $pac    = $this->getPacConf();
 
-        $devices = $this->getHwidDevicesByUser($client['id']);
+        $devices = $this->getHwidDevicesByUser(self::hwidUid($client));
         $scope   = $this->getHwidTokenScope($i);
         // Сброс scope перед перегенерацией токенов страницы — тоже должен
         // сохраниться (сессия закрыта с диспатча).
@@ -32838,7 +32878,7 @@ DNS-over-HTTPS with IP:
     {
         if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
         $xray = $this->getXray();
-        $uid    = $xray['inbounds'][0]['settings']['clients'][$i]['id'];
+        $uid    = self::hwidUid($xray['inbounds'][0]['settings']['clients'][$i]);
         $scope  = $this->getHwidTokenScope($i);
         $decoded = $this->resolveHwidToken($scope, $hwid, $action === 'forget');
         if ($decoded !== '') {
@@ -39478,10 +39518,13 @@ DNS-over-HTTPS with IP:
                 if (empty($err)) {
                     throw new RuntimeException('SSH stderr unavailable');
                 }
-                // Обрыв соединения ext-ssh2 сообщает только предупреждением
+                // Обрыв соединения ext-ssh2 1.5 сообщает только предупреждением
                 // чтения, а код выхода при этом остаётся 0: без этой отметки
-                // убитый посреди команды контейнер выглядел успехом.
+                // убитый посреди команды контейнер выглядел успехом. ext-ssh2
+                // 1.6 (Alpine 3.25) без данных отдаёт '', а ошибку чтения — false
+                // без предупреждения; в 1.5 false означал и «пока нет данных».
                 $transportError = false;
+                $readFailure = version_compare((string) phpversion('ssh2'), '1.6.0', '>=');
                 set_error_handler(static function () use (&$transportError) { $transportError = true; return true; });
                 try {
                     stream_set_blocking($s, false);
@@ -39494,10 +39537,12 @@ DNS-over-HTTPS with IP:
                             $data .= $buf;
                             $active = true;
                         }
+                        if ($buf === false && $readFailure) $transportError = true;
                         while (($buf = fread($err, 8192)) !== false && $buf !== '') {
                             $active = true;
                         }
-                        if (feof($s)) break;
+                        if ($buf === false && $readFailure) $transportError = true;
+                        if ($transportError || feof($s)) break;
                         if ($active) {
                             $last = microtime(true);
                         } elseif (microtime(true) - $last > $idle) {
@@ -39510,8 +39555,9 @@ DNS-over-HTTPS with IP:
                     restore_error_handler();
                     fclose($err);
                 }
+                // Ключа eof в метаданных ext-ssh2 1.6 нет, конец потока — feof().
                 $meta = stream_get_meta_data($s);
-                if ($transportError || !$meta['eof'] || !isset($meta['exit_status'])) {
+                if ($transportError || !feof($s) || !isset($meta['exit_status'])) {
                     throw new RuntimeException('SSH command did not finish');
                 }
                 $this->sshExitStatus = $meta['exit_status'];

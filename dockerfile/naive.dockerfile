@@ -1,4 +1,4 @@
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 # Патчи forwardproxy проверены на закреплённой security-паре Caddy.
 ARG CADDY_GO_VERSION=1.27.4
 ARG XCADDY_VERSION=v0.4.7

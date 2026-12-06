@@ -18,7 +18,7 @@ RUN patch -p1 --fuzz=0 < /masque-isolation.patch \
     && CGO_ENABLED=0 sh /build-tools/go-retry.sh go build -trimpath -buildvcs=false \
        -ldflags '-s -w -X github.com/xtls/xray-core/core.build=vpnbot-masque.1' -o /xray ./main
 
-FROM alpine:3.24
+FROM alpine:3.25
 ARG MASQUE_XRAY_VERSION=v26.11.9
 ARG MASQUE_SOURCE_SHA256=d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d
 LABEL io.vpnbot.masque.version=$MASQUE_XRAY_VERSION io.vpnbot.masque.source-sha256=$MASQUE_SOURCE_SHA256

@@ -705,8 +705,8 @@ trait BotDeviceSubscriptions
                 $buttons[] = [['text' => 'Prizrak-Box · HWID + age', 'callback_data' => 'dev:p:' . $slot]];
                 $buttons[] = [['text' => 'Happ · crypt4', 'callback_data' => 'dev:h:' . $slot],
                     ['text' => 'Happ · Xray JSON', 'callback_data' => 'dev:j:' . $slot]];
-                if (!empty($this->getPacConf()['hwid_limit_enabled'])) continue;
-                $buttons[] = [['text' => 'MiHomo · age', 'callback_data' => 'dev:m:' . $slot],
+                // Mandatory HWID offers only encrypted profiles. A "continue" here skipped the size split below.
+                if (empty($this->getPacConf()['hwid_limit_enabled'])) $buttons[] = [['text' => 'MiHomo · age', 'callback_data' => 'dev:m:' . $slot],
                     ['text' => $this->t('Другой клиент с HWID', 'Other HWID client'), 'callback_data' => 'dev:g:' . $slot]];
             } elseif ($d['state'] === 'invited') {
                 $lines[] = $this->t('Включите отправку HWID и импортируйте подписку. Затем откройте /devices.', 'Enable HWID in the app and import the subscription. Then open /devices.');
@@ -741,7 +741,7 @@ trait BotDeviceSubscriptions
             . "3. В приложении включите отправку HWID и откройте ссылку или отсканируйте QR-код.\n"
             . "4. Придёт «Новый запрос устройства» с моделью и ОС. Если это ваше устройство, нажмите «Подтвердить».\n"
             . "5. Обновите подписку в приложении.\n\n"
-            . "Ссылка действует 15 минут. Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
+            . "Ссылка действует 15 минут (для мест администратора — 24 часа). Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
             . "Prizrak-Box: создайте ключи age на устройстве и отправьте только публичный: <code>/deviceprizrak номер_места age1…</code>.\n\n"
             . "«Отозвать» закрывает доступ устройства, место остаётся. «Сменить ссылку» выдаёт новую ссылку, прежняя перестаёт работать.\n\n"
             . "Если Happ пишет «Ссылка привязана к другому устройству», её открыло другое устройство: отзовите место и выберите приложение заново.",
@@ -751,7 +751,7 @@ trait BotDeviceSubscriptions
             . "3. Enable sending HWID in the app and open the link or scan the QR code.\n"
             . "4. A “New device request” with the model and OS arrives. If it is your device, press “Approve”.\n"
             . "5. Refresh the subscription in the app.\n\n"
-            . "The link is valid for 15 minutes. If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
+            . "The link is valid for 15 minutes (24 hours for administrator places). If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
             . "Prizrak-Box: generate age keys on the device and send only the public one: <code>/deviceprizrak place_number age1…</code>.\n\n"
             . "“Revoke” closes the device’s access; the place stays. “Replace link” issues a new link and the old one stops working.\n\n"
             . "If Happ says “This link is bound to another device”, another device opened it: revoke the place and choose the app again.");
@@ -773,7 +773,7 @@ trait BotDeviceSubscriptions
                 if (preg_match('~^dev:key:([a-f0-9]{32})$~D', $cmd, $m)) {
                     $this->send($owner, $this->t('Сохраните закрытый ключ на устройстве. Введите публичный адрес age1… или off для удаления. Этот дополнительный зашифрованный экспорт сохраняет обычные подписки пользователя.', 'Keep the private identity on the device. Supply its age1… public recipient or off to remove it. This additional encrypted export preserves the user’s ordinary subscriptions.')
                         . "\n<code>/agekey " . $m[1] . " age1…</code>");
-                } elseif (preg_match('~^/agekey ([a-f0-9]{32}) (off|age1[0-9a-z]{58})$~D', $cmd, $m)) {
+                } elseif (preg_match('~^/agekey ([a-f0-9]{32}) (off|' . DeviceProfileCrypto::RECIPIENT . ')$~D', $cmd, $m)) {
                     $index = $this->deviceLock(function () use ($m) {
                         $x = $this->deviceState();
                         foreach ($x['inbounds'][0]['settings']['clients'] as $i => $c) {
@@ -867,7 +867,7 @@ trait BotDeviceSubscriptions
             if (preg_match('~^dev:([hmpgj]):([a-f0-9]{16})$~D', $cmd, $m)) {
                 $this->ownedDevice($this->deviceState(), $m[2]);
                 if ($m[1] === 'p') {
-                    $this->send($owner, $this->t('Создайте на устройстве пару ключей age X25519. Отправьте боту только публичный ключ. Закрытый ключ укажите в настройках профиля Prizrak-Box. Включите отправку HWID.', 'Generate an age X25519 key pair on the device. Send only its public recipient to the bot. Enter the private identity in the Prizrak-Box profile and enable HWID.')
+                    $this->send($owner, $this->t('Создайте на устройстве пару ключей age: постквантовую (age1pq1…) или X25519 (age1…). Отправьте боту только публичный ключ. Закрытый ключ укажите в настройках профиля Prizrak-Box. Включите отправку HWID.', 'Generate an age key pair on the device: post-quantum (age1pq1…) or X25519 (age1…). Send only its public recipient to the bot. Enter the private identity in the Prizrak-Box profile and enable HWID.')
                         . " <code>/deviceprizrak {$m[2]} age1…</code>");
                 } elseif ($m[1] === 'm') {
                     $this->send($owner, $this->t('Создайте ключ на устройстве командой <code>age-keygen -o mihomo.agekey</code>. Получите публичный адрес через <code>age-keygen -y mihomo.agekey</code> и отправьте его командой', 'Create an identity on your device with <code>age-keygen -o mihomo.agekey</code>. Get its public recipient with <code>age-keygen -y mihomo.agekey</code> and submit it with')
@@ -883,7 +883,7 @@ trait BotDeviceSubscriptions
                 }
                 return true;
             }
-            if (preg_match('~^/device(age|prizrak) ([a-f0-9]{16}) (age1[0-9a-z]{58})$~D', $cmd, $m)) {
+            if (preg_match('~^/device(age|prizrak) ([a-f0-9]{16}) (' . DeviceProfileCrypto::RECIPIENT . ')$~D', $cmd, $m)) {
                 $link = $this->deviceInvite($m[2], $m[1], $m[3]);
                 $this->send($owner, $this->t('Сохраните ссылку. Для Prizrak-Box сначала импортируйте её с включённым HWID. Подтвердите устройство в течение ', 'Save the encrypted profile URL. For Prizrak-Box, import with HWID enabled first. Approve the device within ') . $this->deviceTtlText()
                     . $this->t(', затем обновите профиль.', ', then refresh.') . "\n" . $this->deviceImportText($link));

@@ -51,6 +51,10 @@ for proto,file,boundary in [('anytls','integration_anytls.py',"\ndriver('cards')
    check(proto+'/'+engine+'/internal-network-isolated',isolated(c.port))
    if proto=='mieru':check(proto+'/'+engine+'/restored-profile-UDP',udp_echo(c.port))
  if proto=='tuic':
+  # Драйверы bootstrap кладёт в /tmp php-audit при чистой установке; к этому шагу
+  # контейнер уже пересоздан, поэтому драйвер TUIC копируется заново.
+  for name,source in (('managed_protocol_fixture.php','managed_protocol_fixture.php'),('tuic-driver.php','tuic_driver.php')):
+   run(['docker','cp',str(o/source),'php-audit:/tmp/'+name]).check_returncode()
   previous=ns['driver']('server-alpn','["h2"]')['previous']
   try:
    ns['wait_applied']();ns['driver']('cards')

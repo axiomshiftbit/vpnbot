@@ -113,7 +113,7 @@ trait BotConnLogView
         try { $rows = $this->storeSubClients((string) ($client['email'] ?? '')); }
         catch (Throwable $error) { $rows = null; }
         $hwid = [];
-        try { $hwid = $this->getHwidStorage()[(string) ($client['id'] ?? '')] ?? []; } catch (Throwable $error) {}
+        try { $hwid = $this->getHwidStorage()[self::hwidUid($client)] ?? []; } catch (Throwable $error) {}
         foreach (is_array($hwid) ? $hwid : [] as $info) {
             if (!is_array($info)) continue;
             $device = ['ua' => (string) ($info['user_agent'] ?? ''), 'os' => (string) ($info['device_os'] ?? ''), 'osver' => (string) ($info['os_version'] ?? ''),

@@ -531,8 +531,101 @@ trait BotBackup
                 throw new InvalidArgumentException($this->t('Снимок ноды в бэкапе не совпадает с записью его поколения.', 'Node snapshot does not match its recorded generation.'));
             }
         }
+        if (array_key_exists('ports', $json)) $this->validateBackupPorts($json['ports']);
         $limits = $this->telemtLimitsOf($pac);
         if (isset($json['telemt_quota'])) $this->telemtValidateQuotaState($json['telemt_quota'], $pac);
         elseif (array_filter($limits, static fn($row) => !empty($row['quota']))) throw new InvalidArgumentException($this->t('Нет расхода TeleMT', 'No TeleMT usage'));
+    }
+
+    /** Published ports the administrator sets in the port menu: compose override and .env, outside config/. */
+    private const BACKUP_PORT_SERVICES = ['hy', 'wg', 'wg1', 'ss', 'ad', 'dnstt', 'telemt', 'tt', 'ovpn'];
+    private const BACKUP_PORT_ENV = ['TTPORT', 'OVPNPORT'];
+    public string $backupComposeFile = '/docker/compose';
+    public string $backupEnvFile = '/mirror/.env';
+
+    /** A new server starts with default ports; without this section client profiles with custom ports stop connecting. */
+    public function backupPorts(): array
+    {
+        $content = is_file($this->backupComposeFile) ? (string) file_get_contents($this->backupComposeFile) : '';
+        $compose = $content !== '' ? (yaml_parse($content) ?: []) : [];
+        $overrides = $this->detectComposeOverrides($content);
+        $result = ['services' => [], 'override' => [], 'env' => []];
+        foreach (self::BACKUP_PORT_SERVICES as $service) {
+            $entries = $compose['services'][$service]['ports'] ?? null;
+            if (is_array($entries)) $entries = array_values($entries);
+            // A binding this format cannot carry (edited by hand) is left out: restore keeps the target's own.
+            try { $this->validateBackupPorts(['services' => [$service => $entries]]); }
+            catch (InvalidArgumentException $error) { continue; }
+            $result['services'][$service] = $entries;
+            if (is_array($entries) && !empty($overrides[$service])) $result['override'][] = $service;
+        }
+        $env = is_file($this->backupEnvFile) ? (string) file_get_contents($this->backupEnvFile) : '';
+        foreach (self::BACKUP_PORT_ENV as $key) {
+            if (preg_match('~^' . $key . '=([0-9]{1,5})\s*$~m', $env, $m) && (int) $m[1] >= 1 && (int) $m[1] <= 65535) $result['env'][$key] = (int) $m[1];
+        }
+        $this->validateBackupPorts($result);
+        return $result;
+    }
+
+    private function validateBackupPorts(mixed $ports): void
+    {
+        $invalid = fn() => new InvalidArgumentException($this->t('Неверный раздел: ports', 'Invalid section: ports'));
+        if (!is_array($ports) || array_diff(array_keys($ports), ['services', 'override', 'env'])
+            || !is_array($ports['services'] ?? null) || array_diff(array_keys($ports['services']), self::BACKUP_PORT_SERVICES)) throw $invalid();
+        $port = static fn($v) => is_scalar($v) && preg_match('~\A[0-9]{1,5}(?:-[0-9]{1,5})?\z~D', (string) $v);
+        foreach ($ports['services'] as $entries) {
+            if ($entries === null) continue;
+            if (!is_array($entries) || !array_is_list($entries) || count($entries) > 8) throw $invalid();
+            foreach ($entries as $entry) {
+                if (is_string($entry)) {
+                    if (!preg_match('~\A(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}:)?(?:[0-9]{1,5}(?:-[0-9]{1,5})?:)?[0-9]{1,5}(?:/(?:tcp|udp))?\z~D', $entry)) throw $invalid();
+                } elseif (!is_array($entry) || !isset($entry['target']) || array_diff(array_keys($entry), ['target', 'published', 'protocol', 'host_ip', 'mode'])
+                    || !$port($entry['target']) || (isset($entry['published']) && !$port($entry['published']))
+                    || (isset($entry['protocol']) && !in_array($entry['protocol'], ['tcp', 'udp'], true))
+                    || (isset($entry['host_ip']) && !filter_var($entry['host_ip'], FILTER_VALIDATE_IP))
+                    || (isset($entry['mode']) && !in_array($entry['mode'], ['host', 'ingress'], true))) throw $invalid();
+            }
+        }
+        if (!is_array($ports['override'] ?? []) || array_diff($ports['override'] ?? [], array_keys(array_filter($ports['services'], 'is_array')))) throw $invalid();
+        if (!is_array($ports['env'] ?? []) || array_diff(array_keys($ports['env'] ?? []), self::BACKUP_PORT_ENV)) throw $invalid();
+        foreach ($ports['env'] ?? [] as $value) if (!is_int($value) || $value < 1 || $value > 65535) throw $invalid();
+    }
+
+    /** Writes the saved port bindings; like the port menu, they apply after the restart offered there.
+     *  A service missing from the section keeps this server's binding; null removes the custom one. */
+    private function restoreBackupPorts(array $ports): bool
+    {
+        $this->validateBackupPorts($ports);
+        $content = is_file($this->backupComposeFile) ? (string) file_get_contents($this->backupComposeFile) : '';
+        $overrides = $this->detectComposeOverrides($content);
+        $compose = $content !== '' ? (yaml_parse($content) ?: []) : [];
+        if (!is_array($compose)) throw new RuntimeException('compose override unreadable');
+        foreach ($ports['services'] as $service => $entries) {
+            unset($overrides[$service]);
+            if ($entries === null) {
+                unset($compose['services'][$service]['ports']);
+                if (empty($compose['services'][$service])) unset($compose['services'][$service]);
+                continue;
+            }
+            $compose['services'][$service]['ports'] = $entries;
+            if (in_array($service, $ports['override'] ?? [], true)) $overrides[$service] = true;
+        }
+        $changed = false;
+        $now = $content !== '' ? yaml_parse($content) : [];
+        if (($compose['services'] ?? []) != ($now['services'] ?? []) || $overrides != $this->detectComposeOverrides($content)) {
+            $body = empty($compose['services']) ? '' : $this->emitComposeWithOverrides($compose, $overrides);
+            if (file_put_contents($this->backupComposeFile, $body) !== strlen($body)) throw new RuntimeException('compose override not written');
+            $changed = true;
+        }
+        $env = is_file($this->backupEnvFile) ? (string) file_get_contents($this->backupEnvFile) : '';
+        foreach ($ports['env'] ?? [] as $key => $value) {
+            if (preg_match('~^' . $key . '=' . $value . '\s*$~m', $env)) continue;
+            $this->setEnvVar($key, (string) $value);
+            if ($key === 'TTPORT') $this->setUpstreamPortTt($value);
+            else $this->setUpstreamPortOvpn($value);
+            $changed = true;
+        }
+        if ($changed) $this->pacConfUpdate(static function (&$pac) { $pac['restart'] = 1; });
+        return $changed;
     }
 }

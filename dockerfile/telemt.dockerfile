@@ -9,7 +9,7 @@
 # Бинарь запускается ботом по ssh: restartTelemt() пишет /telemt/telemt.toml
 # и поднимает `telemt run`. Entrypoint восстанавливает процесс после сбоя,
 # учитывая сохранённый выключатель сервиса и общую с ботом блокировку.
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 ARG TELEMT_VERSION=3.5.17
 ARG RUST_VERSION=1.100.1
 ARG CARGO_AUDITABLE_VERSION=0.7.8

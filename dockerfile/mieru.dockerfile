@@ -22,7 +22,7 @@ RUN sh /build-tools/go-retry.sh go test -vet=off ./internal/bufpool ./apis/commo
 RUN CGO_ENABLED=0 sh /build-tools/go-retry.sh go build -trimpath -ldflags '-s -w' -o /mita ./cmd/mita \
     && CGO_ENABLED=0 sh /build-tools/go-retry.sh go build -trimpath -ldflags '-s -w' -o /mieru-control ./cmd/vpnbot-control
 
-FROM alpine:3.24
+FROM alpine:3.25
 ARG MIERU_VERSION
 ARG MIERU_SOURCE_SHA256
 LABEL io.vpnbot.mieru.version=$MIERU_VERSION io.vpnbot.mieru.source-sha256=$MIERU_SOURCE_SHA256

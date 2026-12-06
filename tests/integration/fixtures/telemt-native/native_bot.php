@@ -3,6 +3,8 @@ require $argv[1] . '/app/bot.php'; require $argv[1] . '/app/i18n.php';
 set_error_handler(function($level,$message,$file,$line) { if(error_reporting()&$level)throw new ErrorException($message,0,$level,$file,$line);return false; });
 class NativeLimitsBot extends Bot {
  public string $root; public array $fixture, $screen=[], $prompt=[];
+ // Экраны TeleMT доступны только владельцу в личном чате (requireOwnerScreen).
+ protected function administrativeConfig():array{return ['admin'=>[1]];}
  public function getWgMsg(){return null;}
  public function getPorts(){return ['telemt'=>['port'=>8443,'enable'=>true]];}
  public function telemtVersion():string{return getenv('TELEMT_VERSION')?:'unknown';}
@@ -45,7 +47,7 @@ class NativeLimitsBot extends Bot {
 }
 $b=(new ReflectionClass(NativeLimitsBot::class))->newInstanceWithoutConstructor();$b->root=$argv[2];$b->fixture=json_decode(file_get_contents($b->root.'/fixture.json'),true);
 $b->pac=$b->root.'/pac.json';$b->protocolModulesFile=$b->root.'/modules.json';$b->key='fixture';$b->ip='203.0.113.10';$b->language='ru';$b->i18n=$i;$b->admin=true;
-$b->input=['chat'=>1,'message_id'=>2,'callback_id'=>3,'callback'=>'','message'=>''];$q=json_decode(stream_get_contents(STDIN),true);$name=$q['name']??'alice';
+$b->input=['chat'=>1,'from'=>1,'message_id'=>2,'callback_id'=>3,'callback'=>'','message'=>''];$b->input_raw=['callback_query'=>['message'=>['chat'=>['id'=>1,'type'=>'private']]]];$b->adminRole='owner';$q=json_decode(stream_get_contents(STDIN),true);$name=$q['name']??'alice';
 $extra=[];
 try {
  switch($q['action']){

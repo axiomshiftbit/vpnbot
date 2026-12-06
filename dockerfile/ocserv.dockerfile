@@ -1,4 +1,4 @@
-ARG image=alpine:3.24
+ARG image=alpine:3.25
 FROM $image
 
 # Версия релиза ocserv (https://gitlab.com/openconnect/ocserv/-/releases).
