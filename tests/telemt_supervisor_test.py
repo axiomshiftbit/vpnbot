@@ -84,7 +84,8 @@ class TelemtSupervisorTest(unittest.TestCase):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     os.kill(first, signal.SIGKILL)
-                    wait_for(lambda: len(pids()) == 1 and pids()[0] != first)
+                    # Один снимок: между двумя вызовами pids() новый процесс мог смениться.
+                    wait_for(lambda: (lambda alive: len(alive) == 1 and alive[0] != first)(pids()))
                     state.write_text('0\n')
                     wait_for(lambda: not pids())
                     time.sleep(1.2)
