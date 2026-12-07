@@ -71,6 +71,25 @@ final class XrayNoise
         return ['reset' => $reset, 'noise' => $packets ?: [['rand' => '10-20', 'randRange' => '0-255', 'delay' => '10-16']]];
     }
 
+    // Есть ли в готовом конфиге Xray пакеты UDP noise типа exp (Xray 26.9.30+):
+    // у входов, у выходов — в том числе пришедших из профилей и ссылок нод.
+    public static function configUsesExpressions(array $config): bool
+    {
+        foreach (['inbounds', 'outbounds'] as $side) {
+            foreach (is_array($config[$side] ?? null) ? $config[$side] : [] as $entry) {
+                $udp = $entry['streamSettings']['finalmask']['udp'] ?? [];
+                foreach (is_array($udp) ? $udp : [] as $mask) {
+                    $packets = $mask['settings']['noise'] ?? [];
+                    if (($mask['type'] ?? '') === 'noise' && is_array($packets)
+                        && in_array('exp', array_column(array_filter($packets, 'is_array'), 'type'), true)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     public static function dynamicPackets(): array
     {
         return [['type' => 'exp', 'packet' => '<b 0d0a0d0a><t><c><n><rc 20-40><rd 4-8>', 'delay' => '1-3']];

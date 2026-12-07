@@ -104,8 +104,8 @@ $bot->p = ['transport' => 'Reality', 'xray_core' => 'fork'];
 rmAssert(!$bot->realityRequiresMlkem(), 'форк без флага принимает ClientHello без ML-KEM (sing-box)');
 $bot->p['reality']['requireMlkem'] = 1;
 rmAssert($bot->realityRequiresMlkem(), 'форк с флагом требует ML-KEM');
-rmAssert($bot->subscriptionCompatibilityError(['inbounds' => [[]]], $bot->p, 'si') === 'reality singbox mlkem',
-    'с флагом подписка sing-box отклоняется заранее');
+rmAssert($bot->subscriptionCompatibilityError(['inbounds' => [[]]], $bot->p, 'si') === '',
+    'с флагом подписка sing-box выдаётся: sing-box 1.14.5+ несёт X25519MLKEM768');
 $bot->probe = ['ok' => true, 'running' => 'origin', 'active' => 'origin', 'reality' => 'v0.0.0-20261014101318-aaaaaaaaaaaa',
     'reality_local' => false, 'version' => 'Xray 26.10.10'];
 $bot->p = ['transport' => 'Reality', 'xray_core' => 'origin'];

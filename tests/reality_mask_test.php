@@ -100,6 +100,9 @@ foreach ([
     ''        => ['fail', '', 0, 'timeout'],
 ] as $name => [$status, $alpn, $record, $reason]) {
     $v = Bot::realityMaskVerdict($out[$name] ?? '');
+    // cert — длина записи сертификата для ML-DSA; её разбор проверяет pq_compat_test.
+    rmkAssert(is_int($v['cert'] ?? null), "разбор «{$name}»: нет cert");
+    unset($v['cert']);
     rmkAssert($v === ['status' => $status, 'reason' => $reason, 'alpn' => $alpn, 'record' => $record],
         "разбор «{$name}»: " . json_encode($v));
 }

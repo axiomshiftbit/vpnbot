@@ -45,6 +45,15 @@ def host_program(value):
     return value if isinstance(value, str) and value in HOST_PROGRAMS else 'системная команда'
 
 
+def short_id():
+    # Цифры с одной «e» (0e123456…) YAML читает как число: профиль Mihomo
+    # с таким short-id не запускается. Такие значения не выдаём.
+    while True:
+        value = os.urandom(8).hex()
+        if not re.fullmatch(r'[0-9]+(?:e[0-9]+)?', value):
+            return value
+
+
 def encryption_consistent(value):
     # Половины разных пар (повреждённое или собранное вручную состояние)
     # проходили проверку длины; такую пару генерируем заново (аудит 07.12.2026, E03).
@@ -196,7 +205,7 @@ class Runtime:
                   (line.split(':', 1) for line in result.stdout.decode().splitlines() if ':' in line)}
         return config.identity(dict(uuid=str(uuid.uuid4()), private=fields.get('privatekey'),
             public=fields.get('password(publickey)') or fields.get('password') or fields.get('publickey'),
-            short_id=os.urandom(8).hex(), path=os.urandom(16).hex()))
+            short_id=short_id(), path=os.urandom(16).hex()))
 
     def core_command(self, image, core, action):
         if action not in ('x25519', 'mldsa65', 'vlessenc', 'version'):

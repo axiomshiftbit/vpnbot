@@ -48,9 +48,16 @@ class EncryptionHalves(unittest.TestCase):
             node_xray.encryption_identity(mixed)
         seed = b'\x03' * 64
         rho = hashlib.sha3_512(seed[:32] + b'\x03').digest()[:32]
+        # Контрольные значения: SHA-256 ключа клиента из `xray mlkem768 -i`
+        # (Xray 26.11.9) для seed из байтов 0x03 и 0x78.
+        for byte, digest in ((3, '29c92482409a8efb439f6ba849ad3a46e9c20cc48e415fdd871362e8166f0644'),
+                             (0x78, '084b72b09d120f6c14ffcd2e23f3c268cc78fcb14a0eaecc3ba2c2647aefd543')):
+            self.assertEqual(hashlib.sha256(node_xray.mlkem768_public(bytes([byte]) * 64)).hexdigest(), digest)
         pq = dict(auth='mlkem768', decryption='mlkem768x25519plus.native.600s.' + b64(seed),
-                  encryption='mlkem768x25519plus.native.0rtt.' + b64(b'\x00' * 1152 + rho))
+                  encryption='mlkem768x25519plus.native.0rtt.' + b64(node_xray.mlkem768_public(seed)))
         self.assertTrue(node_runtime.encryption_consistent(pq))
+        # Прежняя проверка по одному rho пропускала чужое тело ключа.
+        self.assertFalse(node_runtime.encryption_consistent(pq | {'encryption': 'mlkem768x25519plus.native.0rtt.' + b64(b'\x00' * 1152 + rho)}))
         self.assertFalse(node_runtime.encryption_consistent(pq | {'encryption': 'mlkem768x25519plus.native.0rtt.' + b64(b'\x00' * 1184)}))
         self.assertFalse(node_runtime.encryption_consistent(None))
 

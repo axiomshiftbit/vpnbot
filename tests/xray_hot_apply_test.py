@@ -2,6 +2,7 @@ import copy
 import importlib.util
 import json
 import itertools
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -281,6 +282,17 @@ class HotPlanTest(unittest.TestCase):
             with self.subTest(version=version), patch.object(hot.subprocess, 'run', return_value=
                     subprocess.CompletedProcess([], 0, stdout=f'Xray {version} (Xray)\n'.encode())):
                 self.assertEqual(hot.atomic_router(), expected)
+
+    def test_pinned_cores_keep_hot_apply(self):
+        # Смена пина в .env без проверки нового ядра молча выключала бы горячее
+        # применение: каждое добавление пользователя снова рвало бы все сессии.
+        # Слот 3 (26.7.28) намеренно вне списка — его ReloadRules не атомарен.
+        env = (Path(__file__).resolve().parents[1] / '.env').read_text()
+        for key in ('XRAY_VERSION', 'XRAY_VERSION_2', 'XRAY_FORK_VERSION'):
+            version = re.search(r'(?m)^' + key + r'=v?(\S+)$', env)[1]
+            with self.subTest(key=key), patch.object(hot.subprocess, 'run', return_value=
+                    subprocess.CompletedProcess([], 0, stdout=f'Xray {version} (Xray)\n'.encode())):
+                self.assertTrue(hot.atomic_router(), f'{key}={version}: проверьте атомарность ReloadRules и добавьте в atomic_router()')
 
     def test_mark_waits_for_child_exec_without_accepting_pid_reuse(self):
         identity = {'pid': 123, 'start': '10', 'binary': '/usr/bin/xray'}

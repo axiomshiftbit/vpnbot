@@ -28,7 +28,7 @@ def encryption(auth):
         public = xray.x25519_public(secret)
     else:
         secret = b'x' * 64
-        public = b'x' * 1152 + hashlib.sha3_512(secret[:32] + b'\x03').digest()[:32]
+        public = xray.mlkem768_public(secret)
     return dict(auth=auth, decryption='mlkem768x25519plus.native.600s.'+b64(secret),
                 encryption='mlkem768x25519plus.native.0rtt.'+b64(public))
 

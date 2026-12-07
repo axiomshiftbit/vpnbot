@@ -1112,8 +1112,9 @@ trait BotExitNodes
                 if ($p !== $oldPac && $this->setPacConf($p) === false) return 'exit save failed';
                 if ($needsReload !== null && !$needsReload($x)) return '';
                 if ($this->restartXray($x) === false) {
+                    $failure = $this->xrayApplyFailure;
                     if ($p !== $oldPac && $this->setPacConf($oldPac) === false) throw new RuntimeException($this->t('Не удалось восстановить настройки узлов выхода', 'Could not restore exit-node settings'));
-                    return 'exit check failed';
+                    return $failure === 'noise exp' ? 'exit noise exp' : 'exit check failed';
                 }
                 return '';
             }, 20, 'exit save failed');
@@ -2195,6 +2196,7 @@ AWK;
             'exit too many' => $this->t('Узлов не больше ', 'Nodes at most ') . self::EXIT_MAX,
             'exit duplicate' => $this->t('Такой узел уже есть', 'This node already exists'),
             'exit routes full' => $this->t('У узла уже 2000 маршрутов. Удалите ненужные записи.', 'The node already has 2000 routes. Remove unused entries.'),
+            'exit noise exp' => $this->t('Профиль узла использует UDP noise exp, а текущее ядро Xray старше 26.9.30 — оставлены прежние настройки. Выберите ядро 26.9.30+ (Xray → Ядро / версия) или уберите exp из профиля узла.', 'The node profile uses UDP noise exp, and the current Xray core is older than 26.9.30; the previous settings are kept. Choose core 26.9.30+ (Xray → Core / version) or remove exp from the node profile.'),
             'exit check failed' => $this->t('Ядро Xray не приняло изменение — оставлены прежние настройки (проверьте записи regexp: и .dat)', 'The Xray core rejected the change; the previous settings are kept (check regexp: and .dat entries)'),
             'exit not found' => $this->t('Узел не найден', 'Node not found'),
             'exit busy' => $this->t('Нода занята. Дождитесь завершения изменения и повторите удаление.', 'Node busy. Wait for the change to finish and retry deletion.'),

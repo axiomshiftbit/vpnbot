@@ -155,10 +155,85 @@ def encryption_identity(value):
 
 def halves_match(auth, secret, public):
     # Половины разных пар проходили проверку длины (аудит 07.12.2026, E03).
-    # ML-KEM-768: ключ клиента заканчивается на rho = SHA3-512(d‖3)[:32] (FIPS 203).
+    # ML-KEM-768: ключ клиента целиком выводится из seed (mlkem768_public).
     if auth == 'mlkem768':
-        return hashlib.sha3_512(secret[:32] + b'\x03').digest()[:32] == public[-32:]
+        return mlkem768_public(secret) == public
     return x25519_public(secret) == public
+
+
+MLKEM_Q = 3329
+
+
+def _bitrev7(value):
+    return int(format(value, '07b')[::-1], 2)
+
+
+MLKEM_ZETAS = [pow(17, _bitrev7(i), MLKEM_Q) for i in range(128)]
+MLKEM_GAMMAS = [pow(17, 2 * _bitrev7(i) + 1, MLKEM_Q) for i in range(128)]
+
+
+def _sample_ntt(seed):
+    stream = hashlib.shake_128(seed).digest(840)
+    coefficients, offset = [], 0
+    while len(coefficients) < 256:
+        if offset + 3 > len(stream):
+            stream = hashlib.shake_128(seed).digest(len(stream) * 2)
+        b0, b1, b2 = stream[offset:offset + 3]
+        offset += 3
+        for value in (b0 | ((b1 & 15) << 8), (b1 >> 4) | (b2 << 4)):
+            if value < MLKEM_Q and len(coefficients) < 256:
+                coefficients.append(value)
+    return coefficients
+
+
+def _cbd2(data):
+    bits = [(data[i // 8] >> (i % 8)) & 1 for i in range(len(data) * 8)]
+    return [(bits[4 * i] + bits[4 * i + 1] - bits[4 * i + 2] - bits[4 * i + 3]) % MLKEM_Q for i in range(256)]
+
+
+def _ntt(poly):
+    f, k, length = list(poly), 1, 128
+    while length >= 2:
+        for start in range(0, 256, 2 * length):
+            zeta = MLKEM_ZETAS[k]
+            k += 1
+            for j in range(start, start + length):
+                t = zeta * f[j + length] % MLKEM_Q
+                f[j + length] = (f[j] - t) % MLKEM_Q
+                f[j] = (f[j] + t) % MLKEM_Q
+        length //= 2
+    return f
+
+
+def _ntt_multiply(f, g):
+    h = [0] * 256
+    for i in range(128):
+        a0, a1, b0, b1 = f[2 * i], f[2 * i + 1], g[2 * i], g[2 * i + 1]
+        h[2 * i] = (a0 * b0 + a1 * b1 * MLKEM_GAMMAS[i]) % MLKEM_Q
+        h[2 * i + 1] = (a0 * b1 + a1 * b0) % MLKEM_Q
+    return h
+
+
+def mlkem768_public(seed):
+    # FIPS 203, K-PKE.KeyGen для ML-KEM-768 (k=3, eta1=2): seed = d‖z, как
+    # у `xray mlkem768`; ключ клиента = ByteEncode12(t̂)‖rho. Сверено с выводом
+    # xray на стенде; в образе ноды нет библиотеки ML-KEM.
+    if len(seed) != 64:
+        return b''
+    digest = hashlib.sha3_512(seed[:32] + b'\x03').digest()
+    rho, sigma = digest[:32], digest[32:]
+    matrix = [[_sample_ntt(rho + bytes((j, i))) for j in range(3)] for i in range(3)]
+    noise = [_ntt(_cbd2(hashlib.shake_256(sigma + bytes((n,))).digest(128))) for n in range(6)]
+    secret, error = noise[:3], noise[3:]
+    out = bytearray()
+    for i in range(3):
+        t = list(error[i])
+        for j in range(3):
+            t = [(x + y) % MLKEM_Q for x, y in zip(t, _ntt_multiply(matrix[i][j], secret[j]))]
+        for n in range(0, 256, 2):
+            a, b = t[n], t[n + 1]
+            out += bytes((a & 255, (a >> 8) | ((b & 15) << 4), b >> 4))
+    return bytes(out) + rho
 
 
 def x25519_public(secret):

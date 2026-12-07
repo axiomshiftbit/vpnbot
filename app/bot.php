@@ -4215,6 +4215,12 @@ class Bot
         }
         if (!$this->finalmaskCoreCompatible($pac, $this->xrayCoreSelection($pac))) return false;
         $this->ensureFinalmaskInbound($c);
+        // Выход узла из профиля или ссылки с noise exp (fm) старое ядро не
+        // загрузит: отказ с причиной, а не общий отказ проверки конфига.
+        if (XrayNoise::configUsesExpressions($c) && !$this->xrayCoreSupportsNoiseExp($this->xrayCoreSelection($pac))) {
+            $this->xrayApplyFailure = 'noise exp';
+            return false;
+        }
         $c['stats'] = new stdClass();
         $c['api'] = [
             'services' => ['StatsService', 'HandlerService', 'RoutingService'],
@@ -22295,7 +22301,7 @@ DNS-over-HTTPS with IP:
     // Xray всех версий сборки (26.7.28 … форк 26.10.13) с chrome, firefox и
     // safari; Mihomo 1.19.32 — только с chrome (и support-x25519mlkem768),
     // 1.19.34 (замер 2026-12-07 на 26.11.9) — также с firefox и safari;
-    // sing-box 1.14.3 — ни с одним. Ядро 26.7.28 и форк без requireMlkem
+    // sing-box 1.14.3–1.14.4 — ни с одним, с 1.14.5 (замер 2026-12-07) — с chrome, firefox и safari. Ядро 26.7.28 и форк без requireMlkem
     // принимают и ios, edge, qq. Решает сервер; выбор уходит в профили как
     // есть, а меню предупреждает (fingerprintWarnings()).
     public const REALITY_FINGERPRINTS = ['chrome', 'firefox', 'safari'];
@@ -22365,6 +22371,37 @@ DNS-over-HTTPS with IP:
         }
         if (in_array($fp, self::FINGERPRINTS_NO_H2, true) && in_array($pac['transport'] ?? '', ['trojan-grpc', 'xhttp'], true)) {
             $out[] = sprintf($this->i18n('fp no h2 warn'), $fp);
+        }
+        return $out;
+    }
+
+    // Какие клиенты и отпечатки работают с включёнными постквантовыми
+    // механизмами. Матрица стенда 2026-12-07 (ядра сервера 26.11.9, 26.10.31,
+    // 26.7.28, форк 26.11.10 с requireMlkem и без; клиенты Xray 26.11.9 и
+    // 26.7.28, Mihomo 1.19.34, sing-box 1.14.3–1.14.8 и 1.15.0-alpha.17):
+    //  - ML-KEM обязателен: chrome/firefox/safari у всех трёх клиентов;
+    //    sing-box — начиная с 1.14.5, до неё ни с одним; random у Xray и
+    //    Mihomo выбирает и образцы без X25519MLKEM768, у sing-box проходит;
+    //  - ML-DSA-65 отпечаток не ограничивает; проверяет подпись только Xray
+    //    (Mihomo и sing-box с подменённым ключом подключаются без проверки);
+    //  - VLESS Encryption отпечаток не ограничивает; sing-box конфиг с ней
+    //    не запускает (1.14.8 и 1.15.0-alpha.17).
+    public function fingerprintPqNotes(array $pac): array
+    {
+        $out = [];
+        if (($pac['transport'] ?? '') === 'Reality') {
+            $out[] = $this->i18n($this->realityRequiresMlkem() ? 'fp pq mlkem required' : 'fp pq mlkem optional');
+            if ($this->mldsaReady($pac)) {
+                $out[] = $this->i18n('fp pq mldsa');
+            }
+        }
+        try {
+            $encryption = VlessEncryption::client($this->getXray(), $pac);
+        } catch (Throwable) {
+            $encryption = null;
+        }
+        if ($encryption !== null && $encryption !== 'none') {
+            $out[] = $this->i18n('fp pq vless');
         }
         return $out;
     }
@@ -22459,6 +22496,9 @@ DNS-over-HTTPS with IP:
         }
         if ($reality) {
             $text[] = $this->i18n($this->realityRequiresMlkem() ? 'fp reality core mlkem' : 'fp reality core any');
+        }
+        foreach ($this->fingerprintPqNotes($pac) as $note) {
+            $text[] = $note;
         }
         // Один и тот же выбор доезжает до трёх разных ядер под разными
         // именами — показываем, во что он превращается, иначе «почему в clash
@@ -23128,6 +23168,22 @@ DNS-over-HTTPS with IP:
             && $this->isRawUrlBase64DecodedLength((string) ($p['reality']['mldsa65Verify'] ?? ''), 1952);
     }
 
+    // Включение ML-DSA при REALITY: свежая проба маски. Короткая запись
+    // сертификата — отказ (realityMaskMldsaShort()); недоступная маска — нет,
+    // её позже проверит cron. Текст для всплывающего окна или ''.
+    public function mldsaMaskRefusal(array $p): string
+    {
+        if (($p['transport'] ?? '') !== 'Reality') {
+            return '';
+        }
+        $mask = $this->realityMaskCheck(true);
+        if ($mask === null || !self::realityMaskMldsaShort($mask)) {
+            return '';
+        }
+        $text = html_entity_decode(strip_tags(sprintf($this->i18n('reality mask mldsa'), (string) ($mask['sni'] ?? ''))), ENT_QUOTES);
+        return mb_strlen($text) > 200 ? mb_substr($text, 0, 199) . '…' : $text;
+    }
+
     public function mldsaReady(array $p): bool
     {
         return !empty($p['reality']['mldsa'])
@@ -23202,6 +23258,9 @@ DNS-over-HTTPS with IP:
                 if ($this->mldsaReady($p)) {
                     $p['reality']['mldsa'] = 0;
                 } else {
+                    if (($refuse = $this->mldsaMaskRefusal($p)) !== '') {
+                        return $this->answer($this->input['callback_id'], $refuse, true);
+                    }
                     if (!$this->mldsaKeysValid($p)) {
                         $mk = $this->genMldsaKeys();
                         if (empty($mk['seed']) || empty($mk['verify'])) {
@@ -23470,6 +23529,9 @@ DNS-over-HTTPS with IP:
 
     private function dpiGenMldsaLocked()
     {
+        if (($refuse = $this->mldsaMaskRefusal($this->getPacConf())) !== '') {
+            return $this->answer($this->input['callback_id'], $refuse, true);
+        }
         $mk = $this->genMldsaKeys();
         if (empty($mk['seed']) || empty($mk['verify'])) {
             return $this->answer($this->input['callback_id'], $this->t('не удалось создать ключи ML-DSA (слишком старый Xray?)', 'mldsa keygen failed (xray too old?)'), true);
@@ -27097,6 +27159,12 @@ DNS-over-HTTPS with IP:
                 if (str_starts_with($link, 'vless://')) {
                     $link = str_replace('#', '&encryption=' . rawurlencode($encryption) . '#', $link);
                 }
+                // fm — FinalMask клиента по стандарту ссылок XTLS (Xray 26.3.27+):
+                // те же маски DPI, что в JSON-профиле (applyDpiFragment()).
+                // Формат freedom в ссылку не переносится: у неё нет такого поля.
+                if (($masks = $this->clientFinalmask($pac)) !== null) {
+                    $link = substr_replace($link, '&fm=' . rawurlencode(json_encode($masks, JSON_UNESCAPED_SLASHES)), strrpos($link, '#'), 0);
+                }
                 return $this->exitRelayEndpoint($link, $c['inbounds'][0]['settings']['clients'][$i], $pac);
 
         }
@@ -29311,10 +29379,28 @@ DNS-over-HTTPS with IP:
     {
         $ids = [$primary];
         foreach ([4, 6, 8] as $len) {
-            $ids[] = bin2hex(random_bytes($len));
+            $ids[] = self::newShortId($len);
         }
 
         return array_values(array_unique(array_filter($ids)));
+    }
+
+    // shortId из цифр с одной «e» (0e123456) YAML читает как число: yaml_emit
+    // пишет его без кавычек, и Mihomo с таким профилем не запускается (замер
+    // на Mihomo 1.19.34, 2026-12-07). Чистые цифры yaml_emit берёт в кавычки,
+    // но их тоже не выдаём: другой сериализатор может и не взять.
+    public static function shortIdYamlUnsafe(string $id): bool
+    {
+        return (bool) preg_match('~^[0-9]+(?:[eE][0-9]+)?$~D', $id);
+    }
+
+    // Новый shortId: $bytes случайных байт в hex, не похожий на число.
+    public static function newShortId(int $bytes = 8): string
+    {
+        do {
+            $id = bin2hex(random_bytes($bytes));
+        } while (self::shortIdYamlUnsafe($id));
+        return $id;
     }
 
     // Какой из shortId отдать конкретному клиенту. Детерминированно и без
@@ -29322,7 +29408,12 @@ DNS-over-HTTPS with IP:
     public function clientShortId(array $xr, string $uid): string
     {
         $ids = $xr['inbounds'][0]['streamSettings']['realitySettings']['shortIds'] ?? [];
-        $ids = array_values(array_filter((array) $ids, 'strlen'));
+        $ids = array_values(array_filter((array) $ids, static fn($id) => is_string($id) && $id !== ''));
+        // Числоподобные значения (shortIdYamlUnsafe) из прежних пулов клиентам
+        // не раздаём: сервер их по-прежнему принимает, поэтому ссылки, уже
+        // выданные с ними, работают, а новые профили Mihomo — тоже.
+        $safe = array_values(array_filter($ids, static fn($id) => !self::shortIdYamlUnsafe($id)));
+        $ids = $safe ?: $ids;
         if (empty($ids)) {
             return '';
         }
@@ -29357,7 +29448,9 @@ DNS-over-HTTPS with IP:
 
     public function genRealityKeys(): array
     {
-        $shortId = trim($this->ssh('openssl rand -hex 8', 'xr'));
+        // Локально, а не `openssl rand` в xr: вывод ssh не проверялся, и сбой
+        // или лишний текст попадали в shortId сервера и всех ссылок.
+        $shortId = self::newShortId();
         $keys    = $this->ssh('xray x25519', 'xr');
         preg_match('~^PrivateKey:\s([^\s]+)~m', $keys, $m);
         $private = trim($m[1] ?? '');
@@ -30148,11 +30241,14 @@ DNS-over-HTTPS with IP:
     // Защита REALITY: маску без TLS 1.3 не принимает ни одно ядро, маску без
     // ALPN — ядро, подтверждающее SNI ($acks). Ключ i18n отказа или ''.
     // Недоступная маска (fail/error) не повод отказывать: сбой может быть разовым.
-    public static function realityMaskRefusal(array $probe, bool $acks): string
+    // $mldsa — включена подпись ML-DSA: короткая запись сертификата у маски
+    // тоже рвёт рукопожатие всем клиентам (realityMaskMldsaShort()).
+    public static function realityMaskRefusal(array $probe, bool $acks, bool $mldsa = false): string
     {
-        return match ($probe['status'] ?? '') {
-            'tls12' => 'reality mask tls12',
-            'short' => $acks ? 'reality mask short now' : '',
+        return match (true) {
+            ($probe['status'] ?? '') === 'tls12' => 'reality mask tls12',
+            ($probe['status'] ?? '') === 'short' && $acks => 'reality mask short now',
+            $mldsa && self::realityMaskMldsaShort($probe) => 'reality mask mldsa',
             default => '',
         };
     }
@@ -30192,21 +30288,52 @@ DNS-over-HTTPS with IP:
                 str_contains($out, 'errno=111')      => 'connection refused',
                 default                              => 'TLS handshake',
             };
-            return ['status' => 'fail', 'reason' => $reason, 'alpn' => '', 'record' => 0];
+            return ['status' => 'fail', 'reason' => $reason, 'alpn' => '', 'record' => 0, 'cert' => 0];
         }
         if ($m[1] !== 'TLSv1.3') {
-            return ['status' => 'tls12', 'reason' => $m[1], 'alpn' => $alpn, 'record' => 0];
+            return ['status' => 'tls12', 'reason' => $m[1], 'alpn' => $alpn, 'record' => 0, 'cert' => 0];
         }
-        if (!preg_match('~^<<< [^\n]*RecordHeader[^\n]*\n\s*17 03 03 ([0-9a-f]{2}) ([0-9a-f]{2})~mi', $out, $r)) {
-            return ['status' => 'fail', 'reason' => 'TLS handshake', 'alpn' => $alpn, 'record' => 0];
+        if (!preg_match_all('~^<<< [^\n]*RecordHeader[^\n]*\n\s*17 03 03 ([0-9a-f]{2}) ([0-9a-f]{2})~mi', $out, $r, PREG_SET_ORDER)) {
+            return ['status' => 'fail', 'reason' => 'TLS handshake', 'alpn' => $alpn, 'record' => 0, 'cert' => 0];
         }
-        $record = (int) hexdec($r[1] . $r[2]);
+        $record = (int) hexdec($r[0][1] . $r[0][2]);
+        // cert — запись, в которую REALITY кладёт свой сертификат: вторая
+        // зашифрованная у сервера, пишущего по сообщению в запись (OpenSSL,
+        // NGINX), либо единственная, если сервер склеил EncryptedExtensions,
+        // Certificate, CertificateVerify и Finished (BoringSSL). 0 — не видно.
+        $cert = $record > self::REALITY_MASK_JOINED_RECORD ? $record : (int) hexdec(($r[1][1] ?? '0') . ($r[1][2] ?? '0'));
         return [
             'status' => $record >= self::REALITY_MASK_MIN_RECORD ? 'ok' : 'short',
             'reason' => '',
             'alpn'   => $alpn,
             'record' => $record,
+            'cert'   => $cert,
         ];
+    }
+
+    // Подпись ML-DSA-65 REALITY вшивает в свой сертификат (3309 байт), а длину
+    // записей копирует у маски: не влезает — сервер рвёт рукопожатие у всех
+    // клиентов, а не только у проверяющих подпись. Замер на стенде (Xray
+    // 26.11.9, 26.7.28, форк 26.11.10): запись Certificate с подписью — 3544
+    // байта с заголовком, то есть поле длины не меньше 3539; маска с цепочкой
+    // 2826 байт отказывает всем, 4169 — работает. Склеенная запись BoringSSL
+    // несёт ещё EncryptedExtensions, CertificateVerify и Finished: ~140 байт и
+    // запас. Сайты 2026-12-07: www.microsoft.com 5919 — подходит; www.apple.com
+    // 3263, www.cloudflare.com 2715, discord.com 2661 — нет.
+    public const REALITY_MLDSA_MIN_CERT = 3539;
+    public const REALITY_MLDSA_MIN_JOINED = 3700;
+    // Длиннее этого первая зашифрованная запись — склейка (как REALITY: >512).
+    public const REALITY_MASK_JOINED_RECORD = 512;
+
+    // Не сломает ли ML-DSA маску из пробы. Неизвестная длина — не повод отказывать.
+    public static function realityMaskMldsaShort(array $probe): bool
+    {
+        $cert = (int) ($probe['cert'] ?? 0);
+        if ($cert <= 0 || !in_array($probe['status'] ?? '', ['ok', 'short'], true)) {
+            return false;
+        }
+        $joined = (int) ($probe['record'] ?? 0) > self::REALITY_MASK_JOINED_RECORD;
+        return $cert < ($joined ? self::REALITY_MLDSA_MIN_JOINED : self::REALITY_MLDSA_MIN_CERT);
     }
 
     // Проба из контейнера xr — тем же путём, которым к маске ходит REALITY.
@@ -30217,7 +30344,7 @@ DNS-over-HTTPS with IP:
         if ($target === '10.10.0.2:443') $target = '10.10.1.2:443';
         $out = (string) $this->ssh(self::realityMaskCommand($target, $sni), 'xr');
         if ($this->sshFailed) {
-            return ['status' => 'error', 'reason' => 'ssh', 'alpn' => '', 'record' => 0];
+            return ['status' => 'error', 'reason' => 'ssh', 'alpn' => '', 'record' => 0, 'cert' => 0];
         }
         return self::realityMaskVerdict($out);
     }
@@ -30272,7 +30399,7 @@ DNS-over-HTTPS with IP:
         if (($this->getPacConf()['transport'] ?? '') !== 'Reality') return;
         $r = $this->realityMaskCheck();
         if ($r === null || ($r['status'] ?? '') === 'error') return;
-        $refusal = self::realityMaskRefusal($r, $this->realityAcksServerName());
+        $refusal = self::realityMaskRefusal($r, $this->realityAcksServerName(), $this->mldsaReady($this->getPacConf()));
         if ($refusal === ($r['alerted'] ?? '')) return;
         if ($refusal !== '') {
             $this->notifyAdmins('⚠ ' . sprintf($this->i18n($refusal), self::esc((string) ($r['sni'] ?? ''))));
@@ -30288,12 +30415,16 @@ DNS-over-HTTPS with IP:
     {
         $r = $r ?? $this->realityMaskCached();
         $domain = htmlspecialchars((string) ($r['sni'] ?? ''), ENT_QUOTES);
-        return match ($r['status'] ?? '') {
+        $out = match ($r['status'] ?? '') {
             'short' => [sprintf($this->i18n($this->realityAcksServerName() ? 'reality mask short now' : 'reality mask short'), $domain)],
             'tls12' => [sprintf($this->i18n('reality mask tls12'), $domain)],
             'fail'  => [sprintf($this->i18n('reality mask fail'), $domain, htmlspecialchars((string) ($r['reason'] ?? ''), ENT_QUOTES))],
             default => [],
         };
+        if ($r !== null && $this->mldsaReady($this->getPacConf()) && self::realityMaskMldsaShort($r)) {
+            $out[] = sprintf($this->i18n('reality mask mldsa'), $domain);
+        }
+        return $out;
     }
 
     // Кнопка «проверить»: проба сразу, итог во всплывающем окне и в меню.
@@ -30308,6 +30439,8 @@ DNS-over-HTTPS with IP:
         $text = match (true) {
             $r === null          => 'fake domain: ?',
             $status === 'error'  => 'fake domain: ? (ssh)',
+            $this->mldsaReady($this->getPacConf()) && self::realityMaskMldsaShort($r)
+                                 => '⚠ ' . html_entity_decode(strip_tags(sprintf($this->i18n('reality mask mldsa'), (string) ($r['sni'] ?? ''))), ENT_QUOTES),
             $status === 'ok'     => '✅ TLS 1.3, ALPN ' . (($r['alpn'] ?? '') ?: '—') . ' — ' . $this->i18n('reality mask fits all'),
             $fit[0] && !$fit[1]  => '✅ TLS 1.3, ' . $this->i18n('reality mask no alpn') . ' — ' . $this->i18n('reality mask fits all'),
             (bool) $fit[0]       => '⚠ ' . sprintf($this->i18n('reality mask fits cores'), implode(', ', $fit[0]), implode(', ', $fit[1])),
@@ -30339,13 +30472,12 @@ DNS-over-HTTPS with IP:
         if ($encryption === null) {
             return 'vless encryption unavailable';
         }
-        if ($type === 'si') {
-            if ($encryption !== 'none') {
-                return 'vless encryption singbox';
-            }
-            if (($pac['transport'] ?? '') === 'Reality' && $this->realityRequiresMlkem()) {
-                return 'reality singbox mlkem';
-            }
+        // REALITY с обязательным ML-KEM sing-box принимает с 1.14.5 (замер
+        // 2026-12-07): выдачу не закрываем, меню Xray предупреждает, что
+        // клиентам на более старом sing-box (Hiddify, Karing, NekoBox) нужен
+        // другой транспорт или ядро без требования (решение владельца).
+        if ($type === 'si' && $encryption !== 'none') {
+            return 'vless encryption singbox';
         }
         return '';
     }
@@ -30506,6 +30638,9 @@ DNS-over-HTTPS with IP:
                 $text[] = str_replace('%s', $label($running), $this->i18n('smux core mismatch'));
             }
         }
+        foreach ($this->xrayCorePqWarnings() as $warning) {
+            $text[] = '⚠ ' . $warning;
+        }
         $data = [];
         foreach ($versions as $core => $version) {
             $data[] = [[
@@ -30536,12 +30671,38 @@ DNS-over-HTTPS with IP:
             in_array('core missing', $r['note'], true), in_array('fork missing', $r['note'], true) => 'xray version missing',
             in_array('xr unreachable', $r['note'], true) => 'smux xr unreachable',
             in_array('core switch busy', $r['note'], true) => 'xray switch busy',
+            in_array('noise exp core', $r['note'], true) => 'xray noise exp core',
             in_array('xray configuration check failed', $r['note'], true),
             in_array('vless encryption check failed', $r['note'], true) => 'xray version incompatible',
             default => 'smux apply failed',
         };
-        $this->answer($this->input['callback_id'], $this->i18n($message), true);
+        $alert = $this->i18n($message);
+        // Новое ядро может перестать принимать выбранный отпечаток или не
+        // знать «Требовать ML-KEM»: сказать сразу, полный список — в меню.
+        if (!empty($r['ok']) && ($pq = $this->xrayCorePqWarnings())) {
+            $alert .= "\n⚠ " . html_entity_decode(strip_tags($pq[0]), ENT_QUOTES);
+        }
+        $this->answer($this->input['callback_id'], mb_strlen($alert) > 200 ? mb_substr($alert, 0, 199) . '…' : $alert, true);
         $this->xrayCoreMenu();
+    }
+
+    // Постквантовые последствия выбранного ядра для REALITY: флаг
+    // «Требовать ML-KEM» действует только на форке (на 26.7.28 требование
+    // молча пропадает), а ядро, требующее ML-KEM, отвергает часть отпечатков.
+    public function xrayCorePqWarnings(): array
+    {
+        $p = $this->getPacConf();
+        if (($p['transport'] ?? '') !== 'Reality') {
+            return [];
+        }
+        $out = [];
+        if (!empty($p['reality']['requireMlkem']) && $this->xrayCore($p) !== 'fork' && !$this->realityRequiresMlkem()) {
+            $out[] = $this->i18n('reality mlkem flag idle');
+        }
+        if ($this->fingerprintRejectedByReality(null, $p)) {
+            array_push($out, ...$this->fingerprintWarnings(null, $p));
+        }
+        return $out;
     }
 
     public function xrayCoreSelection(?array $p = null): string
@@ -30964,6 +31125,15 @@ DNS-over-HTTPS with IP:
         }
         if (!$this->finalmaskCoreCompatible($p, $core)) {
             return ['ok' => false, 'note' => ['xray configuration check failed']];
+        }
+        // Узлы выхода с noise exp в профиле: проверяем до переключения ссылки.
+        // Инвентарь ядер (ssh) спрашиваем, только если exp действительно есть.
+        if ($this->exitNodes($p)) {
+            $exits = $candidate;
+            $this->ensureExitNodes($exits, ['xray_core' => $core] + $p);
+            if (XrayNoise::configUsesExpressions($exits) && !$this->xrayCoreSupportsNoiseExp($core)) {
+                return ['ok' => false, 'note' => ['noise exp core']];
+            }
         }
         $previousJson = $this->readXrayJson();
         // Вход XDRIVE проверяется в том виде, в каком его соберёт restartXray()
@@ -33805,7 +33975,13 @@ DNS-over-HTTPS with IP:
 
     public function finalmaskCoreCompatible(array $p, string $core): bool
     {
-        if (!$this->finalmaskUsesExpressions($p)) return true;
+        return !$this->finalmaskUsesExpressions($p) || $this->xrayCoreSupportsNoiseExp($core);
+    }
+
+    // UDP noise exp появился в Xray 26.9.30: старое ядро (26.7.28) такой
+    // конфиг не загрузит.
+    public function xrayCoreSupportsNoiseExp(string $core): bool
+    {
         $version = $this->xrayCoreInventory()[$core] ?? '';
         return $version !== '' && version_compare($version, '26.9.30', '>=');
     }
@@ -34394,6 +34570,37 @@ DNS-over-HTTPS with IP:
         }
     }
 
+    // Маски DPI клиента в формате finalmask (tcp fragment, udp noise) — одни
+    // и те же для JSON-профиля Xray и параметра fm ссылки. null — формат
+    // freedom, маски выключены или значения меню finalmask не примет (старые
+    // записи без проверки): тогда профиль в прежнем формате, а не сломанный.
+    public function clientFinalmask(array $pac): ?array
+    {
+        $frag  = !empty($pac['dpi']['fragment']['enabled']);
+        $noise = !empty($pac['dpi']['noise']['enabled']);
+        if (($pac['dpi']['format'] ?? '') !== 'finalmask' || (!$frag && !$noise)) {
+            return null;
+        }
+        $f  = $pac['dpi']['fragment'] ?? [];
+        $fm = [];
+        try {
+            if ($frag) {
+                $fm['tcp'][] = ['type' => 'fragment', 'settings' => $this->finalmaskFragmentSettings([
+                    'packets'  => ($f['packets'] ?? '') ?: '1-3',
+                    'length'   => $f['length'] ?? '',
+                    'delay'    => $f['interval'] ?? '',
+                    'maxSplit' => $f['maxSplit'] ?? '',
+                ])];
+            }
+            if ($noise) {
+                $fm['udp'][] = ['type' => 'noise', 'settings' => XrayNoise::settings([], $this->dpiNoiseList($pac))];
+            }
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+        return $fm;
+    }
+
     // Item 1: inject a freedom outbound carrying TLS fragment and/or UDP noise and
     // route the main proxy outbound through it via sockopt.dialerProxy (xray only).
     // No-op unless at least one is enabled, so default configs are unchanged.
@@ -34412,27 +34619,13 @@ DNS-over-HTTPS with IP:
         if (!$frag && !$noise) {
             return;
         }
-        if (($pac['dpi']['format'] ?? '') === 'finalmask' && isset($c['outbounds'][$index])) {
-            $f = $pac['dpi']['fragment'] ?? [];
-            try {
-                $fm = $c['outbounds'][$index]['streamSettings']['finalmask'] ?? [];
-                if ($frag) {
-                    $fm['tcp'][] = ['type' => 'fragment', 'settings' => $this->finalmaskFragmentSettings([
-                        'packets'  => ($f['packets'] ?? '') ?: '1-3',
-                        'length'   => $f['length'] ?? '',
-                        'delay'    => $f['interval'] ?? '',
-                        'maxSplit' => $f['maxSplit'] ?? '',
-                    ])];
-                }
-                if ($noise) {
-                    $fm['udp'][] = ['type' => 'noise', 'settings' => XrayNoise::settings([], $this->dpiNoiseList($pac))];
-                }
-                $c['outbounds'][$index]['streamSettings']['finalmask'] = $fm;
-                return;
-            } catch (InvalidArgumentException) {
-                // Значения меню, которых finalmask не принимает (старые записи
-                // без проверки): профиль в прежнем формате, а не сломанный.
+        if (isset($c['outbounds'][$index]) && ($masks = $this->clientFinalmask($pac)) !== null) {
+            $fm = $c['outbounds'][$index]['streamSettings']['finalmask'] ?? [];
+            foreach ($masks as $layer => $list) {
+                $fm[$layer] = array_merge($fm[$layer] ?? [], $list);
             }
+            $c['outbounds'][$index]['streamSettings']['finalmask'] = $fm;
+            return;
         }
         $settings = ['domainStrategy' => 'AsIs'];
         if ($frag) {
@@ -38717,7 +38910,7 @@ DNS-over-HTTPS with IP:
         }
         // Маску проверяем до применения: с непригодной текущее ядро REALITY
         // отвергло бы всех клиентов (см. realityMaskRefusal()).
-        $refusal = self::realityMaskRefusal($this->realityMaskProbe($self ? '10.10.1.2:443' : "$domain:443", $domain), $this->realityAcksServerName());
+        $refusal = self::realityMaskRefusal($this->realityMaskProbe($self ? '10.10.1.2:443' : "$domain:443", $domain), $this->realityAcksServerName(), $this->mldsaReady($this->getPacConf()));
         if ($refusal !== '') {
             $this->send(
                 $this->input['chat'],
@@ -38787,7 +38980,7 @@ DNS-over-HTTPS with IP:
         $p['reality']['domain']      = $p['reality']['domain'] ?: $this->defaultFakeDomain();
         $p['reality']['destination'] = $p['reality']['destination'] ?: $p['reality']['domain'] . ':443';
         if ($transport === 'Reality' && ($previousPac['transport'] ?? '') !== 'Reality') {
-            $refusal = self::realityMaskRefusal($this->realityMaskProbe($p['reality']['destination'], $p['reality']['domain']), $this->realityAcksServerName());
+            $refusal = self::realityMaskRefusal($this->realityMaskProbe($p['reality']['destination'], $p['reality']['domain']), $this->realityAcksServerName(), $this->mldsaReady($p));
             if ($refusal !== '') {
                 $this->answer($this->input['callback_id'], mb_substr(html_entity_decode(strip_tags(sprintf($this->i18n($refusal), $p['reality']['domain'])), ENT_QUOTES), 0, 200), true);
                 return $this->xray();
@@ -38807,7 +39000,7 @@ DNS-over-HTTPS with IP:
         }
 
         if (empty($p['xray'])) {
-            $shortId = trim($this->ssh('openssl rand -hex 8', 'xr'));
+            $shortId = self::newShortId();
             $keys    = $this->ssh('xray x25519', 'xr');
             preg_match('~^PrivateKey:\s([^\s]+)~m', $keys, $m);
             $private = trim($m[1]);

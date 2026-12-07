@@ -2,9 +2,9 @@ ARG image=alpine:3.25
 ARG PROTOCOL_GO_VERSION=1.27.4
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS helpers
 ARG DNSLOOKUP_VERSION=v1.12.0
-ARG SINGBOX_VERSION=v1.14.7
+ARG SINGBOX_VERSION=v1.14.8
 ARG MIHOMO_VERSION=v1.19.34
-ARG SINGBOX_SOURCE_SHA256=f8f226d3facdb90f93e6b1d5a134e5cdb495a201e92a35a5e30386c4eadd12be
+ARG SINGBOX_SOURCE_SHA256=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2
 ARG MIHOMO_SOURCE_SHA256=e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028
 RUN apk add --no-cache ca-certificates curl git
 COPY dockerfile/go-*.sh dockerfile/download-file.sh dockerfile/go-sources.sha256 /build-tools/
@@ -26,7 +26,7 @@ COPY dockerfile/download-file.sh dockerfile/build-backport.sh /build-tools/
 RUN --mount=type=tmpfs,target=/home/build sh /build-tools/build-backport.sh freeunit "$FREEUNIT_VERSION"
 
 FROM $image
-ARG SINGBOX_VERSION=v1.14.7
+ARG SINGBOX_VERSION=v1.14.8
 ARG MIHOMO_VERSION=v1.19.34
 LABEL io.vpnbot.sing-box.version=$SINGBOX_VERSION io.vpnbot.mihomo.version=$MIHOMO_VERSION
 COPY --from=helpers /out/ /usr/bin/

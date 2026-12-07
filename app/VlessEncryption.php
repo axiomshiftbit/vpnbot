@@ -51,13 +51,23 @@ final class VlessEncryption
 
     // Половины из разных пар проходили проверку длины и синтаксиса, а клиенты
     // теряли связь (аудит 07.12.2026, E03). X25519: открытый ключ выводится из
-    // закрытого через openssl (sodium в образе php нет). ML-KEM-768: ключ
-    // клиента заканчивается на rho =
-    // SHA3-512(d‖k=3)[:32] (FIPS 203), где d — первые 32 байта seed; полный
-    // вывод ключа потребовал бы SHAKE, которого нет в PHP. null — нечем проверить.
+    // закрытого через openssl (sodium в образе php нет). ML-KEM-768: весь
+    // ключ клиента выводится из seed тем же openssl. null — нечем проверить.
     public static function halvesMatch(string $auth, string $secret, string $public): ?bool
     {
         if ($auth === 'mlkem768') {
+            // Полный ключ клиента (1184 байта) выводит из seed OpenSSL 3.5+:
+            // PKCS#8 ML-KEM-768 в форме «только seed» (IETF LAMPS). Сверено с
+            // `xray mlkem768 -i` на стенде. Старый OpenSSL ML-KEM не знает —
+            // тогда сверяем хотя бы rho: SHA3-512(d‖k=3)[:32] = хвост ключа.
+            $der = hex2bin('3054020100300b0609608648016503040402044280') . "\x40" . $secret;
+            $key = strlen($secret) === 64 && function_exists('openssl_pkey_get_private') ? @openssl_pkey_get_private(
+                "-----BEGIN PRIVATE KEY-----\n" . chunk_split(base64_encode($der), 64, "\n") . "-----END PRIVATE KEY-----\n") : false;
+            if ($key === false) while (openssl_error_string() !== false); // OpenSSL без ML-KEM: не оставлять ошибки в очереди
+            $spki = $key === false ? '' : (string) base64_decode(preg_replace('~-----[^-]+-----|\s~', '', (string) (openssl_pkey_get_details($key)['key'] ?? '')));
+            if (strlen($spki) > 1184) {
+                return hash_equals(substr($spki, -1184), $public);
+            }
             return hash_equals(substr(hash('sha3-512', substr($secret, 0, 32) . "\x03", true), 0, 32), substr($public, -32));
         }
         $key = function_exists('openssl_pkey_get_private') ? @openssl_pkey_get_private("-----BEGIN PRIVATE KEY-----\n"

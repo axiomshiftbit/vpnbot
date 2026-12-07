@@ -244,7 +244,7 @@ veAssert(VlessEncryption::client($bot->x, $bot->p) !== null, 'Возврат т�
 $bot = new VlessEncryptionTestBot();
 $bot->p['transport'] = 'Reality';
 $bot->probe['version'] = 'Xray 26.9.9';
-veAssert($bot->subscriptionCompatibilityError($bot->x, $bot->p, 'si') === 'reality singbox mlkem', 'sing-box с новым REALITY отклоняется даже без Encryption');
+veAssert($bot->subscriptionCompatibilityError($bot->x, $bot->p, 'si') === '', 'sing-box 1.14.5+ с новым REALITY: подписка без Encryption выдаётся');
 $bot->probe['version'] = 'Xray 26.9.5-0936';
 veAssert($bot->subscriptionCompatibilityError($bot->x, $bot->p, 'si') === '', 'Старое ядро сохраняет поддержку sing-box');
 $bot->probe['ok'] = false;
@@ -258,7 +258,7 @@ $bot->p['xray_core'] = 'fork';
 veAssert(!$bot->realityRequiresMlkem(), 'Одна дата выпуска форка не доказывает обновление REALITY');
 $bot->probe['reality'] = 'v0.0.0-20260908062103-8cdf7bf9c7f0';
 veAssert($bot->realityRequiresMlkem(), 'Обновлённый форк получает те же требования REALITY');
-veAssert($bot->subscriptionCompatibilityError($bot->x, $bot->p, 'si') === 'reality singbox mlkem', 'sing-box защищён и после обновления форка');
+veAssert($bot->subscriptionCompatibilityError($bot->x, $bot->p, 'si') === '', 'обновлённый форк: подписка sing-box выдаётся');
 $_GET = ['s' => 'test-sub', 't' => 'cl'];
 $profile = yaml_parse($bot->subscription(true));
 veAssert($profile['proxies'][0]['reality-opts']['support-x25519mlkem768'] === true, 'Новый REALITY не ограничен upstream-ядром');
