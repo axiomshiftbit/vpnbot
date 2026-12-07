@@ -289,6 +289,26 @@ trait BotDeviceSubscriptions
         return 'prizrak-box://install-config?url=' . rawurlencode($url);
     }
 
+    // Одно подключение: первый outbound и только то, через что он соединяется
+    // (dialerProxy — например, freedom с fragment из «Маскировки DPI»). Иначе
+    // профиль с клиентской маскировкой Freedom отвечал 503 (аудит 07.12.2026, D02).
+    private static function singleConnectionOutbounds(array $outbounds): bool
+    {
+        if (!array_is_list($outbounds) || !$outbounds || !is_array($outbounds[0])) return false;
+        $tags = [];
+        foreach (array_slice($outbounds, 1) as $o) {
+            $tag = is_array($o) ? ($o['tag'] ?? null) : null;
+            if (!is_string($tag) || $tag === '' || isset($tags[$tag])) return false;
+            $tags[$tag] = $o;
+        }
+        $reached = [];
+        for ($o = $outbounds[0]; is_string($next = $o['streamSettings']['sockopt']['dialerProxy'] ?? null); $o = $tags[$next]) {
+            if (!isset($tags[$next]) || isset($reached[$next])) return false;
+            $reached[$next] = true;
+        }
+        return count($reached) === count($tags);
+    }
+
     private function happJsonDocument(array $profile, string $name, ?string &$routing): string
     {
         if (empty($profile['outbounds'])) throw new RuntimeException('Missing Xray outbound');
@@ -630,7 +650,7 @@ trait BotDeviceSubscriptions
                     $this->subToken = [];
                     $profile = json_decode($this->subscription(['approved_device' => $slot]), true, flags: JSON_THROW_ON_ERROR);
                 } finally { $_GET = $get; $this->subToken = $previousToken; }
-                if (count($profile['outbounds'] ?? []) !== 1) return [503, '', ''];
+                if (!self::singleConnectionOutbounds($profile['outbounds'] ?? [])) return [503, '', ''];
                 $profile['outbounds'][0]['tag'] = 'VPNBot';
                 $profile['routing'] = ['domainStrategy' => 'AsIs', 'rules' => [['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => 'VPNBot']]];
                 if (self::exitFullId($client) !== '-' && self::fullDnsRoute($pac = $this->getPacConf()) !== 'off'

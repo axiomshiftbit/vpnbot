@@ -60,7 +60,9 @@ final class XrayNoise
                 $decoded = match ($type) {
                     'str' => $packet,
                     'hex' => preg_match('/\A(?:[0-9a-fA-F]{2})+\z/D', $packet) ? hex2bin($packet) : false,
-                    'base64' => base64_decode($packet, true),
+                    // Ядро декодирует стандартный Base64 с дополнением и без
+                    // пробелов; PHP мягче, поэтому сверяем каноническую запись (D03).
+                    'base64' => ($d = base64_decode($packet, true)) !== false && base64_encode($d) === $packet ? $d : false,
                 };
                 if ($decoded === false || strlen($decoded) < 1 || strlen($decoded) > 1400) throw new InvalidArgumentException(Lang::t('UDP noise: неверный пакет или размер вне 1–1400 байт', 'UDP noise: invalid packet or size outside 1–1400 bytes'));
             }

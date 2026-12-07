@@ -30,14 +30,16 @@ ln -sf "$bin" /usr/local/bin/xray
 # No keys are passed on the command line or written into logs.
 python3 -I /node-carrier/node_awg_client.py >/dev/null 2>&1 &
 python3 -I /exit_failover.py >/dev/null 2>&1 &
-# users — допустимое у Xray имя того же списка (вручную подготовленный конфиг);
-# у Trojan вместо id пароль.
-uuid=$(jq -r '(.inbounds[0].settings.clients // .inbounds[0].settings.users // [])[0] | (.id // .password) // empty' /xray.json 2>/dev/null)
+# Запускаем по наличию входов, а не клиентов: без единого клиента ядро всё
+# равно нужно — служебные входы wg-in (SOCKS для WireGuard/AWG) и api
+# (статистика бота), а бот после удаления последнего клиента и сам держит
+# такое ядро запущенным.
+inbounds=$(jq -e '(.inbounds // []) | length > 0' /xray.json >/dev/null 2>&1 && echo 1)
 if [ ! -x "$bin" ]; then
     # SSH остаётся доступен, чтобы выбрать имеющуюся версию из бота.
     # Тихая замена версии может нарушить совместимость REALITY и SMUX.
     echo "$(date '+%Y-%m-%d %H:%M:%S') start_xray: selected core $bin missing — xray NOT started" >> /logs/xray_stdout
-elif [ -n "$uuid" ]; then
+elif [ -n "$inbounds" ]; then
     # stderr ядра — в лог, а не в /dev/null: при битом xray.json причина старта
     # не была видна нигде, а контейнер жил через `tail -f /dev/null` и выглядел
     # здоровым.
@@ -47,9 +49,8 @@ elif [ -n "$uuid" ]; then
     # Старый образ без python/helper продолжает работать с полным restart.
     python3 /xray_hot_apply.py mark --pid "$xray_pid" >/dev/null 2>&1 || true
 else
-    # Пустой uuid — это не «нечего запускать»: первый inbound без clients
-    # (dokodemo/fallback-раскладка) или ошибка jq на битом конфиге дают ровно
-    # то же значение, и ядро молча не запускалось вовсе.
-    echo "$(date '+%Y-%m-%d %H:%M:%S') start_xray: no client uuid in /xray.json — xray NOT started" >> /logs/xray_stdout
+    # Нет входов или конфиг не читается — причину пишем в журнал, иначе
+    # контейнер живёт через `tail -f /dev/null` и выглядит здоровым.
+    echo "$(date '+%Y-%m-%d %H:%M:%S') start_xray: no inbounds in /xray.json or it is unreadable — xray NOT started" >> /logs/xray_stdout
 fi
 tail -f /dev/null

@@ -2,6 +2,7 @@
 """Typed VLESS/REALITY/SMUX options shared by node server and exported clients."""
 import base64
 import copy
+import hashlib
 import json
 import re
 import node_dpi
@@ -146,7 +147,41 @@ def encryption_identity(value):
         if not isinstance(value[field], str) or not value[field].startswith(prefix):
             raise ValueError('invalid VLESS encryption key')
         raw_key(value[field][len(prefix):], lengths[index])
+    secret, public = (base64.urlsafe_b64decode(value[field].rsplit('.', 1)[1] + '==') for field in ('decryption', 'encryption'))
+    if not halves_match(value['auth'], secret, public):
+        raise ValueError('VLESS encryption key halves do not match')
     return dict(value)
+
+
+def halves_match(auth, secret, public):
+    # Половины разных пар проходили проверку длины (аудит 07.12.2026, E03).
+    # ML-KEM-768: ключ клиента заканчивается на rho = SHA3-512(d‖3)[:32] (FIPS 203).
+    if auth == 'mlkem768':
+        return hashlib.sha3_512(secret[:32] + b'\x03').digest()[:32] == public[-32:]
+    return x25519_public(secret) == public
+
+
+def x25519_public(secret):
+    # RFC 7748, лестница Монтгомери: в образе ноды нет библиотеки X25519.
+    p = 2**255 - 19
+    k = bytearray(secret)
+    k[0] &= 248
+    k[31] = (k[31] & 127) | 64
+    k = int.from_bytes(k, 'little')
+    x2, z2, x3, z3, swap = 1, 0, 9, 1, 0
+    for t in range(254, -1, -1):
+        bit = (k >> t) & 1
+        if swap ^ bit:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = bit
+        a, b, c, d = x2 + z2, x2 - z2, x3 + z3, x3 - z3
+        aa, bb, da, cb = a * a, b * b, d * a, c * b
+        e = aa - bb
+        x3, z3 = (da + cb) ** 2 % p, 9 * (da - cb) ** 2 % p
+        x2, z2 = aa * bb % p, e * (aa + 121665 * e) % p
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * pow(z2, p - 2, p) % p).to_bytes(32, 'little')
 
 
 def mldsa_identity(value):
@@ -194,6 +229,10 @@ def apply_server(inbound, options, keys):
     stream = inbound['streamSettings']
     inbound['sniffing'] = node_dpi.sniffing(advanced['sniffing'], advanced['block_torrent'])
     mask = node_dpi.mask(advanced['finalmask'])
+    # Обёртка fragment в ядрах XTLS не передаёт CloseWrite, а REALITY закрывает
+    # запись половинно: серверный fragment рвёт подключения. В форке передача есть.
+    if options['transport'] == 'reality' and options['core'] != 'fork':
+        mask.pop('tcp', None)
     if mask:
         stream['finalmask'] = mask
     reality = advanced['reality']
@@ -258,5 +297,10 @@ def link_parameters(options, keys):
     if options['transport'] == 'xhttp':
         result['mode'] = advanced['xhttp']['mode']
         result['extra'] = json.dumps(advanced['xhttp']['extra'], separators=(',', ':'))
+    # FinalMask клиента — поле fm формата ссылок XTLS: без него URI и повторный
+    # импорт теряли маски, которые JSON-профиль сохраняет (аудит 07.12.2026, D07).
+    mask = node_dpi.mask(advanced['dpi'])
+    if mask:
+        result['fm'] = json.dumps(mask, separators=(',', ':'))
     # SMUX and Mux.Cool have no standard vless URI representation. JSON carries them.
     return result

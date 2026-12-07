@@ -136,7 +136,10 @@ foreach ([
     [['version' => 'Xray 26.10.10 (Xray, Penetrates Everything.)'], false, 'без build info, 26.10.10'],
     [['active' => 'fork', 'version' => 'Xray 26.10.20-2400'], false, 'неизвестный форк без build info'],
     [['ok' => false, 'reality' => 'v0.0.0-20261014101318-83f621788ca8'], false, 'ядро не ответило'],
-    [['running' => 'fork', 'reality' => 'v0.0.0-20261014101318-83f621788ca8'], false, 'симлинк и процесс расходятся'],
+    // При расхождении симлинка и процесса проба читает сборку у запущенного
+    // бинаря (аудит 07.12.2026, K03): решает он, а не симлинк.
+    [['running' => 'fork', 'reality' => 'v0.0.0-20261014101318-83f621788ca8'], true, 'симлинк и процесс расходятся: сборка процесса новая'],
+    [['running' => 'origin', 'active' => 'fork', 'reality' => 'v0.0.0-20260908062103-8cdf7bf9c7f0'], false, 'симлинк и процесс расходятся: сборка процесса старая'],
 ] as [$p, $expected, $label]) {
     $bot->probe = $probe($p);
     rmkAssert($bot->realityAcksServerName() === $expected, "правило ядра: $label");

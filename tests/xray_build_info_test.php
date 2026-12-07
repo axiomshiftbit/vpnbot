@@ -31,12 +31,15 @@ file_put_contents($root . '/xray', "#!/bin/sh\nprintf '%s\n' 'Xray 26.9.9 (fixtu
 chmod($root . '/xray', 0700);
 try {
     // NUL, непечатные байты, длинная строка и похожий, но неверный путь модуля.
-    $prefix = str_repeat("\0\xffbinary\x01", 131072)
+    // Версия читается у самого бинаря (запущенного или по симлинку, аудит
+    // 07.12.2026, K03): fixture — исполняемый скрипт, данные идут после exit.
+    $prefix = "#!/bin/sh\nprintf '%s\\n' 'Xray 26.9.9 (fixture)'\nexit 0\n" . str_repeat("\0\xffbinary\x01", 131072)
         . "\ngithubXcom/xtls/reality\tv9.9.9\n";
     $versions = ['v0.0.0-20260322125925-9234c772ba8f', 'v0.0.0-20260908062103-8cdf7bf9c7f0'];
     foreach ($versions as $version) {
         file_put_contents($bot->binary, $prefix . "dep\tgithub.com/xtls/reality\t$version\th1:fixture\n"
             . "dep\tgithub.com/xtls/reality\tv0.0.0-20000101000000-fixture\n");
+        chmod($bot->binary, 0700);
         $probe = $bot->xrayCoreProbe(true);
         if ($probe['reality'] !== $version || $probe['version'] !== 'Xray 26.9.9 (fixture)') {
             throw new RuntimeException('Неверная версия REALITY после замены бинарника: '
@@ -55,6 +58,7 @@ try {
     foreach ($cases as $replacement => $local) {
         file_put_contents($bot->binary, $prefix . "dep\tgithub.com/xtls/reality\t$strict\n" . $replacement
             . "dep\tgithub.com/other/module\tv1.0.0\th1:fixture\n");
+        chmod($bot->binary, 0700);
         $probe = $bot->xrayCoreProbe(true);
         if ($probe['reality'] !== $strict || $probe['reality_local'] !== $local) {
             throw new RuntimeException('Неверно распознана замена модуля REALITY: '
@@ -62,6 +66,7 @@ try {
         }
     }
     file_put_contents($bot->binary, $prefix);
+    chmod($bot->binary, 0700);
     if ($bot->xrayCoreProbe(true)['reality'] !== '') {
         throw new RuntimeException('Старое значение REALITY осталось после смены бинарника');
     }

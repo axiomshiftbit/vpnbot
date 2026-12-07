@@ -1300,6 +1300,9 @@ class Bot
             case preg_match('~^/exitRelayLink (\d{1,6})$~', $this->input['callback'], $m):
                 $this->exitRelayLink((int) $m[1]);
                 break;
+            case preg_match('~^/exitRelayLinkFile (\d{1,6})$~', $this->input['callback'], $m):
+                $this->exitRelayLinkFile((int) $m[1]);
+                break;
             case preg_match('~^/exitRelayDel (\d{1,6})$~', $this->input['callback'], $m):
                 $this->exitRelayDelete((int) $m[1]);
                 break;
@@ -4078,6 +4081,7 @@ class Bot
 
     public function restartXray($c, $norestart = false)
     {
+        $this->xrayApplyFailure = '';
         return $this->withXrayApplyLock(fn() => $this->applyXrayConfig($c, $norestart));
     }
 
@@ -4116,6 +4120,7 @@ class Bot
 
     private function applyXrayConfig($c, $norestart = false)
     {
+        $this->xrayApplyFailure = 'check';
         $c = $this->guardXrayUnknownStats(self::xrayClientsField($c));
         $c['inbounds'][0]['settings']['clients'] = array_values($c['inbounds'][0]['settings']['clients']);
         $c['log']['access'] = '/logs/xray';
@@ -4254,6 +4259,7 @@ class Bot
                 return false;
             }
             $previous = $this->getXray() ?? [];
+            $previousJson = $this->readXrayJson();
             if (!$this->syncXrayNginxRoutes($c)) {
                 error_log('restartXray: NGINX transport routes rejected; previous configuration preserved');
                 return false;
@@ -4262,17 +4268,19 @@ class Bot
                 $this->syncXrayNginxRoutes($previous);
                 return false;
             }
-            if (!$this->xrayStatsResetting && $this->tryXrayHotApply($previous, $c)) return true;
+            if (!$this->xrayStatsResetting && $this->tryXrayHotApply($previous, $c)) return $this->xrayApplyDone();
             $this->collectSession();
-            $stopped = $this->ssh('pkill xray; code=$?; [ "$code" -le 1 ] || exit "$code"; n=0; while pgrep -f "[x]ray run" >/dev/null; do [ "$n" -lt 25 ] || exit 1; n=$((n+1)); sleep 0.2; done; printf VPNBOT_XRAY_STOPPED', 'xr');
-            if ($this->sshFailed || trim((string) $stopped) !== 'VPNBOT_XRAY_STOPPED') return false;
-            // XRAY_LOCATION_ASSET указывает ядру, где искать .dat (ext:/extip: из
-            // routes → dat лежат в общем /logs/geodata). Задаём прямо в команде
-            // старта — не требует правки override.env и совпадает с datDir().
-            $started = $this->ssh('mkdir -p /logs/geodata || exit 1; XRAY_LOCATION_ASSET=/logs/geodata xray run -config /xray.json >> /logs/xray_stdout 2>&1 & '
-                . 'xray_pid=$!; python3 /xray_hot_apply.py mark --pid "$xray_pid" >/dev/null 2>&1 || true; kill -0 "$xray_pid" 2>/dev/null && printf VPNBOT_XRAY_LAUNCHED', 'xr');
-            if ($this->sshFailed || trim((string) $started) !== 'VPNBOT_XRAY_LAUNCHED') return false;
-            return $this->xrayCoreStarted($this->xrayCoreSelection($pac));
+            $core = $this->xrayCoreSelection($pac);
+            // Новый конфиг уже на диске, а прежний процесс останавливается.
+            // Любой отказ дальше возвращает прежний конфиг, маршруты NGINX и
+            // процесс: false из restartXray значит «ничего не изменилось», и на
+            // это рассчитывают откаты PAC у всех вызывающих функций.
+            $stopped = $this->stopXrayProcess();
+            if ($stopped && $this->launchXrayProcess() && $this->xrayCoreStarted($core)) return $this->xrayApplyDone();
+            $this->xrayApplyFailure = 'start';
+            $recovered = $this->recoverXrayAfterFailedApply($previousJson, $previous, $core, $stopped);
+            error_log('restartXray: the new configuration did not start; ' . ($recovered ? 'previous configuration and process restored' : 'restoring the previous configuration is not confirmed'));
+            return false;
         } else {
             $previous = $this->getXray() ?? [];
             if (!$this->writeXrayJson($json)) return false;
@@ -4283,6 +4291,46 @@ class Bot
             return true;
         }
         return true;
+    }
+
+    // Стадия последнего отказа restartXray: check — ядро не приняло конфиг
+    // (прежний процесс не трогали), start — новый конфиг не запустился.
+    protected string $xrayApplyFailure = '';
+
+    private function xrayApplyDone(): bool
+    {
+        $this->xrayApplyFailure = '';
+        return true;
+    }
+
+    private function stopXrayProcess(): bool
+    {
+        $stopped = $this->ssh('pkill xray; code=$?; [ "$code" -le 1 ] || exit "$code"; n=0; while pgrep -f "[x]ray run" >/dev/null; do [ "$n" -lt 25 ] || exit 1; n=$((n+1)); sleep 0.2; done; printf VPNBOT_XRAY_STOPPED', 'xr');
+        return !$this->sshFailed && trim((string) $stopped) === 'VPNBOT_XRAY_STOPPED';
+    }
+
+    private function launchXrayProcess(): bool
+    {
+        // XRAY_LOCATION_ASSET указывает ядру, где искать .dat (ext:/extip: из
+        // routes → dat лежат в общем /logs/geodata). Задаём прямо в команде
+        // старта — не требует правки override.env и совпадает с datDir().
+        $started = $this->ssh('mkdir -p /logs/geodata || exit 1; XRAY_LOCATION_ASSET=/logs/geodata xray run -config /xray.json >> /logs/xray_stdout 2>&1 & '
+            . 'xray_pid=$!; python3 /xray_hot_apply.py mark --pid "$xray_pid" >/dev/null 2>&1 || true; kill -0 "$xray_pid" 2>/dev/null && printf VPNBOT_XRAY_LAUNCHED', 'xr');
+        return !$this->sshFailed && trim((string) $started) === 'VPNBOT_XRAY_LAUNCHED';
+    }
+
+    // Поздний отказ применения: прежний xray.json и маршруты NGINX обратно, а
+    // процесс — тот, что работал. Живой процесс оставляем, только если до
+    // запуска не дошло (остановка не подтвердилась): тогда это прежний. После
+    // попытки запуска живым мог остаться и новый, чей API не ответил вовремя, —
+    // прежний конфиг запускаем заново.
+    private function recoverXrayAfterFailedApply(string $previousJson, array $previous, string $core, bool $launched): bool
+    {
+        if ($previousJson === '') return false;
+        $restored = $this->readXrayJson() === $previousJson || $this->writeXrayJson($previousJson);
+        $this->syncXrayNginxRoutes($previous);
+        if (!$launched && $this->xrayCoreStarted($core)) return $restored;
+        return $restored && $this->stopXrayProcess() && $this->launchXrayProcess() && $this->xrayCoreStarted($core);
     }
 
     protected function tryXrayHotApply(array $previous, array $target, string $action = 'apply'): bool
@@ -12336,17 +12384,45 @@ NFT;
         }
     }
 
+    // Подпись sendPhoto — до 1024 символов, текст сообщения — до 4096 (после
+    // разбора HTML). Длинную ссылку отправка резала на части, и ни одна не
+    // открывалась целиком (аудит 07.12.2026, E04/E05).
+    public const PHOTO_CAPTION_MAX = 1024;
+    public const LINK_MESSAGE_MAX = 4000;
+
+    // Ссылка одним объектом: сообщением, если помещается, иначе файлом.
+    public function sendLinkMessage($chat, string $link, string $name): array
+    {
+        if (mb_strlen($link) <= self::LINK_MESSAGE_MAX) {
+            return (array) $this->send($chat, '<code>' . htmlspecialchars($link, ENT_QUOTES) . '</code>');
+        }
+        return (array) $this->sendFile($chat, new CURLStringFile($link . "\n", self::safeFileName($name, 'link') . '.txt', 'text/plain'),
+            $this->t('Ссылка длиннее одного сообщения Telegram — она в файле целиком.', 'The link is longer than one Telegram message, so it is in the file in full.'));
+    }
+
     public function qrXray($i, $s = false)
     {
-        $link    = $this->linkXray($i, $s);
+        $link = (string) $this->linkXray($i, $s);
+        if ($link === '') {
+            // Например, sing-box при включённом VLESS Encryption: ссылки нет.
+            $this->answer($this->input['callback_id'] ?? '', $this->t('Для этого формата ссылки сейчас нет.', 'There is no link for this format now.'), true);
+            return;
+        }
         $qr_file = __DIR__ . "/qr/xray.png";
-        exec('qrencode -t png -o ' . escapeshellarg($qr_file) . ' ' . escapeshellarg($link));
-        $r = $this->sendPhoto(
-            $this->input['chat'],
-            curl_file_create($qr_file),
-            "<code>$link</code>"
-        );
-        unlink($qr_file);
+        $rc = 1;
+        if (strlen($link) <= self::QR_MAX_BYTES) exec('qrencode -t png -o ' . escapeshellarg($qr_file) . ' ' . escapeshellarg($link), $out, $rc);
+        clearstatcache(true, $qr_file);
+        if ($rc === 0 && is_file($qr_file) && filesize($qr_file) > 0) {
+            // Лимит считается по тексту после разбора HTML: теги не входят.
+            $inCaption = mb_strlen($link) <= self::PHOTO_CAPTION_MAX;
+            $this->sendPhoto($this->input['chat'], curl_file_create($qr_file),
+                $inCaption ? '<code>' . htmlspecialchars($link, ENT_QUOTES) . '</code>' : false);
+            if (!$inCaption) $this->sendLinkMessage($this->input['chat'], $link, 'xray');
+        } else {
+            // В QR не помещается или qrencode не отработал: ссылка без картинки.
+            $this->sendLinkMessage($this->input['chat'], $link, 'xray');
+        }
+        @unlink($qr_file);
         if (($this->getPacConf()['blinkmenu'] ?? false)) {
             $this->delete($this->input['chat'], $this->input['message_id']);
             $this->input['message_id'] = $this->send($this->input['chat'], '.')['result']['message_id'];
@@ -22217,7 +22293,8 @@ DNS-over-HTTPS with IP:
     //
     // Перекрёстный замер (2026-10-16): сервер 26.10.10 принимает клиентов
     // Xray всех версий сборки (26.7.28 … форк 26.10.13) с chrome, firefox и
-    // safari; Mihomo 1.19.32 — только с chrome (и support-x25519mlkem768);
+    // safari; Mihomo 1.19.32 — только с chrome (и support-x25519mlkem768),
+    // 1.19.34 (замер 2026-12-07 на 26.11.9) — также с firefox и safari;
     // sing-box 1.14.3 — ни с одним. Ядро 26.7.28 и форк без requireMlkem
     // принимают и ios, edge, qq. Решает сервер; выбор уходит в профили как
     // есть, а меню предупреждает (fingerprintWarnings()).
@@ -22963,6 +23040,37 @@ DNS-over-HTTPS with IP:
         if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
     }
 
+    // Поля fragment, как их разбирает Xray (Freedom и FinalMask одинаково):
+    // packets — tlshello или диапазон от 1, length и maxSplit — от 1, задержка —
+    // от 0. Пустая строка — значение по умолчанию. Иначе форма сохраняла то,
+    // с чем выданный профиль не запускается (аудит 07.12.2026, D03).
+    public static function fragmentFieldValid(string $field, string $val): bool
+    {
+        if ($val === '' || ($field === 'packets' && $val === 'tlshello')) return true;
+        if (!preg_match('~\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z~D', $val, $m)) return false;
+        $from = (int) $m[1];
+        return $from >= (in_array($field, ['delay', 'interval'], true) ? 0 : 1) && (int) ($m[2] ?? $m[1]) >= $from;
+    }
+
+    // Задержка 0 — допустимое «без пауз», а не «по умолчанию» (D04).
+    private function fragmentDelayValue(string $val): string
+    {
+        return $val === '0' ? '0' : ($this->isDefaultValue($val) ? '' : $val);
+    }
+
+    private function fragmentRefusal(array $f): string
+    {
+        foreach (['packets', 'length', 'interval', 'delay', 'maxSplit'] as $k) {
+            if (isset($f[$k]) && !self::fragmentFieldValid($k, (string) $f[$k])) {
+                $from = in_array($k, ['interval', 'delay'], true) ? 0 : 1;
+                $tls = $k === 'packets' ? $this->t(' либо tlshello', ' or tlshello') : '';
+                return "Fragment $k: " . $this->t('число или диапазон «от-до»', 'a number or a from-to range') . $tls . ', '
+                    . $this->t('от', 'from') . " $from; " . $this->t('начало не больше конца.', 'the start not above the end.');
+            }
+        }
+        return '';
+    }
+
     public function isDefaultValue(string $val): bool
     {
         return in_array(strtolower(trim($val)), ['', '0', 'default', 'off', 'none', 'null', '-'], true);
@@ -23212,9 +23320,9 @@ DNS-over-HTTPS with IP:
                     . "⚠️ For <code>tlshello</code> minimum is 6; do not use 0.",
             'fragment_interval' => $ru
                 ? "Задержка между кусками в мс, число или диапазон. Примеры: <code>0</code> (без пауз), <code>1-3</code>, <code>10-20</code>, <code>20-50</code>. "
-                    . "<code>0</code>/default = <code>10-20</code>."
+                    . "Пусто/default = <code>10-20</code>."
                 : "Delay between chunks in ms, a number or a range. Examples: <code>0</code> (no pause), <code>1-3</code>, <code>10-20</code>, <code>20-50</code>. "
-                    . "<code>0</code>/default = <code>10-20</code>.",
+                    . "Empty/default = <code>10-20</code>.",
             'fragment_maxSplit' => $ru
                 ? "Потолок числа фрагментов: достигнув его, остаток данных досылается одним куском. "
                     . "Полезно с маленьким <code>length</code>, чтобы ClientHello не распался на десятки записей.\n"
@@ -23474,7 +23582,22 @@ DNS-over-HTTPS with IP:
             $list = $this->dpiNoiseList($p);
             $idx  = (int) $nm[1];
             if (isset($list[$idx])) {
-                $list[$idx][$nm[2]] = $this->isDefaultValue($val) ? '' : $val;
+                $oldType = ($list[$idx]['type'] ?? '') ?: 'rand';
+                $list[$idx][$nm[2]] = $nm[2] === 'delay' ? $this->fragmentDelayValue($val) : ($this->isDefaultValue($val) ? '' : $val);
+                // Содержимое пакета принадлежит типу: прежнее rand-значение
+                // «10-20» не является ни hex, ни base64 (D03). При смене типа
+                // подставляем пример нового, как серверный редактор FinalMask.
+                if ($nm[2] === 'type' && (($list[$idx]['type'] ?? '') ?: 'rand') !== $oldType) {
+                    $list[$idx]['packet'] = match ($val) {
+                        'hex' => 'deadbeef', 'base64' => 'SGVsbG8=', 'str' => 'hello', default => '50-150',
+                    };
+                }
+                try {
+                    XrayNoise::settings([], $list);
+                } catch (InvalidArgumentException $e) {
+                    $this->send($this->input['chat'], $e->getMessage(), $this->input['message_id']);
+                    return $this->dpiMenu();
+                }
                 $p['dpi']['noise']['list'] = array_values($list);
                 unset($p['dpi']['noise']['type'], $p['dpi']['noise']['packet'], $p['dpi']['noise']['delay']);
                 $this->patchPacFields($p, ['dpi', 'reality', 'sniffing']);
@@ -23488,6 +23611,8 @@ DNS-over-HTTPS with IP:
                 && !self::realityClientVersionValid($val) => $this->t('Версия клиента — от одного до трёх чисел 0–255 через точку, например 1.8.0.', 'A client version is one to three numbers 0–255 separated by dots, e.g. 1.8.0.'),
             $field === 'r_xver' && !$this->isDefaultValue($val) && !preg_match('~^[0-2]$~D', $val) => $this->t('xver — 0, 1 или 2.', 'xver is 0, 1 or 2.'),
             $field === 'r_spiderX' && !self::spiderXValid($this->normalizeSpiderXValue($val)) => $this->t('spiderX — путь из печатных символов ASCII, не длиннее 256 вместе с начальным /.', 'spiderX is a path of printable ASCII characters, at most 256 including the leading /.'),
+            in_array($field, ['fragment_packets', 'fragment_length', 'fragment_interval', 'fragment_maxSplit'], true)
+                => $this->fragmentRefusal([substr($field, 9) => $field === 'fragment_interval' ? $this->fragmentDelayValue($val) : ($this->isDefaultValue($val) ? '' : $val)]),
             default => '',
         };
         if ($refusal !== '') {
@@ -23497,7 +23622,7 @@ DNS-over-HTTPS with IP:
         switch ($field) {
             case 'fragment_packets':  $p['dpi']['fragment']['packets']  = $this->isDefaultValue($val) ? '' : $val; break;
             case 'fragment_length':   $p['dpi']['fragment']['length']   = $this->isDefaultValue($val) ? '' : $val; break;
-            case 'fragment_interval': $p['dpi']['fragment']['interval'] = $this->isDefaultValue($val) ? '' : $val; break;
+            case 'fragment_interval': $p['dpi']['fragment']['interval'] = $this->fragmentDelayValue($val); break;
             // maxSplit опционален: пусто/0/default → снимаем ограничение, чтобы
             // applyDpiFragment не писал поле и поведение осталось дефолтным.
             case 'fragment_maxSplit': $p['dpi']['fragment']['maxSplit'] = $this->isDefaultValue($val) ? '' : $val; break;
@@ -29941,15 +30066,16 @@ DNS-over-HTTPS with IP:
     // не означают несовместимость и не должны отключать существующие подписки.
     public function realityRequiresMlkem(): bool
     {
-        $probe = $this->xrayCoreProbe();
-        if (!$probe['ok'] || ($probe['running'] !== '' && $probe['running'] !== $probe['active'])) {
+        $probe = $this->xrayCompatProbe();
+        if ($probe === null) {
             return false;
         }
+        $family = $probe['running'] !== '' ? $probe['running'] : $probe['active'];
         // REALITY из дерева форка принимает ClientHello без гибридной группы
         // через обычный X25519, поэтому sing-box с ним совместим — пока админ
         // не включил requireMlkem (форк 26.10.13+).
         if (!empty($probe['reality_local'])) {
-            return $probe['active'] === 'fork' && $this->realityRequireMlkemActive();
+            return $family === 'fork' && $this->realityRequireMlkemActive();
         }
         // Форк может выпускаться с новой датой, сохраняя прежний REALITY.
         // Проверяем версию зависимости из Go build info самого бинаря.
@@ -29957,9 +30083,19 @@ DNS-over-HTTPS with IP:
             return strcmp($build[1], '20260908062103') >= 0;
         }
         // Без build info календарная версия неизвестного форка недостаточна.
-        return $probe['active'] === 'origin'
+        return $family === 'origin'
             && preg_match('~Xray\s+v?(\d+\.\d+\.\d+)~i', $probe['version'], $match)
             && version_compare($match[1], '26.9.8', '>=');
+    }
+
+    // Проба для оценки совместимости: версия и сборка REALITY — у ядра,
+    // которое обслуживает клиентов. Сбой живой пробы не открывает выдачу,
+    // закрытую для работающего ядра: берём последнюю удачную пробу из кеша
+    // (не старше XRAY_PROBE_CACHE_TTL). Нет и её — null: «неизвестно».
+    private function xrayCompatProbe(): ?array
+    {
+        $probe = $this->xrayCoreProbe();
+        return $probe['ok'] ? $probe : $this->cachedXrayCoreProbe();
     }
 
     // Сайт-маска REALITY. Библиотека REALITY с 3c98159 (Xray 26.10.17)
@@ -29979,11 +30115,12 @@ DNS-over-HTTPS with IP:
     // своей копией REALITY дата — от исходной версии (26.10.13: 8cdf7bf).
     public function realityAcksServerName(): bool
     {
-        $probe = $this->xrayCoreProbe();
-        if (!$probe['ok'] || ($probe['running'] !== '' && $probe['running'] !== $probe['active'])) {
+        $probe = $this->xrayCompatProbe();
+        if ($probe === null) {
             return false;
         }
-        return self::realityBuildAcksServerName((string) ($probe['reality'] ?? ''), (string) $probe['version'], $probe['active'] === 'origin');
+        $family = $probe['running'] !== '' ? $probe['running'] : $probe['active'];
+        return self::realityBuildAcksServerName((string) ($probe['reality'] ?? ''), (string) $probe['version'], $family === 'origin');
     }
 
     public static function realityBuildAcksServerName(string $reality, string $version, bool $origin): bool
@@ -30478,18 +30615,23 @@ DNS-over-HTTPS with IP:
         // схлопывает в существующий путь /proc/exe и печатает ЕГО, то есть
         // незапущенное ядро выглядело бы как чужой бинарь — расхождение на
         // ровном месте, а за ним рестарт по кругу каждые пять минут.
+        // Версию и сборку REALITY читаем у запущенного бинаря, а без процесса —
+        // у того, на который смотрит симлинк. Симлинк описывает СЛЕДУЮЩИЙ
+        // запуск: при расхождении внутри семейства XTLS (origin и origin3)
+        // совместимость оценивалась по чужому ядру (аудит 07.12.2026, K03).
         $out = (string) $this->ssh(
-            'printf "%s|%s|%s|%s|%s" '
+            'run=$(p=$(pgrep -f "[x]ray run" | head -n1); test -n "$p" && readlink -f /proc/$p/exe 2>/dev/null); bin=${run:-/usr/local/bin/xray}; '
+            . 'printf "%s|%s|%s|%s|%s" '
                 . '"$(test -x ' . self::XRAY_BIN_FORK . ' && echo 1)" '
                 . '"$(readlink -f /usr/local/bin/xray)" '
                 . '"$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)" '
-                . '"$(p=$(pgrep -f "[x]ray run" | head -n1); test -n "$p" && readlink -f /proc/$p/exe 2>/dev/null)" '
-                . '"$(xray version 2>&1 | head -n1; printf "\nREALITY_BUILD="; '
-                . 'LC_ALL=C grep -a -m 1 -oE \'github\\.com/xtls/reality[[:space:]]+v[0-9A-Za-z.+_-]+\' /usr/local/bin/xray 2>/dev/null '
+                . '"$run" '
+                . '"$("$bin" version 2>&1 | head -n1; printf "\nREALITY_BUILD="; '
+                . 'LC_ALL=C grep -a -m 1 -oE \'github\\.com/xtls/reality[[:space:]]+v[0-9A-Za-z.+_-]+\' "$bin" 2>/dev/null '
                 . '| head -n1 | awk \'{printf "%s", $2}\'; '
                 // Форк с 26.10.5 собирает REALITY из своего дерева (replace в
                 // go.mod): версия зависимости та же, что у апстрима, поведение — нет.
-                . 'LC_ALL=C grep -a -q -E \'=>[[:space:]]+\\./third_party/reality[[:space:]]\' /usr/local/bin/xray 2>/dev/null '
+                . 'LC_ALL=C grep -a -q -E \'=>[[:space:]]+\\./third_party/reality[[:space:]]\' "$bin" 2>/dev/null '
                 . '&& printf "+local")"',
             'xr'
         );
@@ -30552,17 +30694,23 @@ DNS-over-HTTPS with IP:
     public function useCachedXrayCoreProbe(): void
     {
         if ($this->xrProbe !== null) return;
+        $probe = $this->cachedXrayCoreProbe();
+        if ($probe !== null) $this->xrProbe = $probe;
+    }
+
+    private function cachedXrayCoreProbe(): ?array
+    {
         $file = $this->xrayCoreProbeFile();
         $data = is_file($file) ? json_decode((string) @file_get_contents($file), true) : null;
         $probe = is_array($data) ? ($data['probe'] ?? null) : null;
-        if (!is_array($probe) || !is_int($data['time'] ?? null) || abs(time() - $data['time']) > self::XRAY_PROBE_CACHE_TTL) return;
+        if (!is_array($probe) || !is_int($data['time'] ?? null) || abs(time() - $data['time']) > self::XRAY_PROBE_CACHE_TTL) return null;
         $types = ['ok' => 'boolean', 'fork' => 'boolean', 'active' => 'string', 'brutal' => 'boolean', 'running' => 'string',
             'selection' => 'string', 'running_selection' => 'string', 'version' => 'string', 'reality' => 'string', 'reality_local' => 'boolean'];
         foreach ($types as $key => $type) {
-            if (gettype($probe[$key] ?? null) !== $type) return;
+            if (gettype($probe[$key] ?? null) !== $type) return null;
         }
-        if ($probe['ok'] !== true || !in_array($probe['active'], ['fork', 'origin'], true) || !in_array($probe['running'], ['', 'fork', 'origin'], true)) return;
-        $this->xrProbe = array_intersect_key($probe, $types);
+        if ($probe['ok'] !== true || !in_array($probe['active'], ['fork', 'origin'], true) || !in_array($probe['running'], ['', 'fork', 'origin'], true)) return null;
+        return array_intersect_key($probe, $types);
     }
 
     // Есть ли форк в образе вообще. Старый образ (до этой правки) второго
@@ -30886,15 +31034,20 @@ DNS-over-HTTPS with IP:
                 $written = $this->writeXrayJson($previousJson);
                 $restored = $restored && $written;
             }
-            // При отказе парсера прежний процесс ещё жив. После неудачного
-            // старта нужно восстановить также рабочий конфиг и процесс.
-            if ($restarted) {
-                $restored = $restored && $this->restartXray($candidate) !== false
+            // При отказе парсера прежний процесс ещё жив. Если же новое ядро
+            // успели запустить или остановить прежнее, restartXray() возвращает
+            // false и после остановки процесса: восстановление проверяем по
+            // запущенному процессу, а не по ветке. Полный перезапуск, а не
+            // restartXray(): на том же конфиге горячее применение ответило бы
+            // успехом и без процесса.
+            $started = $linkOk && $this->xrayApplyFailure === 'start';
+            if (!$this->xrayCoreStarted($oldCore)) {
+                $restored = $restored && $this->stopXrayProcess() && $this->launchXrayProcess()
                     && $this->xrayCoreStarted($oldCore);
             }
             $this->xrayCoreProbe(true);
             return ['ok' => false, 'note' => [
-                $restarted ? 'core start failed' : ($linkOk ? 'xray configuration check failed' : 'core link failed'),
+                ($restarted || $started) ? 'core start failed' : ($linkOk ? 'xray configuration check failed' : 'core link failed'),
                 $restored ? 'previous core restored' : 'rollback failed',
             ]];
         }
@@ -33622,7 +33775,7 @@ DNS-over-HTTPS with IP:
         $settings = [
             'packets' => $packets,
             'length'  => ($f['length'] ?? '') ?: '100-200',
-            'delay'   => ($f['delay']  ?? '') ?: '10-20',
+            'delay'   => ($f['delay']  ?? '') !== '' ? $f['delay'] : '10-20',
         ];
         // maxSplit пишем ТОЛЬКО когда задан: пустое поле = дефолт ядра (без
         // лимита), как и в applyDpiFragment().
@@ -33657,18 +33810,39 @@ DNS-over-HTTPS with IP:
         return $version !== '' && version_compare($version, '26.9.30', '>=');
     }
 
-    public function applyFinalmaskSettings(array $settings): bool
+    // $change — готовые настройки или функция (настройки, PAC) → настройки
+    // (null — ничего не менять). Функцию вызываем под блокировкой на свежем
+    // PAC: снимок, прочитанный редактором до блокировки, терял параллельную
+    // правку соседнего поля (аудит 07.12.2026, D05).
+    public function applyFinalmaskSettings(array|callable $change): bool
     {
         if (!$this->admin) return false;
         try {
-            return $this->withLock('xray', fn() => $this->withLock('pac', function () use ($settings) {
-                $before = $this->getPacConf(); $p = $before; $p['finalmask'] = $settings;
+            return $this->withLock('xray', fn() => $this->withLock('pac', function () use ($change) {
+                $before = $this->getPacConf(); $p = $before;
+                $settings = is_array($change) ? $change : $change($this->finalmaskSettings($before), $before);
+                if ($settings === null) return true;
+                $p['finalmask'] = $settings;
                 // Validate even disabled masks before saving values that will later be enabled.
                 $this->finalmaskNoiseSettings($settings['noise'], $settings['noise']['list']);
+                // После нормализации генератора: сохранённые прежними версиями
+                // packets «0-N» бот сам приводит к «1-N», они допустимы.
+                if (($refusal = $this->fragmentRefusal($this->finalmaskFragmentSettings($settings['fragment'] ?? []))) !== '') {
+                    throw new InvalidArgumentException($refusal);
+                }
                 if (!$this->finalmaskCoreCompatible($p, $this->xrayCoreSelection($p))) {
                     throw new InvalidArgumentException($this->t('UDP noise exp требует Xray 26.9.30 или новее. Выберите совместимое ядро либо выключите noise.', 'UDP noise exp requires Xray 26.9.30 or newer. Choose a compatible core or turn noise off.'));
                 }
                 $old = $this->getXray(); $candidate = $old;
+                // Включение fragment, который ядро на этом входе не применит
+                // (REALITY на XTLS рвёт соединения, см. ensureFinalmaskInbound),
+                // отклоняем сразу. Уже включённый — например, после смены ядра —
+                // не мешает менять остальные поля: меню показывает, что он не действует.
+                $fragmentOn = static fn(array $v) => !empty($v['enabled']) && !empty($v['fragment']['enabled']);
+                if ($fragmentOn($settings) && !$fragmentOn($this->finalmaskSettings($before))
+                    && $this->finalmaskFragmentUnsupported(is_array($old) ? $old : [], $p)) {
+                    throw new InvalidArgumentException($this->t('Серверный fragment на REALITY работает только на ядре-форке: на ядрах XTLS он рвёт подключения клиентов. Выберите форк или используйте клиентскую маскировку.', 'Server-side fragment on REALITY works only on the fork core: on XTLS cores it breaks client connections. Choose the fork or use client-side masking.'));
+                }
                 $this->ensureFinalmaskInbound($candidate, $p);
                 if ($this->setPacConf($p) === false) throw new RuntimeException($this->t('Не удалось сохранить finalmask', 'Could not save finalmask'));
                 if (($old['inbounds'][0]['streamSettings']['finalmask'] ?? null)
@@ -33689,7 +33863,10 @@ DNS-over-HTTPS with IP:
                     : $this->t('finalmask не применён; восстановление не подтверждено. Проверьте состояние Xray.', 'finalmask not applied; the restore is not confirmed. Check the Xray state.'));
             }, 20, false), 20, false);
         } catch (InvalidArgumentException | RuntimeException $e) {
-            $this->answer($this->input['callback_id'] ?? '', $e->getMessage(), true);
+            // Поля редактируются ответом на сообщение: у такого обновления нет
+            // callback_id, и всплывающий ответ отказа пользователь не увидел бы.
+            if (!empty($this->input['callback_id'])) $this->answer($this->input['callback_id'], $e->getMessage(), true);
+            else $this->send($this->input['chat'], $e->getMessage(), (int) ($this->input['message_id'] ?? 0));
             return false;
         }
     }
@@ -33707,7 +33884,7 @@ DNS-over-HTTPS with IP:
         $p  = $p ?? $this->getPacConf();
         $s  = $this->finalmaskSettings($p);
         $fm = [];
-        if (!empty($s['enabled']) && !empty($s['fragment']['enabled'])) {
+        if (!empty($s['enabled']) && !empty($s['fragment']['enabled']) && !$this->finalmaskFragmentUnsupported($c, $p)) {
             $fm['tcp'] = [['type' => 'fragment', 'settings' => $this->finalmaskFragmentSettings($s['fragment'])]];
         }
         if (!empty($s['enabled']) && !empty($s['noise']['enabled'])) {
@@ -33719,6 +33896,16 @@ DNS-over-HTTPS with IP:
             return;
         }
         $c['inbounds'][0]['streamSettings']['finalmask'] = $fm;
+    }
+
+    // Обёртка fragment в ядрах XTLS (26.7–26.11) не передаёт CloseWrite, а
+    // REALITY закрывает запись половинно: с серверным fragment обычные
+    // подключения REALITY рвутся. В форке передача есть. Проверено на
+    // home-build: XTLS 26.11.9/26.10.31/26.7.28 — отказ, форк — связь есть.
+    public function finalmaskFragmentUnsupported(array $c, array $p): bool
+    {
+        return ($c['inbounds'][0]['streamSettings']['security'] ?? '') === 'reality'
+            && $this->xrayCoreSelection($p) !== 'fork';
     }
 
     // ---- finalmask submenu ---------------------------------------------------
@@ -33738,6 +33925,9 @@ DNS-over-HTTPS with IP:
                 'callback_data' => '/finalmaskToggle fragment',
             ]];
             if (!empty($s['fragment']['enabled'])) {
+                if ($this->finalmaskFragmentUnsupported($this->getXray() ?? [], $p)) {
+                    $text[] = $this->i18n('finalmask fragment reality');
+                }
                 $data[] = [
                     ['text' => 'packets: ' . $s['fragment']['packets'], 'callback_data' => '/finalmaskSet fragment_packets'],
                     ['text' => 'length: '  . $s['fragment']['length'],  'callback_data' => '/finalmaskSet fragment_length'],
@@ -33777,29 +33967,27 @@ DNS-over-HTTPS with IP:
 
     public function finalmaskToggle($what)
     {
-        $p = $this->getPacConf();
-        $s = $this->finalmaskSettings($p);
-        switch ($what) {
-            case 'enabled':
-                $s['enabled'] = empty($s['enabled']) ? 1 : 0;
-                break;
-            case 'fragment':
-                $s['fragment']['enabled'] = empty($s['fragment']['enabled']) ? 1 : 0;
-                break;
-            case 'noise':
-                $s['noise']['enabled'] = empty($s['noise']['enabled']) ? 1 : 0;
-                // При включении с пустым списком засеваем один дефолтный
-                // пакет — как dpiToggle('noise'), чтобы в меню сразу была
-                // видна редактируемая строка.
-                if (!empty($s['noise']['enabled']) && !$this->finalmaskNoiseList($p)) {
-                    $s['noise']['list'] = [['type' => 'rand', 'packet' => '10-20', 'delay' => '10-16']];
-                }
-                break;
-            default:
-                return $this->finalmaskMenu();
-        }
-        $p['finalmask'] = $s;
-        if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
+        if (!in_array($what, ['enabled', 'fragment', 'noise'], true)) return $this->finalmaskMenu();
+        $this->applyFinalmaskSettings(function (array $s, array $p) use ($what) {
+            switch ($what) {
+                case 'enabled':
+                    $s['enabled'] = empty($s['enabled']) ? 1 : 0;
+                    break;
+                case 'fragment':
+                    $s['fragment']['enabled'] = empty($s['fragment']['enabled']) ? 1 : 0;
+                    break;
+                case 'noise':
+                    $s['noise']['enabled'] = empty($s['noise']['enabled']) ? 1 : 0;
+                    // При включении с пустым списком засеваем один дефолтный
+                    // пакет — как dpiToggle('noise'), чтобы в меню сразу была
+                    // видна редактируемая строка.
+                    if (!empty($s['noise']['enabled']) && !$this->finalmaskNoiseList($p)) {
+                        $s['noise']['list'] = [['type' => 'rand', 'packet' => '10-20', 'delay' => '10-16']];
+                    }
+                    break;
+            }
+            return $s;
+        });
         $this->finalmaskMenu();
     }
 
@@ -33826,15 +34014,14 @@ DNS-over-HTTPS with IP:
     public function saveFinalmask($val, $field)
     {
         $val = trim((string) $val);
-        $p   = $this->getPacConf();
-        $s   = $this->finalmaskSettings($p);
         // Индексированный noise-пакет (noise{i}_type|packet|delay) — та же
         // развязка, что saveDpi() делает для dpi.noise.
         if (preg_match('~^noise(\d+)_(type|packet|delay)$~', $field, $nm)) {
-            $list = $this->finalmaskNoiseList($p);
-            $idx  = (int) $nm[1];
-            if (isset($list[$idx])) {
-                $list[$idx][$nm[2]] = $nm[2] === 'delay' && $val === '0' ? '0' : ($this->isDefaultValue($val) ? '' : $val);
+            $this->applyFinalmaskSettings(function (array $s, array $p) use ($nm, $val) {
+                $list = $this->finalmaskNoiseList($p);
+                $idx  = (int) $nm[1];
+                if (!isset($list[$idx])) return null;
+                $list[$idx][$nm[2]] = $nm[2] === 'delay' ? $this->fragmentDelayValue($val) : ($this->isDefaultValue($val) ? '' : $val);
                 if ($nm[2] === 'type') {
                     $list[$idx]['packet'] = match ($val) {
                         'exp' => XrayNoise::dynamicPackets()[0]['packet'], 'hex' => 'deadbeef',
@@ -33842,22 +34029,22 @@ DNS-over-HTTPS with IP:
                     };
                 }
                 $s['noise']['list'] = array_values($list);
-                $p['finalmask']     = $s;
-                if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
-            }
+                return $s;
+            });
 
             return $this->finalmaskMenu();
         }
-        switch ($field) {
-            case 'fragment_packets':  $s['fragment']['packets']  = $this->isDefaultValue($val) ? 'tlshello' : $val; break;
-            case 'fragment_length':   $s['fragment']['length']   = $this->isDefaultValue($val) ? '' : $val; break;
-            case 'fragment_delay':    $s['fragment']['delay']    = $this->isDefaultValue($val) ? '' : $val; break;
-            case 'fragment_maxSplit': $s['fragment']['maxSplit'] = $this->isDefaultValue($val) ? '' : $val; break;
-            case 'noise_reset':       $s['noise']['reset']       = $this->isDefaultValue($val) ? '' : $val; break;
-            default: return $this->finalmaskMenu();
-        }
-        $p['finalmask'] = $s;
-        if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
+        if (!in_array($field, ['fragment_packets', 'fragment_length', 'fragment_delay', 'fragment_maxSplit', 'noise_reset'], true)) return $this->finalmaskMenu();
+        $this->applyFinalmaskSettings(function (array $s) use ($field, $val) {
+            switch ($field) {
+                case 'fragment_packets':  $s['fragment']['packets']  = $this->isDefaultValue($val) ? 'tlshello' : $val; break;
+                case 'fragment_length':   $s['fragment']['length']   = $this->isDefaultValue($val) ? '' : $val; break;
+                case 'fragment_delay':    $s['fragment']['delay']    = $this->fragmentDelayValue($val); break;
+                case 'fragment_maxSplit': $s['fragment']['maxSplit'] = $this->isDefaultValue($val) ? '' : $val; break;
+                case 'noise_reset':       $s['noise']['reset']       = $this->isDefaultValue($val) ? '' : $val; break;
+            }
+            return $s;
+        });
         $this->finalmaskMenu();
     }
 
@@ -33922,16 +34109,16 @@ DNS-over-HTTPS with IP:
             return;
         }
         $ps = $presets[$key];
-        $p  = $this->getPacConf();
-        $s  = $this->finalmaskSettings($p);
-        $s['enabled']              = 1;
-        $s['fragment']['enabled']  = 1;
-        $s['fragment']['packets']  = $ps['packets'];
-        $s['fragment']['length']   = $ps['length'];
-        $s['fragment']['delay']    = $ps['interval'];
-        $s['fragment']['maxSplit'] = $ps['maxSplit'];
-        $p['finalmask'] = $s;
-        if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
+        $applied = $this->applyFinalmaskSettings(function (array $s) use ($ps) {
+            $s['enabled']              = 1;
+            $s['fragment']['enabled']  = 1;
+            $s['fragment']['packets']  = $ps['packets'];
+            $s['fragment']['length']   = $ps['length'];
+            $s['fragment']['delay']    = $ps['interval'];
+            $s['fragment']['maxSplit'] = $ps['maxSplit'];
+            return $s;
+        });
+        if (!$applied) { $this->finalmaskMenu(); return; }
         $this->answer($this->input['callback_id'], $ps['label']);
         $this->finalmaskMenu();
     }
@@ -33984,40 +34171,37 @@ DNS-over-HTTPS with IP:
             return;
         }
         $ps = $presets[$key];
-        $p  = $this->getPacConf();
-        $s  = $this->finalmaskSettings($p);
-        $s['enabled']          = 1;
-        $s['noise']['enabled'] = 1;
-        $s['noise']['list']    = $ps['list'];
-        $p['finalmask'] = $s;
-        if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
+        $applied = $this->applyFinalmaskSettings(function (array $s) use ($ps) {
+            $s['enabled']          = 1;
+            $s['noise']['enabled'] = 1;
+            $s['noise']['list']    = $ps['list'];
+            return $s;
+        });
+        if (!$applied) { $this->finalmaskMenu(); return; }
         $this->answer($this->input['callback_id'], $ps['label']);
         $this->finalmaskMenu();
     }
 
     public function finalmaskNoiseAdd()
     {
-        $p    = $this->getPacConf();
-        $s    = $this->finalmaskSettings($p);
-        $list = $this->finalmaskNoiseList($p);
-        $list[] = ['type' => 'rand', 'packet' => '50-150', 'delay' => '10-16'];
-        $s['noise']['list'] = array_values($list);
-        $p['finalmask']     = $s;
-        if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
+        $this->applyFinalmaskSettings(function (array $s, array $p) {
+            $list   = $this->finalmaskNoiseList($p);
+            $list[] = ['type' => 'rand', 'packet' => '50-150', 'delay' => '10-16'];
+            $s['noise']['list'] = array_values($list);
+            return $s;
+        });
         $this->finalmaskMenu();
     }
 
     public function finalmaskNoiseDel($i)
     {
-        $p    = $this->getPacConf();
-        $s    = $this->finalmaskSettings($p);
-        $list = $this->finalmaskNoiseList($p);
-        if (isset($list[$i])) {
+        $this->applyFinalmaskSettings(function (array $s, array $p) use ($i) {
+            $list = $this->finalmaskNoiseList($p);
+            if (!isset($list[$i])) return null;
             array_splice($list, $i, 1);
-        }
-        $s['noise']['list'] = array_values($list);
-        $p['finalmask']     = $s;
-        if (!$this->applyFinalmaskSettings($s)) { $this->finalmaskMenu(); return; }
+            $s['noise']['list'] = array_values($list);
+            return $s;
+        });
         $this->finalmaskMenu();
     }
 
@@ -34256,7 +34440,7 @@ DNS-over-HTTPS with IP:
             $settings['fragment'] = [
                 'packets'  => ($f['packets']  ?? '') ?: '1-3',
                 'length'   => ($f['length']   ?? '') ?: '100-200',
-                'interval' => ($f['interval'] ?? '') ?: '10-20',
+                'interval' => ($f['interval'] ?? '') !== '' ? $f['interval'] : '10-20',
             ];
             // maxSplit пишем ТОЛЬКО когда задан: пустое поле = дефолт xray (без
             // лимита числа фрагментов), поэтому не добавляем его в конфиг.
@@ -34280,7 +34464,7 @@ DNS-over-HTTPS with IP:
                 $noises[] = [
                     'type'   => $type,
                     'packet' => $packet !== '' ? $packet : '10-20',
-                    'delay'  => ($n['delay'] ?? '') ?: '10-16',
+                    'delay'  => ($n['delay'] ?? '') !== '' ? $n['delay'] : '10-16',
                 ];
             }
             if (!$noises) {
@@ -34288,13 +34472,17 @@ DNS-over-HTTPS with IP:
             }
             $settings['noises'] = $noises;
         }
+        // Тег может уже занимать outbound пользовательского шаблона: второй с
+        // тем же тегом делает dialerProxy неоднозначным (аудит 07.12.2026, D06).
+        $taken = array_column(array_filter($c['outbounds'] ?? [], 'is_array'), 'tag');
+        for ($tag = 'dpi-fragment', $n = 2; in_array($tag, $taken, true); $n++) $tag = "dpi-fragment-$n";
         $c['outbounds'][] = [
-            'tag'      => 'dpi-fragment',
+            'tag'      => $tag,
             'protocol' => 'freedom',
             'settings' => $settings,
         ];
         if (isset($c['outbounds'][$index])) {
-            $c['outbounds'][$index]['streamSettings']['sockopt']['dialerProxy'] = 'dpi-fragment';
+            $c['outbounds'][$index]['streamSettings']['sockopt']['dialerProxy'] = $tag;
         }
     }
 
@@ -34803,6 +34991,14 @@ DNS-over-HTTPS with IP:
                         $c['outbounds'][$index]['tls']['reality']['public_key'] = '~public_key~';
                         $c['outbounds'][$index]['tls']['server_name']           = '~server_name~';
                         $c['outbounds'][$index]['tls']['reality']['short_id']   = '~short_id~';
+                        // REALITY-клиент sing-box без uTLS не запускается («uTLS is
+                        // required by reality client»): шаблон без tls.utls или с
+                        // enabled=false давал нерабочий профиль (аудит 07.12.2026,
+                        // F01). Отпечаток шаблона, если задан, сохраняем.
+                        $utls = $c['outbounds'][$index]['tls']['utls'] ?? [];
+                        $c['outbounds'][$index]['tls']['utls'] = ['enabled' => true,
+                            'fingerprint' => is_array($utls) && is_string($utls['fingerprint'] ?? null) && $utls['fingerprint'] !== '' ? $utls['fingerprint'] : $fingerprint]
+                            + (is_array($utls) ? $utls : []);
                         break;
                     case 'xhttp':
                         unset($c['outbounds'][$index]['flow']);

@@ -134,7 +134,7 @@ final class ExitNodeLink
                 throw new InvalidArgumentException(Lang::t('неверный UUID пользователя', 'invalid user UUID'));
             }
             $encryption = $q['encryption'] ?? 'none';
-            if ($encryption !== 'none' && !preg_match('~^mlkem768x25519plus\.(native|xorpub|random)\.(0rtt|1rtt)\.[A-Za-z0-9_-]{40,3000}(?:\.[A-Za-z0-9_-]{40,3000})*$~D', $encryption)) {
+            if ($encryption !== 'none' && !self::vlessEncryption($encryption)) {
                 throw new InvalidArgumentException(Lang::t('неверный VLESS Encryption', 'invalid VLESS Encryption'));
             }
             $flow = $q['flow'] ?? '';
@@ -148,9 +148,48 @@ final class ExitNodeLink
             if (!self::trojanPassword($credential)) throw new InvalidArgumentException(Lang::t('неверный пароль Trojan', 'invalid Trojan password'));
             $outbound = ['protocol' => 'trojan', 'settings' => ['servers' => [['address' => $host, 'port' => $port, 'password' => $credential]]]];
         }
+        // fm — FinalMask клиента в формате обмена ссылками XTLS (JSON). Раньше
+        // разбор молча его отбрасывал и менял заданный автором профиль (аудит
+        // 07.12.2026, D07). Принимаем то же, что умеет бот: fragment и noise.
+        if (isset($q['fm'])) {
+            require_once __DIR__ . '/ManagedNodeProfile.php';
+            $fm = json_decode($q['fm'], true, 16);
+            try {
+                if (!is_array($fm) || !$fm || array_is_list($fm)) throw new InvalidArgumentException('fm');
+                $stream['finalmask'] = ManagedNodeProfile::masks($fm);
+            } catch (InvalidArgumentException | TypeError) {
+                throw new InvalidArgumentException(Lang::t('fm: поддерживаются только tcp fragment и udp noise с допустимыми значениями', 'fm: only tcp fragment and udp noise with valid values are supported'));
+            }
+        }
         $outbound['streamSettings'] = $stream;
         return ['protocol' => $scheme, 'address' => $host, 'port' => $port,
             'remark' => mb_substr(preg_replace('~[\x00-\x1f\x7f]~u', '', $remark) ?? '', 0, 64), 'outbound' => $outbound];
+    }
+
+    // Клиентская строка VLESS Encryption так, как её разбирает Xray
+    // (infra/conf/vless.go): после режима и RTT идут короткие (< 20) блоки
+    // padding «вероятность-min-max» (у первого min не меньше 35 — проверено на
+    // ядрах 26.7.28…26.10), затем ключи X25519 (32 байта) или ML-KEM-768
+    // (1184 байта) в base64url без дополнения. Прежнее выражение отвергало
+    // padding и пропускало ключ любой длины (аудит 07.12.2026, E02). Предел
+    // общей длины padding проверяет ядро при применении.
+    private static function vlessEncryption(string $value): bool
+    {
+        $parts = explode('.', $value);
+        if (count($parts) < 4 || $parts[0] !== 'mlkem768x25519plus' || !in_array($parts[1], ['native', 'xorpub', 'random'], true)
+            || !in_array($parts[2], ['0rtt', '1rtt'], true)) return false;
+        $keys = $paddings = 0;
+        foreach (array_slice($parts, 3) as $part) {
+            if (strlen($part) < 20) {
+                if ($keys || !preg_match('~^([0-9]{1,5})-([0-9]{1,5})-([0-9]{1,5})$~D', $part, $m) || ($paddings === 0 && (int) $m[2] < 35)) return false;
+                $paddings++;
+                continue;
+            }
+            $raw = preg_match('~^[A-Za-z0-9_-]+$~D', $part) ? base64_decode(strtr($part, '-_', '+/'), true) : false;
+            if ($raw === false || !in_array(strlen($raw), [32, 1184], true) || rtrim(strtr(base64_encode($raw), '+/', '-_'), '=') !== $part) return false;
+            $keys++;
+        }
+        return $keys > 0;
     }
 
     // Разбор query без parse_str: тот превращает «a.b» в «a_b» и молча

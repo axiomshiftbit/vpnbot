@@ -98,6 +98,8 @@ trait BotManagedNodeMenus
         }
         if ($group === 'domains') $data[] = [['text'=>$this->t('Управление сертификатом','Manage certificate'), 'callback_data'=>"/nodeCert $id"]];
         if (in_array($group,['reality','domains'],true)) $data[]=[['text'=>$this->t('Проверить TLS / ALPN h2','Check TLS / ALPN h2'),'callback_data'=>"/nodeTls $id $group"]];
+        if ($group === 'finalmask' && ($options['transport'] ?? '') === 'reality' && ($options['core'] ?? '') !== 'fork'
+            && !empty($options['xray']['finalmask']['fragment']['enabled'])) $text[]=$this->t('⚠️ Серверный Fragment сейчас не применяется: на REALITY он работает только на ядре-форке, а на ядрах XTLS рвёт подключения.', '⚠️ Server-side Fragment is not applied now: on REALITY it works only on the fork core, and on XTLS cores it breaks connections.');
         if ($group === 'finalmask') $text[]=$this->t('Шаблоны Fragment и UDP noise применяются на стороне ноды. Это отдельные настройки от DPI клиента: включайте их после проверки совместимости и скорости. UDP noise не маскирует TCP-соединения.', 'Fragment and UDP noise templates apply on the node side. These are separate from client DPI settings; test compatibility and speed. UDP noise does not mask TCP connections.');
         if (in_array($group,['wireguard','amnezia'],true)) {
             $text[]=$this->t('Это защищённый канал между основным ботом и нодой. Маршруты, DNS клиентов, лимиты пользователей и подписки настраиваются на основном боте. Доступ клиентов к локальным подсетям ноды и обмен между ними не разрешаются.',

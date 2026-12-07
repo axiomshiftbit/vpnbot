@@ -45,6 +45,16 @@ def host_program(value):
     return value if isinstance(value, str) and value in HOST_PROGRAMS else 'системная команда'
 
 
+def encryption_consistent(value):
+    # Половины разных пар (повреждённое или собранное вручную состояние)
+    # проходили проверку длины; такую пару генерируем заново (аудит 07.12.2026, E03).
+    try:
+        node_xray.encryption_identity(value)
+        return True
+    except ValueError:
+        return False
+
+
 class HostOperationError(RuntimeError):
     """Only allowlisted metadata survives a failed subprocess."""
     def __init__(self, program, returncode, stderr=b''):
@@ -211,7 +221,8 @@ class Runtime:
             keys['amnezia'] = node_awg.generate(lambda: self.identity(value['images']['xr']))
         advanced = node_xray.settings(options.get('xray', {}), options['core'], options['transport'])
         auth = advanced['encryption']['auth']
-        if auth != 'off' and (rotate == 'encryption' or keys.get('encryption', {}).get('auth') != auth):
+        if auth != 'off' and (rotate == 'encryption' or keys.get('encryption', {}).get('auth') != auth
+                              or not encryption_consistent(keys.get('encryption'))):
             output = self.core_command(value['images']['xr'], options['core'], 'vlessenc').stdout.decode()
             keys['encryption'] = node_xray.parse_encryption_output(output, auth)
         if advanced['reality']['mldsa'] and (rotate == 'mldsa' or 'mldsa' not in keys):

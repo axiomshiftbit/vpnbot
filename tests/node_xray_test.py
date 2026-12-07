@@ -2,6 +2,7 @@
 """Advanced VLESS options must remain paired, bounded and core-compatible."""
 import base64
 import copy
+import hashlib
 from pathlib import Path
 import sys
 import unittest
@@ -16,10 +17,20 @@ def raw(length):
     return base64.urlsafe_b64encode(b'x'*length).decode().rstrip('=')
 
 
+def b64(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip('=')
+
+
 def encryption(auth):
-    lengths = {'x25519': (32, 32), 'mlkem768': (64, 1184)}[auth]
-    return dict(auth=auth, decryption='mlkem768x25519plus.native.600s.'+raw(lengths[0]),
-                encryption='mlkem768x25519plus.native.0rtt.'+raw(lengths[1]))
+    # Согласованная пара, как у xray vlessenc: нода сверяет половины.
+    if auth == 'x25519':
+        secret = b'x' * 32
+        public = xray.x25519_public(secret)
+    else:
+        secret = b'x' * 64
+        public = b'x' * 1152 + hashlib.sha3_512(secret[:32] + b'\x03').digest()[:32]
+    return dict(auth=auth, decryption='mlkem768x25519plus.native.600s.'+b64(secret),
+                encryption='mlkem768x25519plus.native.0rtt.'+b64(public))
 
 
 class NodeXray(unittest.TestCase):
@@ -106,7 +117,8 @@ class NodeXray(unittest.TestCase):
         self.assertNotIn('finalmask', server['inbounds'][0]['streamSettings'])
         self.assertEqual(client['streamSettings']['finalmask']['tcp'][0]['settings']['length'], '40-60')
         options['xray']['finalmask'] = {'fragment': {'enabled': True, 'length': '100-200'}}
-        server = config.core_config(options, HOST, KEYS)
+        # Серверный fragment на REALITY действует только на форке (D01).
+        server = config.core_config(options | {'core': 'fork'}, HOST, KEYS)
         self.assertEqual(server['inbounds'][0]['streamSettings']['finalmask']['tcp'][0]['settings']['length'], '100-200')
 
     def test_torrent_requires_sniffing_and_preserves_private_guard(self):

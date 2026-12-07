@@ -46,7 +46,9 @@ class VersionSwitchBot extends Bot
     {
         $this->commands[] = $cmd;
         $this->sshFailed = $this->linkFails;
-        return $this->linkFails ? '' : 'XRAY_LINK_OK';
+        if ($this->linkFails) return '';
+        foreach (['VPNBOT_XRAY_STOPPED', 'VPNBOT_XRAY_LAUNCHED'] as $ack) if (str_contains($cmd, $ack)) return $ack;
+        return 'XRAY_LINK_OK';
     }
     public function restartXray($conf, $norestart = false)
     {
@@ -105,8 +107,16 @@ foreach (['unavailable', 'unreachable', 'save', 'marker', 'link', 'validation'] 
 $b = new VersionSwitchBot(); $old = $b->settings; $b->starts = [false, true];
 $r = $b->applyXrayCore('origin2');
 versionAssert(!$r['ok'] && $old === $b->settings && $b->marker === 'origin3', 'сбой запуска возвращает старый выбор');
-versionAssert(array_column($b->restarts, 0) === ['origin2', 'origin3'], 'прежний процесс запущен снова');
+// Прежний процесс жив — его не трогают; повторный restartXray на том же
+// конфиге ответил бы успехом горячим применением и без процесса (K01).
+versionAssert(array_column($b->restarts, 0) === ['origin2'], 'живой прежний процесс не перезапускается');
 versionAssert(in_array('previous core restored', $r['note'], true), 'откат подтверждён проверкой процесса');
+$b = new VersionSwitchBot(); $b->starts = [false, false, true];
+$r = $b->applyXrayCore('origin2');
+$stop = array_keys(array_filter($b->commands, fn($c) => str_contains($c, 'VPNBOT_XRAY_STOPPED')));
+$relink = array_keys(array_filter($b->commands, fn($c) => str_contains($c, 'ln -sf ' . Bot::XRAY_BINARIES['origin3'])));
+versionAssert($r['note'] === ['core start failed', 'previous core restored'] && $stop && $relink && min($stop) > max($relink),
+    'остановленный прежний процесс запущен заново после возврата симлинка');
 $b = new VersionSwitchBot(); $b->starts = [false, false];
 versionAssert(in_array('rollback failed', $b->applyXrayCore('origin2')['note'], true), 'неудачный откат сообщается явно');
 

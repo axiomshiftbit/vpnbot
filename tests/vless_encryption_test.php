@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../app/bot.php';
 require_once __DIR__ . '/../app/i18n.php';
+require_once __DIR__ . '/vless_keys_fixture.php';
 
 // Тестовые данные генерируются в памяти; конструктор, SSH и рабочие файлы
 // бота не вызываются. Сетевую совместимость проверяет отдельный стенд ядрами.
@@ -86,11 +87,11 @@ function veAssert(bool $value, string $message): void
 function veOutput(): string
 {
     $out = "Choose one Authentication to use, do not mix them.\n\n";
-    foreach (VlessEncryption::KEY_BYTES as $auth => [$server, $client]) {
+    foreach (array_keys(VlessEncryption::KEY_BYTES) as $auth) {
         $label = $auth === 'x25519' ? 'X25519, not Post-Quantum' : 'ML-KEM-768, Post-Quantum';
-        $key = fn($size) => rtrim(strtr(base64_encode(random_bytes($size)), '+/', '-_'), '=');
-        $out .= "Authentication: $label\n\"decryption\": \"mlkem768x25519plus.native.600s.{$key($server)}\"\n"
-            . "\"encryption\": \"mlkem768x25519plus.native.0rtt.{$key($client)}\"\n\n";
+        [$server, $client] = vlessTestKeys($auth);
+        $out .= "Authentication: $label\n\"decryption\": \"mlkem768x25519plus.native.600s.{$server}\"\n"
+            . "\"encryption\": \"mlkem768x25519plus.native.0rtt.{$client}\"\n\n";
     }
     return $out;
 }

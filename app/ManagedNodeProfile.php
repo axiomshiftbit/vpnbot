@@ -51,7 +51,8 @@ final class ManagedNodeProfile
         return $value;
     }
 
-    private static function masks(array $value): array
+    // Также для поля fm ссылок узлов выхода (ExitNodeLink).
+    public static function masks(array $value): array
     {
         self::fields($value, ['tcp', 'udp']);
         foreach ($value as $protocol => &$list) {

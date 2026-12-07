@@ -8,13 +8,13 @@ import unittest
 
 
 class XrayStartupTest(unittest.TestCase):
-    def start(self, marker, missing=None, clients=True):
+    def start(self, marker, missing=None, clients=True, config=None):
         with tempfile.TemporaryDirectory(prefix='vpnbot-xray-start-') as directory:
             root = Path(directory)
             for name in ('bin', 'active', 'logs', 'ssh'):
                 (root / name).mkdir()
             (root / 'key.pub').write_text('test-public-key')
-            (root / 'config.json').write_text(json.dumps({'inbounds': [{'settings': {
+            (root / 'config.json').write_text(config if config is not None else json.dumps({'inbounds': [{'settings': {
                 'clients': [{'id': 'test-client'}] if clients else []}}]}))
             if marker is not None:
                 (root / 'logs/xray_core').write_text(marker + '\n')
@@ -24,9 +24,11 @@ class XrayStartupTest(unittest.TestCase):
                 path.chmod(0o755)
             for name in ('ssh-keygen', 'sshd', 'tail'):
                 executable(name, '#!/bin/sh\nexit 0\n')
+            # Только форма вызова из start_xray.sh: jq -e '<входы есть>' файл.
             executable('jq', f'#!{sys.executable}\nimport json,sys\n'
-                       'c=json.load(open(sys.argv[-1]))["inbounds"][0]["settings"]["clients"]\n'
-                       'print(c[0]["id"] if c else "")\n')
+                       'try: c=json.load(open(sys.argv[-1]))\n'
+                       'except ValueError: sys.exit(2)\n'
+                       'sys.exit(0 if isinstance(c,dict) and c.get("inbounds") else 1)\n')
             for name in ('xray', 'xray-2', 'xray-3', 'xray-smux'):
                 if name != missing:
                     executable(name, f'#!/bin/sh\nprintf "%s" "{name}" > "{root}/logs/started"\n')
@@ -63,10 +65,18 @@ class XrayStartupTest(unittest.TestCase):
                 self.assertIn('selected core', log)
                 self.assertIn('missing', log)
 
-    def test_no_clients_does_not_start(self):
+    def test_no_clients_still_starts_service_inbounds(self):
+        # Без клиентов ядро держит wg-in (WireGuard/AWG) и api бота.
         _, started, log = self.start('origin2', clients=False)
-        self.assertEqual(started, '')
-        self.assertIn('no client uuid', log)
+        self.assertEqual(started, 'xray-2')
+        self.assertNotIn('NOT started', log)
+
+    def test_no_inbounds_or_broken_config_does_not_start(self):
+        for config in ('{"inbounds": []}', '{}', '{broken'):
+            with self.subTest(config=config):
+                _, started, log = self.start('origin', config=config)
+                self.assertEqual(started, '')
+                self.assertIn('no inbounds', log)
 
 
 if __name__ == '__main__':

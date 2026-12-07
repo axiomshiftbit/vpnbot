@@ -21,14 +21,17 @@ final class VlessEncryption
         return $result;
     }
 
-    public static function pair(array $settings): ?array
+    // $halves=false — только синтаксис и длины: сервер работает со своей
+    // половиной, и несогласованная пара не должна блокировать каждый
+    // перезапуск Xray. Выдача клиентам и повторное включение сверяют обе.
+    public static function pair(array $settings, bool $halves = true): ?array
     {
         $auth = $settings['auth'] ?? '';
         $mode = $settings['mode'] ?? 'native';
         if (!is_string($auth) || !isset(self::KEY_BYTES[$auth]) || !in_array($mode, self::MODES, true)) {
             return null;
         }
-        $pair = [];
+        $pair = $raw = [];
         foreach (['decryption' => '600s', 'encryption' => '0rtt'] as $field => $time) {
             $value = $settings[$field] ?? null;
             if (!is_string($value) || !preg_match('~^mlkem768x25519plus\.native\.' . $time . '\.([A-Za-z0-9_-]+)$~D', $value, $match)) {
@@ -41,8 +44,26 @@ final class VlessEncryption
                 return null;
             }
             $pair[$field] = str_replace('.native.', '.' . $mode . '.', $value);
+            $raw[$field] = $key;
         }
-        return $pair;
+        return $halves && self::halvesMatch($auth, $raw['decryption'], $raw['encryption']) === false ? null : $pair;
+    }
+
+    // Половины из разных пар проходили проверку длины и синтаксиса, а клиенты
+    // теряли связь (аудит 07.12.2026, E03). X25519: открытый ключ выводится из
+    // закрытого через openssl (sodium в образе php нет). ML-KEM-768: ключ
+    // клиента заканчивается на rho =
+    // SHA3-512(d‖k=3)[:32] (FIPS 203), где d — первые 32 байта seed; полный
+    // вывод ключа потребовал бы SHAKE, которого нет в PHP. null — нечем проверить.
+    public static function halvesMatch(string $auth, string $secret, string $public): ?bool
+    {
+        if ($auth === 'mlkem768') {
+            return hash_equals(substr(hash('sha3-512', substr($secret, 0, 32) . "\x03", true), 0, 32), substr($public, -32));
+        }
+        $key = function_exists('openssl_pkey_get_private') ? @openssl_pkey_get_private("-----BEGIN PRIVATE KEY-----\n"
+            . base64_encode(hex2bin('302e020100300506032b656e04220420') . $secret) . "\n-----END PRIVATE KEY-----\n") : false;
+        $derived = $key === false ? null : (openssl_pkey_get_details($key)['x25519']['pub_key'] ?? null);
+        return is_string($derived) ? hash_equals($derived, $public) : null;
     }
 
     public static function applyServer(array &$config, array $pac): bool
@@ -62,7 +83,7 @@ final class VlessEncryption
         }
         $decryption = 'none';
         if (!empty($settings['enabled'])) {
-            $pair = self::pair($settings);
+            $pair = self::pair($settings, false);
             if ($pair === null || !empty($config['inbounds'][0]['settings']['fallbacks'])) {
                 return false;
             }

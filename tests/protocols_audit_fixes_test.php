@@ -275,17 +275,19 @@ $check(($reader->getXray()['inbounds'][0]['settings']['clients'][0]['id'] ?? '')
 unlink("$dir/xray.json");
 rmdir($dir);
 $start = file_get_contents(__DIR__ . '/../scripts/start_xray.sh');
-$check(preg_match("~uuid=\\$\\(jq -r '([^']+)'~", $start, $filter) === 1, 'V1: фильтр запуска найден');
+// Фильтр запуска (аудит 07.12.2026, K02): по наличию входов, а не клиентов —
+// users и Trojan без id запускают ядро, как и вход без клиентов (wg-in, api).
+$check(preg_match("~inbounds=\\$\\(jq -e '([^']+)'~", $start, $filter) === 1, 'V1: фильтр запуска найден');
 if (trim((string) shell_exec('command -v jq 2>/dev/null')) !== '') {
-    $run = static function (array $cfg) use ($filter): string {
-        $proc = proc_open(['jq', '-r', $filter[1]], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
-        fwrite($pipes[0], json_encode($cfg)); fclose($pipes[0]);
-        $out = trim(stream_get_contents($pipes[1])); fclose($pipes[1]); proc_close($proc);
-        return $out;
+    $run = static function ($cfg) use ($filter): bool {
+        $proc = proc_open(['jq', '-e', $filter[1]], [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        fwrite($pipes[0], is_string($cfg) ? $cfg : json_encode($cfg)); fclose($pipes[0]);
+        return proc_close($proc) === 0;
     };
-    $check($run($users) === $uuid, 'V1: стартовый фильтр видит users');
-    $check($run(['inbounds' => [['settings' => ['clients' => [['password' => 'pw-only']]]]]]) === 'pw-only', 'V1: стартовый фильтр видит клиента Trojan без id');
-    $check($run(['inbounds' => [['protocol' => 'dokodemo-door', 'settings' => ['address' => '127.0.0.1']]]]) === '', 'V1: вход без клиентов по-прежнему пуст');
+    $check($run($users), 'V1: стартовый фильтр видит users');
+    $check($run(['inbounds' => [['settings' => ['clients' => [['password' => 'pw-only']]]]]]), 'V1: стартовый фильтр видит клиента Trojan без id');
+    $check($run(['inbounds' => [['protocol' => 'dokodemo-door', 'settings' => ['address' => '127.0.0.1']]]]), 'V1: вход без клиентов тоже запускает ядро (K02)');
+    $check(!$run(['inbounds' => []]) && !$run('{broken'), 'V1: без входов и на битом конфиге ядро не запускается');
 }
 
 // ── X1/X3: профиль ноды после RPC ───────────────────────────────────────

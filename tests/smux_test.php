@@ -750,7 +750,11 @@ $b->restartOk = false;
 $result = $b->applyXrayCore('fork');
 smAssert(!$result['ok'] && $b->pacConf === $previous && $b->marker === 'origin',
     'при отказе конфигурации переключение ядра откачено');
-smAssert(str_contains(end($b->cmds), Bot::XRAY_BIN_ORIGIN), 'симлинк вернулся на прежнее ядро');
+// После возврата симлинка откат ещё проверяет процесс (аудит 07.12.2026, K01),
+// поэтому возврат — не обязательно последняя команда.
+$links = array_values(array_filter($b->cmds, fn($c) => str_contains($c, 'ln -sf')));
+smAssert(count($links) === 2 && str_contains($links[0], 'ln -sf ' . Bot::XRAY_BIN_FORK . ' ') && str_contains($links[1], 'ln -sf ' . Bot::XRAY_BIN_ORIGIN . ' '),
+    'симлинк вернулся на прежнее ядро');
 
 if ($failed) {
     echo "smux_test FAILED: $failed\n";

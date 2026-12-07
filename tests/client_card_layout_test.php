@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../app/bot.php';
 require_once __DIR__ . '/../app/panel/PanelTransport.php';
+require_once __DIR__ . '/vless_keys_fixture.php';
 require __DIR__ . '/../app/i18n.php';
 
 function cardAssert(bool $ok, string $message): void
@@ -46,10 +47,10 @@ class CardLayoutBot extends Bot
             'streamSettings' => ['realitySettings' => ['serverNames' => ['example.test'], 'shortIds' => ['1234']]],
         ]]];
         if ($auth !== 'off') {
-            [$server, $client] = VlessEncryption::KEY_BYTES[$auth];
+            [$server, $client] = vlessTestKeys($auth);
             $this->testPac['vless_encryption'] = ['enabled' => true, 'auth' => $auth, 'mode' => 'native',
-                'decryption' => 'mlkem768x25519plus.native.600s.' . $key($server),
-                'encryption' => 'mlkem768x25519plus.native.0rtt.' . $key($client)];
+                'decryption' => 'mlkem768x25519plus.native.600s.' . $server,
+                'encryption' => 'mlkem768x25519plus.native.0rtt.' . $client];
         }
         VlessEncryption::applyServer($this->testXr, $this->testPac);
     }

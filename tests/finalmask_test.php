@@ -148,6 +148,21 @@ fmAssert(
     'вывод не зависит от xray_core (fork/origin дают одинаковый результат) — finalmask не форк-эксклюзив'
 );
 
+// ── REALITY: серверный fragment только на форке (аудит 07.12.2026, D01) ──────
+// На ядрах XTLS обёртка fragment не передаёт CloseWrite, и REALITY рвёт
+// подключения; UDP noise и другие транспорты это не затрагивает.
+foreach (['origin' => false, 'origin2' => false, 'origin3' => false, 'fork' => true] as $core => $tcp) {
+    $cr = ['inbounds' => [['streamSettings' => ['network' => 'raw', 'security' => 'reality']]]];
+    $cr['inbounds'][0]['streamSettings']['finalmask'] = ['tcp' => [['type' => 'fragment', 'settings' => []]]];
+    $bot->ensureFinalmaskInbound($cr, ['xray_core' => $core] + $pacBoth);
+    $fm = $cr['inbounds'][0]['streamSettings']['finalmask'] ?? [];
+    fmAssert(isset($fm['tcp']) === $tcp, "REALITY на $core: серверный fragment " . ($tcp ? 'применяется' : 'не применяется, прежний убран'));
+    fmAssert(isset($fm['udp']), "REALITY на $core: UDP noise остаётся");
+    fmAssert($bot->finalmaskFragmentUnsupported($cr, ['xray_core' => $core]) === !$tcp, "finalmaskFragmentUnsupported для $core");
+}
+$cw = fmXray();
+fmAssert(!$bot->finalmaskFragmentUnsupported($cw, ['xray_core' => 'origin']), 'WS на XTLS: fragment не запрещается');
+
 if ($failed) {
     echo "finalmask_test FAILED: $failed\n";
     exit(1);

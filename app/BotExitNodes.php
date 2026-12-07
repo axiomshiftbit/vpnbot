@@ -3712,8 +3712,13 @@ AWK;
         $link = (string) $this->linkXray($i);
         $text = ['Menu -> ' . $this->i18n('xray') . $this->t(' -> Профиль для узла -> ', ' -> Node profile -> ') . self::esc((string) $client['email'])];
         if ($notice !== '') $text[] = '<b>' . self::esc($notice) . '</b>';
-        $text[] = $link !== '' ? $this->t("Ссылка для основного сервера (Xray → Узлы выхода → «Добавить узел»):\n<pre><code>", "Link for the main server (Xray → Exit nodes → Add node):\n<pre><code>") . self::esc($link) . '</code></pre>'
-            : $this->t('Ссылку не выдать: текущий транспорт Xray её не поддерживает.', 'No link: the current Xray transport does not support it.');
+        // Карточка с длинной ссылкой (ML-KEM вместе с ML-DSA) превышала лимит
+        // сообщения, и URI оказывался разрезан (аудит 07.12.2026, E05).
+        $long = mb_strlen($link) > self::EXIT_RELAY_CARD_LINK_MAX;
+        $text[] = $link === '' ? $this->t('Ссылку не выдать: текущий транспорт Xray её не поддерживает.', 'No link: the current Xray transport does not support it.')
+            : ($long ? $this->t('Ссылка для основного сервера (Xray → Узлы выхода → «Добавить узел») длиннее сообщения Telegram (', 'The link for the main server (Xray → Exit nodes → Add node) is longer than a Telegram message (')
+                . mb_strlen($link) . $this->t(' символов): получите её файлом кнопкой ниже или используйте подписку.', ' characters): get it as a file with the button below or use the subscription.')
+            : $this->t("Ссылка для основного сервера (Xray → Узлы выхода → «Добавить узел»):\n<pre><code>", "Link for the main server (Xray → Exit nodes → Add node):\n<pre><code>") . self::esc($link) . '</code></pre>');
         if ($link !== '') {
             $pac = $this->getPacConf();
             $hash = $this->getHashBot();
@@ -3731,6 +3736,7 @@ AWK;
             $this->menuHelpButton('exitnodes', 'relay_' . $i),
             [['text' => $this->i18n('back'), 'callback_data' => '/exitRelay']],
         ];
+        if ($long) array_unshift($data, [['text' => $this->t('📄 Ссылка файлом', '📄 Link as a file'), 'callback_data' => "/exitRelayLinkFile $i"]]);
         if (!empty($client['exit_transport_ipv6'])) $text[] = $this->t('Межсерверная ссылка и её подписка используют IPv6 этого узла. Нужны Reality, IPv6 на основном сервере и разрешение его публичного IPv6 в node6_sources firewall узла. Эта кнопка firewall не открывает. После смены транспорта на другой IPv6-ссылка недоступна; возврата на IPv4 в ней нет.', 'The inter-server link and its subscription use this node’s IPv6. Reality, IPv6 on the main server and its public IPv6 allowed in the node firewall node6_sources are required. This button does not open the firewall. After switching away from Reality, the IPv6 link is unavailable; it has no IPv4 fallback.');
         if (!empty($client['exit_ipv6'])) $text[] = $this->t('Для этой учётки весь разрешённый трафик выходит только через IPv6 этого сервера. На основном сервере выберите «При отказе: блок». Нужна подготовленная сеть IPv6; домену нужна AAAA-запись.', 'All permitted traffic for this account exits only through this server’s IPv6. Select “On failure: block” on the main server. The IPv6 network must be prepared; domains need AAAA records.');
         if (!empty($client['exit_ipv6']) && empty($this->exitIpv6Network()['enabled'])) {
@@ -3739,6 +3745,17 @@ AWK;
                 : $this->t('⚠️ Сеть IPv6 на этом сервере не подготовлена: сейчас весь трафик этого профиля блокируется. Подготовьте сеть по README или верните «Выход: обычный».', '⚠️ The IPv6 network is not prepared on this server: all traffic of this profile is blocked now. Prepare the network as described in the README or switch back to “Egress: normal”.');
         }
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
+    }
+
+    public const EXIT_RELAY_CARD_LINK_MAX = 2500;
+
+    public function exitRelayLinkFile(int $i): void
+    {
+        $client = $this->getXray()['inbounds'][0]['settings']['clients'][$i] ?? null;
+        $link = is_array($client) && !empty($client['exit_relay']) ? (string) $this->linkXray($i) : '';
+        if ($link === '') { $this->answer($this->input['callback_id'] ?? '', $this->t('Ссылки нет', 'No link'), true); return; }
+        $this->sendLinkMessage($this->input['chat'], $link, 'node-' . (string) $client['email']);
+        $this->answer($this->input['callback_id'] ?? '', $this->t('Ссылка отправлена', 'Link sent'));
     }
 
     // Имя и идентификатор доступа: старое подтверждение не удаляет новый

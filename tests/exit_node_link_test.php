@@ -23,7 +23,8 @@ function exitLinkReject(string $link, string $name): void
 
 $uuid = '0b6e8f8a-3c1d-4f6e-9a2b-1c2d3e4f5a6b';
 $pbk = str_repeat('A', 42) . 'Q';
-$enc = 'mlkem768x25519plus.native.0rtt.' . str_repeat('Ab_-', 20);
+// Ключ X25519 — 32 байта, как требует Xray (раньше длина не проверялась).
+$enc = 'mlkem768x25519plus.native.0rtt.' . $pbk;
 
 // REALITY, как в linkXray: Vision, spiderX, шифрование.
 $r = ExitNodeLink::parse("vless://$uuid@203.0.113.7:443?security=reality&sni=www.example.com&fp=firefox&pbk=$pbk&sid=a1b2&type=tcp&flow=xtls-rprx-vision&spx=%2Fx&encryption=none#%F0%9F%87%AB%F0%9F%87%AE%20node-example");

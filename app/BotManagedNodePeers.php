@@ -206,7 +206,7 @@ trait BotManagedNodePeers
                 return;
             }
             if ($format === 'link') {
-                $sent = $this->send($this->input['from'], '<code>' . self::esc($profile['link']) . '</code>');
+                $sent = $this->sendLinkMessage($this->input['from'], (string) $profile['link'], 'node-' . $key);
                 if (empty($sent['ok'])) throw new RuntimeException('Private delivery failed');
                 $this->managedNodePeerMenu($id, $key, $this->t('Ссылка отправлена в личный чат.', 'Link sent to your private chat.'));
                 return;

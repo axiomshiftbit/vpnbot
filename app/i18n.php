@@ -25,6 +25,10 @@ $i = [
         'ru' => 'После изменения шифрования или ротации ключей все клиенты должны обновить профили.',
         'en' => 'All clients must refresh profiles after changing encryption or rotating keys.',
     ],
+    'finalmask fragment reality' => [
+        'ru' => '⚠️ Серверный fragment сейчас не применяется: на REALITY он работает только на ядре-форке, а на ядрах XTLS рвёт подключения клиентов.',
+        'en' => '⚠️ Server-side fragment is not applied now: on REALITY it works only on the fork core, and on XTLS cores it breaks client connections.',
+    ],
     'finalmask udp only' => [
         'ru' => 'UDP-шум действует только на внешний UDP-транспорт. Для VLESS/REALITY по TCP он не работает; MASQUE настраивается отдельно.',
         'en' => 'UDP noise affects only the outer UDP transport. It does not affect VLESS/REALITY over TCP; configure MASQUE separately.',
@@ -910,8 +914,8 @@ $i = [
         'ru' => 'SMUX: впишите <code>"%s": "~smux~"</code> в нужный узел — блок подставится по настройкам меню SMUX. <code>~smux:h2mux~</code> задаёт протокол только этому шаблону. Если ядро не форк, SMUX выключен либо узел sing-box использует Vision или Trojan/gRPC, ключ из подписки удаляется.',
     ],
     'finalmask hint'       => [
-        'en' => 'Server-side masking (Xray-core finalmask, works on BOTH cores — upstream and fork). This is NOT the fragment/noise above: those shape what the CLIENT sends toward the server; this shapes what the SERVER writes back (accept path/replies). Independent toggle, safe to combine with the client-side one.',
-        'ru' => 'Серверная маскировка (finalmask самого Xray-core, работает на ОБОИХ ядрах — апстримном и форке). Это НЕ тот fragment/noise, что выше: те режут то, что КЛИЕНТ шлёт серверу; этот — то, что СЕРВЕР пишет обратно (accept-путь/ответы). Независимый тумблер, можно сочетать с клиентским.',
+        'en' => 'Server-side masking (Xray-core finalmask). On REALITY the TCP fragment works only on the fork: XTLS cores break client connections with it, so the bot does not apply it there. Behind NGINX (WS, XHTTP, gRPC) the server fragment only shapes the NGINX↔Xray hop and does not reach clients. This is NOT the fragment/noise above: those shape what the CLIENT sends toward the server; this shapes what the SERVER writes back (accept path/replies). Independent toggle, safe to combine with the client-side one.',
+        'ru' => 'Серверная маскировка (finalmask самого Xray-core). На REALITY TCP fragment работает только на форке: на ядрах XTLS с ним рвутся подключения клиентов, поэтому там бот его не применяет. За NGINX (WS, XHTTP, gRPC) серверный fragment режет только участок NGINX↔Xray и до клиентов не доходит. Это НЕ тот fragment/noise, что выше: те режут то, что КЛИЕНТ шлёт серверу; этот — то, что СЕРВЕР пишет обратно (accept-путь/ответы). Независимый тумблер, можно сочетать с клиентским.',
     ],
     'finalmask fragment hint' => [
         'en' => 'Splits the server\'s own TCP writes into pieces. Same packets/length/delay/maxSplit idea as client-side fragment, applied on the accept path instead.',
@@ -3023,8 +3027,8 @@ $i = [
         'ru' => 'Это ядро REALITY требует X25519MLKEM768, а у «%s» его нет: клиенты получат сайт-маску. Работают: %s.',
     ],
     'fp reality mihomo' => [
-        'en' => 'Mihomo connects to this REALITY core with chrome only.',
-        'ru' => 'Mihomo подключится к этому ядру REALITY только с chrome.',
+        'en' => 'Mihomo before 1.19.34 connects to this REALITY core with chrome only; from 1.19.34 also with firefox and safari.',
+        'ru' => 'Mihomo до версии 1.19.34 подключится к этому ядру REALITY только с chrome, начиная с 1.19.34 — также с firefox и safari.',
     ],
     'fp reality random' => [
         'en' => 'random picks a browser sample when the client starts: this REALITY core accepts only samples with X25519MLKEM768, so the client connects only sometimes.',

@@ -1,13 +1,15 @@
 <?php
 // XDRIVE: настройки, вход в xray.json, профиль клиента, проверка хранилища, меню.
 require_once __DIR__ . '/../app/bot.php';
+require_once __DIR__ . '/vless_keys_fixture.php';
 set_error_handler(static function ($level, $message, $file, $line) { if (error_reporting() & $level) throw new ErrorException($message, 0, $level, $file, $line); return true; });
 
 function xdKey(int $bytes): string { return rtrim(strtr(base64_encode(random_bytes($bytes)), '+/', '-_'), '='); }
 function xdVlessenc(): string
 {
-    return "Authentication: X25519, not Post-Quantum\n\"decryption\": \"mlkem768x25519plus.native.600s." . xdKey(32) . "\"\n\"encryption\": \"mlkem768x25519plus.native.0rtt." . xdKey(32) . "\"\n\n"
-        . "Authentication: ML-KEM-768, Post-Quantum\n\"decryption\": \"mlkem768x25519plus.native.600s." . xdKey(64) . "\"\n\"encryption\": \"mlkem768x25519plus.native.0rtt." . xdKey(1184) . "\"\n";
+    [$xs, $xc] = vlessTestKeys('x25519'); [$ms, $mc] = vlessTestKeys('mlkem768');
+    return "Authentication: X25519, not Post-Quantum\n\"decryption\": \"mlkem768x25519plus.native.600s." . $xs . "\"\n\"encryption\": \"mlkem768x25519plus.native.0rtt." . $xc . "\"\n\n"
+        . "Authentication: ML-KEM-768, Post-Quantum\n\"decryption\": \"mlkem768x25519plus.native.600s." . $ms . "\"\n\"encryption\": \"mlkem768x25519plus.native.0rtt." . $mc . "\"\n";
 }
 
 // Хранилище WebDAV в памяти: те же четыре действия, что выполняет ядро.

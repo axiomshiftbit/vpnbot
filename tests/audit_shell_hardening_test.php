@@ -92,7 +92,7 @@ shAssert(substr_count($rs, 'iptables -t nat -C POSTROUTING') === 3,
 $xr = $read('scripts/start_xray.sh');
 shAssert(!str_contains($xr, 'xray run -config /xray.json > /dev/null 2>&1'),
     'stderr ядра больше не уходит в /dev/null');
-shAssert(str_contains($xr, 'no client uuid in /xray.json'),
+shAssert(str_contains($xr, 'no inbounds in /xray.json or it is unreadable — xray NOT started'),
     'пропуск запуска ядра попадает в лог: раньше контейнер выглядел здоровым');
 
 // ── block_torrent.sh ───────────────────────────────────────────────────────
