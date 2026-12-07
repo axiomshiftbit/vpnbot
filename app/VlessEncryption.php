@@ -72,7 +72,14 @@ final class VlessEncryption
         }
         $key = function_exists('openssl_pkey_get_private') ? @openssl_pkey_get_private("-----BEGIN PRIVATE KEY-----\n"
             . base64_encode(hex2bin('302e020100300506032b656e04220420') . $secret) . "\n-----END PRIVATE KEY-----\n") : false;
-        $derived = $key === false ? null : (openssl_pkey_get_details($key)['x25519']['pub_key'] ?? null);
+        $details = $key === false ? [] : (openssl_pkey_get_details($key) ?: []);
+        $derived = $details['x25519']['pub_key'] ?? null;
+        // Поле x25519 появилось в PHP 8.4; раньше ключ есть только в SPKI
+        // (PEM 'key', 44 байта: заголовок и 32 байта открытого ключа).
+        if (!is_string($derived)) {
+            $spki = (string) base64_decode(preg_replace('~-----[^-]+-----|\s~', '', (string) ($details['key'] ?? '')));
+            $derived = strlen($spki) === 44 ? substr($spki, -32) : null;
+        }
         return is_string($derived) ? hash_equals($derived, $public) : null;
     }
 
