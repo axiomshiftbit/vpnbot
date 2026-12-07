@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -37,7 +38,8 @@ $panel->route($_SERVER['REQUEST_URI']);
                 port = probe.getsockname()[1]
             with (root / 'server.log').open('w+') as log:
                 server = subprocess.Popen(['php', '-S', f'127.0.0.1:{port}', str(router)],
-                    env={**os.environ, 'VPNBOT_TEST_SOURCE': str(ROOT), 'PANEL_HOSTS': '', 'PANEL_TRUSTED': ''},
+                    env={**os.environ, 'VPNBOT_TEST_SOURCE': str(ROOT), 'PANEL_HOSTS': '', 'PANEL_TRUSTED': '',
+                         'PHP_CLI_SERVER_WORKERS': '2'},
                     stdout=log, stderr=log)
                 try:
                     for _ in range(100):
@@ -64,21 +66,33 @@ $panel->route($_SERVER['REQUEST_URI']);
                         finally:
                             connection.close()
 
-                    def login():
+                    def confirmed():
                         status, _, body = request('login/start', fields={})
                         self.assertEqual(200, status)
                         challenge = json.loads(body)
                         runner = "require $argv[1].'/app/panel/Panel.php'; echo (new PanelLogin($argv[2]))->confirm($argv[3], '111', AdminAccess::version(['admin'=>[111,222]], 111));"
                         code = subprocess.check_output(['php', '-r', runner, str(ROOT), str(root/'store'), challenge['challenge']], text=True)
-                        status, cookie, body = request('login', fields={**challenge, 'code':code})
+                        return {**challenge, 'code':code}
+
+                    def finish(fields):
+                        status, cookie, body = request('login', fields=fields)
                         self.assertEqual(200, status, body)
                         self.assertTrue(json.loads(body)['ok'])
                         return cookie
 
+                    def login():
+                        return finish(confirmed())
+
                     # Два входа именно в одну секунду, чтобы проверить совпадение
-                    # срока сессии. Не ждём границы: повтор нужен лишь при её пересечении.
+                    # срока сессии. Срок считается при POST login, поэтому оба
+                    # подтверждения готовим заранее и шлём входы одновременно
+                    # (два воркера сервера) с начала секунды: на загруженном
+                    # раннере даже один вход может длиться дольше секунды.
                     for _ in range(10):
-                        first, second = login(), login()
+                        pending = confirmed(), confirmed()
+                        time.sleep(1 - time.time() % 1)
+                        with ThreadPoolExecutor(2) as pool:
+                            first, second = pool.map(finish, pending)
                         if first.split('.')[0] == second.split('.')[0]:
                             break
                     else:
