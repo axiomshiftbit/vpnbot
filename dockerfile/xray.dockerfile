@@ -7,7 +7,7 @@ ARG XRAY_VERSION_3=""
 ARG XRAY_FORK_VERSION=""
 RUN apk add --no-cache ca-certificates curl git jq
 COPY dockerfile/go-*.sh dockerfile/download-file.sh dockerfile/go-sources.sha256 /build-tools/
-COPY dockerfile/build-xray.sh /build-tools/build-xray.sh
+COPY dockerfile/build-xray.sh dockerfile/xray-buffered-writer.patch /build-tools/
 RUN sh /build-tools/build-xray.sh XTLS/Xray-core "$XRAY_VERSION" /out/xray \
     && { [ -z "$XRAY_VERSION_2" ] || sh /build-tools/build-xray.sh XTLS/Xray-core "$XRAY_VERSION_2" /out/xray-2; } \
     && { [ -z "$XRAY_VERSION_3" ] || sh /build-tools/build-xray.sh XTLS/Xray-core "$XRAY_VERSION_3" /out/xray-3; } \

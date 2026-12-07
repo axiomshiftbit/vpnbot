@@ -22,6 +22,18 @@ esac
 source="/sources/$repo/$version"
 sh /build-tools/go-source.sh "$repo" "$version" "$source"
 cd "$source"
+# Xray-core #6723 (v26.9.9): частичная запись BufferedWriter не ошибка. Без
+# него Trojan-клиент v26.7.28 (слот 3) обрывал соединение, когда заголовок с
+# первой порцией данных больше буфера 8 КиБ. Уже исправленные версии пропускаем.
+patch=/build-tools/xray-buffered-writer.patch
+if [ "$repo" = XTLS/Xray-core ] && [ -f "$patch" ]; then
+    if git apply --check "$patch" 2>/dev/null; then
+        git apply "$patch"
+        echo "Ядро $repo/$version: применён перенос Xray-core #6723"
+    elif ! git apply --reverse --check "$patch" 2>/dev/null; then
+        echo "Ядро $repo/$version: common/buf/writer.go изменился, перенос #6723 не нужен или требует проверки" >&2
+    fi
+fi
 sh /build-tools/go-security.sh
 # Два теста splithttp форка сравнивают скорость своего управления потоком
 # HTTP/2 с обычным (не ниже 85 %); автор сам помечает их timing-sensitive. На

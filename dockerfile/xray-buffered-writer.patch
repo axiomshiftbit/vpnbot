@@ -1,0 +1,17 @@
+Xray-core #6723 (6ce8dc5, v26.9.9): частичная запись в BufferedWriter не ошибка.
+В v26.7.28 Trojan-клиент обрывал соединение, если заголовок и первая порция
+данных не помещались в буфер 8 КиБ (например, POST без TLS).
+
+--- a/common/buf/writer.go
++++ b/common/buf/writer.go
+@@ -118,7 +118,9 @@
+ 
+ 		nBytes, err := w.buffer.Write(b)
+ 		totalBytes += nBytes
+-		if err != nil {
++
++		// ErrBufferFull means a partial write, so flush below and continue
++		if err != nil && err != ErrBufferFull {
+ 			return totalBytes, err
+ 		}
+ 		if !w.buffered || w.buffer.IsFull() {

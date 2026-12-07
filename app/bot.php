@@ -4116,7 +4116,7 @@ class Bot
 
     private function applyXrayConfig($c, $norestart = false)
     {
-        $c = $this->guardXrayUnknownStats($c);
+        $c = $this->guardXrayUnknownStats(self::xrayClientsField($c));
         $c['inbounds'][0]['settings']['clients'] = array_values($c['inbounds'][0]['settings']['clients']);
         $c['log']['access'] = '/logs/xray';
         foreach ($c['inbounds'] as $v) {
@@ -9244,6 +9244,7 @@ NFT;
 
     protected function restoreBackupXrayLocked(array $config): bool
     {
+        $config = self::xrayClientsField($config);
         // Наборы правил узлов выхода, как и .dat, в копию не входят: разбираем
         // их до сборки конфига, иначе их маршруты появились бы только с cron.
         foreach (array_keys($this->exitNodes()) as $id) $this->exitRefreshRulesets((string) $id);
@@ -22967,6 +22968,21 @@ DNS-over-HTTPS with IP:
         return in_array(strtolower(trim($val)), ['', '0', 'default', 'off', 'none', 'null', '-'], true);
     }
 
+    // Как у ядра Xray: от одного до трёх компонентов, каждый 0–255.
+    public static function realityClientVersionValid(string $value): bool
+    {
+        if (!preg_match('~^\d{1,3}(?:\.\d{1,3}){0,2}$~D', $value)) return false;
+        foreach (explode('.', $value) as $part) if ((int) $part > 255) return false;
+        return true;
+    }
+
+    // Пустое значение — spiderX не задан. Иначе тот же формат, что принимают
+    // нода (scripts/node_xray.py) и импорт ссылки узла (ExitNodeLink).
+    public static function spiderXValid(string $value): bool
+    {
+        return $value === '' || preg_match('~^/[\x20-\x7e]{0,255}$~D', $value) === 1;
+    }
+
     public function normalizeSpiderXValue(string $val): string
     {
         $val = trim($val);
@@ -23060,22 +23076,19 @@ DNS-over-HTTPS with IP:
                 $x = $this->getXray();
                 $p['sniffing'] = $this->sniffingSettings($p, $x['inbounds'][0]['sniffing'] ?? null);
                 $p['sniffing']['enabled'] = empty($p['sniffing']['enabled']);
-                $this->patchPacFields($p, ['dpi', 'sniffing', 'reality']);
-                $this->syncSniffingLiveLocked($p);
+                $this->commitPacXray($p, ['dpi', 'sniffing', 'reality'], fn() => $this->syncSniffingLiveLocked($p));
                 break;
             case 'sniffingMetadataOnly':
                 $x = $this->getXray();
                 $p['sniffing'] = $this->sniffingSettings($p, $x['inbounds'][0]['sniffing'] ?? null);
                 $p['sniffing']['metadataOnly'] = empty($p['sniffing']['metadataOnly']);
-                $this->patchPacFields($p, ['dpi', 'sniffing', 'reality']);
-                $this->syncSniffingLiveLocked($p);
+                $this->commitPacXray($p, ['dpi', 'sniffing', 'reality'], fn() => $this->syncSniffingLiveLocked($p));
                 break;
             case 'sniffingRouteOnly':
                 $x = $this->getXray();
                 $p['sniffing'] = $this->sniffingSettings($p, $x['inbounds'][0]['sniffing'] ?? null);
                 $p['sniffing']['routeOnly'] = empty($p['sniffing']['routeOnly']);
-                $this->patchPacFields($p, ['dpi', 'sniffing', 'reality']);
-                $this->syncSniffingLiveLocked($p);
+                $this->commitPacXray($p, ['dpi', 'sniffing', 'reality'], fn() => $this->syncSniffingLiveLocked($p));
                 break;
             case 'mldsa':
                 if ($this->mldsaReady($p)) {
@@ -23091,8 +23104,7 @@ DNS-over-HTTPS with IP:
                     }
                     $p['reality']['mldsa'] = 1;
                 }
-                $this->patchPacFields($p, ['dpi', 'sniffing', 'reality']);
-                $this->syncRealityLiveLocked($p);
+                $this->commitPacXray($p, ['dpi', 'sniffing', 'reality'], fn() => $this->syncRealityLiveLocked($p));
                 break;
             case 'requireMlkem':
                 $enable = empty($p['reality']['requireMlkem']);
@@ -23107,8 +23119,7 @@ DNS-over-HTTPS with IP:
                     }
                 }
                 $p['reality']['requireMlkem'] = $enable ? 1 : 0;
-                $this->patchPacFields($p, ['dpi', 'sniffing', 'reality']);
-                $this->syncRealityLiveLocked($p);
+                $this->commitPacXray($p, ['dpi', 'sniffing', 'reality'], fn() => $this->syncRealityLiveLocked($p));
                 break;
         }
         $this->dpiMenu();
@@ -23360,8 +23371,7 @@ DNS-over-HTTPS with IP:
         $p['reality']['mldsa']         = 1;
         $p['reality']['mldsa65Seed']   = $mk['seed'];
         $p['reality']['mldsa65Verify'] = $mk['verify'];
-        $this->patchPacFields($p, ['reality']);
-        $this->syncRealityLiveLocked($p);
+        $this->commitPacXray($p, ['reality'], fn() => $this->syncRealityLiveLocked($p));
         $this->dpiMenu();
     }
 
@@ -23433,13 +23443,10 @@ DNS-over-HTTPS with IP:
                 $liveSniffing = true;
                 break;
         }
-        $this->patchPacFields($p, ['reality', 'sniffing']);
-        if ($liveReality) {
-            $this->syncRealityLiveLocked($p);
-        }
-        if ($liveSniffing) {
-            $this->syncSniffingLiveLocked($p);
-        }
+        $this->commitPacXray($p, ['reality', 'sniffing'], function () use ($p, $liveReality, $liveSniffing) {
+            if ($liveReality) $this->syncRealityLiveLocked($p);
+            if ($liveSniffing) $this->syncSniffingLiveLocked($p);
+        });
         $this->dpiMenu();
     }
 
@@ -23474,6 +23481,19 @@ DNS-over-HTTPS with IP:
             }
             return $this->dpiMenu();
         }
+        // Значение, которое ядро не примет, не сохраняем: иначе Xray не
+        // перезапустится, а ротация и смена транспорта унаследуют ошибку.
+        $refusal = match (true) {
+            in_array($field, ['r_minClientVer', 'r_maxClientVer'], true) && !$this->isDefaultValue($val)
+                && !self::realityClientVersionValid($val) => $this->t('Версия клиента — от одного до трёх чисел 0–255 через точку, например 1.8.0.', 'A client version is one to three numbers 0–255 separated by dots, e.g. 1.8.0.'),
+            $field === 'r_xver' && !$this->isDefaultValue($val) && !preg_match('~^[0-2]$~D', $val) => $this->t('xver — 0, 1 или 2.', 'xver is 0, 1 or 2.'),
+            $field === 'r_spiderX' && !self::spiderXValid($this->normalizeSpiderXValue($val)) => $this->t('spiderX — путь из печатных символов ASCII, не длиннее 256 вместе с начальным /.', 'spiderX is a path of printable ASCII characters, at most 256 including the leading /.'),
+            default => '',
+        };
+        if ($refusal !== '') {
+            $this->send($this->input['chat'], $refusal, $this->input['message_id']);
+            return $this->dpiMenu();
+        }
         switch ($field) {
             case 'fragment_packets':  $p['dpi']['fragment']['packets']  = $this->isDefaultValue($val) ? '' : $val; break;
             case 'fragment_length':   $p['dpi']['fragment']['length']   = $this->isDefaultValue($val) ? '' : $val; break;
@@ -23484,7 +23504,7 @@ DNS-over-HTTPS with IP:
             // xray REALITY maxTimeDiff/xver are uint64 — a negative value would make
             // xray fail to parse the config (and not start), so clamp to >= 0.
             case 'r_maxTimeDiff':     $p['reality']['maxTimeDiff']  = max(0, (int) $val); $liveReality = true; break;
-            case 'r_xver':            $p['reality']['xver']         = max(0, (int) $val); $liveReality = true; break;
+            case 'r_xver':            $p['reality']['xver']         = (int) $val; $liveReality = true; break;
             case 'r_minClientVer':    $p['reality']['minClientVer'] = $this->isDefaultValue($val) ? '' : $val; $liveReality = true; break;
             case 'r_maxClientVer':    $p['reality']['maxClientVer'] = $this->isDefaultValue($val) ? '' : $val; $liveReality = true; break;
             case 'r_spiderX':         $p['reality']['spiderX']      = $this->normalizeSpiderXValue($val); break;
@@ -23505,13 +23525,10 @@ DNS-over-HTTPS with IP:
                 $liveSniffing = true;
                 break;
         }
-        $this->patchPacFields($p, ['dpi', 'reality', 'sniffing']);
-        if ($liveReality) {
-            $this->syncRealityLiveLocked($p);
-        }
-        if ($liveSniffing) {
-            $this->syncSniffingLiveLocked($p);
-        }
+        $this->commitPacXray($p, ['dpi', 'reality', 'sniffing'], function () use ($p, $liveReality, $liveSniffing) {
+            if ($liveReality) $this->syncRealityLiveLocked($p);
+            if ($liveSniffing) $this->syncSniffingLiveLocked($p);
+        });
         $this->dpiMenu();
     }
 
@@ -23726,8 +23743,7 @@ DNS-over-HTTPS with IP:
     {
         $p = $this->getPacConf();
         $p['xray_blocktorrent'] = empty($p['xray_blocktorrent']) ? 1 : 0;
-        $this->patchPacFields($p, ['xray_blocktorrent']);
-        if ($this->restartXray($this->getXray()) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        $this->commitPacXray($p, ['xray_blocktorrent'], fn() => $this->restartXray($this->getXray()));
 
         $note = $this->i18n($p['xray_blocktorrent'] ? 'torrent xray on' : 'torrent xray off');
         if (!empty($p['xray_blocktorrent'])) {
@@ -24014,8 +24030,13 @@ DNS-over-HTTPS with IP:
         }
         $s['configured'] = 1;
         $p['smux']       = $s;
-        $this->patchPacFields($p, ['smux']);
-        $this->syncSmuxLiveLocked($p);
+        // Сервер с SMUX и подписки должны меняться вместе: отказ ядра
+        // возвращает прежнее значение поля.
+        try {
+            $this->commitPacXray($p, ['smux'], fn() => $this->syncSmuxLiveLocked($p));
+        } catch (RuntimeException $error) {
+            $this->send($this->input['chat'], $this->i18n('smux apply failed'), $this->input['message_id']);
+        }
     }
 
     public function smuxFieldHint(string $field): string
@@ -24366,6 +24387,30 @@ DNS-over-HTTPS with IP:
             }
             return true;
         });
+    }
+
+    // Поля PAC и применение Xray как одно действие: если $apply вернул false
+    // или бросил исключение, поля PAC возвращаются к прежним значениям. Иначе
+    // меню и ссылки показывали бы новые ключи, порог или флаг, а ядро работало
+    // бы со старым конфигом.
+    public function commitPacXray(array $values, array $keys, callable $apply): void
+    {
+        $before = $this->getPacConf();
+        if (!is_array($before) || !$this->patchPacFields($values, $keys)) {
+            throw new RuntimeException($this->t('Не удалось сохранить настройки', 'Could not save the settings'));
+        }
+        $error = null;
+        try {
+            $ok = $apply() !== false;
+        } catch (Throwable $e) {
+            $ok = false;
+            $error = $e;
+        }
+        if ($ok) return;
+        if (!$this->restorePacFields($before, $values, $keys)) {
+            throw new RuntimeException($this->t('Настройки изменились; восстановление предыдущего состояния не подтверждено', 'Settings changed; restoration of the previous state is unconfirmed'));
+        }
+        throw $error ?? new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
     }
 
     // То же для xray.json. $norestart прокидывается в restartXray().
@@ -29062,7 +29107,7 @@ DNS-over-HTTPS with IP:
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите пароль (или оставьте пустым для автоматического)", "@{$this->input['username']} enter password (or leave empty to auto-generate)"),
+            $this->t("@{$this->input['username']} введите пароль от 8 до 128 символов (или оставьте пустым для автоматического)", "@{$this->input['username']} enter a password of 8 to 128 characters (or leave empty to auto-generate)"),
             $this->input['message_id'],
             reply: $this->t('введите пароль xr', 'enter xr password'),
         );
@@ -29093,7 +29138,14 @@ DNS-over-HTTPS with IP:
             $this->xray();
             return;
         }
-        $password = trim($pwd) ?: bin2hex(random_bytes(16));
+        $password = trim((string) $pwd) ?: bin2hex(random_bytes(16));
+        // Пароль уходит в ссылки, подписки и импорт узла выхода: перевод строки
+        // и другие управляющие символы ломают их, а импорт (ExitNodeLink) его
+        // не примет.
+        if (mb_strlen($password) > 128 || !ExitNodeLink::trojanPassword($password)) {
+            $this->send($this->input['chat'], $this->t('Пароль не изменён: нужна одна строка от 8 до 128 символов без управляющих символов.', 'The password was not changed: use one line of 8 to 128 characters without control characters.'), $this->input['message_id']);
+            return $this->userXrLocked($i);
+        }
         $field = empty($c['inbounds'][0]['settings']['clients'][$i]['off']) ? 'password' : 'off_pwd';
         $c['inbounds'][0]['settings']['clients'][$i][$field] = $password;
         if ($this->restartXray($c) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
@@ -29153,6 +29205,31 @@ DNS-over-HTTPS with IP:
         return $ids[hexdec(substr(md5($uid), 0, 4)) % count($ids)];
     }
 
+    // Адрес маски: Xray предпочитает target, dest — прежнее имя поля.
+    public static function realityDest(array $rs): string
+    {
+        return (string) ($rs['target'] ?? $rs['dest'] ?? '');
+    }
+
+    // Пул shortId в том виде, какой примет ядро: строки hex чётной длины до 16.
+    public static function realityShortIdPool($ids): array
+    {
+        if (!is_array($ids) || !array_is_list($ids)) return [];
+        foreach ($ids as $id) {
+            if (!is_string($id) || !preg_match('~^(?:[0-9a-fA-F]{2}){0,8}$~D', $id)) return [];
+        }
+        return $ids;
+    }
+
+    // Сохранённый пул годится, только если начинается с текущего основного
+    // shortId: после ротации ключей старый пул уже недействителен.
+    public function savedRealityShortIds(array $p): array
+    {
+        $primary = (string) ($p['reality']['shortId'] ?? '');
+        $saved = self::realityShortIdPool($p['reality']['shortIds'] ?? null);
+        return $saved !== [] && $saved[0] === $primary ? $saved : $this->realityShortIds($primary);
+    }
+
     public function genRealityKeys(): array
     {
         $shortId = trim($this->ssh('openssl rand -hex 8', 'xr'));
@@ -29200,6 +29277,10 @@ DNS-over-HTTPS with IP:
         $rs['minClientVer'] = ((string) ($p['reality']['minClientVer'] ?? '')) ?: '0.0.0';
         $rs['maxClientVer'] = (string) ($p['reality']['maxClientVer'] ?? '');
         $rs['xver']         = max(0, (int) ($p['reality']['xver'] ?? 0));
+        if (isset($rs['target'])) {
+            $rs['dest'] = self::realityDest($rs);
+            unset($rs['target']);
+        }
         if (in_array($rs['dest'] ?? '', ['10.10.1.2:443', '10.10.0.2:443'], true)) {
             // Оба адреса — один штатный сайт: первый без PROXY, второй с ним.
             $rs['dest'] = $rs['xver'] ? '10.10.0.2:443' : '10.10.1.2:443';
@@ -29245,6 +29326,7 @@ DNS-over-HTTPS with IP:
         $p['reality']['shortId']    = $k['shortId'];
         $x['inbounds'][0]['streamSettings']['realitySettings']['privateKey'] = $k['private'];
         $x['inbounds'][0]['streamSettings']['realitySettings']['shortIds']   = $this->realityShortIds($k['shortId']);
+        $p['reality']['shortIds']   = $x['inbounds'][0]['streamSettings']['realitySettings']['shortIds'];
         if (!empty($p['reality']['mldsa'])) {
             $mk = $this->genMldsaKeys();
             if (!empty($mk['seed']) && !empty($mk['verify'])) {
@@ -29284,8 +29366,8 @@ DNS-over-HTTPS with IP:
         if (!$this->rotateRealityKeys($p, $x)) {
             return $this->answer($this->input['callback_id'], 'keygen failed', true);
         }
-        $this->patchPacFields($p, ['reality', 'xray']);
-        if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        // Новый ключ попадает в PAC только вместе с принятым ядром конфигом.
+        $this->commitPacXray($p, ['reality', 'xray'], fn() => $this->restartXray($x));
         $this->xray();
     }
 
@@ -29357,8 +29439,7 @@ DNS-over-HTTPS with IP:
             $x['inbounds'][0]['settings']['clients'][$key]['id'] = $this->guidv4();
             $hwidMoves[] = [self::hwidUid($v), self::hwidUid($x['inbounds'][0]['settings']['clients'][$key])];
         }
-        $this->patchPacFields($p, ['reality', 'xray']);
-        if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        $this->commitPacXray($p, ['reality', 'xray'], fn() => $this->restartXray($x));
         foreach ($hwidMoves as [$from, $to]) $this->moveHwidUser($from, $to);
         $this->xray();
     }
@@ -34714,6 +34795,11 @@ DNS-over-HTTPS with IP:
                     case 'Reality':
                         unset($c['outbounds'][$index]["transport"]);
                         $c['outbounds'][$index]['flow']                         = 'xtls-rprx-vision';
+                        // TLS и REALITY включаем сами, как у trojan-grpc и xhttp:
+                        // пользовательский шаблон без этих флагов давал профиль,
+                        // который не соединяется с сервером.
+                        $c['outbounds'][$index]['tls']['enabled']               = true;
+                        $c['outbounds'][$index]['tls']['reality']['enabled']    = true;
                         $c['outbounds'][$index]['tls']['reality']['public_key'] = '~public_key~';
                         $c['outbounds'][$index]['tls']['server_name']           = '~server_name~';
                         $c['outbounds'][$index]['tls']['reality']['short_id']   = '~short_id~';
@@ -34807,6 +34893,7 @@ DNS-over-HTTPS with IP:
                             "type" => "ws",
                             "path" => "/ws$hash"
                         ];
+                        $c['outbounds'][$index]['tls']['enabled']     = true;
                         $c['outbounds'][$index]['tls']['server_name'] = '~domain~';
                         break;
                 }
@@ -34824,6 +34911,7 @@ DNS-over-HTTPS with IP:
                         unset($c['proxies'][$index]["ws-opts"]);
                         unset($c['proxies'][$index]["skip-cert-verify"]);
                         $c['proxies'][$index]["network"]      = "tcp";
+                        $c['proxies'][$index]['tls']          = true;
                         $c['proxies'][$index]['flow']         = 'xtls-rprx-vision';
                         $c['proxies'][$index]['servername']  = '~server_name~';
                         $c['proxies'][$index]['reality-opts'] = [
@@ -34896,6 +34984,7 @@ DNS-over-HTTPS with IP:
                         unset($c['proxies'][$index]['flow']);
                         unset($c['proxies'][$index]['reality-opts']);
                         $c['proxies'][$index]["network"]          = "ws";
+                        $c['proxies'][$index]['tls']              = true;
                         $c['proxies'][$index]["ws-opts"]['path']  = "/ws$hash";
                         $c['proxies'][$index]["skip-cert-verify"] = false;
                         $c['proxies'][$index]['servername']       = '~domain~';
@@ -36114,7 +36203,21 @@ DNS-over-HTTPS with IP:
     public function getXray()
     {
         $c = json_decode($this->readXrayJson(), true);
-        return is_array($c) ? $c : null;
+        return is_array($c) ? self::xrayClientsField($c) : null;
+    }
+
+    // Xray принимает пользователей основного VLESS/Trojan-входа и в settings.clients,
+    // и в settings.users. Бот работает с clients, поэтому вручную подготовленный
+    // или восстановленный конфиг с users приводится к этому имени.
+    public static function xrayClientsField(array $c): array
+    {
+        $settings = $c['inbounds'][0]['settings'] ?? null;
+        if (is_array($settings) && !isset($settings['clients']) && is_array($settings['users'] ?? null)
+            && in_array($c['inbounds'][0]['protocol'] ?? '', ['vless', 'trojan'], true)) {
+            $c['inbounds'][0]['settings']['clients'] = $settings['users'];
+            unset($c['inbounds'][0]['settings']['users']);
+        }
+        return $c;
     }
 
     // Читает xray.json под LOCK_SH — парой к LOCK_EX из writeXrayJson().
@@ -38434,6 +38537,9 @@ DNS-over-HTTPS with IP:
         $beforeXray = $c;
         $destination = $self ? (!empty($p['reality']['xver']) ? '10.10.0.2:443' : '10.10.1.2:443') : "$domain:443";
         $c['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] = $domain;
+        // target — основное имя поля у Xray, dest — его синоним; при обоих ядро
+        // берёт target. Пишем одно поле, чтобы новый сайт не остался без действия.
+        unset($c['inbounds'][0]['streamSettings']['realitySettings']['target']);
         $c['inbounds'][0]['streamSettings']['realitySettings']['dest'] = $destination;
         $p['reality']['domain'] = $domain;
         $p['reality']['destination'] = $destination;
@@ -38493,9 +38599,16 @@ DNS-over-HTTPS with IP:
         }
         $p['transport'] = $transport;
 
-        $p['reality']['domain']      = $x['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? $p['reality']['domain'];
-        $p['reality']['destination'] = $x['inbounds'][0]['streamSettings']['realitySettings']['dest'] ?? $p['reality']['destination'];
-        $p['reality']['shortId']     = $x['inbounds'][0]['streamSettings']['realitySettings']['shortIds'][0] ?? $p['reality']['shortId'];
+        $currentReality = $x['inbounds'][0]['streamSettings']['realitySettings'] ?? [];
+        $p['reality']['domain']      = $currentReality['serverNames'][0] ?? $p['reality']['domain'];
+        $p['reality']['destination'] = self::realityDest($currentReality) ?: $p['reality']['destination'];
+        $p['reality']['shortId']     = $currentReality['shortIds'][0] ?? $p['reality']['shortId'];
+        // Весь пул shortId переживает уход с REALITY: клиенты получают разные
+        // значения из пула (clientShortId), и выданные ссылки должны остаться
+        // рабочими после возврата.
+        if (self::realityShortIdPool($currentReality['shortIds'] ?? null) !== []) {
+            $p['reality']['shortIds'] = self::realityShortIdPool($currentReality['shortIds']);
+        }
 
         if (empty($p['xray'])) {
             $shortId = trim($this->ssh('openssl rand -hex 8', 'xr'));
@@ -38570,7 +38683,7 @@ DNS-over-HTTPS with IP:
                 $x['inbounds'][0]['streamSettings'] = [
                     "network"         => "tcp",
                     "realitySettings" => [
-                        "dest"         => $p['reality']['destination'] ?: ($x['inbounds'][0]['streamSettings']['realitySettings']['dest'] ?? ''),
+                        "dest"         => $p['reality']['destination'] ?: self::realityDest($currentReality),
                         "maxClientVer" => "",
                         "maxTimeDiff"  => 0,
                         "minClientVer" => "0.0.0",
@@ -38581,8 +38694,8 @@ DNS-over-HTTPS with IP:
                         // Весь набор, а не одно значение: иначе переключение
                         // транспорта туда-обратно схлопывало shortIds до одного
                         // и клиенты снова получали одинаковую подпись.
-                        "shortIds" => ($x['inbounds'][0]['streamSettings']['realitySettings']['shortIds'] ?? [])
-                            ?: $this->realityShortIds((string) $p['reality']['shortId']),
+                        "shortIds" => self::realityShortIdPool($currentReality['shortIds'] ?? null)
+                            ?: $this->savedRealityShortIds($p),
                         "show"     => false,
                         "xver"     => 0
                     ],

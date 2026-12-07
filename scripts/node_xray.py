@@ -67,8 +67,14 @@ def settings(value, core, transport):
     bounded(reality['maxTimeDiff'], 0, 86400000)
     bounded(reality['xver'], 0, 2)
     for key in ('minClientVer', 'maxClientVer'):
-        if reality[key] and not re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', reality[key]):
+        # Ядро разбирает каждый компонент как байт: 256 оно уже отвергает.
+        if reality[key] and (not re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', reality[key])
+                             or any(int(part) > 255 for part in reality[key].split('.'))):
             raise ValueError('invalid Reality client version')
+    # Xray требует начальный «/»: дописываем его, как основной бот
+    # (normalizeSpiderXValue). Длина и набор — как у импорта контроллера.
+    if reality['spiderX'] and not reality['spiderX'].startswith('/'):
+        reality['spiderX'] = '/' + reality['spiderX']
     if len(reality['spiderX']) > 256 or any(ord(c) < 32 or ord(c) > 126 for c in reality['spiderX']):
         raise ValueError('invalid Reality spider path')
     if reality['requireMlkem'] and core != 'fork':
@@ -90,6 +96,9 @@ def settings(value, core, transport):
     extra = xhttp['extra']
     for name, low, high in [('xPaddingBytes', 0, 65535), ('scStreamUpServerSecs', 0, 86400)]:
         node_dpi.span(extra[name], low, high)
+    # Xray отвергает диапазон 0-N («xPaddingBytes cannot be disabled»); 0 и 0-0 допустимы.
+    if re.fullmatch(r'0+-0*[1-9][0-9]*', extra['xPaddingBytes']):
+        raise ValueError('XHTTP padding range cannot start at zero')
     bounded(extra['scMaxEachPostBytes'], 1, 16000000)
     bounded(extra['scMinPostsIntervalMs'], 0, 60000)
     xmux = extra['xmux']
@@ -230,7 +239,9 @@ def apply_client(outbound, options, keys):
     if options['transport'] == 'xhttp':
         stream['xhttpSettings']['mode'] = advanced['xhttp']['mode']
         stream['xhttpSettings']['extra'] = copy.deepcopy(advanced['xhttp']['extra'])
-        if advanced['xhttp']['mux']:
+        # mux и smux на одном выходе ядро запрещает; как у основного бота
+        # (applyClientSmux), включённый SMUX важнее.
+        if advanced['xhttp']['mux'] and not advanced['smux']['enabled']:
             outbound['mux'] = {'enabled': True, 'concurrency': 8, 'xudpConcurrency': 16, 'xudpProxyUDP443': 'allow'}
 
 

@@ -169,6 +169,9 @@ final class ManagedNodeFields
         if ($value === true && $path === 'wireguard.active') $options['amnezia']['active'] = false;
         if ($value === true && $path === 'amnezia.active') $options['wireguard']['active'] = false;
         if ($path === 'mask' && ($options['transport'] ?? '') === 'reality') $options['cover'] = false;
+        // SMUX и Mux.Cool на одном выходе ядро не принимает: включение одного выключает другой.
+        if ($value === true && $path === 'xray.smux.enabled' && !empty($options['xray']['xhttp']['mux'])) $options['xray']['xhttp']['mux'] = false;
+        if ($value === true && $path === 'xray.xhttp.mux' && !empty($options['xray']['smux']['enabled'])) $options['xray']['smux']['enabled'] = false;
         if ($path === 'transport') {
             // These options would invalidate the new transport, and their screen
             // is hidden there: never strand a draft the user cannot correct.

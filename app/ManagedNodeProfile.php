@@ -110,7 +110,12 @@ final class ManagedNodeProfile
         }
         if (isset($extra['mux'])) {
             $expected = ['enabled' => true, 'concurrency' => 8, 'xudpConcurrency' => 16, 'xudpProxyUDP443' => 'allow'];
-            if ($core !== 'fork' || $outbound['streamSettings']['network'] !== 'xhttp' || $extra['mux'] !== $expected || isset($outbound['smux'])) {
+            // Порядок ключей объекта JSON не значим: RPC ноды сортирует ключи.
+            $received = is_array($extra['mux']) ? $extra['mux'] : null;
+            if (is_array($received)) ksort($received);
+            $sorted = $expected;
+            ksort($sorted);
+            if ($core !== 'fork' || $outbound['streamSettings']['network'] !== 'xhttp' || $received !== $sorted || isset($outbound['smux'])) {
                 throw new InvalidArgumentException('Invalid XHTTP Mux.Cool profile');
             }
             $outbound['mux'] = $expected;
@@ -149,6 +154,8 @@ final class ManagedNodeProfile
         self::fields($extra, ['xmux', 'noGRPCHeader', 'xPaddingBytes', 'scMaxEachPostBytes', 'scMinPostsIntervalMs', 'scStreamUpServerSecs']);
         if (isset($extra['noGRPCHeader']) && !is_bool($extra['noGRPCHeader'])) throw new InvalidArgumentException('Invalid XHTTP header flag');
         foreach (['xPaddingBytes'=>65535, 'scStreamUpServerSecs'=>86400] as $name=>$max) if (isset($extra[$name])) self::range($extra[$name], 0, $max);
+        // Xray: «xPaddingBytes cannot be disabled» для диапазона 0-N; 0 и 0-0 — значение по умолчанию.
+        if (isset($extra['xPaddingBytes']) && preg_match('~^0+-0*[1-9]~', $extra['xPaddingBytes'])) throw new InvalidArgumentException('Invalid XHTTP padding range');
         if (isset($extra['scMaxEachPostBytes'])) self::integer($extra['scMaxEachPostBytes'], 1, 16000000);
         if (isset($extra['scMinPostsIntervalMs'])) self::integer($extra['scMinPostsIntervalMs'], 0, 60000);
         if (isset($extra['xmux'])) {

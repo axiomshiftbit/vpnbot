@@ -54,6 +54,9 @@ final class ExitNodeLink
         $fp = $q['fp'] ?? 'chrome';
         if (!in_array($fp, self::FINGERPRINTS, true)) throw new InvalidArgumentException(Lang::t('неизвестный отпечаток fp', 'unknown fp fingerprint'));
         $sni = $q['sni'] ?? '';
+        // Без sni клиенты Xray, Mihomo и sing-box берут для TLS имя из адреса
+        // узла. У REALITY имя — сайт маски, его нужно указать явно.
+        if ($sni === '' && $security === 'tls' && self::hostname($host)) $sni = $host;
         if (!self::hostname($sni)) throw new InvalidArgumentException(Lang::t('неверный sni', 'invalid sni'));
 
         $stream = ['network' => $type, 'security' => $security];
@@ -65,7 +68,8 @@ final class ExitNodeLink
             if (!preg_match('~^[0-9a-f]{0,16}$~D', $sid) || strlen($sid) % 2) throw new InvalidArgumentException(Lang::t('неверный shortId sid', 'invalid shortId sid'));
             $reality = ['serverName' => $sni, 'fingerprint' => $fp, 'publicKey' => $pbk, 'shortId' => $sid];
             if (isset($q['spx'])) {
-                if (!preg_match('~^/[\x21-\x7e]{0,200}$~D', $q['spx'])) throw new InvalidArgumentException(Lang::t('неверный spiderX spx', 'invalid spiderX spx'));
+                // Как у ноды (scripts/node_xray.py): до 256 печатных символов ASCII.
+                if (!preg_match('~^/[\x20-\x7e]{0,255}$~D', $q['spx'])) throw new InvalidArgumentException(Lang::t('неверный spiderX spx', 'invalid spiderX spx'));
                 $reality['spiderX'] = $q['spx'];
             }
             if (isset($q['pqv'])) {
@@ -85,14 +89,18 @@ final class ExitNodeLink
                 case 'tcp':
                     break;
                 case 'ws':
-                    $stream['wsSettings'] = ['path' => self::path($q['path'] ?? '/')] + self::hostField($q);
+                    // ?ed=N в path — Early Data WebSocket, его Xray разбирает сам.
+                    $stream['wsSettings'] = ['path' => self::path($q['path'] ?? '/', true)] + self::hostField($q);
                     break;
                 case 'xhttp':
                     $xhttp = ['path' => self::path($q['path'] ?? '/'), 'mode' => $q['mode'] ?? 'auto'] + self::hostField($q);
                     if (!in_array($xhttp['mode'], self::XHTTP_MODES, true)) throw new InvalidArgumentException(Lang::t('неверный режим XHTTP', 'invalid XHTTP mode'));
                     if (isset($q['extra']) && $q['extra'] !== '') {
+                        // Объект JSON, в том числе пустой: {} после декодирования в
+                        // массив неотличим от списка, поэтому тип проверяем до этого.
+                        $object = strlen($q['extra']) <= 4000 ? json_decode($q['extra']) : null;
+                        if (!$object instanceof stdClass) throw new InvalidArgumentException(Lang::t('неверный extra XHTTP', 'invalid XHTTP extra'));
                         $extra = json_decode($q['extra'], true);
-                        if (!is_array($extra) || array_is_list($extra) || strlen($q['extra']) > 4000) throw new InvalidArgumentException(Lang::t('неверный extra XHTTP', 'invalid XHTTP extra'));
                         // downloadSettings — отдельное соединение со своими streamSettings
                         // (в том числе security none или allowInsecure): обход запрета на
                         // связь без проверки сервера. Go сравнивает имена полей без
@@ -102,7 +110,7 @@ final class ExitNodeLink
                                 throw new InvalidArgumentException(Lang::t('extra XHTTP с отдельным соединением не принимается', 'XHTTP extra with a separate connection is not accepted'));
                             }
                         }
-                        $xhttp['extra'] = $extra;
+                        if ($extra !== []) $xhttp['extra'] = $extra;
                     }
                     $stream['xhttpSettings'] = $xhttp;
                     break;
@@ -110,6 +118,11 @@ final class ExitNodeLink
                     $service = $q['serviceName'] ?? '';
                     if (!preg_match('~^[A-Za-z0-9._/-]{1,200}$~D', $service)) throw new InvalidArgumentException(Lang::t('неверный serviceName', 'invalid serviceName'));
                     $stream['grpcSettings'] = ['serviceName' => $service, 'multiMode' => ($q['mode'] ?? 'gun') === 'multi'];
+                    // :authority HTTP/2, если он отличается от имени TLS (так выдаёт 3x-ui).
+                    if (isset($q['authority']) && $q['authority'] !== '') {
+                        if (!self::hostname($q['authority'])) throw new InvalidArgumentException(Lang::t('неверный authority', 'invalid authority'));
+                        $stream['grpcSettings']['authority'] = $q['authority'];
+                    }
                     break;
                 default:
                     throw new InvalidArgumentException(Lang::t('транспорт ', 'transport ') . $type . Lang::t(' не поддерживается', ' is not supported'));
@@ -132,7 +145,7 @@ final class ExitNodeLink
             $outbound = ['protocol' => 'vless', 'settings' => ['vnext' => [['address' => $host, 'port' => $port, 'users' => [$user]]]]];
         } else {
             if ($security !== 'tls' || $type !== 'grpc') throw new InvalidArgumentException(Lang::t('Trojan поддерживается только с TLS и gRPC', 'Trojan is supported only with TLS and gRPC'));
-            if (!preg_match('~^[\x21-\x7e]{8,128}$~D', $credential)) throw new InvalidArgumentException(Lang::t('неверный пароль Trojan', 'invalid Trojan password'));
+            if (!self::trojanPassword($credential)) throw new InvalidArgumentException(Lang::t('неверный пароль Trojan', 'invalid Trojan password'));
             $outbound = ['protocol' => 'trojan', 'settings' => ['servers' => [['address' => $host, 'port' => $port, 'password' => $credential]]]];
         }
         $outbound['streamSettings'] = $stream;
@@ -163,10 +176,22 @@ final class ExitNodeLink
         return strlen($host) <= 253 && (bool) preg_match('~^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,62}$~D', $host);
     }
 
-    private static function path(string $path): string
+    private static function path(string $path, bool $earlyData = false): string
     {
-        if (!preg_match('#^/[A-Za-z0-9._~/-]{0,200}$#D', $path)) throw new InvalidArgumentException(Lang::t('неверный path', 'invalid path'));
+        $pattern = $earlyData ? '#^/[A-Za-z0-9._~/-]{0,200}(?:\?ed=[0-9]{1,5})?$#D' : '#^/[A-Za-z0-9._~/-]{0,200}$#D';
+        if (!preg_match($pattern, $path)) throw new InvalidArgumentException(Lang::t('неверный path', 'invalid path'));
         return $path;
+    }
+
+    /**
+     * Пароль Trojan, который бот разрешает задать вручную (Bot::setXrPwd), и
+     * длинные пароли прежних версий: от 8 символов UTF-8 без управляющих.
+     * Ядро хэширует пароль как есть, поэтому пробелы и не-ASCII допустимы.
+     */
+    public static function trojanPassword(string $password): bool
+    {
+        return strlen($password) <= 1024 && mb_check_encoding($password, 'UTF-8') && mb_strlen($password) >= 8
+            && !preg_match('~[\x00-\x1f\x7f]~', $password);
     }
 
     private static function hostField(array $q): array
