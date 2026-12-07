@@ -251,6 +251,42 @@ class TelemtStateTests(unittest.TestCase):
         finally:
             if process.poll() is None: process.kill(); process.wait()
 
+    def test_alive_requires_running_core_api_and_own_listeners(self):
+        import socket
+        socks = [socket.socket() for _ in range(2)]
+        for sock in socks: sock.bind(('127.0.0.1', 0))
+        main, api = (sock.getsockname()[1] for sock in socks)
+        for sock in socks: sock.close()
+        self.state.config.write_text('[server]\nport = %d\n[server.api]\nenabled = true\nlisten = "127.0.0.1:%d"\n'
+                                     '[[server.listeners]]\nip = "127.0.0.1"\n[access.users]\nalice = "secret"\n' % (main, api))
+        self.state.api = 'http://127.0.0.1:%d' % api
+        # Ядро-заглушка: API отвечает всегда, основной порт — только если свободен.
+        child = self.root / 'core.py'
+        child.write_text('import http.server,socket,sys,threading\n'
+                         'class H(http.server.BaseHTTPRequestHandler):\n'
+                         ' def do_GET(self):\n'
+                         '  b=b\'{"ok":true,"data":{"status":"ok"}}\'; self.send_response(200); self.end_headers(); self.wfile.write(b)\n'
+                         ' def log_message(self,*a): pass\n'
+                         's=socket.socket()\n'
+                         'try: s.bind(("127.0.0.1",int(sys.argv[2]))); s.listen(4)\n'
+                         'except OSError: pass\n'
+                         'http.server.HTTPServer(("127.0.0.1",int(sys.argv[3])),H).serve_forever()\n')
+        start = lambda: subprocess.Popen([sys.executable, str(child), str(self.state.config), str(main), str(api)])
+        with self.assertRaises(ValueError): self.state.alive(timeout=1)  # Ядро не запущено.
+        process = start()
+        try:
+            self.state.alive(timeout=5)
+        finally:
+            process.kill(); process.wait()
+        holder = socket.socket(); holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        holder.bind(('127.0.0.1', main)); holder.listen(1)
+        process = start()
+        try:
+            # Порт держит чужой процесс: ядро работает и API отвечает, но это не успех.
+            with self.assertRaises(ValueError): self.state.alive(timeout=2)
+        finally:
+            process.kill(); process.wait(); holder.close()
+
     def test_stop_timeout_does_not_force_kill(self):
         self.initial()
         with patch.object(self.state, 'processes', return_value={123: '456'}), patch.object(self.state, 'checkpoint'), patch.object(MODULE.os, 'kill') as kill:

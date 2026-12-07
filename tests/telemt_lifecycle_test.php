@@ -32,7 +32,7 @@ class TelemtLifecycleBot extends Bot {
         if ($this->failState) throw new RuntimeException('Ошибка записи состояния');
         file_put_contents($this->fixture . '/service-enabled', $enabled ? "1\n" : "0\n");
     }
-    public function telemtUsers($relay = '', int $page = 0) {}
+    public function telemtUsers($relay = '', int $page = 0, string $notice = '') {}
     public function telemtWebRefresh(bool $was): void {}
     public function telemtWebDecoy(): void { file_put_contents($this->fixture . '/decoy', 'fixture'); }
     public function telemtQuotaPath(): string { return $this->fixture . '/quota.json'; }

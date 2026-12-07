@@ -22,9 +22,9 @@ class TelemtIdentityFixture extends Bot {
     }
     public function getWgMsg() { return null; }
     public function restartTelemt() { $this->restarts++; return true; }
-    public function telemtUsers($relay = '', int $page = 0) {}
+    public function telemtUsers($relay = '', int $page = 0, string $notice = '') {}
     public function telemtUserCard(string $name, string $relay = '', int $page = 0): void {}
-    public function telemtActivityForget(string $name, bool $journalOnly = false): void { $this->forgotten++; }
+    public function telemtActivityForget(string $name, bool $journalOnly = false): bool { $this->forgotten++; return true; }
     public function telemtWebRefresh(bool $was): void {}
     public function click(string $callback): void { $this->input['callback'] = $callback; $this->action(); }
 }

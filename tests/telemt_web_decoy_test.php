@@ -285,7 +285,7 @@ $heal = static function (array $alive, array $extra) use ($mk): TelemtDecoyHealB
     $h->restartTelemt();
     return $h;
 };
-$runs = static fn(TelemtDecoyHealBot $h): int => count(array_filter($h->sshCalls, static fn($c) => str_starts_with($c, 'telemt run')));
+$runs = static fn(TelemtDecoyHealBot $h): int => count(array_filter($h->sshCalls, static fn($c) => str_starts_with($c, Bot::TELEMT_RUN)));
 $waits = static fn(TelemtDecoyHealBot $h): int => count(array_filter($h->sshCalls,
     static fn($c) => $c === 'sleep ' . (Bot::TELEMT_WEB_DECOY_RESOLVE_SECS + 1) . '; pgrep -x telemt'));
 

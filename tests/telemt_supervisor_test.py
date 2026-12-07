@@ -35,7 +35,14 @@ class TelemtSupervisorTest(unittest.TestCase):
                 script = script.replace(old, str(new))
             config = root / 'telemt/telemt.toml'
             state = root / 'telemt/service-enabled'
-            config.write_text('show_link = ["alice"]\n')
+            secret = 'ab' * 16
+            users = '[general]\nuse_middle_proxy = false\n\n[access.users]\n"alice" = "%s"\n' % secret
+            # Конфигурация прежней версии бота: show_link печатал ссылки с секретом.
+            config.write_text('show_link = ["alice"]\n\n' + users)
+            # Журнал прежней версии: ссылка с секретом и права 0644.
+            log = root / 'logs/telemt'
+            log.write_text('Classic: tg://proxy?server=203.0.113.10&port=443&secret=%s\n' % secret)
+            log.chmod(0o644)
 
             def pids():
                 result = subprocess.run(['pgrep', '-x', name], capture_output=True, text=True)
@@ -63,8 +70,13 @@ class TelemtSupervisorTest(unittest.TestCase):
                 try:
                     time.sleep(1.2)
                     self.assertEqual([], pids(), 'Запуск ждёт блокировку Bot::restartTelemt')
+                    self.assertEqual(0o600, log.stat().st_mode & 0o777, 'Журнал закрыт для остальных')
+                    self.assertNotIn(secret, log.read_text(), 'Секрет из старых строк журнала вычищен')
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     wait_for(lambda: len(pids()) == 1)  # Старый конфиг без нового флага.
+                    self.assertNotIn('show_link', config.read_text(), 'Старый show_link заменён до запуска')
+                    self.assertIn('[general.links]\nshow = []\n', config.read_text())
+                    self.assertIn('"alice" = "%s"' % secret, config.read_text(), 'Пользователи сохранены')
                     first = pids()[0]
                     time.sleep(1.2)
                     self.assertEqual([first], pids(), 'Работающий процесс не дублируется')
@@ -81,13 +93,13 @@ class TelemtSupervisorTest(unittest.TestCase):
                     wait_for(lambda: len(pids()) == 1)
                     state.write_text('invalid\n')
                     wait_for(lambda: not pids())
-                    self.assertEqual('show_link = ["alice"]\n', config.read_text())
-                    config.write_text('show_link = []\n')
+                    current = config.read_text()
+                    config.write_text('[general]\nuse_middle_proxy = false\n\n[access.users]\n# "alice" = "x"\n\n[access.user_enabled]\nalice = true\n')
                     state.write_text('1\n')
                     time.sleep(1.2)
                     self.assertEqual([], pids(), 'Без пользователей ядро не стартует')
-                    config.write_text('show_link = ["alice"]\n')
-                    wait_for(lambda: len(pids()) == 1)
+                    config.write_text(current.replace('"alice" =', 'alice ='))
+                    wait_for(lambda: len(pids()) == 1)  # Ключ TOML без кавычек — тоже пользователь.
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     time.sleep(1.2)  # Очередная итерация ждёт тот же лок, что и бот.
                     process.terminate()

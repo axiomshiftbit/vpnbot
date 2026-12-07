@@ -101,7 +101,7 @@ cqAssert(is_array($bot->getPacConf()), 'отсутствующий pac.json то
 
 // ── 3. Длина имени TeleMT ───────────────────────────────────────────────────
 $add = substr($src, strpos($src, 'public function telemtUserAdd('), 1400);
-cqAssert((bool) preg_match('~strlen\(\$name\) > 2[0-9]~', $add),
+cqAssert((bool) preg_match('~strlen\(\$name\) > 2[0-9]|\[A-Za-z0-9_\]\{1,2[0-9]\}~', $add),
     'telemtUserAdd() ограничивает длину имени, а не только набор символов');
 
 // Худший случай по длине среди четырёх кнопок строки пользователя: у /telemtQr

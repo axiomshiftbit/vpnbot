@@ -29,9 +29,9 @@ class NativeLimitsBot extends Bot {
   $this->sshFailed=false;
   if(str_starts_with($cmd,'python3 -c ')&&str_contains($cmd,'getaddrinfo')){exec($cmd.' 2>/dev/null',$lines);return implode("\n",$lines);}
   if(preg_match('~^sleep (\d+); pgrep -x telemt$~D',$cmd,$m)){sleep((int)$m[1]);$cmd='while [ $i -lt 3 ]';}
-  if(str_starts_with($cmd,'telemt run'))$action='start';
+  if(preg_match('~^(?:RUST_LOG=(\S+) )?telemt run ~',$cmd,$m)){$action='start';$arg=$m[1]??'';}
   elseif(str_contains($cmd,'while [ $i -lt 3 ]'))$action='probe';
-  elseif(preg_match('~telemt_state.py (version|prepare|ready|checkpoint|stop|reset)(?: \'([A-Za-z0-9+/=]+)\')?~',$cmd,$m)){$action=$m[1];$arg=$m[2]??'';}
+  elseif(preg_match('~telemt_state.py (version|prepare|ready|checkpoint|stop|reset|alive)(?: \'([A-Za-z0-9+/=]+)\')?~',$cmd,$m)){$action=$m[1];$arg=$m[2]??'';}
   else throw new RuntimeException('Unexpected SSH command');
   $command='python3 '.escapeshellarg(dirname(__FILE__).'/native_runner.py').' '.escapeshellarg($this->root).' '.escapeshellarg($action).' '.escapeshellarg($arg??'');
   exec($command.' 2>>'.escapeshellarg($this->root.'/helper.log'),$lines,$exit);return $exit===0?implode("\n",$lines):'';

@@ -31,7 +31,7 @@ class TelemtLimitsBot extends Bot
         $this->toml = $toml;
     }
     public function telemtWebRefresh(bool $was): void {}
-    public function telemtUsers($relay = '', int $page = 0) { $this->screen = ['text'=>'users','buttons'=>[]]; }
+    public function telemtUsers($relay = '', int $page = 0, string $notice = '') { $this->screen = ['text'=>'users','buttons'=>[]]; }
     public function telemtApiFetch(array $paths): array { return $this->apiFixture; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) {
         if (in_array($name, $this->locks, true)) throw new RuntimeException('recursive lock: ' . $name);
@@ -40,7 +40,7 @@ class TelemtLimitsBot extends Bot
     }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         $this->calls[] = $cmd; $this->sshFailed = false;
-        if (str_starts_with($cmd, 'telemt run')) { $this->starts++; return ''; }
+        if (str_starts_with($cmd, Bot::TELEMT_RUN)) { $this->starts++; return ''; }
         if (!$this->image) return '';
         if (str_contains($cmd, 'telemt_state.py ready') && $this->failReady) { $this->failReady = false; return ''; }
         if (preg_match("~telemt_state.py reset '([^']*)'~", $cmd, $m)) {

@@ -196,6 +196,72 @@ class TelemtState:
                     raise ValueError('core_not_ready')
                 time.sleep(.2)
 
+    def listen_ports(self):
+        server = tomllib.loads(self.config.read_text()).get('server', {})
+        default = int(server.get('port', 443))
+        ports = {int(item.get('port', default)) for item in server.get('listeners', [])} or {default}
+        api = server.get('api', {})
+        if api.get('enabled'):
+            ports.add(int(str(api.get('listen', '127.0.0.1:9091')).rsplit(':', 1)[1]))
+        return ports
+
+    @staticmethod
+    def listening():
+        # TCP sockets in LISTEN state of this network namespace: port -> inodes.
+        found = {}
+        for name in ('tcp', 'tcp6'):
+            try:
+                rows = (Path('/proc/net') / name).read_text().splitlines()[1:]
+            except FileNotFoundError:
+                continue
+            for row in rows:
+                fields = row.split()
+                if len(fields) > 9 and fields[3] == '0A':
+                    found.setdefault(int(fields[1].rsplit(':', 1)[1], 16), set()).add(fields[9])
+        return found
+
+    @staticmethod
+    def sockets(pids):
+        owned = set()
+        for pid in pids:
+            for fd in (Path('/proc') / str(pid) / 'fd').iterdir():
+                try:
+                    target = os.readlink(fd)
+                except OSError:
+                    continue
+                if target.startswith('socket:['):
+                    owned.add(target[8:-1])
+        return owned
+
+    def alive(self, timeout=10):
+        # The start command runs in the background, and its exit status says
+        # nothing: the core may exit on a busy port or a bad config a moment
+        # later. Success needs the same core running for two checks, the API
+        # answering and every configured listener held by the core itself.
+        ports = self.listen_ports()
+        end = time.monotonic() + timeout
+        seen = None
+        while True:
+            try:
+                pids = self.processes()
+                if not pids:
+                    raise ValueError('core_not_running')
+                self.fetch('/v1/health')
+                owned = self.sockets(pids)
+                listening = self.listening()
+                if any(not listening.get(port, set()) & owned for port in ports):
+                    raise ValueError('listener_not_bound')
+                if seen == pids:
+                    return
+                seen = pids
+                time.sleep(.5)
+                continue
+            except (OSError, ValueError, KeyError):
+                seen = None
+                if time.monotonic() >= end:
+                    raise ValueError('core_not_alive')
+                time.sleep(.2)
+
     def watch(self, lock_path='/logs/.lock.telemt'):
         # Один процесс вместо нового Python на каждой секундной итерации.
         # Неблокирующий flock отдаёт приоритет изменениям настроек из бота.
@@ -275,7 +341,7 @@ if __name__ == '__main__':
         action = sys.argv[1]
         if action == 'version':
             pass
-        elif action in ('prepare', 'checkpoint', 'stop', 'ready', 'watch'):
+        elif action in ('prepare', 'checkpoint', 'stop', 'ready', 'watch', 'alive'):
             getattr(state, action)()
         elif action == 'reset':
             state.reset(base64.b64decode(sys.argv[2], validate=True).decode())

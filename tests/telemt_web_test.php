@@ -308,7 +308,7 @@ twAssert(count($h->tomls) === 2, 'конфиг переписан: ' . count($h-
 twAssert(str_contains($h->tomls[0], '[web]'), 'первый конфиг был с [web]');
 twAssert(!str_contains($h->tomls[1], '[web]'), 'второй — уже без [web]');
 twAssert(!str_contains($h->tomls[1], 'transport = "web"'), 'и без WEB-листенера');
-twAssert(count(array_filter($h->sshCalls, fn($c) => str_starts_with($c, 'telemt run'))) === 2,
+twAssert(count(array_filter($h->sshCalls, fn($c) => str_starts_with($c, Bot::TELEMT_RUN))) === 2,
     'telemt запущен повторно');
 // Блок #-tgweb обязан уйти вместе с секцией [web], иначе nginx проксирует в
 // несуществующий листенер и WEB-хост отвечает 502 вместо decoy.
@@ -319,7 +319,7 @@ $h = $mkHeal(true);
 $h->restartTelemt();
 twAssert(!empty($h->pacFake['telemt_web']), 'рабочий WEB остаётся включённым');
 twAssert(count($h->tomls) === 1, 'конфиг переписан один раз');
-twAssert(count(array_filter($h->sshCalls, fn($c) => str_starts_with($c, 'telemt run'))) === 1,
+twAssert(count(array_filter($h->sshCalls, fn($c) => str_starts_with($c, Bot::TELEMT_RUN))) === 1,
     'telemt запущен один раз');
 twAssert($h->nginxReloads === 0, 'без отката nginx не трогаем');
 
@@ -352,7 +352,7 @@ twAssert($d->nginxReloads === 0, 'и nginx не трогаем');
 // значит и самолечению нечего чинить.
 $h = $mkHeal(false, ['telemt_users' => []]);
 $h->restartTelemt();
-twAssert(!array_filter($h->sshCalls, fn($c) => str_starts_with($c, 'telemt run')),
+twAssert(!array_filter($h->sshCalls, fn($c) => str_starts_with($c, Bot::TELEMT_RUN)),
     'без пользователей telemt не запускается');
 
 // ── 10. Авто-негоциация carrier (telemt >= 3.5.4) ───────────────────────────
@@ -689,7 +689,7 @@ twAssert($n->telemtWebNegotiationOf($n->pacFake) === 'off', 'негоциаци�
 twAssert(empty($n->pacFake['telemt_web']), 'WEB выключен на второй');
 twAssert(count($n->tomls) === 3, 'три конфига: с негоциацией, без неё, без WEB');
 twAssert(!str_contains($n->tomls[2], '[web]'), 'последний — без [web]');
-twAssert(count(array_filter($n->sshCalls, fn($c) => str_starts_with($c, 'telemt run'))) === 3,
+twAssert(count(array_filter($n->sshCalls, fn($c) => str_starts_with($c, Bot::TELEMT_RUN))) === 3,
     'telemt запускался трижды');
 twAssert($n->nginxReloads === 1, 'nginx перегенерирован вместе с уходом [web]');
 

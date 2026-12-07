@@ -243,6 +243,8 @@ foreach (['ru', 'en'] as $lang) {
     $bot = new class($i) extends MenuHelpTestBot {
         public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
             if ($service === 'telemt' && $cmd === 'pgrep -x telemt') return '123';
+            // Диагностика спрашивает у Control API, отвечает ли он: здесь — молчит.
+            if ($service === 'telemt' && str_contains($cmd, 'wget -qO-')) return '';
             return parent::ssh($cmd, $service, $wait, $log);
         }
     };

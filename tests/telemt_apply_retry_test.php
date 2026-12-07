@@ -16,10 +16,10 @@ class TelemtRetryBot extends Bot
     public function protocolModuleEnabled(string $module): bool { return true; }
     public function getPacConf() { return $this->conf; }
     public function telemtConfUpdate(callable $fn) { return $fn($this->conf); }
-    public function telemtActivityForget(string $name, bool $journalOnly = false): void {}
+    public function telemtActivityForget(string $name, bool $journalOnly = false): bool { return true; }
     public function telemtWebEnabled(array $conf): bool { return false; }
     public function telemtWebRefresh(bool $was): void {}
-    public function telemtUsers($relay = '', int $page = 0) {}
+    public function telemtUsers($relay = '', int $page = 0, string $notice = '') {}
     protected function applyTelemt(?string $resetQuota = null, bool $deferStart = false)
     {
         if ($this->failures > 0) { $this->failures--; throw new RuntimeException('telemt stop failed'); }

@@ -85,32 +85,43 @@ trait BotTelemtLimits
     // Вызывается под общей блокировкой telemt. API остаётся только для чтения.
     public function telemtStateRun(string $action, string $name = '', bool $required = true): void
     {
-        if (!in_array($action, ['version', 'prepare', 'ready', 'checkpoint', 'stop', 'reset'], true)) throw new LogicException('TeleMT state action');
+        if (!in_array($action, ['version', 'prepare', 'ready', 'checkpoint', 'stop', 'reset', 'alive'], true)) throw new LogicException('TeleMT state action');
         $command = 'python3 /telemt_state.py ' . $action;
         if ($action === 'reset') $command .= ' ' . escapeshellarg(base64_encode($name));
         $command .= ' 2>>/logs/telemt';
         if (!$required) {
+            // Образ без Python: для alive остаётся хотя бы проверка процесса.
+            $fallback = $action === 'alive'
+                ? 'sleep 2; if pgrep -x telemt >/dev/null; then printf "TELEMT_STATE_OK\\n"; fi'
+                : 'printf "TELEMT_STATE_OK\\n"';
             $command = 'if command -v python3 >/dev/null && [ -f /telemt_state.py ]; then ' . $command
-                . '; else printf "TELEMT_STATE_OK\\n"; fi';
+                . '; else ' . $fallback . '; fi';
         }
         $out = $this->ssh($command, 'telemt');
         if ($this->sshFailed || trim((string) $out) !== 'TELEMT_STATE_OK') {
-            throw new RuntimeException($this->i18n($action === 'version' ? 'telemt limits need image' : 'telemt limits state error'));
+            throw new RuntimeException(match ($action) {
+                'version' => $this->i18n('telemt limits need image'),
+                'alive' => $this->t('TeleMT не запустился: ядро завершилось или не заняло порт (например, порт занят). Подробности — в журнале TeleMT; применение будет повторено автоматически.',
+                    'TeleMT did not start: the core exited or did not bind its port (for example, the port is busy). See the TeleMT log; the change will be retried automatically.'),
+                default => $this->i18n('telemt limits state error'),
+            });
         }
     }
 
     public function telemtStop(): void
     {
-        $out = $this->ssh(<<<'SH'
-            if command -v python3 >/dev/null && [ -f /telemt_state.py ]; then
-                python3 /telemt_state.py stop 2>>/logs/telemt
-            else
-                pkill -TERM -x telemt 2>/dev/null || true
-                i=0; while pgrep -x telemt >/dev/null && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done
-                if ! pgrep -x telemt >/dev/null; then printf 'TELEMT_STATE_OK\n'; fi
-            fi
-            SH, 'telemt');
-        if ($this->sshFailed || trim((string) $out) !== 'TELEMT_STATE_OK') throw new RuntimeException($this->i18n('telemt limits stop error'));
+        $this->telemtActivityStop(function (): void {
+            $out = $this->ssh(<<<'SH'
+                if command -v python3 >/dev/null && [ -f /telemt_state.py ]; then
+                    python3 /telemt_state.py stop 2>>/logs/telemt
+                else
+                    pkill -TERM -x telemt 2>/dev/null || true
+                    i=0; while pgrep -x telemt >/dev/null && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done
+                    if ! pgrep -x telemt >/dev/null; then printf 'TELEMT_STATE_OK\n'; fi
+                fi
+                SH, 'telemt');
+            if ($this->sshFailed || trim((string) $out) !== 'TELEMT_STATE_OK') throw new RuntimeException($this->i18n('telemt limits stop error'));
+        });
     }
 
     public function telemtQuotaPath(): string { return '/config/telemt/data/telemt.limit.json'; }
@@ -198,6 +209,7 @@ trait BotTelemtLimits
                 $this->telemtStop();
             }
             if ($state !== null) $this->telemtQuotaWrite($state);
+            $this->telemtActivityRestoreScope($this->getPacConf(), $conf);
             $this->telemtSave(function (&$current) use ($conf) {
                 $current = $this->preserveBackupSettings($conf, $current);
             });
@@ -239,11 +251,23 @@ trait BotTelemtLimits
             try {
                 $this->applyTelemt($reset ? $name : null);
             } catch (Throwable $error) {
+                // Сброс по кнопке уже записан, а лимиты не менялись: откатывать
+                // нечего. Повторяем запуск и сообщаем, что сброс состоялся.
+                if ($field === 'reset' && $this->telemtResetCommitted) {
+                    try { $this->applyTelemt(); }
+                    catch (Throwable $again) {
+                        $this->telemtMarkApplyPending();
+                        throw new RuntimeException($this->t('Расход сброшен, но TeleMT не запустился. Запуск будет повторён автоматически; подробности — в журнале TeleMT.',
+                            'The usage was reset, but TeleMT did not start. The start will be retried automatically; see the TeleMT log.'));
+                    }
+                    return;
+                }
                 $this->telemtSave(static function (&$c) use ($name, $old) {
                     if ($old) $c['telemt_user_limits'][$name] = $old;
                     else unset($c['telemt_user_limits'][$name]);
                 });
-                try { $this->applyTelemt(); } catch (Throwable $ignored) { /* Флаг запуска остаётся закрытым. */ }
+                // Не поднялся и прежний набор: метку подхватит повтор из cron.
+                try { $this->applyTelemt(); } catch (Throwable $ignored) { $this->telemtMarkApplyPending(); }
                 throw $error;
             }
         });

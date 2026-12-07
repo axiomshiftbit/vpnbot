@@ -839,7 +839,7 @@ class Bot
         $this->managedNodeNavigationStart();
         try { $this->managedNodeTrackScreen(); } catch (Throwable $e) { /* Navigation must never fail on node state. */ }
         $telemtRoute = (string) (($this->input['callback'] ?? '') ?: ($this->input['message'] ?? ''));
-        if (preg_match('~^(?:/telemt(?:[A-Z]|$)|/tuc? )~', $telemtRoute) && !$this->protocolModuleEnabled('telemt')) {
+        if (preg_match('~^(?:/telemt(?:[A-Z]|$)|/setTelemt|/tuc? )~', $telemtRoute) && !$this->protocolModuleEnabled('telemt')) {
             if ($this->admin) $this->protocolModulesMenu();
             return;
         }
@@ -2771,9 +2771,7 @@ class Bot
         $b      = fn($v) => $v ? 'true' : 'false';
         $q      = fn($v) => json_encode((string) $v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 
-        $showLink = implode(', ', array_map($q, array_keys($users)));
-        $t  = "show_link = [$showLink]\n\n";
-        $t .= "[general]\n";
+        $t  = "[general]\n";
         // log_level/disable_colors — поля [general] (а не top-level: там telemt
         // их игнорирует). disable_colors убирает ANSI-escape из /logs/telemt;
         // env NO_COLOR telemt не читает, только этот ключ.
@@ -2788,6 +2786,13 @@ class Bot
         // /config/telemt/data), чтобы бот читал журнал напрямую, без API.
         $t .= "beobachten_file = " . $q('/telemt/data/beobachten.txt') . "\n";
         $t .= "use_middle_proxy = false\n\n";
+        // Ссылки с секретами в журнал не печатаем: прежний show_link отдавал
+        // их в /logs/telemt (общий каталог, выгрузка журналов). Пустой
+        // show_link ядро считает «не задан» и подставляет «все», поэтому
+        // явный пустой список — только в [general.links]. Ссылки нового
+        // пользователя при горячей перезагрузке гасит TELEMT_RUN.
+        $t .= "[general.links]\n";
+        $t .= "show = []\n\n";
         // Ровно один режим активен (radio). Секрет ссылки зависит от него:
         // classic = <hex>, secure = dd<hex>, tls = ee<hex><domainHex>
         // (linkTelemt держит ту же логику). Невалидное значение → tls.
@@ -3049,23 +3054,32 @@ class Bot
     // работающий процесс держит прежние секреты до остановки. Метка снимается
     // только после успешного применения; при отказе (например, остановки) её
     // видит cron (retryTelemtApply) и повторяет, пока отзыв не применится.
-    public function telemtApplyPendingPath(): string { return '/config/telemt/apply.pending'; }
+    // Метка лежит вне config/telemt: отказ записи в этот каталог (место,
+    // права) — как раз то, после чего нужен повтор, и метка в нём же не
+    // сохранялась. Прежнее место учитывается при обновлении.
+    public function telemtApplyPendingPath(): string { return '/config/telemt.apply.pending'; }
+    public function telemtApplyPendingLegacyPath(): string { return '/config/telemt/apply.pending'; }
+
+    public function telemtMarkApplyPending(): void
+    {
+        if (@file_put_contents($this->telemtApplyPendingPath(), (string) time()) === false) error_log('restartTelemt: apply marker was not written');
+    }
 
     public function restartTelemt()
     {
         return $this->withLock('telemt', function () {
-            $pending = $this->telemtApplyPendingPath();
-            @mkdir(dirname($pending), 0755, true);
-            if (@file_put_contents($pending, (string) time()) === false) error_log('restartTelemt: apply marker was not written');
+            $this->telemtMarkApplyPending();
             $result = $this->applyTelemt();
-            @unlink($pending);
+            @unlink($this->telemtApplyPendingPath());
+            @unlink($this->telemtApplyPendingLegacyPath());
             return $result;
         });
     }
 
     public function retryTelemtApply(): void
     {
-        if (!is_file($this->telemtApplyPendingPath()) || !$this->protocolModuleEnabled('telemt')) return;
+        if (!is_file($this->telemtApplyPendingPath()) && !is_file($this->telemtApplyPendingLegacyPath())) return;
+        if (!$this->protocolModuleEnabled('telemt')) return;
         try {
             $this->restartTelemt();
         } catch (Throwable $e) {
@@ -3120,6 +3134,9 @@ class Bot
 
     protected function applyTelemt(?string $resetQuota = null, bool $deferStart = false)
     {
+        // Долгоживущий процесс (long polling) обслуживает много запросов:
+        // флаг прежнего вызова не должен выдать чужой сброс за этот.
+        $this->telemtResetCommitted = false;
         if (!$this->protocolModuleEnabled('telemt')) {
             $this->telemtWriteServiceState(false);
             return;
@@ -3147,13 +3164,19 @@ class Bot
         }
         $this->telemtWriteServiceState(false);
         $this->telemtStop();
-        if ($resetQuota !== null) $this->telemtStateRun('reset', $resetQuota);
+        $this->telemtScrubLog();
+        if ($resetQuota !== null) {
+            $this->telemtStateRun('reset', $resetQuota);
+            // Сброс записан в состояние квот: отказ дальнейшего запуска его
+            // уже не отменяет, и сообщать об этом нужно именно так.
+            $this->telemtResetCommitted = true;
+        }
         $this->telemtStateRun('prepare', required: (bool) $limits);
         $this->telemtWriteServiceState(true);
         if (empty($conf['telemt_users'])) {
             return;
         }
-        $this->ssh('telemt run --data-path /telemt/data /telemt/telemt.toml', 'telemt', false, '/logs/telemt');
+        $this->ssh(self::TELEMT_RUN, 'telemt', false, '/logs/telemt');
         // Страховка последнего рубежа. Невалидную секцию [web] telemt не
         // «игнорирует», а отказывается грузить КОНФИГ ЦЕЛИКОМ — вместе с
         // обычным MTProto-листенером, то есть падает весь прокси. Предусловия
@@ -3188,7 +3211,7 @@ class Bot
                 return $current;
             });
             $this->telemtWriteToml($this->telemtToml($conf));
-            $this->ssh('telemt run --data-path /telemt/data /telemt/telemt.toml', 'telemt', false, '/logs/telemt');
+            $this->ssh(self::TELEMT_RUN, 'telemt', false, '/logs/telemt');
             $probe = $this->ssh(
                 'i=0; while [ $i -lt 3 ]; do sleep 1; pgrep -x telemt && break; i=$((i+1)); done',
                 'telemt'
@@ -3209,7 +3232,7 @@ class Bot
                 return $current;
             });
             $this->telemtWriteToml($this->telemtToml($conf));
-            $this->ssh('telemt run --data-path /telemt/data /telemt/telemt.toml', 'telemt', false, '/logs/telemt');
+            $this->ssh(self::TELEMT_RUN, 'telemt', false, '/logs/telemt');
             $probe = $this->ssh(
                 'i=0; while [ $i -lt 3 ]; do sleep 1; pgrep -x telemt && break; i=$((i+1)); done',
                 'telemt'
@@ -3225,13 +3248,17 @@ class Bot
                 return $current;
             });
             $this->telemtWriteToml($this->telemtToml($conf));
-            $this->ssh('telemt run --data-path /telemt/data /telemt/telemt.toml', 'telemt', false, '/logs/telemt');
+            $this->ssh(self::TELEMT_RUN, 'telemt', false, '/logs/telemt');
             // Вместе с секцией [web] обязан уйти и блок #-tgweb: иначе nginx
             // остаётся проксировать на листенер, которого больше нет, и
             // WEB-хост отвечает 502 вместо decoy. Рекурсии тут нет —
             // cloakNginx() дёргает restartXray, но не restartTelemt.
             $this->cloakNginx();
         }
+        // Команда запуска фоновая, её код ничего не значит: ядро может выйти
+        // через миг из-за занятого порта или конфигурации. Без проверки бот
+        // снимал метку повтора и показывал успех при неработающем TeleMT.
+        $this->telemtStateRun('alive', required: false);
         if ($limits) {
             try { $this->telemtStateRun('ready'); }
             catch (Throwable $error) {
@@ -3240,6 +3267,37 @@ class Bot
                 throw $error;
             }
         }
+    }
+
+    public function telemtLogPath(): string { return '/logs/telemt'; }
+
+    // Ядро остановлено, писать в журнал некому: вычищаем ссылки с секретами,
+    // которые прежние версии печатали при старте, и закрываем файл от чтения
+    // другими пользователями хоста. Запись на месте сохраняет inode.
+    public function telemtScrubLog(): void
+    {
+        $path = $this->telemtLogPath();
+        if (!is_file($path) || is_link($path)) return;
+        @chmod($path, 0600);
+        // Журнал может быть большим: ищем по частям, не читая его целиком.
+        if (($in = @fopen($path, 'rb')) === false) return;
+        $found = false; $tail = '';
+        while (!$found && ($chunk = fread($in, 1 << 20)) !== false && $chunk !== '') {
+            $found = str_contains($tail . $chunk, 'secret=');
+            $tail = substr($chunk, -6);
+        }
+        if (!$found) { fclose($in); return; }
+        // Копию собираем во временном файле и пишем обратно на место: inode,
+        // владелец и права файла сохраняются.
+        rewind($in);
+        $tmp = @fopen('php://temp/maxmemory:' . (1 << 22), 'w+b');
+        while ($tmp !== false && ($line = fgets($in)) !== false) fwrite($tmp, self::redactProxySecrets($line));
+        fclose($in);
+        if ($tmp === false || ($out = @fopen($path, 'r+b')) === false) { error_log('telemtScrubLog: log was not rewritten'); return; }
+        rewind($tmp);
+        $size = stream_copy_to_stream($tmp, $out);
+        if ($size === false || !ftruncate($out, $size)) error_log('telemtScrubLog: log was not rewritten');
+        fclose($out); fclose($tmp);
     }
 
     // Вынесено отдельным методом ради тестируемости отката выше: тест
@@ -3329,6 +3387,12 @@ class Bot
     // web_trusted_proxy_cidrs. Значение продублировано в nginx-шаблоне
     // (upstream telemt_web) — тест держит их в согласии.
     public const TELEMT_WEB_PORT = 8080;
+    public bool $telemtResetCommitted = false;
+    // Запуск ядра. При горячей перезагрузке конфигурации TeleMT печатает
+    // ссылки добавленных пользователей целью telemt::links независимо от
+    // [general.links]; фильтр журнала отключает только эту цель. Та же
+    // строка — в scripts/start_telemt.sh.
+    public const TELEMT_RUN = 'RUST_LOG=info,telemt::links=off telemt run --data-path /telemt/data /telemt/telemt.toml';
     // Адрес ng в дефолтной сети сборки: тот самый доверенный L7-пир, чьему
     // X-Forwarded-For telemt верит. Тот же литерал уже зашит в listen-строки
     // nginx.conf, так что новой хрупкости не появляется.
@@ -3961,6 +4025,24 @@ class Bot
     // $relay is given, only server+port are swapped (port through relayPort():
     // explicit 'port' wins over 'portmap'); the secret and the Fake-TLS domain
     // stay untouched — same idea as applyRelay keeping SNI real.
+    // Прямая ссылка работает, только когда порт TeleMT опубликован. Relay
+    // с явным портом или записью карты портов — внешняя переадресация,
+    // которую задал администратор: её ссылка выдаётся и без публикации.
+    public function telemtLinkAvailable(?array $relay = null): bool
+    {
+        $ports = $this->getPorts()['telemt'];
+        if ($ports['enable']) return true;
+        if (!is_array($relay) || empty($relay['address'])) return false;
+        if (self::relayPortInput($relay['port'] ?? '') !== '') return true;
+        return is_array($relay['portmap'] ?? null) && isset($relay['portmap'][(string) $ports['port']]);
+    }
+
+    public function telemtLinkUnavailableText(): string
+    {
+        return $this->t('Ссылка MTProxy не выдаётся: порт TeleMT не опубликован. Задайте порт в «настройки → Ports» или используйте relay с явным портом.',
+            'No MTProxy link: the TeleMT port is not published. Set a port in Settings → Ports or use a relay with an explicit port.');
+    }
+
     public function linkTelemt($name, $relay = null)
     {
         if (!$this->protocolModuleEnabled('telemt')) return '';
@@ -12332,6 +12414,13 @@ NFT;
             // Документ с бэкапом остаётся у администратора, в том числе при
             // отказе проверки или обрыве восстановления.
             if ($callback !== 'importFile') $this->delete($this->input['chat'], $this->input['message_id']);
+            // Форма TeleMT, открытая до выключения модуля: поздний ответ не
+            // должен менять настройки выключенного модуля.
+            if (preg_match('~^(?:set)?telemt~i', (string) $callback) && !$this->protocolModuleEnabled('telemt')) {
+                $this->input['message_id'] = $state['start_message'];
+                if ($this->admin) $this->protocolModulesMenu();
+                return;
+            }
             $this->protocolReturnMain = !empty($state['protocol_main'])
                 && in_array($callback, ['protocolReply', 'protocolOptionReply', 'protocolRelayReply'], true);
             $this->protocolRelayOrigin = $state['protocol_relay'] ?? [];
@@ -13549,26 +13638,41 @@ NFT;
         $this->relayChannel($ch, $name, $notice);
     }
 
-    private function relayAddressError(string $ch, string $name, string $text): void
+    private function relayAddressErrorText(string $text): string
     {
         $hint = preg_match('~^[^\s:/]+:\d+$~', trim($text)) || preg_match('~://~', $text)
             ? $this->t('Вводите только домен или IP — без схемы и порта: порт задаётся отдельной кнопкой.',
                 'Enter only a domain or IP, without a scheme and port: the port has its own button.')
             : $this->t('Нужен домен или IP-адрес.', 'A domain or an IP address is needed.');
-        $this->relayChannel($ch, $name, '⚠️ ' . $this->t('Адрес не сохранён. ', 'The address was not saved. ') . $hint);
+        return '⚠️ ' . $this->t('Адрес не сохранён. ', 'The address was not saved. ') . $hint;
+    }
+
+    private function relayPortMapErrorText(): string
+    {
+        return '⚠️ ' . $this->t(
+            'Карта не сохранена: нужны пары «порт_сервера:порт_relay» через запятую, порты 1–65535, например 443:8443. 0 — очистить.',
+            'The map was not saved: pairs "server_port:relay_port" separated by commas are needed, ports 1–65535, e.g. 443:8443. 0 clears it.');
+    }
+
+    private function relayPortErrorText(): string
+    {
+        return '⚠️ ' . $this->t('Порт не сохранён: нужно число 1–65535, 0 — очистить.',
+            'The port was not saved: a number 1–65535 is needed, 0 clears it.');
+    }
+
+    private function relayAddressError(string $ch, string $name, string $text): void
+    {
+        $this->relayChannel($ch, $name, $this->relayAddressErrorText($text));
     }
 
     private function relayPortMapError(string $ch, string $name): void
     {
-        $this->relayChannel($ch, $name, '⚠️ ' . $this->t(
-            'Карта не сохранена: нужны пары «порт_сервера:порт_relay» через запятую, порты 1–65535, например 443:8443. 0 — очистить.',
-            'The map was not saved: pairs "server_port:relay_port" separated by commas are needed, ports 1–65535, e.g. 443:8443. 0 clears it.'));
+        $this->relayChannel($ch, $name, $this->relayPortMapErrorText());
     }
 
     private function relayPortError(string $ch, string $name): void
     {
-        $this->relayChannel($ch, $name, '⚠️ ' . $this->t('Порт не сохранён: нужно число 1–65535, 0 — очистить.',
-            'The port was not saved: a number 1–65535 is needed, 0 clears it.'));
+        $this->relayChannel($ch, $name, $this->relayPortErrorText());
     }
 
     public function relayAddressPrompt($name)
@@ -14023,32 +14127,6 @@ NFT;
             $map[$src] = $dst;
         }
         return $map ?: null;
-    }
-
-    // Parse a 'src:dst,src:dst' port map (real port -> relay port). Both sides
-    // must be numeric; empty/blank segments are skipped. Mirrors _parse_port_map
-    // in the relay's sub_proxy.py. Invalid pairs are silently dropped here (the
-    // bot has no fail-fast restart loop to protect against).
-    public function parseRelayPortMap($text)
-    {
-        $map = [];
-        foreach (explode(',', (string) $text) as $pair) {
-            $pair = trim($pair);
-            if ($pair === '') {
-                continue;
-            }
-            $parts = explode(':', $pair);
-            if (count($parts) != 2) {
-                continue;
-            }
-            $src = trim($parts[0]);
-            $dst = trim($parts[1]);
-            if (!preg_match('~^\d+$~', $src) || !preg_match('~^\d+$~', $dst)) {
-                continue;
-            }
-            $map[$src] = $dst;
-        }
-        return $map;
     }
 
     // Swap only the endpoint address+port of the main outbound to the named
@@ -19806,7 +19884,7 @@ DNS-over-HTTPS with IP:
         }
     }
 
-    public function telemtUsers($relay = '', int $page = 0)
+    public function telemtUsers($relay = '', int $page = 0, string $notice = '')
     {
         $conf = $this->getPacConf();
         $users = is_array($conf['telemt_users'] ?? null) ? $conf['telemt_users'] : [];
@@ -19825,6 +19903,7 @@ DNS-over-HTTPS with IP:
             'users: ' . count($users) . ' · ' . $this->i18n('online') . ': ' . $onlineNow . ' · ' . ($page + 1) . ' / ' . $pages,
             'MTProxy: ' . ($relay === '' ? $this->i18n('telemt direct') : self::esc($relay)),
             $this->i18n('telemt users cards')];
+        if ($notice !== '') array_splice($text, 1, 0, [self::esc($notice)]);
         $quotas = $this->telemtActivityQuotas($conf);
         $data = [];
         foreach (array_slice($users, $page * 8, 8, true) as $name => $secret) {
@@ -19923,9 +20002,14 @@ DNS-over-HTTPS with IP:
         if (!$enabled) $text[] = $this->i18n('telemt user disabled');
         $text[] = implode("\n", $this->telemtActivityLines($name, $this->telemtActivityQuotas($conf)[$name] ?? 0));
         $text[] = $this->i18n('telemt user restart note');
-        $text[] = '<b>MTProxy</b> · ' . ($relay === '' ? $this->i18n('telemt direct') : self::esc($relay)) . "\n<code>" . self::esc($native) . '</code>';
-        $data = [[['text' => '🔗 MTProxy', 'url' => $native]]];
-        $qr = [['text' => 'QR · MTProxy', 'callback_data' => $this->telemtUserCallback($name, $page, $relay, 'qr')]];
+        $data = $qr = [];
+        if ($this->telemtLinkAvailable($rl)) {
+            $text[] = '<b>MTProxy</b> · ' . ($relay === '' ? $this->i18n('telemt direct') : self::esc($relay)) . "\n<code>" . self::esc($native) . '</code>';
+            $data[] = [['text' => '🔗 MTProxy', 'url' => $native]];
+            $qr[] = ['text' => 'QR · MTProxy', 'callback_data' => $this->telemtUserCallback($name, $page, $relay, 'qr')];
+        } else {
+            $text[] = '<b>MTProxy</b> · ' . ($relay === '' ? $this->i18n('telemt direct') : self::esc($relay)) . "\n⚠ " . $this->telemtLinkUnavailableText();
+        }
         if ($this->telemtWebEnabled($conf) && isset(array_flip($this->telemtWebProfiles($conf))[$name]) && $this->telemtWebVersionOk()) {
             $web = $this->linkTelemtWeb($name, $conf);
             $text[] = "<b>WEB</b>\n<code>" . self::esc($web) . '</code>';
@@ -19942,7 +20026,7 @@ DNS-over-HTTPS with IP:
             $text[] = '<b>WEB</b>: ' . $reason;
             $data[] = [['text' => $this->i18n('telemt web'), 'callback_data' => '/telemtWeb']];
         }
-        $data[] = $qr;
+        if ($qr) $data[] = $qr;
         $data[] = [['text' => '🔄 ' . $this->i18n('refresh'), 'callback_data' => $this->telemtUserCallback($name, $page, $relay, 'refresh')]];
         $data[] = [['text' => $this->i18n('telemt limits'), 'callback_data' => $this->telemtUserCallback($name, $page, $relay, 'limits')]];
         $data[] = [['text' => '📜 ' . $this->i18n('connection log'), 'callback_data' => $this->telemtUserCallback($name, $page, $relay, 'log')]];
@@ -20379,7 +20463,10 @@ DNS-over-HTTPS with IP:
         $webUsers = array_flip($this->telemtWebProfiles($conf));
         if (empty($conf['telemt_users'][$name])
             || !$this->telemtWebEnabled($conf)
-            || !isset($webUsers[$name])) {
+            || !isset($webUsers[$name])
+            // Ядро после отката версии WEB не обслуживает: карточка кнопку
+            // уже прячет, старая кнопка не должна выдать QR в обход.
+            || !$this->telemtWebVersionOk()) {
             return $this->telemtUsers();
         }
         $link = $this->linkTelemtWeb($name, $conf);
@@ -20472,7 +20559,7 @@ DNS-over-HTTPS with IP:
         $this->telemtRelayEdit($name);
     }
 
-    public function telemtRelayEdit($name)
+    public function telemtRelayEdit($name, string $notice = '')
     {
         $p = $this->getPacConf();
         $r = $p['telemt_relays'][$name] ?? null;
@@ -20483,6 +20570,7 @@ DNS-over-HTTPS with IP:
 
         $text[] = "Menu -> TeleMT -> " . $this->i18n('telemt relays')
             . ' -> <b>' . self::esc($name) . '</b>';
+        if ($notice !== '') $text[] = self::esc($notice);
         $text[] = $this->i18n('relay address') . ': <code>' . self::esc($r['address'] ?: '—') . '</code>';
         // Явный порт перебивает карту портов — показываем это прямо в карточке.
         $text[] = $this->i18n('relay port') . ': <code>' . self::esc(($r['port'] ?? '') ?: '—') . '</code>';
@@ -20531,7 +20619,7 @@ DNS-over-HTTPS with IP:
         // 0/пусто — очистка: relay выпадает из селектора telemtUsers
         // (там фильтр по непустому address).
         if (!$this->relayClearInput($text) && !$this->isHostOrIp($text)) {
-            $this->telemtRelayEdit($name);
+            $this->telemtRelayEdit($name, $this->relayAddressErrorText((string) $text));
             return;
         }
         $this->telemtConfUpdate(function (&$current) use ($name, $text) {
@@ -20556,7 +20644,8 @@ DNS-over-HTTPS with IP:
     }
 
     // У telemt ровно один порт, поэтому явный порт — обычный путь, а portmap
-    // остаётся для совместимости со старыми записями. 0/мусор — очистка.
+    // остаётся для совместимости со старыми записями. 0 — очистка, мусор —
+    // отказ: опечатка не должна молча стирать рабочий порт relay.
     public function telemtRelaySetPort($text, $name = '')
     {
         $c = $this->getPacConf();
@@ -20564,8 +20653,13 @@ DNS-over-HTTPS with IP:
             $this->telemtRelays();
             return;
         }
-        $this->telemtConfUpdate(function (&$current) use ($name, $text) {
-            if (isset($current['telemt_relays'][$name])) $current['telemt_relays'][$name]['port'] = self::relayPortInput($text);
+        $port = self::relayPortInput($text);
+        if ($port === '' && !$this->relayClearInput($text)) {
+            $this->telemtRelayEdit($name, $this->relayPortErrorText());
+            return;
+        }
+        $this->telemtConfUpdate(function (&$current) use ($name, $port) {
+            if (isset($current['telemt_relays'][$name])) $current['telemt_relays'][$name]['port'] = $port;
         });
         $this->telemtRelayEdit($name);
     }
@@ -20592,9 +20686,14 @@ DNS-over-HTTPS with IP:
             $this->telemtRelays();
             return;
         }
-        // 0/пусто — очистка (parseRelayPortMap('0') и так даст []).
-        $this->telemtConfUpdate(function (&$current) use ($name, $text) {
-            if (isset($current['telemt_relays'][$name])) $current['telemt_relays'][$name]['portmap'] = $this->relayClearInput($text) ? [] : $this->parseRelayPortMap($text);
+        // 0/пусто — очистка, ошибка в любой паре — отказ без изменений.
+        $map = $this->relayClearInput($text) ? [] : self::relayPortMapInput($text);
+        if ($map === null) {
+            $this->telemtRelayEdit($name, $this->relayPortMapErrorText());
+            return;
+        }
+        $this->telemtConfUpdate(function (&$current) use ($name, $map) {
+            if (isset($current['telemt_relays'][$name])) $current['telemt_relays'][$name]['portmap'] = $map;
         });
         $this->telemtRelayEdit($name);
     }
@@ -20668,10 +20767,11 @@ DNS-over-HTTPS with IP:
         $text[] = "beobachten: " . $this->telemtState($enabled);
         $text[] = "retention: $minutes min";
         $text[] = "JA3/JA4 observed: " . ($enabled ? "$bcount line(s)" : 'off');
-        $text[] = "loopback API (127.0.0.1): " . $this->telemtState($enabled);
-        if ($enabled) {
-            $text[] = "\n📊 " . $this->i18n('telemt report') . " — health · traffic · users · masking · security";
-        }
+        // Control API включён всегда (квоты, учёт подключений): показываем
+        // его фактический ответ, а не флаг beobachten.
+        $health = $st === 'on' ? ($this->telemtApiFetch(['/v1/health'])['/v1/health'] ?? null) : null;
+        $text[] = "loopback API (127.0.0.1): " . (is_array($health) ? '🟢' : '🔴');
+        $text[] = "\n📊 " . $this->i18n('telemt report') . " — health · traffic · users · masking · security";
 
         $data[] = [[
             'text' => 'beobachten: ' . $this->telemtState($enabled),
@@ -20681,9 +20781,7 @@ DNS-over-HTTPS with IP:
             'text' => "retention: $minutes min",
             'callback_data' => "/telemtCycleBeobachtenMinutes",
         ]];
-        if ($enabled) {
-            $data[] = [['text' => $this->i18n('telemt report'), 'callback_data' => "/telemtReport"]];
-        }
+        $data[] = [['text' => $this->i18n('telemt report'), 'callback_data' => "/telemtReport"]];
         $data[] = [['text' => $this->i18n('telemt observe'), 'callback_data' => "/telemtShowBeobachten"]];
         $data[] = $this->menuHelpButton('telemt_diagnostics');
         $data[] = [['text' => $this->i18n('back'), 'callback_data' => "/telemt"]];
@@ -20816,11 +20914,9 @@ DNS-over-HTTPS with IP:
 
     public function telemtReport()
     {
+        // Отчёт читает Control API, который включён всегда; beobachten влияет
+        // только на JA3/JA4 и для отчёта не нужен.
         $conf = $this->getPacConf();
-        if (!$this->telemtBool($conf, 'telemt_beobachten', false)) {
-            $this->answer($this->input['callback_id'], 'beobachten off', true);
-            return $this->telemtDiagnostics();
-        }
         $api = $this->telemtApiFetch([
             '/v1/health', '/v1/health/ready', '/v1/system/info',
             '/v1/stats/summary', '/v1/stats/users', '/v1/security/posture',
@@ -20863,7 +20959,7 @@ DNS-over-HTTPS with IP:
                 $L[] = "config: " . ($hash !== '' ? substr($hash, 0, 12) : '?') . ", reloads: " . ($info['config_reload_count'] ?? 0);
             }
         } else {
-            $L[] = "API unreachable — beobachten just enabled? retry in a few seconds";
+            $L[] = "API unreachable — TeleMT stopped or restarting? retry in a few seconds";
         }
 
         // ── Трафик ──
@@ -20971,8 +21067,11 @@ DNS-over-HTTPS with IP:
             foreach ($users as $u) {
                 $names[] = is_array($u) ? (string) ($u['username'] ?? $u['name'] ?? '?') : (string) $u;
             }
-            $L[] = "active views: " . count($users)
-                . (isset($sum['configured_users']) ? " (configured " . $sum['configured_users'] . ")" : '');
+            // Раньше здесь было число записей /v1/stats/users — это все
+            // настроенные пользователи, а не активные.
+            $connected = array_filter($users, static fn($u) => is_array($u) && (int) ($u['current_connections'] ?? 0) > 0);
+            $L[] = "connected: " . count($connected) . " / " . ($sum['configured_users'] ?? count($users))
+                . " · connections: " . array_sum(array_map(static fn($u) => (int) $u['current_connections'], $connected));
             if ($names) {
                 $L[] = implode(', ', array_slice($names, 0, 20)) . (count($names) > 20 ? ' …' : '');
             }
@@ -21027,7 +21126,13 @@ DNS-over-HTTPS with IP:
             $this->telemtUsers($relay);
             return;
         }
-        $link    = $this->linkTelemt($name, $relay !== '' ? $this->telemtRelay($relay) : null);
+        $rl = $relay !== '' ? $this->telemtRelay($relay) : null;
+        // Старая кнопка QR не должна выдать ссылку на неопубликованный порт.
+        if (!$this->telemtLinkAvailable($rl)) {
+            $this->answer($this->input['callback_id'], $this->telemtLinkUnavailableText(), true);
+            return;
+        }
+        $link    = $this->linkTelemt($name, $rl);
         if (!$this->telemtSendQr((string) $name, $link, 'MTProxy')) return;
         if (!$keepMenu && ($this->getPacConf()['blinkmenu'] ?? false)) {
             $this->delete($this->input['chat'], $this->input['message_id']);
@@ -21052,8 +21157,15 @@ DNS-over-HTTPS with IP:
                 $this->answer($this->input['callback_id'], $this->i18n('telemt qr failed'), true);
                 return false;
             }
-            $this->sendPhoto($this->input['chat'], curl_file_create($file),
+            // Имя и тип вложения задаём явно: файл tempnam() без расширения
+            // уходил как application/octet-stream, и панель показывала QR
+            // ссылкой на скачивание, а не картинкой.
+            $sent = $this->sendPhoto($this->input['chat'], curl_file_create($file, 'image/png', 'telemt-qr.png'),
                 '<b>' . self::esc(mb_strimwidth($name, 0, 64, '…')) . ' · ' . $kind . "</b>\n" . self::esc($link));
+            if (empty($sent['ok'])) {
+                $this->answer($this->input['callback_id'], $this->t('QR не отправлен: Telegram отклонил сообщение. Используйте ссылку из карточки пользователя.', 'The QR code was not sent: Telegram rejected the message. Use the link in the user card.'), true);
+                return false;
+            }
             return true;
         } finally {
             @unlink($file);
@@ -21064,7 +21176,7 @@ DNS-over-HTTPS with IP:
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите имя пользователя", "@{$this->input['username']} enter user name"),
+            $this->t("@{$this->input['username']} введите имя пользователя: 1–20 латинских букв, цифр или «_»", "@{$this->input['username']} enter user name: 1–20 Latin letters, digits or \"_\""),
             $this->input['message_id'],
             reply: $this->t('введите имя пользователя', 'enter user name'),
         );
@@ -21077,12 +21189,12 @@ DNS-over-HTTPS with IP:
 
     public function telemtUserAdd($name)
     {
-        $name = preg_replace('~[^A-Za-z0-9_]~', '', trim($name));
-        // Сохраняем предел 20 символов для совместимости старых callback-
-        // кнопок, в которых передавались полные имена пользователя и relay.
-        // Новые карточки используют короткие ключи и для старых длинных имён.
-        if ($name === '' || strlen($name) > 20) {
-            $this->telemtUsers();
+        // Имя принимаем только как есть: молча вырезанные символы давали
+        // клиенту другое имя, чем ввёл администратор. Предел 20 символов —
+        // для совместимости старых callback-кнопок с полными именами.
+        $name = trim((string) $name);
+        if (!preg_match('~^[A-Za-z0-9_]{1,20}$~D', $name)) {
+            $this->telemtUsers(notice: '⚠️ ' . $this->t('Пользователь не создан: имя — от 1 до 20 латинских букв, цифр или «_».', 'The user was not created: the name must be 1–20 Latin letters, digits or "_".'));
             return;
         }
         $was = $this->telemtWebEnabled($this->getPacConf());
@@ -21090,12 +21202,22 @@ DNS-over-HTTPS with IP:
             if (isset($conf['telemt_users'][$name])) return false;
             $conf['telemt_users'][$name] = $this->telemtSecret();
             unset($conf['telemt_user_enabled'][$name], $conf['telemt_user_limits'][$name]);
+            // Поколение профиля: переживает ротацию секрета, но не удаление.
+            // По нему восстановление копии отличает тот же профиль от
+            // другого с тем же именем (журнал и трафик принадлежат профилю).
+            $conf['telemt_user_gen'][$name] = bin2hex(random_bytes(8));
             return true;
         });
-        if (!$changed) { $this->telemtUsers(); return; }
+        if (!$changed) {
+            $this->telemtUsers(notice: '⚠️ ' . $this->t("Пользователь не создан: имя «{$name}» уже занято.", "The user was not created: the name \"{$name}\" is already taken."));
+            return;
+        }
+        // Остаток журнала прежнего профиля с этим именем (удалён вне бота или
+        // при восстановлении копии без TeleMT) новому клиенту не достаётся.
+        $this->telemtActivityForget($name);
         $this->restartTelemt();
         $this->telemtWebRefresh($was);
-        $this->telemtUsers();
+        $this->telemtUsers(notice: '✅ ' . $this->t("Пользователь «{$name}» создан.", "User \"{$name}\" created."));
     }
 
     public function telemtDelUser($name, int $page = 0, string $relay = '', ?string $identity = null)
@@ -21104,7 +21226,7 @@ DNS-over-HTTPS with IP:
         $changed = $this->telemtConfUpdate(function (&$conf) use ($name, $identity) {
             if (!isset($conf['telemt_users'][$name])) return false;
             if ($identity !== null && $this->telemtUserIdentity((string) $name, $conf) !== $identity) return false;
-            unset($conf['telemt_users'][$name], $conf['telemt_user_enabled'][$name], $conf['telemt_user_limits'][$name]);
+            unset($conf['telemt_users'][$name], $conf['telemt_user_enabled'][$name], $conf['telemt_user_limits'][$name], $conf['telemt_user_gen'][$name]);
             return true;
         });
         // Новый пользователь с тем же именем не наследует чужой журнал и трафик.
@@ -21288,9 +21410,12 @@ DNS-over-HTTPS with IP:
         'hy' => '5443',
     ];
 
+    // Override Compose с публикацией портов; метод — ради тестов.
+    protected function composeOverridePath(): string { return '/docker/compose'; }
+
     public function getPorts()
     {
-        $f = '/docker/compose';
+        $f = $this->composeOverridePath();
         $c = is_file($f) ? (yaml_parse_file($f) ?: []) : [];
         $r = [];
         foreach ($this->ports as $k => $v) {
@@ -37570,10 +37695,11 @@ DNS-over-HTTPS with IP:
         ];
     }
 
-    public function ports()
+    public function ports(string $notice = '')
     {
         $text[] = 'Settings -> Ports';
-        $f      = '/docker/compose';
+        if ($notice !== '') $text[] = self::esc($notice);
+        $f      = $this->composeOverridePath();
         $c      = is_file($f) ? (yaml_parse_file($f)['services'] ?? []) : [];
         $pac = $this->getPacConf();
         $p   = $this->getPorts();
@@ -37685,10 +37811,12 @@ DNS-over-HTTPS with IP:
         $yaml = yaml_emit($c);
         foreach ($overrides as $service => $val) {
             // Заменяем "ports:" на "ports: !override" для конкретного сервиса
+            // ports может стоять не первым ключом сервиса (restart и т. п.).
             $yaml = preg_replace(
-                '/(' . preg_quote($service, '/') . ':\s*\n\s+)ports:/m',
+                '/(^  ' . preg_quote($service, '/') . ':[ \t]*\n(?:    (?!ports:)\S.*\n|      .*\n)*?    )ports:/m',
                 '${1}ports: !override',
-                $yaml
+                $yaml,
+                1
             );
         }
         return $yaml;
@@ -37731,7 +37859,7 @@ DNS-over-HTTPS with IP:
 
     public function setPort($port, $container)
     {
-        $port  = (int) $port;
+        $raw   = trim((string) $port);
         $ports = [
             'hy'   => ['443/udp'],
             'tt'   => ['8443/tcp', '8443/udp'],
@@ -37749,12 +37877,24 @@ DNS-over-HTTPS with IP:
             'ovpn' => 0,
         ];
         $reserved = [80, 443];
+        // Строку проверяем до приведения к числу: (int) превращал «15a43» в
+        // 15, а мусор и 443 — в команду снятия публикации, которая удаляла
+        // всю секцию сервиса. Снятие — только явное: пусто, 0 или порт
+        // отключения сервиса; остальное вне 1–65535 или занятое — отказ.
+        $off = $raw === '' || $raw === '0' || $raw === (string) ($disable[$container] ?? 0);
+        if (empty($ports[$container])) return $this->ports();
+        if (!$off && (!preg_match('~^\d{1,5}$~D', $raw) || (int) $raw < 1 || (int) $raw > 65535 || in_array((int) $raw, $reserved, true))) {
+            return $this->ports('⚠️ ' . $this->t(
+                "Порт не сохранён: нужно число 1–65535, кроме 80 и 443; 0 — снять публикацию.",
+                "The port was not saved: a number 1–65535 is needed, except 80 and 443; 0 removes the mapping."));
+        }
+        $port = $off ? 0 : (int) $raw;
         // Сервисы, у которых ports заданы в основном compose — для них
         // override.yml ДОЛЖЕН использовать !override, иначе docker-compose
         // объединит массивы и контейнер получит и старый, и новый порт.
         $forceOverride = ['tt' => true];
 
-        $f = '/docker/compose';
+        $f = $this->composeOverridePath();
         $content = is_file($f) ? file_get_contents($f) : '';
 
         // Находим все сервисы с !override для ports (фиксируем до парсинга)
@@ -37764,7 +37904,7 @@ DNS-over-HTTPS with IP:
         $c = $content ? yaml_parse($content) : [];
 
         // Изменяем структуру
-        if (!empty($port) && is_numeric($port) && !in_array($port, $reserved, true) && $port != ($disable[$container] ?? 0) && !empty($ports[$container])) {
+        if (!$off) {
             $targets = [];
             foreach ($ports[$container] as $target) {
                 [$number, $protocol] = array_pad(explode('/', $target, 2), 2, 'tcp');
@@ -37777,7 +37917,10 @@ DNS-over-HTTPS with IP:
                 $overrides[$container] = true;
             }
         } else {
-            unset($c['services'][$container]);
+            // Снимаем только публикацию: соседние параметры сервиса в
+            // override (restart и т. п.) остаются.
+            unset($c['services'][$container]['ports'], $overrides[$container]);
+            if (empty($c['services'][$container])) unset($c['services'][$container]);
         }
 
         // Записываем обратно (с восстановлением !override)
@@ -38013,6 +38156,13 @@ DNS-over-HTTPS with IP:
         return $paths;
     }
 
+    // Секрет из ссылки tg://proxy / tg://webproxy не покидает сервер через
+    // экран и выгрузку журналов: ссылки печатали прежние версии TeleMT.
+    public static function redactProxySecrets(string $text): string
+    {
+        return (string) preg_replace('~(\bsecret=)[^&\s"\'<>]+~i', '$1[redacted]', $text);
+    }
+
     /** The last lines of a log in the chat, newest first; the whole file stays one tap away. */
     public function tailLog($name)
     {
@@ -38022,7 +38172,7 @@ DNS-over-HTTPS with IP:
         $lines = [];
         if ($size > 0 && ($h = @fopen($f, 'rb')) !== false) {
             fseek($h, max(0, $size - 65536));
-            $chunk = (string) stream_get_contents($h);
+            $chunk = self::redactProxySecrets((string) stream_get_contents($h));
             fclose($h);
             $all = preg_split('~\r?\n~', rtrim(mb_scrub($chunk, 'UTF-8')));
             if ($size > 65536) array_shift($all); // the first line may be cut
@@ -38064,10 +38214,37 @@ DNS-over-HTTPS with IP:
         if (filesize($f) === 0) {
             return $this->answer($this->input['callback_id'], $this->i18n('log empty'));
         }
-        $this->sendFile(
-            $this->input['chat'],
-            curl_file_create($f),
-        );
+        // Построчно, без чтения журнала в память целиком: копия нужна, только
+        // если в нём нашлась ссылка с секретом.
+        $copy = null;
+        if (($in = @fopen($f, 'rb')) !== false) {
+            $tmp = tempnam(sys_get_temp_dir(), 'log-');
+            $out = $tmp === false ? false : @fopen($tmp, 'wb');
+            if ($out === false) {
+                // Без временной копии проверить журнал нельзя: не отдаём его вовсе.
+                fclose($in);
+                if ($tmp !== false) @unlink($tmp);
+                return $this->answer($this->input['callback_id'], $this->i18n('error'), true);
+            }
+            $changed = false;
+            while (($line = fgets($in)) !== false) {
+                $clean = self::redactProxySecrets($line);
+                $changed = $changed || $clean !== $line;
+                fwrite($out, $clean);
+            }
+            fclose($in);
+            fclose($out);
+            if ($changed) $copy = $tmp;
+            else @unlink($tmp);
+        }
+        try {
+            $this->sendFile(
+                $this->input['chat'],
+                $copy === null ? curl_file_create($f) : curl_file_create($copy, 'text/plain', basename($f)),
+            );
+        } finally {
+            if ($copy !== null) @unlink($copy);
+        }
     }
 
     public function clearLog($name)
