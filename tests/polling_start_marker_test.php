@@ -18,8 +18,10 @@ class PollingBot extends Bot
         return array_shift($this->replies);
     }
     public function input($data = false) {}
+    // Pauses after errors (60 s after 401) are covered by polling_backoff_test.
+    protected function pollSleep(int $seconds): void {}
 }
-// sleep() inside polling() would slow the test down; the replies queue ends it.
+// The replies queue ends polling().
 $failed = 0; $count = 0;
 $check = static function (bool $ok, string $what) use (&$failed, &$count) { $count++; if (!$ok) { $failed++; echo "FAIL: $what\n"; } };
 $root = sys_get_temp_dir() . '/vpnbot-polling-' . bin2hex(random_bytes(4));

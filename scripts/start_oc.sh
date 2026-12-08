@@ -47,6 +47,12 @@ oc_guard -A FORWARD -i "${VPN_DEVICE}+" -d 10.10.0.5 -p tcp --dport 53 -j ACCEPT
 oc_guard -A FORWARD -i "${VPN_DEVICE}+" -d 10.10.0.0/16 -j REJECT
 iptables -t nat -A POSTROUTING --destination 10.10.0.5 -j ACCEPT
 iptables -t nat -A POSTROUTING -o $INTERFACE -j MASQUERADE
+# MSS clamp (как в start_ipsec.sh): MTU туннеля меньше, чем у внешней сети, и
+# при потерянных ICMP «fragmentation needed» крупные TCP-пакеты пропадают —
+# страницы начинают грузиться и «висят». SYN получает MSS по MTU интерфейса,
+# через который уйдёт пакет. Без модуля TCPMSS служба работает, как раньше.
+iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu \
+    || echo 'WARN: TCPMSS is unavailable; ocserv MSS clamp is not installed' >&2
 mkdir -p /logs
 [ -f /logs/ocserv.log ] || : > /logs/ocserv.log
 ocserv -f -c /etc/ocserv/ocserv.conf >>/logs/ocserv.log 2>&1 &

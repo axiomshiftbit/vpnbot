@@ -298,11 +298,10 @@ class Bot
         $this->telegramApiUse(TelegramApi::current($this->telegramApiFile)['url']);
         $this->ip       = getenv('IP');
         $this->i18n     = $i18n;
-        $this->language = $this->getPacConf()['language'] ?: 'en';
-        Lang::$en = $this->language === 'en';
         $this->dns      = '1.1.1.1, 8.8.8.8';
         $this->mtu      = 1350;
-        $this->limit    = $this->getPacConf()['limitpage'] ?: 5;
+        // Как прежде: повреждённый pac.json останавливает создание объекта.
+        $this->refreshViewSettings(true);
         $this->logs = [
             'nginx_default_access',
             'nginx_domain_access',
@@ -340,8 +339,43 @@ class Bot
         finally { $this->administrativeUpdate = false; }
     }
 
+    // Язык и размер страницы из pac.json. В polling (init.php) один объект Bot
+    // живёт на все апдейты: значения из конструктора «залипали», и размер
+    // страницы, заданный в меню, действовал только после перезапуска php, а
+    // язык, сменённый в панели, — тоже. Поэтому перечитываем на каждом апдейте.
+    // Нечитаемый pac.json оставляет прежние значения: апдейт обработает тот же
+    // getPacConf() ниже и сообщит об ошибке сам; $strict — бросить ошибку дальше.
+    public function refreshViewSettings(bool $strict = false): void
+    {
+        try {
+            // Файла ещё нет (до инициализации) — менять нечего: значения
+            // остаются прежними, конструктор уже взял умолчания.
+            $pac = $strict || file_exists($this->pac) ? $this->getPacConf() : null;
+        } catch (Throwable $e) {
+            if ($strict) throw $e;
+            $pac = null;
+        }
+        if ($pac === null) {
+            $this->language ??= 'en';
+            $this->limit ??= 5;
+            Lang::$en = $this->language === 'en';
+            return;
+        }
+        $this->language = ($pac['language'] ?? '') ?: 'en';
+        Lang::$en       = $this->language === 'en';
+        $this->limit    = self::pageLimit($pac['limitpage'] ?? 0);
+    }
+
+    // Те же границы, что у setPage(): 0 или мусор — 5 по умолчанию.
+    public static function pageLimit($value): int
+    {
+        $n = is_numeric($value) ? (int) $value : 0;
+        return $n >= 1 && $n <= 50 ? $n : 5;
+    }
+
     private function processUpdate($data)
     {
+        $this->refreshViewSettings();
         $this->chatNavigationActive = false;
         $this->admin     = false;
         // Пер-запросный инстанс WG обязан сбрасываться вместе с $this->admin:
@@ -9876,9 +9910,7 @@ NFT;
 
             $out[] = $this->i18n($ok ? 'backup restore completed' : 'backup restore incomplete');
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-            $this->language = $this->getPacConf()['language'] ?: 'en';
-        Lang::$en = $this->language === 'en';
-            $this->limit    = $this->getPacConf()['limitpage'] ?: 5;
+            $this->refreshViewSettings();
             if (empty($file) && $ok) {
                 sleep(3);
                 $this->menu();
@@ -14404,6 +14436,7 @@ NFT;
             return $this->menu('config');
         }
         $this->pacConfUpdate(function (&$c) use ($n) { $c['limitpage'] = $n; });
+        $this->limit = $n;
         $this->menu('config');
     }
 
@@ -17780,7 +17813,14 @@ DNS-over-HTTPS with IP:
                 ]],
             ];
         }
-        $clients = $this->getClients($page);
+        // Конфиги клиентов и таблица пиров листаются одним счётчиком: раньше
+        // навигацию рисовал только список конфигов, и при пирах без конфига
+        // (или наоборот) часть таблицы была недостижима. -1 — всё сразу,
+        // -2 — последняя страница.
+        $limit   = max(1, (int) $this->limit);
+        $pages   = max(1, (int) ceil(max(count($this->readClients()), count($conf['peers'] ?? [])) / $limit));
+        $page    = $page == -2 ? $pages - 1 : ($page < 0 ? -1 : min($page, $pages - 1));
+        $clients = $this->getClients($page, $pages);
         $bt      = $c[$this->getInstanceWG(1) . 'blocktorrent'] ?? false;
         $ex      = $c[$this->getInstanceWG(1) . 'exchange'] ?? false;
         $dns     = $c[$this->getInstanceWG(1) . 'dns'] ?? false;
@@ -17931,10 +17971,11 @@ DNS-over-HTTPS with IP:
             $data = array_merge($data, $clients);
         }
         if (!empty($conf['peers'])) {
-            $all     = (int) ceil(count($conf['peers']) / $this->limit);
-            $page    = min($page, $all - 1);
-            $page    = $page == -2 ? $all - 1 : $page;
-            $conf['peers'] = array_slice($conf['peers'], $page * $this->limit, $this->limit, true);
+            if ($page >= 0) {
+                $conf['peers'] = array_slice($conf['peers'], $page * $limit, $limit, true);
+            }
+            // Страница за пределами таблицы пиров (конфигов больше) — пустая таблица.
+            $peers = [];
             // A peer is also "online" if its linked vless email is active right now.
             // Map peer address (AllowedIPs) -> vless email via the canonical
             // interface.Address <-> AllowedIPs link, then check the live online set.
@@ -18729,17 +18770,20 @@ DNS-over-HTTPS with IP:
         );
     }
 
-    public function getClients(int $page, int $count = 5)
+    // $pages — общее число страниц экрана WG (конфиги и пиры одним счётчиком);
+    // без него — по одним конфигам. Навигацию рисует эта функция.
+    public function getClients(int $page, ?int $pages = null)
     {
-        $count   = $this->limit;
+        $count   = max(1, (int) $this->limit);
         $clients = $this->readClients();
         // Инициализация: без клиентов (или при $page вне диапазона) функция
         // возвращала необъявленную переменную — «Undefined variable $data».
         $data    = [];
+        $all     = $pages ?? (int) ceil(count($clients) / $count);
+        if ($pages === null && !empty($clients)) {
+            $page = $page == -2 ? $all - 1 : min($page, $all - 1);
+        }
         if (!empty($clients)) {
-            $all     = (int) ceil(count($clients) / $count);
-            $page    = min($page, $all - 1);
-            $page    = $page == -2 ? $all - 1 : $page;
             $clients = $page != -1 ? array_slice($clients, $page * $count, $count, true) : $clients;
             $c = $this->getXray();
             foreach ($clients as $k => $v) {
@@ -18761,23 +18805,23 @@ DNS-over-HTTPS with IP:
                     ],
                 ];
             }
-            if ($page != -1 && $all > 1) {
-                $inst = $this->wgNum();
-                $data[] = [
-                    [
-                        'text'          => '<<',
-                        'callback_data' => "/menu wg $inst " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
-                    ],
-                    [
-                        'text'          => $page + 1,
-                        'callback_data' => "/menu wg $inst $page",
-                    ],
-                    [
-                        'text'          => '>>',
-                        'callback_data' => "/menu wg $inst " . ($page < $all - 1 ? $page + 1 : 0),
-                    ]
-                ];
-            }
+        }
+        if ($page != -1 && $all > 1) {
+            $inst = $this->wgNum();
+            $data[] = [
+                [
+                    'text'          => '<<',
+                    'callback_data' => "/menu wg $inst " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
+                ],
+                [
+                    'text'          => $page + 1,
+                    'callback_data' => "/menu wg $inst $page",
+                ],
+                [
+                    'text'          => '>>',
+                    'callback_data' => "/menu wg $inst " . ($page < $all - 1 ? $page + 1 : 0),
+                ]
+            ];
         }
         return $data;
     }
@@ -40423,37 +40467,42 @@ DNS-over-HTTPS with IP:
     public function polling()
     {
         $offset = -1;
+        $delay  = 0;
+        $error  = null;
         while (true) {
+            if ($delay > 0) {
+                $this->pollSleep($delay);
+            }
             $r = $this->request('getUpdates', [
                 'offset'  => $offset,
                 'limit'   => 3,
                 'timeout' => 5,
             ]);
-            if (!empty($r['description'])) {
-                // Telegram ответил ошибкой (401 — токен отозван, 409 — тот же
-                // токен опрашивает другой экземпляр, 429): php и Unit живы.
-                // Без маркера после перезапуска не поднимался весь стек VPN.
+            $step = self::pollBackoff($r, $delay, $error);
+            if ($step['error'] !== null) {
+                // /start взводим и при ошибке: на нём висит healthcheck php, а от
+                // него — старт nginx/warp/wg. Недоступный или отказавший Telegram
+                // не должен держать весь стек VPN.
                 file_put_contents($this->startMarker, 1);
-                // Как и request(): только код. description внешнего API может
-                // содержать отражённый URL запроса с токеном.
-                error_log('getUpdates error: code ' . (int) ($r['error_code'] ?? 0));
-                sleep(3);
+                // Одна запись на серию одинаковых отказов. Только код: description
+                // внешнего API может содержать отражённый URL запроса с токеном.
+                if ($step['error'] !== $error) {
+                    error_log($step['error'] === 'network'
+                        ? 'getUpdates: no response from ' . parse_url($this->api, PHP_URL_HOST)
+                        : 'getUpdates error: ' . $step['error']);
+                }
+                if ($step['deleteWebhook']) {
+                    $this->request('deleteWebhook', []);
+                }
+                $error = $step['error'];
+                $delay = $step['delay'];
                 continue;
             }
-            // Сеть до Telegram недоступна: curl вернул false, декодировать
-            // нечего, описания ошибки нет. Без этой ветки цикл уходил в
-            // sleep(1) и молотил getUpdates раз в секунду всё время блокировки.
-            if (!is_array($r)) {
-                error_log('getUpdates: no response from ' . parse_url($this->api, PHP_URL_HOST));
-                // /start взводим и здесь: check_file.sh проверяет наличие этого
-                // файла, а на нём висит healthcheck php, от которого зависит
-                // старт nginx/warp/wg. Без этой строки недоступность Telegram
-                // (ровно тот случай, ради которого сделана панель) не давала бы
-                // подняться всему стеку.
-                file_put_contents($this->startMarker, 1);
-                sleep(5);
-                continue;
+            if ($error !== null) {
+                error_log('getUpdates: recovered after ' . $error);
             }
+            $error = null;
+            $delay = 0;
             file_put_contents($this->startMarker, 1);
             if (!empty($r['result'])) {
                 foreach ($r['result'] as $v) {
@@ -40468,9 +40517,58 @@ DNS-over-HTTPS with IP:
                 }
                 $offset++;
             } else {
-                sleep(1);
+                $delay = 1;
             }
         }
+    }
+
+    protected function pollSleep(int $seconds): void
+    {
+        sleep($seconds);
+    }
+
+    /**
+     * Пауза перед следующим getUpdates после ответа $r.
+     * $delay — прошлая пауза, $previous — прошлая ошибка серии (null — её не было).
+     * Возвращает delay (секунды), deleteWebhook и error: null при успехе,
+     * 'network' — ответа нет (сеть, таймаут, не JSON), иначе 'code N'.
+     *  - сеть: 3 → 6 → 12 → 24 → 30 с, а не запрос раз в несколько секунд всё
+     *    время блокировки;
+     *  - 409 из-за вебхука: снять его и повторить через 1 с (дальше пауза
+     *    растёт), иначе бот молча стоит, пока кто-то не уберёт вебхук; 409 от
+     *    второго экземпляра с тем же токеном снятием не лечится — только пауза;
+     *  - 401/404 (токен отозван или неверный): 60 с, частые запросы — только шум;
+     *  - 429: retry_after из ответа (1–60 с);
+     *  - прочие ошибки API: 3 с.
+     */
+    public static function pollBackoff($r, int $delay, ?string $previous): array
+    {
+        // Рост только внутри серии одной ошибки: новая серия начинается с 3 с.
+        $grow = min(30, max(3, $delay * 2));
+        if (!is_array($r)) {
+            return ['delay' => $previous === 'network' ? $grow : 3, 'deleteWebhook' => false, 'error' => 'network'];
+        }
+        if (!empty($r['ok'])) {
+            return ['delay' => 0, 'deleteWebhook' => false, 'error' => null];
+        }
+        $code  = (int) ($r['error_code'] ?? 0);
+        $error = 'code ' . $code;
+        switch ($code) {
+            case 409:
+                // Снятие вебхука идемпотентно: повторяем его на каждом таком 409,
+                // иначе один неудачный deleteWebhook оставлял бы бота без
+                // обновлений до перезапуска. Частоту ограничивает растущая пауза.
+                $webhook = stripos((string) ($r['description'] ?? ''), 'webhook') !== false;
+                $first   = $previous !== $error;
+                return ['delay' => $first ? ($webhook ? 1 : 3) : $grow, 'deleteWebhook' => $webhook, 'error' => $error];
+            case 401:
+            case 404:
+                return ['delay' => 60, 'deleteWebhook' => false, 'error' => $error];
+            case 429:
+                $after = (int) ($r['parameters']['retry_after'] ?? 5);
+                return ['delay' => max(1, min(60, $after)), 'deleteWebhook' => false, 'error' => $error];
+        }
+        return ['delay' => 3, 'deleteWebhook' => false, 'error' => $error];
     }
 
     public function setcommands(?array $admins = null)

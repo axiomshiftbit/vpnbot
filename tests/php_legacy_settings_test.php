@@ -42,7 +42,7 @@ class LegacySettingsBot extends Bot
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') {
         $this->updates[] = ['text' => $text, 'buttons' => $button];
     }
-    public function getClients(int $page, int $count = 5) { return []; }
+    public function getClients(int $page, ?int $pages = null) { return []; }
     public function onlineClients(int $window = 60): array { return []; }
     public function getXray() { return []; }
     public function ovpnPaths() { return ['status' => dirname($this->pac) . '/ovpn-status']; }
