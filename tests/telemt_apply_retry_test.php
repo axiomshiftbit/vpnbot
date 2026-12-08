@@ -12,7 +12,13 @@ class TelemtRetryBot extends Bot
     public int $failures = 0, $applied = 0;
     public function __construct(public string $root) { $this->language = 'ru'; $this->input = ['chat' => 1, 'message_id' => 1]; require __DIR__ . '/../app/i18n.php'; $this->i18n = $i; }
     public function telemtApplyPendingPath(): string { return "$this->root/apply.pending"; }
-    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
+    public ?Closure $whileWaiting = null;
+    // Ожидание блокировки: за это время перезапуск из меню может завершиться.
+    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null)
+    {
+        if ($this->whileWaiting) { ($this->whileWaiting)(); $this->whileWaiting = null; }
+        return $fn();
+    }
     public function protocolModuleEnabled(string $module): bool { return true; }
     public function getPacConf() { return $this->conf; }
     public function telemtConfUpdate(callable $fn) { return $fn($this->conf); }
@@ -44,6 +50,13 @@ try {
         $check(!is_file("$root/apply.pending") && $b->applied === 1, 'успешный повтор применяет отзыв и снимает метку');
         $b->retryTelemtApply();
         $check($b->applied === 1, 'без метки cron ядро не трогает');
+        // Cron увидел метку посреди перезапуска из меню (он длится секунды:
+        // alive ждёт порт), а пока ждал блокировку, перезапуск всё применил и
+        // снял метку. Повтор не должен снова останавливать ядро.
+        file_put_contents("$root/apply.pending", '1');
+        $b->whileWaiting = static function () use ($root) { unlink("$root/apply.pending"); };
+        $b->retryTelemtApply();
+        $check($b->applied === 1, 'метка снята, пока cron ждал блокировку: ядро не перезапускается второй раз');
     }
 } finally {
     exec('rm -rf ' . escapeshellarg($root));

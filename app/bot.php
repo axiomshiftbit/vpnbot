@@ -3070,21 +3070,35 @@ class Bot
 
     public function restartTelemt()
     {
-        return $this->withLock('telemt', function () {
-            $this->telemtMarkApplyPending();
-            $result = $this->applyTelemt();
-            @unlink($this->telemtApplyPendingPath());
-            @unlink($this->telemtApplyPendingLegacyPath());
-            return $result;
-        });
+        return $this->withLock('telemt', fn() => $this->restartTelemtLocked());
+    }
+
+    private function restartTelemtLocked()
+    {
+        $this->telemtMarkApplyPending();
+        $result = $this->applyTelemt();
+        @unlink($this->telemtApplyPendingPath());
+        @unlink($this->telemtApplyPendingLegacyPath());
+        return $result;
+    }
+
+    private function telemtApplyPending(): bool
+    {
+        return is_file($this->telemtApplyPendingPath()) || is_file($this->telemtApplyPendingLegacyPath());
     }
 
     public function retryTelemtApply(): void
     {
-        if (!is_file($this->telemtApplyPendingPath()) && !is_file($this->telemtApplyPendingLegacyPath())) return;
+        if (!$this->telemtApplyPending()) return;
         if (!$this->protocolModuleEnabled('telemt')) return;
         try {
-            $this->restartTelemt();
+            // Метку проверяем ещё раз под блокировкой. Cron (раз в 10 с) видит
+            // её посреди перезапуска из меню, а тот длится секунды: alive ждёт,
+            // пока ядро займёт порт. Без проверки cron дожидался блокировки и
+            // повторял уже выполненное применение, снова останавливая ядро.
+            $this->withLock('telemt', function () {
+                if ($this->telemtApplyPending()) $this->restartTelemtLocked();
+            });
         } catch (Throwable $e) {
             error_log('retryTelemtApply: ' . get_class($e));
         }
