@@ -245,3 +245,51 @@ class ProtocolModulesTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ModuleRetryBackoffTests(unittest.TestCase):
+    """Отказ, который не лечится повтором, не должен пересоздавать службу каждые 10 с."""
+    setUp = ProtocolModulesTests.setUp
+    state = ProtocolModulesTests.state
+
+    def failing_up(self, failed):
+        def run(current, arguments, capture=False, input_data=None, port_overrides=None, extra_files=()):
+            failed.append((list(arguments), dict(port_overrides or {})))
+            if arguments[:1] == ['up'] and not port_overrides:
+                return subprocess.CompletedProcess([], 1)
+            return subprocess.CompletedProcess([], 0)
+        return run
+
+    def test_failed_port_change_is_retried_with_backoff_not_every_loop(self):
+        current = modules.DEFAULTS | {'tuic': True}
+        self.state(current)
+        status = json.loads(self.status.read_text())
+        status['bindings'] = dict(self.ports, tuic=9000)
+        self.status.write_text(json.dumps(status))
+        calls = []
+        with patch.object(modules, 'compose', side_effect=self.failing_up(calls)):
+            modules.apply(self.root)
+            first = [c for c in calls if c[0][-1] == 'tuic']
+            self.assertEqual(len(first), 2, 'new port tried once, then the previous one restored')
+            self.assertEqual(json.loads(self.status.read_text())['errors']['tuic'], 'operation_failed_rolled_back')
+            for _ in range(3):
+                modules.apply(self.root)
+            self.assertEqual(len([c for c in calls if c[0][-1] == 'tuic']), 2, 'no recreate loop while the backoff runs')
+            state = json.loads(self.status.read_text())
+            self.assertEqual(state['errors']['tuic'], 'operation_failed_rolled_back')
+            self.assertGreater(state['backoff']['tuic']['retry_at'], 0)
+            # Время вышло — одна новая попытка, пауза растёт.
+            state['backoff']['tuic']['retry_at'] = 1
+            self.status.write_text(json.dumps(state))
+            modules.apply(self.root)
+            self.assertEqual(len([c for c in calls if c[0][-1] == 'tuic']), 4)
+            again = json.loads(self.status.read_text())['backoff']['tuic']
+            self.assertEqual(again['attempts'], 2)
+        # Новый порт от администратора — сразу, без ожидания.
+        with patch.object(modules, 'bindings', return_value=dict(self.ports, tuic=9555)), \
+             patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as ok:
+            modules.apply(self.root)
+            self.assertTrue([c for c in ok.call_args_list if c.args[1][:1] == ['up'] and c.args[1][-1] == 'tuic'])
+        state = json.loads(self.status.read_text())
+        self.assertNotIn('tuic', state.get('backoff', {}))
+        self.assertNotIn('tuic', state['errors'])

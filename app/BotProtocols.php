@@ -449,11 +449,19 @@ trait BotProtocols
             $this->t('Выключатель Shadowsocks отключает также Cloak и simple-tls в его контейнере.', 'The Shadowsocks switch also disables Cloak and simple-tls in its container.'),
             $this->t('Выключатель TeleMT отключает обычный MTProto и WEB. При ручном Docker ядро останавливается, контейнер остановите вручную.', 'The TeleMT switch disables both native MTProto and WEB. With manual Docker the core stops; stop the container yourself.'),
             $this->t('IKEv2 и L2TP используют один контейнер IPsec. Он нужен, пока включён хотя бы один из них.', 'IKEv2 and L2TP share one IPsec container. It is needed while at least one of them is on.')];
-        $path = dirname($this->protocolModulesFile) . '/protocol-services.status.json';
-        $status = is_file($path) ? ManagedProtocol::readJson($path) : [];
-        if (($status['settings'] ?? null) !== $settings || empty($status['ok'])) {
-            $text[] = $this->t('Ожидается применение настроек службой управления.', 'Waiting for the management service to apply the settings.');
-            if (!empty($status['failed_service'])) $text[] = $this->t('Не удалось применить: ', 'Could not apply: ') . self::esc($status['failed_service']);
+        $status = $this->protocolModulesStatus();
+        // Без учёта порядка ключей: хост дописывает модуль, которого не было в
+        // прежнем статусе, в конец, и строгое сравнение навсегда оставляло
+        // «ожидается применение» при уже применённых настройках.
+        if (($status['settings'] ?? null) != $settings || empty($status['ok'])) {
+            $failed = array_filter((array) ($status['errors'] ?? []), static fn($code) => $code !== 'operation_pending');
+            if (!$failed) $text[] = '⏳ ' . $this->t('Ожидается применение настроек службой управления. Включение может занять несколько минут: образ скачивается при первом запуске.',
+                'Waiting for the management service to apply the settings. Turning on may take a few minutes: the image is pulled on first start.');
+            foreach ($failed as $key => $code) {
+                $retry = (int) ($status['backoff'][$key]['retry_at'] ?? 0);
+                $text[] = '⚠️ ' . self::esc(ProtocolModules::LABELS[$key] ?? (string) $key) . ': ' . $this->protocolModuleErrorText((string) $code)
+                    . ($retry > time() ? $this->t('. Повтор после ', '. Retry after ') . gmdate('H:i', $retry) . ' UTC' : '');
+            }
         }
         $buttons = [];
         foreach (ProtocolModules::LABELS as $key => $label) {
@@ -465,8 +473,44 @@ trait BotProtocols
         foreach (ManagedProtocol::NAMES as $key => $label) {
             $buttons[] = [['text' => ($settings[$key] ? '🟢 ' : '🔴 ') . $label, 'callback_data' => "/protocol $key"]];
         }
+        $buttons[] = [['text' => '🔄 ' . $this->t('Обновить', 'Refresh'), 'callback_data' => '/protocolModules']];
         $buttons[] = [['text' => $this->i18n('back'), 'callback_data' => '/menu config']];
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n\n", $text), $buttons);
+    }
+
+    private function protocolModulesStatus(): array
+    {
+        $path = dirname($this->protocolModulesFile) . '/protocol-services.status.json';
+        try { return is_file($path) ? ManagedProtocol::readJson($path) : []; } catch (Throwable $e) { return []; }
+    }
+
+    private function protocolModuleErrorText(string $code): string
+    {
+        return match ($code) {
+            'port_unavailable' => $this->t('порт занят — выберите другой в настройках протокола', 'the port is busy; choose another in the protocol settings'),
+            'invalid_protocol_port' => $this->t('неверный порт в настройках протокола', 'invalid port in the protocol settings'),
+            'certificate_copy_failed' => $this->t('не удалось подготовить сертификат TLS', 'could not prepare the TLS certificate'),
+            'operation_failed_rolled_back' => $this->t('с новым портом не запустился — работает на прежнем', 'did not start with the new port; it runs on the previous one'),
+            'operation_failed' => $this->t('Docker не выполнил операцию (образ, том или порт); подробности — в журнале systemd службы vpnbot',
+                'Docker could not complete the operation (image, volume or port); details are in the systemd log of the vpnbot service'),
+            default => self::serviceErrorText($code),
+        };
+    }
+
+    /** Ждёт, пока хост применит выключатели (те же сроки, что у портов); false — не дождались. */
+    private function awaitProtocolModules(): bool
+    {
+        $deadline = microtime(true) + ($this->hostWorkerAlive() ? $this->portApplyWait : 0);
+        while (true) {
+            try { $settings = (new ProtocolModules($this->protocolModulesFile))->read(); } catch (Throwable $e) { return true; }
+            $status = $this->protocolModulesStatus();
+            $errors = (array) ($status['errors'] ?? []);
+            if (($status['settings'] ?? null) == $settings && !in_array('operation_pending', $errors, true)) return true;
+            if ($errors && !in_array('operation_pending', $errors, true) && ($status['settings'] ?? null) != $settings
+                && !array_diff_key(array_diff_assoc($settings, (array) ($status['settings'] ?? [])), $errors)) return true;
+            if (microtime(true) >= $deadline) return false;
+            usleep(500000);
+        }
     }
 
     public function protocolModulesToggle(string $module): void
@@ -479,6 +523,8 @@ trait BotProtocols
             elseif ($module === 'telemt') $this->toggleTelemtService();
             else $modules->toggle($module);
             $this->protocolModulesMenu();
+            // Ответ сразу: дождаться хоста и перерисовать меню с итогом.
+            if ($this->awaitProtocolModules()) $this->protocolModulesMenu();
         } catch (Throwable $e) {
             error_log('protocolModulesToggle: ' . get_class($e) . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
             $this->protocolError($this->t('Не удалось сохранить настройки протоколов.', 'Could not save the protocol settings.'), '/protocolModules');

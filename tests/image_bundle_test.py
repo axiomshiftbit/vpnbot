@@ -82,6 +82,28 @@ class ImageBundleTests(unittest.TestCase):
             bundle.activate(self.root, changed)
         self.assertEqual(original, bundle.read(active))
 
+    def test_release_with_a_new_container_image_is_accepted_by_the_installed_updater(self):
+        # Обновление выполняет установленный код: образ контейнера, которого он
+        # не знает, не должен отменять обновление, а в Compose он не попадает.
+        newer = candidate(); newer['run'] += 1
+        for name in ('turn', 'call'): newer['images'][name] = bundle.REGISTRY + name + '@sha256:' + 'c' * 64
+        self.assertEqual(newer, bundle.validate(newer))
+        self.assertNotIn(bundle.REGISTRY + 'turn@sha256:' + 'c' * 64, json.dumps(bundle.overlay(newer)))
+        active = self.root / 'update/image-bundle.json'
+        bundle.atomic(active, bundle.canonical(candidate()))
+        with patch.object(bundle, 'command', return_value=newer['source']): bundle.activate(self.root, newer)
+        self.assertEqual(newer, bundle.read(active))
+        # Кандидат CI — ровно свой набор: лишний образ там ошибка сборки.
+        with self.assertRaises(ValueError): bundle.validate(newer, exact=True)
+        # Отсутствие известного образа, неверное имя или ссылка — по-прежнему отказ.
+        for mutation in ('missing', 'name', 'digest', 'many'):
+            value = json.loads(json.dumps(newer))
+            if mutation == 'missing': del value['images']['php']
+            if mutation == 'name': value['images']['../x'] = bundle.REGISTRY + '../x@sha256:' + 'c' * 64
+            if mutation == 'digest': value['images']['turn'] = bundle.REGISTRY + 'php@sha256:' + 'c' * 64
+            if mutation == 'many': value['images'].update({f'n{i}': bundle.REGISTRY + f'n{i}@sha256:' + 'c' * 64 for i in range(20)})
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError): bundle.validate(value)
+
     def test_bundle_without_snolc_is_accepted_only_as_previous(self):
         # Комплекты, выпущенные до возвращения snolc, нужны только для отката:
         # текущий комплект обязан закрепить образ каждого сервиса.

@@ -57,6 +57,10 @@
 /config/protocols/
 /config/protocol-services*.json
 /config/protocol-services*.lock
+# Запрос и итог смены портов без перезапуска (scripts/protocol_modules.py apply_ports).
+/config/port-apply*
+# Временные файлы статусов хостового цикла (scripts/protocol_modules.py write_status).
+/config/.*.tmp
 /config/upstream.lock
 /config/openvpn/*
 !/config/openvpn/.gitkeep

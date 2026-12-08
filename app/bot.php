@@ -9,6 +9,7 @@ require_once __DIR__ . '/PanelPasswordVault.php';
 require_once __DIR__ . '/BotHysteria.php';
 require_once __DIR__ . '/BotAccessPolicies.php';
 require_once __DIR__ . '/BotServiceDiagnostics.php';
+require_once __DIR__ . '/BotServiceChecks.php';
 require_once __DIR__ . '/BotAccessBatch.php';
 require_once __DIR__ . '/BotAccessPreview.php';
 require_once __DIR__ . '/BotAccessGroups.php';
@@ -42,6 +43,7 @@ class Bot
     use BotHysteria;
     use BotAccessPolicies;
     use BotServiceDiagnostics;
+    use BotServiceChecks;
     use BotAccessBatch;
     use BotAccessPreview;
     use BotAccessGroups;
@@ -948,6 +950,9 @@ class Bot
             case preg_match('~^/pf (anytls|shadowtls)(?: (show|reset|pick))?(?: ([0-9]{1,2}))?$~D', $this->input['callback'], $m):
                 $this->protocolFingerprintShortcut = true;
                 $this->protocolOptions($m[1], $m[2] ?? 'show', 'client.fingerprint', $m[3] ?? '');
+                break;
+            case $this->input['callback'] === '/checks':
+                $this->serviceChecks();
                 break;
             case preg_match('~^/protocolModules(?: ([a-z0-9]+))?$~D', $this->input['callback'], $m):
                 if ($this->admin) {
@@ -6930,9 +6935,7 @@ NFT;
             return;
         }
         $this->setEnvVar('STLSPORT', (string) $port);
-        $this->pacConfUpdate(function (&$pac) {
-            $pac['restart'] = 1;
-        });
+        $this->queuePortApply(['ss']);
         $this->menu('ss');
     }
 
@@ -7440,9 +7443,7 @@ NFT;
             $c['BindAddr'] = [":$port"];
             $this->setCloakConfig($c);
         }
-        $this->pacConfUpdate(function (&$pac) {
-            $pac['restart'] = 1;
-        });
+        $this->queuePortApply(['ss']);
         $this->menu('ss');
     }
 
@@ -9898,7 +9899,7 @@ NFT;
             }
             if (array_key_exists('ports', $json)) {
                 try {
-                    if ($this->restoreBackupPorts($json['ports'])) $out[] = $this->t('Порты восстановлены: примените их кнопкой «Перезапуск» в меню портов.', 'Ports restored: apply them with the Restart button in the ports menu.');
+                    if ($this->restoreBackupPorts($json['ports'])) $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
                 } catch (Throwable $error) { $failed('Ports'); }
             }
             foreach ($this->verifyBackupServices($json) as $protocol) $failed($protocol);
@@ -38096,6 +38097,7 @@ DNS-over-HTTPS with IP:
 
         $data = [
             [['text' => $this->t('Протоколы и контейнеры', 'Protocols and containers'), 'callback_data' => '/protocolModules']],
+            [['text' => '🌍 ' . $this->t('Доступность сервисов', 'Service availability'), 'callback_data' => '/checks']],
             [
                 [
                     'text'          => $conf['domain'] ? "{$this->i18n('delete')} {$conf['domain']}" : $this->i18n('install domain'),
@@ -38383,7 +38385,11 @@ DNS-over-HTTPS with IP:
             if ($pending) $text[] = $this->t("$name: ожидается применение внешнего порта; при занятом порте служба сохранит прежнюю привязку.", "$name: waiting for the external port to be applied; if the port is busy, the service keeps the previous binding.");
         }
         $text[] = $this->t('Mieru, TUIC, ShadowTLS, snolc и MASQUE: те же внешние порты, что в настройках протокола. AnyTLS: общий 443/TCP (SNI), отдельная смена недоступна.', 'Mieru, TUIC, ShadowTLS, snolc and MASQUE: the same external ports as in the protocol settings. AnyTLS: shared 443/TCP (SNI), a separate change is not available.');
-        if (!empty($pac['restart'])) {
+        [$notes, $offerRestart] = $this->portApplyNotes();
+        foreach ($notes as $note) $text[] = self::esc($note);
+        // «Перезапуск» — запасной путь: флаг от прежней версии бота или отказ
+        // пересоздания на хосте.
+        if (!empty($pac['restart']) || $offerRestart) {
             $data[] = [
                 [
                     'text'          => $this->i18n('restart'),
@@ -38391,6 +38397,10 @@ DNS-over-HTTPS with IP:
                 ],
             ];
         }
+        $data[] = [[
+            'text'          => '🔄 ' . $this->t('Обновить', 'Refresh'),
+            'callback_data' => "/ports",
+        ]];
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -38469,10 +38479,7 @@ DNS-over-HTTPS with IP:
             file_put_contents($f, $this->emitComposeWithOverrides($c, $overrides));
         }
 
-        $this->pacConfUpdate(function (&$pac) {
-            $pac['restart'] = 1;
-        });
-        $this->ports();
+        $this->applyPortsNow([$container]);
     }
 
     public function setPort($port, $container)
@@ -38569,10 +38576,140 @@ DNS-over-HTTPS with IP:
             $this->setEnvVar('OVPNPORT', (string) $listen);
         }
 
-        $this->pacConfUpdate(function (&$pac) {
-            $pac['restart'] = 1;
-        });
+        $this->applyPortsNow([$container]);
+    }
+
+    // ── Смена порта без перезапуска всего проекта ───────────────────────────
+    // Docker не меняет публикацию у запущенного контейнера. Бот не получает
+    // Docker API (это root хоста): он только ставит запрос, а цикл update.sh на
+    // хосте (scripts/protocol_modules.py apply_ports) пересоздаёт названные
+    // сервисы тем же Compose, что make start, проверив, что новый порт свободен,
+    // и откатив прежний, если контейнер с новым не поднялся.
+    public const PORT_APPLY_SERVICES = ['wg', 'wg1', 'ad', 'telemt', 'hy', 'tt', 'ovpn', 'ss', 'dnstt', 'ipsec'];
+
+    protected function portApplyFile(string $name): string
+    {
+        return dirname($this->protocolModulesFile) . '/port-apply.' . $name . '.json';
+    }
+
+    /** Ставит сервисы в очередь хоста; ещё не взятые им запросы объединяются. */
+    public function requestPortApply(array $services): bool
+    {
+        $services = array_values(array_intersect(self::PORT_APPLY_SERVICES, $services));
+        if (!$services) return true;
+        $lock = @fopen(dirname($this->protocolModulesFile) . '/port-apply.lock', 'c');
+        if (!$lock || !flock($lock, LOCK_EX)) return false;
+        try {
+            $request = $this->portApplyRead('request');
+            $status  = $this->portApplyRead('status');
+            if (isset($request['id'], $request['services']) && is_array($request['services'])
+                && ($status['request'] ?? null) !== $request['id']) {
+                $services = array_values(array_intersect(self::PORT_APPLY_SERVICES, array_merge($request['services'], $services)));
+            }
+            ManagedProtocol::writeJson($this->portApplyFile('request'),
+                ['id' => bin2hex(random_bytes(8)), 'services' => $services, 'at' => time()]);
+            return true;
+        } catch (Throwable $e) {
+            error_log('port apply request: ' . $e->getMessage());
+            return false;
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    private function portApplyRead(string $name): array
+    {
+        $path = $this->portApplyFile($name);
+        if (!is_file($path)) return [];
+        try { return ManagedProtocol::readJson($path); } catch (Throwable $e) { return []; }
+    }
+
+    /** Сколько ждать итога хоста, прежде чем показать «применяется» (тесты ставят 0). */
+    public int $portApplyWait = 20;
+
+    /** Запрос + ожидание итога: ответ «✅ применено» / «⚠️ причина» сразу в меню портов. */
+    public function applyPortsNow(array $services): void
+    {
+        if (!$this->queuePortApply($services)) {
+            $this->ports('⚠️ ' . $this->t('Порт сохранён, но запрос на применение не записан: нажмите «Перезапуск».',
+                'The port is saved, but the apply request was not written: press Restart.'));
+            return;
+        }
         $this->ports();
+        if ($this->awaitPortApply()) $this->ports();
+    }
+
+    /** Без записанного запроса остаётся прежний путь — кнопка «Перезапуск». */
+    public function queuePortApply(array $services): bool
+    {
+        if ($this->requestPortApply($services)) return true;
+        $this->pacConfUpdate(static function (&$pac) { $pac['restart'] = 1; });
+        return false;
+    }
+
+    /** Цикл update.sh жив: apply_ports трогает свой статус на каждом проходе (не реже раза в 10 с). */
+    public function hostWorkerAlive(): bool
+    {
+        $path = $this->portApplyFile('status');
+        clearstatcache(true, $path);
+        $mtime = @filemtime($path);
+        return $mtime !== false && time() - $mtime < 60;
+    }
+
+    /** Ждёт, пока цикл на хосте обработает последний запрос; false — не дождались. */
+    public function awaitPortApply(): bool
+    {
+        $deadline = microtime(true) + ($this->hostWorkerAlive() ? $this->portApplyWait : 0);
+        while (true) {
+            $request = $this->portApplyRead('request');
+            if (!isset($request['id']) || ($this->portApplyRead('status')['request'] ?? null) === $request['id']) return true;
+            if (microtime(true) >= $deadline) return false;
+            usleep(500000);
+        }
+    }
+
+    /** Строки состояния для меню портов и признак «предложить полный перезапуск». */
+    public function portApplyNotes(): array
+    {
+        $names = ['wg' => 'WireGuard', 'wg1' => 'WireGuard 1', 'ad' => 'AdGuard DoT', 'telemt' => 'TeleMT',
+            'hy' => 'Hysteria', 'tt' => 'TrustTunnel', 'ovpn' => 'OpenVPN', 'ss' => 'Shadowsocks', 'dnstt' => 'dnstt', 'ipsec' => 'IPsec'];
+        $request = $this->portApplyRead('request');
+        $status  = $this->portApplyRead('status');
+        if (!isset($request['id'])) return [[], false];
+        $label = static fn(array $list) => implode(', ', array_map(static fn($s) => $names[$s] ?? $s, $list));
+        if (($status['request'] ?? null) !== $request['id']) {
+            $services = array_values(array_intersect(self::PORT_APPLY_SERVICES, (array) ($request['services'] ?? [])));
+            return [['⏳ ' . $this->t('Применяется: ', 'Applying: ') . $label($services) . '. '
+                . $this->t('Пересоздаётся только контейнер сервиса, бот и остальные службы работают. Обновите меню через несколько секунд.',
+                    'Only the service container is recreated; the bot and other services keep running. Refresh the menu in a few seconds.')], false];
+        }
+        // Итог показываем недолго: дальше он уже не новость.
+        if (time() - (int) ($status['at'] ?? 0) > 900) return [[], false];
+        $lines = [];
+        $restart = false;
+        foreach ((array) ($status['results'] ?? []) as $service => $result) {
+            $name = $names[$service] ?? (string) $service;
+            switch ($result['state'] ?? '') {
+                case 'applied':
+                    $lines[] = "✅ $name: " . $this->t('новый порт применён', 'the new port is applied');
+                    break;
+                case 'inactive':
+                    $lines[] = "ℹ️ $name: " . $this->t('служба выключена — порт применится при включении', 'the service is off; the port applies when it is turned on');
+                    break;
+                case 'port_unavailable':
+                    $lines[] = "⚠️ $name: " . $this->t('новый порт занят — служба осталась на прежнем; выберите другой', 'the new port is busy; the service kept the previous one; choose another');
+                    break;
+                case 'rolled_back':
+                    $lines[] = "⚠️ $name: " . $this->t('с новым портом служба не запустилась — возвращён прежний', 'the service did not start with the new port; the previous one is restored');
+                    break;
+                case 'failed':
+                    $lines[] = "❌ $name: " . $this->t('не применено — нажмите «Перезапуск»', 'not applied; press Restart');
+                    $restart = true;
+                    break;
+            }
+        }
+        return [$lines, $restart];
     }
 
     public function setUpstreamPortTt($port)
@@ -42930,9 +43067,7 @@ DNS-over-HTTPS with IP:
         // Контейнер ipsec читает .env через env_file — после `make r` (recreate)
         // start_ipsec.sh перепишет charon.port/port_nat_t. Флаг restart в pac
         // заставит бот напомнить про пересоздание (как у cloak/stls).
-        $this->pacConfUpdate(function (&$pac) {
-            $pac['restart'] = 1;
-        });
+        $this->queuePortApply(['ipsec']);
         $this->send(
             $this->input['chat'],
             $this->t("⚠️ nft на хосте правится вручную: define IPSEC_IKE = {$this->ipsecPorts()['ike']}, ", "⚠️ nft on the host is edited by hand: define IPSEC_IKE = {$this->ipsecPorts()['ike']}, ")

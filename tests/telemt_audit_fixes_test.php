@@ -24,7 +24,7 @@ class TelemtAuditFixesBot extends Bot
     {
         $this->root = $root; $this->i18n = $strings; $this->language = 'ru'; $this->admin = true; $this->adminRole = 'owner';
         $this->ip = '203.0.113.10'; $this->key = 'fixture';
-        $this->pac = "$root/pac.json"; $this->protocolModulesFile = "$root/modules.json";
+        $this->pac = "$root/pac.json"; $this->protocolModulesFile = "$root/modules.json"; $this->portApplyWait = 0;
         $this->ports = ['hy' => '443/udp', 'wg' => '51820/udp', 'wg1' => '51820/udp', 'ss' => '8388', 'ad' => '853', 'dnstt' => '53/udp', 'telemt' => '443'];
         $this->input = ['from' => 1, 'chat' => 1, 'message_id' => 2, 'callback_id' => 3, 'callback' => '', 'message' => '', 'username' => 'owner'];
         $this->input_raw = ['message' => ['chat' => ['type' => 'private', 'id' => 1]]];
@@ -352,7 +352,9 @@ try {
     $b = $fresh(); $publish('9443');
     $b->setPort('65535', 'telemt');
     $c = yaml_parse(file_get_contents("$root/compose"));
-    $check($c['services']['telemt']['ports'] === ['65535:443/tcp'] && $c['services']['telemt']['restart'] === 'always' && !empty($b->getPacConf()['restart']), 'T13: верхняя граница принимается, соседние параметры целы');
+    $request = json_decode((string) @file_get_contents("$root/port-apply.request.json"), true);
+    $check($c['services']['telemt']['ports'] === ['65535:443/tcp'] && $c['services']['telemt']['restart'] === 'always'
+        && ($request['services'] ?? null) === ['telemt'] && empty($b->getPacConf()['restart']), 'T13: верхняя граница принимается, соседние параметры целы, хост пересоздаёт только telemt');
     $b->setPort('0', 'telemt');
     $c = yaml_parse(file_get_contents("$root/compose"));
     $check(!isset($c['services']['telemt']['ports']) && $c['services']['telemt']['restart'] === 'always', 'T13: 0 снимает только публикацию');

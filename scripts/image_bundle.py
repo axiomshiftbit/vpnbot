@@ -28,6 +28,14 @@ IMAGES = sorted(set(SERVICES.values()))
 # содержат. Такой комплект допустим только как предыдущий (откат): текущий
 # обязан закрепить digest каждого сервиса.
 ABSENT_BEFORE = {'snolc'}
+# Образ, которого этот код ещё не знает (новый контейнер следующего выпуска).
+# Обновление и активацию выполняет код УСТАНОВЛЕННОЙ версии: со строгим
+# набором он отклонил бы выпуск с новым образом, и для каждого нового
+# контейнера понадобился бы промежуточный выпуск-мост (как 17b209e для snolc).
+# Такой образ принимается, но в Compose не попадает; отсутствие известного
+# образа по-прежнему отказ. Кандидат CI собирается ровно из своего набора.
+UNKNOWN_IMAGE = re.compile(r'[a-z][a-z0-9]{0,15}\Z')
+UNKNOWN_LIMIT = 16
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 
@@ -41,7 +49,7 @@ def fingerprint(bundle):
     return hashlib.sha256(canonical(bundle)).hexdigest()
 
 
-def validate(bundle, *, previous=False):
+def validate(bundle, *, previous=False, exact=False):
     if not isinstance(bundle, dict) or set(bundle) != {'schema', 'source', 'run', 'attempt', 'state_epoch', 'images'}:
         raise ValueError('invalid bundle fields')
     if bundle['schema'] != 1 or bundle['state_epoch'] != 1:
@@ -52,10 +60,13 @@ def validate(bundle, *, previous=False):
         raise ValueError('invalid build identity')
     images = bundle['images']
     expected = set(IMAGES)
-    if previous and isinstance(images, dict) and not ABSENT_BEFORE & set(images):
-        expected -= ABSENT_BEFORE
-    if not isinstance(images, dict) or set(images) != expected:
+    if previous and isinstance(images, dict):
+        expected -= ABSENT_BEFORE - set(images)
+    if not isinstance(images, dict) or not expected <= set(images):
         raise ValueError('incomplete image set')
+    unknown = set(images) - expected
+    if unknown and (exact or len(unknown) > UNKNOWN_LIMIT or not all(isinstance(n, str) and UNKNOWN_IMAGE.fullmatch(n) for n in unknown)):
+        raise ValueError('unexpected image in set')
     for name, ref in images.items():
         prefix = REGISTRY + name + '@'
         if not isinstance(ref, str) or not ref.startswith(prefix) or not DIGEST.fullmatch(ref[len(prefix):]):
@@ -63,8 +74,8 @@ def validate(bundle, *, previous=False):
     return bundle
 
 
-def read(path, *, previous=False):
-    return validate(json.loads(Path(path).read_text()), previous=previous)
+def read(path, *, previous=False, exact=False):
+    return validate(json.loads(Path(path).read_text()), previous=previous, exact=exact)
 
 
 def atomic(path, data):
@@ -349,7 +360,7 @@ def main():
                     or type(data['attempt']) is not int or not 1 <= data['attempt'] <= args.attempt:
                 raise ValueError('descriptor belongs to another build')
             images[data['image']] = REGISTRY + data['image'] + '@' + data['digest']
-        bundle = validate(dict(schema=1, source=args.source, run=args.run, attempt=args.attempt, state_epoch=1, images=images))
+        bundle = validate(dict(schema=1, source=args.source, run=args.run, attempt=args.attempt, state_epoch=1, images=images), exact=True)
         atomic(args.output, canonical(bundle))
     elif args.action == 'fetch':
         bundle = fetch(args.channel, args.output)
@@ -365,7 +376,8 @@ def main():
         if bundle is None:
             return
     else:
-        bundle = read(args.manifest)
+        # Кандидат CI (verify, admit, overlay стенда) — ровно свой набор образов.
+        bundle = read(args.manifest, exact=args.action != 'activate')
         if args.action == 'activate':
             activate(args.root, bundle)
         elif args.action == 'overlay':

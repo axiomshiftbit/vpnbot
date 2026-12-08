@@ -372,7 +372,7 @@ def sync_certificates(root, current):
             finally: temporary.unlink(missing_ok=True)
 
 
-def compose(s, arguments, capture=False, input_data=None, port_overrides=None):
+def compose(s, arguments, capture=False, input_data=None, port_overrides=None, extra_files=()):
     env = environment(s)
     for service, port in (port_overrides or {}).items(): env[service.upper() + '_PORT'] = str(port)
     # Import by path as tests and host workers can load this module from outside
@@ -382,6 +382,12 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None):
     bundle = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bundle)
     files = bundle.compose_files(Path.cwd(), env)
+    if extra_files:
+        # Явный -f отключает поиск файлов по умолчанию: перечисляем их сами.
+        if not files:
+            files = ['-f', 'docker-compose.yml']
+            if Path('docker-compose.override.yml').is_file(): files += ['-f', 'docker-compose.override.yml']
+        files = files + [part for f in extra_files for part in ('-f', str(f))]
     if files and arguments and arguments[0] == 'up' and '--no-build' not in arguments:
         arguments = [arguments[0], '--no-build'] + arguments[1:]
     starting = bool(arguments and arguments[0] == 'up')
@@ -420,95 +426,286 @@ def check_port(s, service, port):
 
 
 def apply(root):
-    desired = root / "config/protocol-services.json"
-    if not desired.exists():
-        return
     lock = open(root / "update/protocol-services.lock", "a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        current = settings(root)
-        if not current['ss']:
-            for filename in ('nginx.conf', 'nginx_default.conf'):
-                prepare_upstream(root, filename)
-        certificate_errors = {}
-        for service in ('anytls', 'tuic', 'masque'):
-            try: sync_certificates(root, current | {other: False for other in ('anytls', 'tuic', 'masque') if other != service})
-            except (OSError, ValueError, KeyError, TypeError): certificate_errors[service] = 'certificate_copy_failed'
-        status = root / "config/protocol-services.status.json"
-        previous = json.loads(status.read_text()) if status.exists() else {}
-        ports = bindings(root)
-        unchanged = previous.get("settings") == current and previous.get("bindings", {}) == ports and previous.get("ok") and not certificate_errors
-        missing = set()
-        checked_at = previous.get('checked_at', 0)
-        if unchanged:
-            if 0 <= time.time() - checked_at < 30:
-                return
-            actual = container_states(current)
-            missing = {service for service in SERVICES
-                       if (enabled(current, service) and actual.get(service) != 'running')
-                       or (not enabled(current, service) and service in actual)}
-            checked_at = time.time()
-            if not missing:
-                write_status(status, previous | {'checked_at': checked_at})
-                return
-        old = previous.get("settings", {})
-        applied = old.copy()
-        applied_ports = previous.get('bindings', {}).copy()
-        failures = certificate_errors.copy()
-        pending_errors = previous.get('errors', {}).copy()
-        changed = []
-        for service in SERVICES:
-            same = old.get(service) == current[service]
-            same = same and previous.get("bindings", {}).get(service) == ports.get(service)
-            if service == "ipsec":
-                same = same and all(old.get(k) == current[k] for k in ("l2tp", "ikev2"))
-            pending = pending_errors.get(service, '')
-            if same and service in old and service not in missing and pending not in ('operation_pending', 'operation_failed', 'operation_failed_rolled_back'):
-                continue
-            # Persist intent before Docker: an interrupted operation must be retried
-            # even if the user has since switched back to the previous settings.
-            write_status(status, {"ok": False, "settings": applied, "bindings": applied_ports, "changed": changed,
-                                  "errors": pending_errors | failures | {service: 'operation_pending'},
-                                  "failed_service": next(iter(failures), None)})
-            if enabled(current, service):
-                if service in ('mieru', 'tuic', 'shadowtls', 'snolc', 'masque'):
-                    if service not in ports:
-                        failures[service] = 'invalid_protocol_port'
-                        continue
-                    if previous.get('bindings', {}).get(service) != ports[service]:
-                        try: check_port(current, service, ports[service])
-                        except (OSError, RuntimeError, subprocess.SubprocessError):
-                            failures[service] = 'port_unavailable'
-                            continue
-                result = compose(current, ["up", "-d", "--no-deps", service], capture=True)
-            else:
-                # Explicit service names activate profiles for stop/rm, never for a pull.
-                result = compose(current, ["stop", "--timeout", "45" if service == 'telemt' else "10", service], capture=True)
-                if result.returncode == 0:
-                    result = compose(current, ["rm", "--force", service], capture=True)
-            if result.returncode != 0:
-                prior_port = previous.get('bindings', {}).get(service)
-                rolled_back = False
-                if old.get(service) and prior_port and prior_port != ports.get(service):
-                    rolled_back = compose(current, ['up', '-d', '--no-deps', service], capture=True,
-                                          port_overrides={service: prior_port}).returncode == 0
-                failures[service] = 'operation_failed_rolled_back' if rolled_back else 'operation_failed'
-                continue
-            applied[service] = current[service]
-            pending_errors.pop(service, None)
-            if service == 'ipsec':
-                for key in ('ikev2', 'l2tp'): applied[key] = current[key]
-            if service in ports: applied_ports[service] = ports[service]
-            else: applied_ports.pop(service, None)
-            changed.append(service)
-        # A disabled OpenConnect may later return with the same address. Refresh the
-        # AdGuard route that was absent when AdGuard itself started.
-        if "oc" in changed and current["oc"]:
-            compose(current, ["exec", "-T", "ad", "sh", "-c", 'address=$(getent hosts oc | awk "{print \\$1}"); [ -z "$address" ] || ip route replace 10.0.2.0/24 via "$address"'], capture=True)
-        write_status(status, {"ok": not failures, "settings": applied, "bindings": applied_ports, "changed": changed,
-                              "errors": failures, "failed_service": next(iter(failures), None), 'checked_at': checked_at})
+        failure = None
+        # Сбой одного шага не должен останавливать второй: модули и порты
+        # независимы, а исключение всё равно вернётся вызвавшему.
+        for step in (apply_modules, apply_ports):
+            try: step(root)
+            except Exception as error: failure = failure or error
+        if failure: raise failure
     finally:
         lock.close()
+
+
+def apply_modules(root):
+    desired = root / "config/protocol-services.json"
+    if not desired.exists():
+        return
+    current = settings(root)
+    if not current['ss']:
+        for filename in ('nginx.conf', 'nginx_default.conf'):
+            prepare_upstream(root, filename)
+    certificate_errors = {}
+    for service in ('anytls', 'tuic', 'masque'):
+        try: sync_certificates(root, current | {other: False for other in ('anytls', 'tuic', 'masque') if other != service})
+        except (OSError, ValueError, KeyError, TypeError): certificate_errors[service] = 'certificate_copy_failed'
+    status = root / "config/protocol-services.status.json"
+    previous = json.loads(status.read_text()) if status.exists() else {}
+    ports = bindings(root)
+    unchanged = previous.get("settings") == current and previous.get("bindings", {}) == ports and previous.get("ok") and not certificate_errors
+    missing = set()
+    checked_at = previous.get('checked_at', 0)
+    if unchanged:
+        if 0 <= time.time() - checked_at < 30:
+            return
+        actual = container_states(current)
+        missing = {service for service in SERVICES
+                   if (enabled(current, service) and actual.get(service) != 'running')
+                   or (not enabled(current, service) and service in actual)}
+        checked_at = time.time()
+        if not missing:
+            write_status(status, previous | {'checked_at': checked_at})
+            return
+    old = previous.get("settings", {})
+    applied = old.copy()
+    applied_ports = previous.get('bindings', {}).copy()
+    failures = certificate_errors.copy()
+    pending_errors = previous.get('errors', {}).copy()
+    # Отказ Docker (нет образа, неверный том, порт занят снаружи) повтором
+    # каждые 10 с не лечится, а откат после него пересоздавал службу дважды
+    # за проход. Повтор того же желаемого состояния — с растущей паузой;
+    # новое значение от администратора и прерванная операция — сразу.
+    backoff = {k: v for k, v in previous.get('backoff', {}).items() if isinstance(v, dict)}
+    now = time.time()
+    changed = []
+    for service in SERVICES:
+        same = old.get(service) == current[service]
+        same = same and previous.get("bindings", {}).get(service) == ports.get(service)
+        if service == "ipsec":
+            same = same and all(old.get(k) == current[k] for k in ("l2tp", "ikev2"))
+        pending = pending_errors.get(service, '')
+        if same and service in old and service not in missing and pending not in ('operation_pending', 'operation_failed', 'operation_failed_rolled_back'):
+            backoff.pop(service, None)
+            continue
+        want = [current[service], ports.get(service)] + ([current['l2tp'], current['ikev2']] if service == 'ipsec' else [])
+        held = backoff.get(service)
+        if held and held.get('want') == want and pending in ('operation_failed', 'operation_failed_rolled_back') \
+                and now < held.get('retry_at', 0):
+            failures[service] = pending
+            continue
+        if held and held.get('want') != want:
+            backoff.pop(service)
+        # Persist intent before Docker: an interrupted operation must be retried
+        # even if the user has since switched back to the previous settings.
+        write_status(status, {"ok": False, "settings": applied, "bindings": applied_ports, "changed": changed,
+                              "errors": pending_errors | failures | {service: 'operation_pending'},
+                              "failed_service": next(iter(failures), None), 'backoff': backoff})
+        if enabled(current, service):
+            if service in ('mieru', 'tuic', 'shadowtls', 'snolc', 'masque'):
+                if service not in ports:
+                    failures[service] = 'invalid_protocol_port'
+                    continue
+                if previous.get('bindings', {}).get(service) != ports[service]:
+                    try: check_port(current, service, ports[service])
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                        failures[service] = 'port_unavailable'
+                        continue
+            result = compose(current, ["up", "-d", "--no-deps", service], capture=True)
+        else:
+            # Explicit service names activate profiles for stop/rm, never for a pull.
+            result = compose(current, ["stop", "--timeout", "45" if service == 'telemt' else "10", service], capture=True)
+            if result.returncode == 0:
+                result = compose(current, ["rm", "--force", service], capture=True)
+        if result.returncode != 0:
+            prior_port = previous.get('bindings', {}).get(service)
+            rolled_back = False
+            if old.get(service) and prior_port and prior_port != ports.get(service):
+                rolled_back = compose(current, ['up', '-d', '--no-deps', service], capture=True,
+                                      port_overrides={service: prior_port}).returncode == 0
+            failures[service] = 'operation_failed_rolled_back' if rolled_back else 'operation_failed'
+            # Только запуск: повтор stop/rm простоя не даёт, его сбой обычно временный.
+            if enabled(current, service):
+                attempts = backoff.get(service, {}).get('attempts', 0) + 1
+                backoff[service] = {'want': want, 'attempts': attempts,
+                                    'retry_at': now + min(1800, 60 * 2 ** (attempts - 1))}
+            continue
+        backoff.pop(service, None)
+        applied[service] = current[service]
+        pending_errors.pop(service, None)
+        if service == 'ipsec':
+            for key in ('ikev2', 'l2tp'): applied[key] = current[key]
+        if service in ports: applied_ports[service] = ports[service]
+        else: applied_ports.pop(service, None)
+        changed.append(service)
+    # A disabled OpenConnect may later return with the same address. Refresh the
+    # AdGuard route that was absent when AdGuard itself started.
+    if "oc" in changed and current["oc"]:
+        compose(current, ["exec", "-T", "ad", "sh", "-c", 'address=$(getent hosts oc | awk "{print \\$1}"); [ -z "$address" ] || ip route replace 10.0.2.0/24 via "$address"'], capture=True)
+    # Порядок ключей как в DEFAULTS: бот сравнивает статус с настройками.
+    applied = {key: applied[key] for key in DEFAULTS if key in applied} | {k: v for k, v in applied.items() if k not in DEFAULTS}
+    write_status(status, {"ok": not failures, "settings": applied, "bindings": applied_ports, "changed": changed,
+                          "errors": failures, "failed_service": next(iter(failures), None), 'checked_at': checked_at,
+                          'backoff': backoff})
+
+
+# ── Смена порта без перезапуска всего проекта ────────────────────────────────
+# Бот пишет config/port-apply.request.json ({"id", "services"}) после правки
+# docker-compose.override.yml или портов в .env. Docker не меняет публикацию у
+# запущенного контейнера, поэтому пересоздаём только названный сервис тем же
+# Compose, что и make start (те же файлы, образы комплекта и окружение). Бот
+# Docker API не получает: всё делает этот процесс на хосте.
+PORT_SERVICES = ('wg', 'wg1', 'ad', 'telemt', 'hy', 'tt', 'ovpn', 'ss', 'dnstt', 'ipsec')
+# Порты, которые сервис читает из окружения, а не из публикации Docker.
+PORT_ENV = {'ipsec': ('IPSECIKEPORT', 'IPSECNATTPORT')}
+PORT_REQUEST = 'config/port-apply.request.json'
+PORT_STATUS = 'config/port-apply.status.json'
+
+
+def published(entries):
+    """Публикация в одном виде для compose config и docker inspect."""
+    result = set()
+    for item in entries:
+        host = item.get('host_ip') or ''
+        result.add(('' if host in ('0.0.0.0', '::') else host, str(item['published']), int(item['target']),
+                    item.get('protocol') or 'tcp'))
+    return result
+
+
+def inspect_bindings(bindings):
+    entries = []
+    for key, values in (bindings or {}).items():
+        target, _, protocol = key.partition('/')
+        for value in values or []:
+            if value.get('HostPort'):
+                entries.append({'host_ip': value.get('HostIp') or '', 'published': value['HostPort'],
+                                'target': int(target), 'protocol': protocol or 'tcp'})
+    return published(entries)
+
+
+def desired_service(current, service):
+    result = compose(current, ['config', '--format', 'json'], capture=True)
+    result.check_returncode()
+    config = json.loads(result.stdout)['services'].get(service)
+    if config is None:
+        return None
+    environment = config.get('environment') or {}
+    return {'ports': published(config.get('ports') or []),
+            'env': {key: str(environment.get(key) or '') for key in PORT_ENV.get(service, ())}}
+
+
+def actual_service(current, service):
+    ids = compose(current, ['ps', '--all', '-q', service], capture=True)
+    ids.check_returncode()
+    ids = ids.stdout.split()
+    if len(ids) != 1:
+        return None
+    raw = subprocess.run(['docker', 'inspect', '--format',
+                          '{"running":{{json .State.Running}},"ports":{{json .HostConfig.PortBindings}},"env":{{json .Config.Env}}}',
+                          ids[0].decode() if isinstance(ids[0], bytes) else ids[0]],
+                         capture_output=True, check=True, text=True).stdout
+    value = json.loads(raw)
+    env = dict(item.split('=', 1) for item in value.get('env') or [] if '=' in item)
+    return {'running': bool(value.get('running')), 'ports': inspect_bindings(value.get('ports')),
+            'env': {key: env.get(key, '') for key in PORT_ENV.get(service, ())}}
+
+
+def ports_free(added, own_ids=()):
+    """Новые порты свободны: их не публикует чужой контейнер и не держит процесс хоста."""
+    for host, port, _, protocol in added:
+        used = subprocess.run(['docker', 'ps', '--filter', f'publish={port}/{protocol}', '--format', '{{.ID}}'],
+                              capture_output=True, check=True, text=True).stdout.split()
+        if any(not any(own.startswith(uid) for own in own_ids) for uid in used):
+            return False
+        if used:
+            continue
+        # Диапазон (ручная правка override): проверяем сокетом, только если он короткий.
+        first, _, last = port.partition('-')
+        numbers = range(int(first), int(last or first) + 1)
+        for number in numbers if len(numbers) <= 64 else ():
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if protocol == 'udp' else socket.SOCK_STREAM) as probe:
+                try: probe.bind((host or '0.0.0.0', number))
+                except OSError: return False
+    return True
+
+
+def rollback_overlay(root, service, ports):
+    """Временный compose-файл с прежней публикацией сервиса (JSON — подмножество YAML)."""
+    entries = [{'target': target, 'published': port, 'protocol': protocol} | ({'host_ip': host} if host else {})
+               for host, port, target, protocol in sorted(ports)]
+    path = root / 'update' / f'port-rollback-{service}.yml'
+    body = f'services:\n  {service}:\n    ports: !override {json.dumps(entries)}\n'
+    temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+    with open(temporary, 'x') as stream:
+        stream.write(body)
+    os.replace(temporary, path)
+    return path
+
+
+def apply_port_service(root, current, service):
+    if service in SERVICES and not enabled(current, service):
+        # Выключенный модуль не трогаем: явное имя в `compose up` включило бы
+        # его профиль. Новая публикация применится при включении.
+        return {'state': 'inactive'}
+    want = desired_service(current, service)
+    if want is None:
+        return {'state': 'inactive'}
+    have = actual_service(current, service)
+    if have is not None and have['running'] and have['ports'] == want['ports'] and have['env'] == want['env']:
+        return {'state': 'unchanged', 'ports': sorted(map(list, want['ports']))}
+    own = compose(current, ['ps', '--all', '-q', service], capture=True).stdout.split()
+    own = [x.decode() if isinstance(x, bytes) else x for x in own]
+    previous = have['ports'] if have else set()
+    added = {item for item in want['ports'] if (item[1], item[3]) not in {(p[1], p[3]) for p in previous}}
+    if not ports_free(added, own):
+        return {'state': 'port_unavailable', 'ports': sorted(map(list, previous))}
+    result = compose(current, ['up', '-d', '--no-deps', service], capture=True)
+    after = actual_service(current, service) if result.returncode == 0 else None
+    if after is not None and after['running'] and after['ports'] == want['ports']:
+        return {'state': 'applied', 'ports': sorted(map(list, after['ports']))}
+    # Не поднялся с новой публикацией — возвращаем прежнюю, пока бот не задаст
+    # другой порт. Прежнее окружение (PORT_ENV) откатить нечем: только отчёт.
+    if have is not None and have['running']:
+        overlay = rollback_overlay(root, service, previous)
+        try:
+            back = compose(current, ['up', '-d', '--no-deps', service], capture=True, extra_files=(overlay,))
+        finally:
+            overlay.unlink(missing_ok=True)
+        if back.returncode == 0:
+            return {'state': 'rolled_back', 'ports': sorted(map(list, previous))}
+    return {'state': 'failed', 'ports': sorted(map(list, previous))}
+
+
+def apply_ports(root):
+    # Пульс для бота: цикл жив, ждать итога смены порта имеет смысл. Проход
+    # идёт не реже раза в 10 с; mtime меняется без перезаписи содержимого.
+    status_path = root / PORT_STATUS
+    if status_path.is_file() and not status_path.is_symlink(): os.utime(status_path, follow_symlinks=False)
+    else: write_status(status_path, {})
+    request_path = root / PORT_REQUEST
+    if not request_path.exists():
+        return
+    try:
+        request = json.loads(request_path.read_text())
+        rid = request['id']
+        services = [s for s in request['services'] if s in PORT_SERVICES]
+        if not isinstance(rid, str) or not re.fullmatch(r'[0-9a-f]{16,64}', rid) or not isinstance(request['services'], list):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    try: previous = json.loads(status_path.read_text()) if status_path.exists() else {}
+    except (OSError, ValueError): previous = {}
+    if previous.get('request') == rid:
+        return
+    current = settings(root)
+    results = {}
+    for service in dict.fromkeys(services):
+        try: results[service] = apply_port_service(root, current, service)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            results[service] = {'state': 'failed'}
+    write_status(status_path, {'request': rid, 'results': results, 'at': int(time.time())})
 
 
 def confirm_snolc_port(root):
@@ -541,12 +738,22 @@ def confirm_snolc_port(root):
 
 
 def write_status(path, value):
-    temporary = path.with_suffix(".tmp")
-    with open(temporary, "w") as stream:
-        json.dump(value, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    # Каталог config/ доступен на запись контейнеру php: постоянное имя *.tmp
+    # позволило бы подложить символическую ссылку, и root хоста записал бы по
+    # ней. Новое случайное имя, без перехода по ссылкам; rename заменяет саму
+    # ссылку на месте статуса, а не её цель.
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(value, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try: os.unlink(temporary)
+        except OSError: pass
+        raise
 
 
 def filter_ipsec(text, ikev2=True, l2tp=True):

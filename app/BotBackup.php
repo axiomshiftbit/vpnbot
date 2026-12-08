@@ -591,7 +591,7 @@ trait BotBackup
         foreach ($ports['env'] ?? [] as $value) if (!is_int($value) || $value < 1 || $value > 65535) throw $invalid();
     }
 
-    /** Writes the saved port bindings; like the port menu, they apply after the restart offered there.
+    /** Writes the saved port bindings; like the port menu, the host recreates only the affected containers.
      *  A service missing from the section keeps this server's binding; null removes the custom one. */
     private function restoreBackupPorts(array $ports): bool
     {
@@ -612,6 +612,10 @@ trait BotBackup
         }
         $changed = false;
         $now = $content !== '' ? yaml_parse($content) : [];
+        $services = [];
+        foreach (self::BACKUP_PORT_SERVICES as $service) {
+            if (($compose['services'][$service]['ports'] ?? null) != ($now['services'][$service]['ports'] ?? null)) $services[] = $service;
+        }
         if (($compose['services'] ?? []) != ($now['services'] ?? []) || $overrides != $this->detectComposeOverrides($content)) {
             $body = empty($compose['services']) ? '' : $this->emitComposeWithOverrides($compose, $overrides);
             if (file_put_contents($this->backupComposeFile, $body) !== strlen($body)) throw new RuntimeException('compose override not written');
@@ -623,9 +627,13 @@ trait BotBackup
             $this->setEnvVar($key, (string) $value);
             if ($key === 'TTPORT') $this->setUpstreamPortTt($value);
             else $this->setUpstreamPortOvpn($value);
+            $services[] = $key === 'TTPORT' ? 'tt' : 'ovpn';
             $changed = true;
         }
-        if ($changed) $this->pacConfUpdate(static function (&$pac) { $pac['restart'] = 1; });
+        // Только «!override» без смены списка портов — сервисы не названы:
+        // пересоздаём всё, что могло измениться.
+        if ($changed && !$services) $services = self::BACKUP_PORT_SERVICES;
+        if ($changed) $this->queuePortApply(array_unique($services));
         return $changed;
     }
 }

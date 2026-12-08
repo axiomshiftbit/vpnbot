@@ -11,6 +11,7 @@ final class BackupPortsBot extends Bot
     public function __construct(string $dir)
     {
         $this->backupComposeFile = "$dir/compose"; $this->backupEnvFile = "$dir/.env";
+        $this->protocolModulesFile = "$dir/protocol-services.json"; $this->portApplyWait = 0;
     }
     public function setEnvVar($key, $value) { $this->env[$key] = $value; }
     public function setUpstreamPortTt($port) { $this->upstream['tt'] = (int) $port; }
@@ -76,7 +77,15 @@ $check(preg_match('~tt:\s*\n\s+ports: !override~', $restored) === 1, 'restore ke
 $check(!isset($parsed['services']['wg1']), 'restore removes a custom port the copy does not have');
 $check($parsed['services']['ss']['ports'] === ['[::]:8999:8388'] && $parsed['services']['bar']['environment'] === ['C' => 'd'], 'restore keeps what the copy does not describe');
 $check($target->env === ['TTPORT' => '9555', 'OVPNPORT' => '1194'] && $target->upstream === ['tt' => 9555, 'ovpn' => 1194], 'restore syncs .env and upstream listen ports');
-$check(!empty($target->pacConf['restart']), 'restore offers the restart that applies the ports');
+$request = json_decode((string) @file_get_contents("$root/target/port-apply.request.json"), true);
+$check(($request['services'] ?? null) === ['wg', 'wg1', 'ad', 'hy', 'tt', 'ovpn'] && empty($target->pacConf['restart']),
+    'restore asks the host to recreate only the changed services: ' . json_encode($request['services'] ?? null));
+$noDir = new BackupPortsBot("$root/target");
+$noDir->protocolModulesFile = "$root/missing/protocol-services.json";
+file_put_contents("$root/target/.env", "TTPORT=1\nOVPNPORT=1194\n");
+$noDir->call('restoreBackupPorts', json_decode(json_encode($ports), true));
+$check(!empty($noDir->pacConf['restart']), 'request not written: the restart button is offered as before');
+file_put_contents("$root/target/.env", "VER=1\nTTPORT=9555\nOVPNPORT=1194\n");
 $again = new BackupPortsBot("$root/target");
 file_put_contents("$root/target/.env", "TTPORT=9555\nOVPNPORT=1194\n");
 $mtime = filemtime("$root/target/compose"); clearstatcache();

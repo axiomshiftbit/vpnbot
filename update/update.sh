@@ -254,7 +254,9 @@ do
         bash "$pwd/update/update.sh" &
         exit 0
     fi
-    if [[ -f "$pwd/scripts/protocol_modules.py" && -f "$pwd/config/protocol-services.json" ]]; then
+    # protocol-services.json не обязателен: apply применяет и смену портов
+    # (config/port-apply.request.json), а модули без файла настроек пропускает.
+    if [[ -f "$pwd/scripts/protocol_modules.py" ]]; then
         # VER — тот, с которым make start создал контейнеры: окружение цикла
         # унаследовано от процесса, запущенного до обновления, а git describe
         # удлиняет хеш, если после git fetch префикс стал неоднозначным, — и
@@ -274,7 +276,8 @@ do
         # реже раз в 10 с: там сверка контейнеров (~30 с) и копия продлённых
         # сертификатов. Неуспешный запуск (lock занят, ошибка) — через секунду.
         modules_inputs=$(stat -c '%n %y %s %i' "$pwd/config/protocol-services.json" "$pwd"/config/protocols/*/desired.json \
-            "$pwd/config/nginx.conf" "$pwd/config/nginx_default.conf" "$pwd/config/upstream.conf" 2>/dev/null)
+            "$pwd/config/nginx.conf" "$pwd/config/nginx_default.conf" "$pwd/config/upstream.conf" \
+            "$pwd/config/port-apply.request.json" 2>/dev/null)
         printf -v modules_now '%(%s)T' -1
         if [[ "$modules_inputs" != "${modules_seen-}" ]] || (( modules_now - ${modules_at:-0} >= 10 )); then
             if VER="${apply_ver:-$(git -C "$pwd" describe --tags --always 2>/dev/null || echo local)}" \
