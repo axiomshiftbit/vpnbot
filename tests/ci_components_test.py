@@ -255,6 +255,16 @@ class ComponentsTest(unittest.TestCase):
         pages = [url for url, _ in api.calls if 'AdguardTeam/AdGuardHome/releases' in url and '&page=' in url]
         self.assertEqual([urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['page'] for url in pages], [['1'], ['2']])
 
+    def test_release_notes_are_read_past_a_backport_to_the_pin_and_skip_candidates(self):
+        # Бэкпорт старой ветки создан позже: он на первой странице, а более новые
+        # выпуски, вышедшие раньше бэкпорта, — на второй.
+        pinned = components.pins()['AdGuard Home']
+        page_one = [(f'v99.0.{n}', False, 'no notes') for n in range(99, 0, -1)] + [('v0.107.99', False, 'CVE-2000-0002')]
+        page_two = [('v99.0.0-rc1', False, '### Security\n- CVE-2099-0009'), ('v98.0.0', False, '### Security\n- CVE-2098-0002'),
+                    (pinned, False, ''), ('v0.1.0', False, 'CVE-2000-0001')]
+        _, blocked = self.run_check(Api(releases={'AdguardTeam/AdGuardHome': page_one + page_two}))
+        self.assertEqual([b[2] for b in blocked], ['CVE-2098-0002'])
+
     def test_release_notes_of_freshness_only_tools_block_but_stale_slots_do_not(self):
         xray = components.pins()['Xray']
         api = Api(releases={'cbeuw/Cloak': [('v99.0.0', False, '## Security\n- GHSA-23cf-6789-ghjm')],

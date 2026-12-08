@@ -630,7 +630,7 @@ services:
             dockerfile: dockerfile/ocserv.dockerfile
             args:
                 image: ${IMAGE:-alpine:3.25}
-                OCSERV_VERSION: ${OCSERV_VERSION:-1.6.0}
+                OCSERV_VERSION: ${OCSERV_VERSION:-1.6.1}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro

@@ -32,9 +32,10 @@ GHSA-8xv2-p3c9-j63f, из-за которого вышел AdGuard Home v1.0.2, 
 
 Компиляторы Go и Rust, snolc, базовый Alpine и инструменты сборки проверяются
 только на свежесть (release/toolchain/git/alpine): уязвимости стандартной
-библиотеки Go и пакетов Rust находит Trivy в собранных бинарниках.
-Недоступный источник свежести не блокирует допуск — репозиторий snolc уже
-бывал недоступен.
+библиотеки Go и пакетов Rust находит Trivy в собранных бинарниках. У тех, что
+выпускаются на GitHub (release), сверяются ещё и описания новых выпусков:
+объявленное исправление безопасности блокирует допуск. Недоступный источник
+здесь не блокирует допуск — репозиторий snolc уже бывал недоступен.
 
 Каждая закреплённая версия (`*_VERSION`, `*_REF` в .env и ARG Dockerfile)
 обязана быть в COMPONENTS или в UNCHECKED с причиной — это проверяет тест.
@@ -318,9 +319,11 @@ RELEASE_IDENT = re.compile(r'\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[2-9cfghjmpqrvwx]{4})
 def release_notes_findings(repo, version, prefix, token):
     """Выпуски GitHub новее закреплённого с объявленным исправлением безопасности.
 
-    GitHub отдаёт выпуски от новых к старым: страницы читаются, пока не
-    встретится выпуск не новее закреплённого. Важность в описании не указана:
-    исправление уже выпущено, поэтому находка блокирует как HIGH."""
+    GitHub отдаёт выпуски по дате создания, а не по номеру: бэкпорт старой
+    ветки может стоять выше выпусков новее закреплённого. Поэтому страницы
+    читаются до самого закреплённого выпуска (или до конца списка).
+    Кандидаты (rc, beta…) без пометки prerelease не считаются. Важность в
+    описании не указана: исправление уже выпущено, находка блокирует как HIGH."""
     current, found, page = numbers(version), [], 1
     while True:
         data = fetch(f'https://api.github.com/repos/{repo}/releases?per_page=100&page={page}', token)
@@ -329,10 +332,11 @@ def release_notes_findings(repo, version, prefix, token):
         reached = False
         for item in data:
             tag = item.get('tag_name') or ''
-            if item.get('prerelease') or item.get('draft') or not tag.startswith(prefix) or not numbers(tag):
+            if item.get('prerelease') or item.get('draft') or not tag.startswith(prefix) or not numbers(tag) \
+                    or re.search(r'(?i)(rc|beta|alpha|pre|dev)', tag.removeprefix(prefix)):
                 continue
             if numbers(tag) <= current:
-                reached = True
+                reached = reached or numbers(tag) == current
                 continue
             notes = item.get('body') or ''
             if RELEASE_SECURITY.search(notes):
