@@ -47,6 +47,56 @@ trait BotTelegramApi
         $this->telegramApiStamp = $this->telegramApiFileStamp();
     }
 
+    /** A file of this bot from the Bot API: at most $max + 1 bytes, so the caller can reject an oversized one.
+     *  Same proxy and connect timeout as request(). A dropped connection or a 429/5xx answer is retried:
+     *  one network hiccup to api.telegram.org used to abort a restore. The URL carries the token and is
+     *  never logged. In panel mode the base is the local upload store and is read from disk. */
+    public function telegramFile(string $path, int $max): string|false
+    {
+        if (!preg_match('~^https?://~i', $this->file)) return @file_get_contents($this->file . $path, false, null, 0, $max + 1);
+        for ($attempt = 1; ; $attempt++) {
+            $body = '';
+            $ch = curl_init($this->file . $path);
+            curl_setopt_array($ch, [
+                CURLOPT_CONNECTTIMEOUT => 5,
+                // A stalled transfer fails like file_get_contents() did (60 s without data); a slow but
+                // moving one may take up to 10 minutes: a 20 MiB backup on a 1 Mbit/s link needs ~3.
+                CURLOPT_LOW_SPEED_LIMIT => 1024,
+                CURLOPT_LOW_SPEED_TIME  => 60,
+                CURLOPT_TIMEOUT         => 600,
+                CURLOPT_WRITEFUNCTION   => function ($ch, string $chunk) use (&$body, $max): int {
+                    $body .= $chunk;
+                    // Past the limit: stop downloading, the caller sees $max + 1 bytes and refuses.
+                    return strlen($body) > $max ? 0 : strlen($chunk);
+                },
+            ]);
+            if ($proxy = getenv('TELEGRAM_PROXY')) curl_setopt($ch, CURLOPT_PROXY, $proxy);
+            curl_exec($ch);
+            $curl = curl_errno($ch);
+            $http = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            if (strlen($body) > $max) return substr($body, 0, $max + 1);
+            if ($curl === 0 && $http === 200) return $body;
+            $transient = in_array($curl, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT,
+                CURLE_SSL_CONNECT_ERROR, CURLE_GOT_NOTHING, CURLE_SEND_ERROR, CURLE_RECV_ERROR, CURLE_PARTIAL_FILE], true)
+                || ($curl === 0 && ($http === 429 || $http >= 500));
+            if (!$transient || $attempt >= 3) {
+                error_log("telegramFile: http=$http curl=$curl attempts=$attempt");
+                return false;
+            }
+            sleep($attempt);
+        }
+    }
+
+    /** getFile with the same retry on a lost connection (request() returns no array then). */
+    public function telegramGetFile(string $id): ?array
+    {
+        for ($attempt = 1; ; $attempt++) {
+            $r = $this->request('getFile', ['file_id' => $id]);
+            if (is_array($r) || $attempt >= 3) return is_array($r) ? $r : null;
+            sleep($attempt);
+        }
+    }
+
     public function telegramApiFileStamp(): string
     {
         clearstatcache(true, $this->telegramApiFile);

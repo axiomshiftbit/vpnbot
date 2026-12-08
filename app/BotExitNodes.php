@@ -2934,10 +2934,10 @@ AWK;
     protected function exitImportDownload(): ?string
     {
         if (empty($this->input['file_id'])) return null;
-        $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
+        $r = $this->telegramGetFile((string) $this->input['file_id']);
         if (empty($r['ok']) || !is_string($r['result']['file_path'] ?? null) || ($r['result']['file_size'] ?? 0) > self::EXIT_IMPORT_MAX_BYTES) return null;
-        // В адресе файла — токен бота: предупреждение PHP не должно уйти в журнал.
-        $data = @file_get_contents($this->file . $r['result']['file_path'], false, null, 0, self::EXIT_IMPORT_MAX_BYTES + 1);
+        // В адресе файла — токен бота: telegramFile() его не журналирует.
+        $data = $this->telegramFile($r['result']['file_path'], self::EXIT_IMPORT_MAX_BYTES);
         return is_string($data) && strlen($data) <= self::EXIT_IMPORT_MAX_BYTES ? $data : null;
     }
 

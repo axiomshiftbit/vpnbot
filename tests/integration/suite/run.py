@@ -61,14 +61,27 @@ def check(group,name,ok):
  counts[group]+=1
  (O/'partial.json').write_text(json.dumps(counts))
 
-# Self-contained suites share their definitions with isolated.py. With
-# VPNBOT_NATIVE_SPLIT=core they run on separate runners instead of here.
+# Self-contained suites share their definitions with isolated.py. In a stand
+# part (VPNBOT_NATIVE_PART, servers of GitHub) they run on separate runners.
 spec=importlib.util.spec_from_file_location('isolated_cases',Path(__file__).with_name('isolated_cases.py'))
 isolated=importlib.util.module_from_spec(spec);spec.loader.exec_module(isolated)
-SPLIT=os.environ.get('VPNBOT_NATIVE_SPLIT','')
-if SPLIT not in ('','core'):raise RuntimeError('unknown native split')
+spec=importlib.util.spec_from_file_location('native_shards',Path(__file__).with_name('native_shards.py'))
+shards=importlib.util.module_from_spec(spec);spec.loader.exec_module(shards)
+PART=os.environ.get('VPNBOT_NATIVE_PART',shards.ALL)
+if PART!=shards.ALL and PART not in shards.STAND:raise RuntimeError('unknown native stand part')
+plan_errors=shards.validate(shards.published_cases(a.checkout))
+if plan_errors:raise RuntimeError('native plan: '+'; '.join(plan_errors))
+PLAN_BLOCKS=shards.blocks(PART);PLAN_PASSES=shards.passes(PART,shards.published_cases(a.checkout))
+done_blocks=[];done_passes={};(O/'blocks.json').write_text('[]');(O/'passes.json').write_text('{}')
+def block(name):
+ # Блок выполняется только в своей части; список выполненных уходит в отчёт части.
+ if name not in shards.BLOCKS:raise RuntimeError('unknown native block')
+ if name not in PLAN_BLOCKS:return False
+ if name in done_blocks:raise RuntimeError('native block repeated: '+name)
+ done_blocks.append(name);(O/'blocks.json').write_text(json.dumps(done_blocks))
+ return True
 def isolated_case(name):
- if SPLIT!='core':isolated.run_case(name,dict(candidate=candidate,checkout=a.checkout,results=O,run=run,check=check,counts=counts,twice=twice))
+ if PART==shards.ALL:isolated.run_case(name,dict(candidate=candidate,manifest=a.manifest,checkout=a.checkout,results=O,run=run,check=check,counts=counts,twice=twice))
 
 def containers():
  ids=capture(['docker','ps','-aq','--filter','label=com.docker.compose.project=vpnbot-audit']).split()
@@ -196,13 +209,14 @@ try:
   if 'via '+oc_address+' ' in route:break
   time.sleep(.5)
  check('native','cold-start-OpenConnect-DNS-route','via '+oc_address+' ' in route)
- # Exercise PHP CLI/FreeUnit against the immutable runtime image.
- run('php-runtime',['docker','run','--rm','--network','none','--entrypoint','sh','-v',str(a.checkout/'tests/php_runtime_test.sh')+':/test.sh:ro','-v',str(a.checkout/'config/php.ini')+':/etc/php85/php.ini:ro',candidate['images']['php'],'/test.sh'])
- counts['unit']+=4
- unit=O/'unit';unit.mkdir()
- archive=subprocess.check_output(['git','archive','HEAD'],cwd=a.checkout)
- subprocess.run(['tar','-x','-C',str(unit)],input=archive,check=True)
- unitcode='''apk add --no-cache bash util-linux coreutils findutils make jq openssl php85-pcntl php85-sodium php85-tokenizer php85-pdo php85-pdo_sqlite py3-yaml >/tmp/packages.log 2>&1
+ if block('unit'):
+  # Exercise PHP CLI/FreeUnit against the immutable runtime image.
+  run('php-runtime',['docker','run','--rm','--network','none','--entrypoint','sh','-v',str(a.checkout/'tests/php_runtime_test.sh')+':/test.sh:ro','-v',str(a.checkout/'config/php.ini')+':/etc/php85/php.ini:ro',candidate['images']['php'],'/test.sh'])
+  counts['unit']+=4
+  unit=O/'unit';unit.mkdir()
+  archive=subprocess.check_output(['git','archive','HEAD'],cwd=a.checkout)
+  subprocess.run(['tar','-x','-C',str(unit)],input=archive,check=True)
+  unitcode='''apk add --no-cache bash util-linux coreutils findutils make jq openssl php85-pcntl php85-sodium php85-tokenizer php85-pdo php85-pdo_sqlite py3-yaml >/tmp/packages.log 2>&1
 # Клиентский генератор ставится отдельно, чтобы проверять age из серверного образа.
 mkdir -p /tmp/age-client
 sh scripts/ci_retry.sh apk --root /tmp/age-client --initdb --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories add --no-cache --no-scripts age >>/tmp/packages.log 2>&1
@@ -210,121 +224,135 @@ install -m 0755 /tmp/age-client/usr/bin/age-keygen /usr/local/bin/age-keygen
 mkdir -p /logs
 env CI_ALLOW_TEST_FAILURES=0 CI_ALLOW_VULNERABILITIES=0 CI_ALLOW_WAIVERS=0 GITHUB_STEP_SUMMARY= python3 -m unittest discover -s tests -p '*_test.py' || exit 1
 python3 scripts/ci_unit_tests.py --stage native --report /results/unit.json --local-result'''
- # Как у сервисов Compose: init убирает осиротевшие процессы после проверки
- # супервизоров, иначе pgrep видит зомби вместо перезапущенного ядра.
- run('unit-php85',['docker','run','--rm','--init','--name','vpnbot-ci-unit','-v',str(unit)+':/workspace','-v',str(O)+':/results','-e','CI_ALLOW_TEST_FAILURES='+str(int(a.allow_test_failures)),'-v',str(R/'xray')+':/audit-xray:ro','-e','VLESS_TEST_XRAY=/audit-xray','-v',str(R/'xray-fork')+':/audit-xray-fork:ro','-e','XRAY_FORK_TEST_BINARY=/audit-xray-fork','-w','/workspace','--entrypoint','sh',candidate['images']['php'],'-ec',unitcode],timeout=1500)
- from ci_release_policy import validate_warnings
- rows=json.loads((O/'unit.json').read_text());check('unit','all-PHP85-test-files',type(rows['checks']) is int and rows['checks']>=121 and rows['blocked']==[]);counts['unit']+=rows['checks']-len(rows['warnings'])
- warnings.extend(validate_warnings(rows['warnings'],{'allow_test_failures':a.allow_test_failures}))
- php("require '/app/bot.php';$b=(new ReflectionClass('Bot'))->newInstanceWithoutConstructor();$b->cleanDocker();")
- for name,ref in candidate['images'].items():
-  check('faults','cleanup-keeps-candidate-'+name,bool(capture(['docker','image','inspect','--format','{{.Id}}',ref])))
- # Both full off/on cycles, including shared IKEv2/L2TP and deleted TeleMT.
- (R/'module-cycle-results.json').unlink(missing_ok=True)
- run('module-cycles',['python3',str(R/'module-cycles.py')],timeout=1500)
- rows=json.loads((R/'module-cycle-results.json').read_text());check('modules','full-module-cycles',len(rows)==357 and all(x['ok'] for x in rows));counts['modules']+=len(rows)
- verify_images({s:candidate['images'][im] for s,im in ib.SERVICES.items()},'modules')
- # Regression found on a production server: settings/status say ON, Docker container vanished
- # during an external compose deployment. No toggle/settings change is sent.
- for service in ('telemt','oc','tt','ovpn'):
-  prior=containers()[service]['Id'];capture(['docker','rm','-f',prior])
-  end=time.monotonic()+95
-  while time.monotonic()<end:
-   d=containers().get(service)
-   if d and d['Id']!=prior and d['State']['Running']:break
-   time.sleep(.6)
-  else:raise RuntimeError('missing enabled container was not recovered: '+service)
-  check('faults','external-removal-recovered-'+service,True)
- time.sleep(6)
+  # Как у сервисов Compose: init убирает осиротевшие процессы после проверки
+  # супервизоров, иначе pgrep видит зомби вместо перезапущенного ядра.
+  run('unit-php85',['docker','run','--rm','--init','--name','vpnbot-ci-unit','-v',str(unit)+':/workspace','-v',str(O)+':/results','-e','CI_ALLOW_TEST_FAILURES='+str(int(a.allow_test_failures)),'-v',str(R/'xray')+':/audit-xray:ro','-e','VLESS_TEST_XRAY=/audit-xray','-v',str(R/'xray-fork')+':/audit-xray-fork:ro','-e','XRAY_FORK_TEST_BINARY=/audit-xray-fork','-w','/workspace','--entrypoint','sh',candidate['images']['php'],'-ec',unitcode],timeout=1500)
+  from ci_release_policy import validate_warnings
+  rows=json.loads((O/'unit.json').read_text());check('unit','all-PHP85-test-files',type(rows['checks']) is int and rows['checks']>=121 and rows['blocked']==[]);counts['unit']+=rows['checks']-len(rows['warnings'])
+  warnings.extend(validate_warnings(rows['warnings'],{'allow_test_failures':a.allow_test_failures}))
+ if block('cleanup'):
+  php("require '/app/bot.php';$b=(new ReflectionClass('Bot'))->newInstanceWithoutConstructor();$b->cleanDocker();")
+  for name,ref in candidate['images'].items():
+   check('faults','cleanup-keeps-candidate-'+name,bool(capture(['docker','image','inspect','--format','{{.Id}}',ref])))
+ if block('modules'):
+  # Both full off/on cycles, including shared IKEv2/L2TP and deleted TeleMT.
+  (R/'module-cycle-results.json').unlink(missing_ok=True)
+  run('module-cycles',['python3',str(R/'module-cycles.py')],timeout=1500)
+  rows=json.loads((R/'module-cycle-results.json').read_text());check('modules','full-module-cycles',len(rows)==357 and all(x['ok'] for x in rows));counts['modules']+=len(rows)
+  verify_images({s:candidate['images'][im] for s,im in ib.SERVICES.items()},'modules')
+  # Regression found on a production server: settings/status say ON, Docker container vanished
+  # during an external compose deployment. No toggle/settings change is sent.
+  for service in ('telemt','oc','tt','ovpn'):
+   prior=containers()[service]['Id'];capture(['docker','rm','-f',prior])
+   end=time.monotonic()+95
+   while time.monotonic()<end:
+    d=containers().get(service)
+    if d and d['Id']!=prior and d['State']['Running']:break
+    time.sleep(.6)
+   else:raise RuntimeError('missing enabled container was not recovered: '+service)
+   check('faults','external-removal-recovered-'+service,True)
+  time.sleep(6)
  case_spec=importlib.util.spec_from_file_location('native_case_registry',R/'published-main/registry.py')
  case_registry=importlib.util.module_from_spec(case_spec);case_spec.loader.exec_module(case_registry)
  expected_cases=case_registry.load_cases(R/'published-main')
  def native(label):
-  output=R/'published-main/results.json';output.unlink(missing_ok=True)
-  # Общий предел оставляет запас на повтор одного упавшего набора.
-  run(label,['python3',str(R/'published-main/run.py')],timeout=2700)
-  rows=json.loads(output.read_text())
-  # Каталог наборов общий для обоих проходов: журнал первой попытки уносим в результаты с меткой прохода.
-  for x in rows:
-   if x.get('retried'):retries.append(label+'/'+x['case']);(R/'published-main'/(x['case']+'.attempt1.log')).replace(O/(label+'-'+x['case']+'.attempt1.log'));(O/'retries.json').write_text(json.dumps(retries))
-  check('native',label+'-complete',case_registry.validate_results(rows,expected_cases));counts['native']+=sum(x['total'] for x in rows)
-  shutil.copy2(output,O/(label+'.json'))
-  for name,script in [("warp-udp",'/opt/vpnbot-hosted-ci/warp-udp-native/run.py'),("nginx-transports","/opt/vpnbot-hosted-ci/nginx-transport-native.py"),("warp-modules","/opt/vpnbot-hosted-ci/warp-modules-native.py"),("backup-new-state","/opt/vpnbot-hosted-ci/backup-new-state-native.py")]:
+  # Проход по протоколам: в части стенда — только её наборы (native_shards.PASSES).
+  items=PLAN_PASSES[label];published=[c for c in expected_cases if c in items]
+  if published:
+   output=R/'published-main/results.json';output.unlink(missing_ok=True)
+   # Общий предел оставляет запас на повтор одного упавшего набора.
+   run(label,['python3',str(R/'published-main/run.py')],timeout=2700,environ=env|{'VPNBOT_NATIVE_CASES':','.join(published)})
+   rows=json.loads(output.read_text())
+   # Каталог наборов общий для обоих проходов: журнал первой попытки уносим в результаты с меткой прохода.
+   for x in rows:
+    if x.get('retried'):retries.append(label+'/'+x['case']);(R/'published-main'/(x['case']+'.attempt1.log')).replace(O/(label+'-'+x['case']+'.attempt1.log'));(O/'retries.json').write_text(json.dumps(retries))
+   check('native',label+'-complete',case_registry.validate_results(rows,published));counts['native']+=sum(x['total'] for x in rows)
+   shutil.copy2(output,O/(label+'.json'))
+  extras=[("warp-udp",'/opt/vpnbot-hosted-ci/warp-udp-native/run.py'),("nginx-transports","/opt/vpnbot-hosted-ci/nginx-transport-native.py"),("warp-modules","/opt/vpnbot-hosted-ci/warp-modules-native.py"),("backup-new-state","/opt/vpnbot-hosted-ci/backup-new-state-native.py")]
+  if [n for n,_ in extras]!=list(shards.EXTRAS):raise RuntimeError('native extras disagree with the plan')
+  for name,script in extras:
+   if name not in items:continue
    def attempt(name=label+"-"+name,script=script):
     result=O/name
     run(name,["python3",script,str(result)],timeout=900)
     extra=json.loads((result/"results.json").read_text())
     check("native",name+"-complete",len(extra)>40 and all(r["passed"] for r in extra));counts["native"]+=len(extra)
    twice(label+"-"+name,attempt)
-  node_result=O/(label+'-managed-node')
-  run(label+'-managed-node',['python3','/opt/vpnbot-hosted-ci/managed-node-ci.py',str(node_result),str(a.checkout)],timeout=2400)
-  node_rows=json.loads((node_result/'results.json').read_text())
-  check('native',label+'-managed-node-complete',len(node_rows)>1500 and all(r['passed'] for r in node_rows));counts['native']+=len(node_rows)
- ledger_result=O/'xray-stats-native'
- run('xray-stats-native',['python3',str(a.checkout/'tests/integration/fixtures/xray-stats-native/entry.py'),
-     '--source',str(a.checkout),'--out',str(ledger_result),'--php-image',candidate['images']['php'],
-     '--xray-image',candidate['images']['xr']],timeout=300)
- ledger=json.loads((ledger_result/'results.json').read_text())
- check('native','xray-ledger-failure-complete',ledger['cleanup'] and not ledger['error'] and len(ledger['checks'])>=12 and all(r['ok'] for r in ledger['checks']))
- counts['native']+=len(ledger['checks'])
- fixtures = a.checkout / 'tests/integration/fixtures'
- for name, command in (
-  ('ike-profile-ports', ['python3', str(fixtures/'ipsec-android-ports.py'), '--image', candidate['images']['ipsec'], '--php-image', candidate['images']['php']]),
-  ('adguard-client-id', ['python3', str(fixtures/'adguard-client-id.py'), '--image', candidate['images']['ad'], '--php-image', candidate['images']['php']]),
-  ('node-paused-channels', ['unshare', '--net', 'python3', str(fixtures/'node-paused-channels.py')]),
- ):
-  run(name, command + ['--source', str(a.checkout)], timeout=300)
-  check('native', name, True)
- native('native-before-restore')
- # The ordinary importer must restore previously issued profiles, including
- # a real apply failure followed by retry. No fresh client credentials here.
- backup_native=a.checkout/'tests/integration/fixtures/backup-protocols-native'
- for name,script,extra,minimum in [
-  ('backup-wg-awg-payload','wg-payload.py',['--source',str(a.checkout),'--php-image',candidate['images']['php'],'--wg-image',candidate['images']['wg'],'--hosted-ci'],97),
-  ('backup-protocols-native','stand-entry.py',[],40),
- ]:
-  output=O/name
-  run(name,['python3',str(backup_native/script),'--out',str(output),*extra],timeout=1800)
-  result=json.loads((output/'results.json').read_text())
-  rows=result['checks']
-  check('backup_restore',name+'-complete',not result['error'] and len(rows)>=minimum and all(r['passed'] for r in rows))
-  counts['backup_restore']+=len(rows)
- isolated_case('backup-node-cold')
- # Native backup roundtrip: change real saved client data, restore all sections,
- # then prove that the previously issued profiles still pass actual traffic.
- run('backup-pause-cron',['docker','stop','service-audit']);saved=bot('backup-save');check('backup_restore','full-export-sections',saved['sections']>=23)
- baseline_identity=identities()
- clients=B/'config/clients.json';v=json.loads(clients.read_text());first=next(iter(v)) if isinstance(v,dict) else 0
- v[first]['name']='CI changed before restore';clients.write_text(json.dumps(v))
- check('backup_restore','runtime-changed-before-restore',identities()!=baseline_identity)
- restored_result=bot('backup-restore');check('backup_restore','full-restore',restored_result.get('ok') and restored_result.get('error_messages')==0)
- check('backup_restore','restored-clients-and-identities',identities()==baseline_identity)
- # The same snapshot through the server CLI (make restore): no Telegram, progress
- # in stdout, exit code 0; native-after-restore then checks this restored state.
- v=json.loads(clients.read_text());v[first]['name']='CI changed before CLI restore';clients.write_text(json.dumps(v))
- check('backup_restore','runtime-changed-before-cli-restore',identities()!=baseline_identity)
- print('START backup-cli-restore',flush=True)
- with (B/'logs/audit-full-backup.json').open('rb') as snapshot:
-  q=subprocess.run(['docker','exec','-i','php-audit','php','/app/restore.php'],cwd=B,env=env,stdin=snapshot,capture_output=True,timeout=900)
- (O/'backup-cli-restore.log').write_bytes(q.stdout+q.stderr)
- check('backup_restore','cli-restore',q.returncode==0 and '✅'.encode() in q.stdout and not q.stderr.strip())
- check('backup_restore','cli-restored-clients-and-identities',identities()==baseline_identity)
- run('backup-resume-cron',['docker','start','service-audit']);native('native-after-restore')
- # Optional native client probes use the established isolated target network.
- for service in ('masque',):
-  d=containers()[service]
-  if 'vpnbot-protocol-test' in d['NetworkSettings']['Networks']:
-   capture(['docker','network','disconnect','vpnbot-protocol-test',d['Id']])
- (R/'published-optional-results.json').unlink(missing_ok=True)
- run('native-optional',['python3',str(R/'published-optional.py')],timeout=300)
- rows=json.loads((R/'published-optional-results.json').read_text());check('native','optional-HTTP-HTTPS-TCP-UDP',optional_matrix.complete(rows));counts['native']+=len(rows)
- run('naive-idle',['python3',str(Path(__file__).with_name('naive_idle.py'))],environ=env|{'VPNBOT_TEST_RESULTS':str(O)},timeout=140)
- rows=json.loads((O/'naive-idle.json').read_text());check('native','Naive75-seconds-idle',len(rows)==5 and all(x['ok'] for x in rows));counts['native']+=len(rows)
+  done_passes[label]=published+[n for n,_ in extras if n in items];(O/'passes.json').write_text(json.dumps(done_passes))
+ if block('fixtures'):
+  ledger_result=O/'xray-stats-native'
+  run('xray-stats-native',['python3',str(a.checkout/'tests/integration/fixtures/xray-stats-native/entry.py'),
+      '--source',str(a.checkout),'--out',str(ledger_result),'--php-image',candidate['images']['php'],
+      '--xray-image',candidate['images']['xr']],timeout=300)
+  ledger=json.loads((ledger_result/'results.json').read_text())
+  check('native','xray-ledger-failure-complete',ledger['cleanup'] and not ledger['error'] and len(ledger['checks'])>=12 and all(r['ok'] for r in ledger['checks']))
+  counts['native']+=len(ledger['checks'])
+  fixtures = a.checkout / 'tests/integration/fixtures'
+  for name, command in (
+   ('ike-profile-ports', ['python3', str(fixtures/'ipsec-android-ports.py'), '--image', candidate['images']['ipsec'], '--php-image', candidate['images']['php']]),
+   ('adguard-client-id', ['python3', str(fixtures/'adguard-client-id.py'), '--image', candidate['images']['ad'], '--php-image', candidate['images']['php']]),
+   ('node-paused-channels', ['unshare', '--net', 'python3', str(fixtures/'node-paused-channels.py')]),
+  ):
+   run(name, command + ['--source', str(a.checkout)], timeout=300)
+   check('native', name, True)
+ if block('native-before-restore'):
+  native('native-before-restore')
+ # Проверка нод не зависит от стенда: раньше шла в обоих проходах на тех же данных.
+ isolated_case('managed-node')
+ if block('backup'):
+  # The ordinary importer must restore previously issued profiles, including
+  # a real apply failure followed by retry. No fresh client credentials here.
+  backup_native=a.checkout/'tests/integration/fixtures/backup-protocols-native'
+  for name,script,extra,minimum in [
+   ('backup-wg-awg-payload','wg-payload.py',['--source',str(a.checkout),'--php-image',candidate['images']['php'],'--wg-image',candidate['images']['wg'],'--hosted-ci'],97),
+   ('backup-protocols-native','stand-entry.py',[],40),
+  ]:
+   output=O/name
+   run(name,['python3',str(backup_native/script),'--out',str(output),*extra],timeout=1800)
+   result=json.loads((output/'results.json').read_text())
+   rows=result['checks']
+   check('backup_restore',name+'-complete',not result['error'] and len(rows)>=minimum and all(r['passed'] for r in rows))
+   counts['backup_restore']+=len(rows)
+  isolated_case('backup-node-cold')
+  # Native backup roundtrip: change real saved client data, restore all sections,
+  # then prove that the previously issued profiles still pass actual traffic.
+  run('backup-pause-cron',['docker','stop','service-audit']);saved=bot('backup-save');check('backup_restore','full-export-sections',saved['sections']>=23)
+  baseline_identity=identities()
+  clients=B/'config/clients.json';v=json.loads(clients.read_text());first=next(iter(v)) if isinstance(v,dict) else 0
+  v[first]['name']='CI changed before restore';clients.write_text(json.dumps(v))
+  check('backup_restore','runtime-changed-before-restore',identities()!=baseline_identity)
+  restored_result=bot('backup-restore');check('backup_restore','full-restore',restored_result.get('ok') and restored_result.get('error_messages')==0)
+  check('backup_restore','restored-clients-and-identities',identities()==baseline_identity)
+  # The same snapshot through the server CLI (make restore): no Telegram, progress
+  # in stdout, exit code 0; native-after-restore then checks this restored state.
+  v=json.loads(clients.read_text());v[first]['name']='CI changed before CLI restore';clients.write_text(json.dumps(v))
+  check('backup_restore','runtime-changed-before-cli-restore',identities()!=baseline_identity)
+  print('START backup-cli-restore',flush=True)
+  with (B/'logs/audit-full-backup.json').open('rb') as snapshot:
+   q=subprocess.run(['docker','exec','-i','php-audit','php','/app/restore.php'],cwd=B,env=env,stdin=snapshot,capture_output=True,timeout=900)
+  (O/'backup-cli-restore.log').write_bytes(q.stdout+q.stderr)
+  check('backup_restore','cli-restore',q.returncode==0 and '✅'.encode() in q.stdout and not q.stderr.strip())
+  check('backup_restore','cli-restored-clients-and-identities',identities()==baseline_identity)
+  run('backup-resume-cron',['docker','start','service-audit'])
+ if block('native-after-restore'):
+  native('native-after-restore')
+ if block('optional'):
+  # Optional native client probes use the established isolated target network.
+  for service in ('masque',):
+   d=containers()[service]
+   if 'vpnbot-protocol-test' in d['NetworkSettings']['Networks']:
+    capture(['docker','network','disconnect','vpnbot-protocol-test',d['Id']])
+  (R/'published-optional-results.json').unlink(missing_ok=True)
+  run('native-optional',['python3',str(R/'published-optional.py')],timeout=300)
+  rows=json.loads((R/'published-optional-results.json').read_text());check('native','optional-HTTP-HTTPS-TCP-UDP',optional_matrix.complete(rows));counts['native']+=len(rows)
+  run('naive-idle',['python3',str(Path(__file__).with_name('naive_idle.py'))],environ=env|{'VPNBOT_TEST_RESULTS':str(O)},timeout=140)
+  rows=json.loads((O/'naive-idle.json').read_text());check('native','Naive75-seconds-idle',len(rows)==5 and all(x['ok'] for x in rows));counts['native']+=len(rows)
  for name in ('naive-upgrade','mieru-idle','ocserv-upgrade'):isolated_case(name)
  # Отдельные мини-стенды на настоящих ядрах проверяемых образов Telemt, MASQUE, Hysteria и snolc.
  for name in isolated.NATIVE_MINI:isolated_case(name)
- # FreeUnit must replace a killed PHP application worker without losing config.
- script='''import pathlib,json,os
+ if block('telegram'):
+  # FreeUnit must replace a killed PHP application worker without losing config.
+  script='''import pathlib,json,os
 pids=[]
 for p in pathlib.Path('/proc').iterdir():
  if not p.name.isdigit():continue
@@ -334,12 +362,12 @@ for p in pathlib.Path('/proc').iterdir():
 assert pids
 os.kill(pids[0],9)
 print('killed-one-application-worker')'''
- run('kill-one-unit-worker',['docker','exec','php-audit','python3','-c',script]);time.sleep(2);ready();check('faults','FreeUnit-worker-respawn',True)
- (R/'published/telegram-http-results.json').unlink(missing_ok=True)
- # Ignore the deliberately induced Unit worker exit; only PHP/application
- # warnings and failed API calls are failures in this subsequent end-to-end run.
- run('telegram-http',['python3',str(R/'telegram-http-e2e.py')],timeout=500)
- rows=json.loads((R/'published/telegram-http-results.json').read_text());check('telegram_http','real-webhook-and-synthetic-HTTPS-API',len(rows)==33 and all(x['ok'] for x in rows));counts['telegram_http']+=len(rows)
+  run('kill-one-unit-worker',['docker','exec','php-audit','python3','-c',script]);time.sleep(2);ready();check('faults','FreeUnit-worker-respawn',True)
+  (R/'published/telegram-http-results.json').unlink(missing_ok=True)
+  # Ignore the deliberately induced Unit worker exit; only PHP/application
+  # warnings and failed API calls are failures in this subsequent end-to-end run.
+  run('telegram-http',['python3',str(R/'telegram-http-e2e.py')],timeout=500)
+  rows=json.loads((R/'published/telegram-http-results.json').read_text());check('telegram_http','real-webhook-and-synthetic-HTTPS-API',len(rows)==33 and all(x['ok'] for x in rows));counts['telegram_http']+=len(rows)
  # A process crash/OOM is not an expected authentication or configuration error.
  for service,d in containers().items():
   q=subprocess.run(['docker','logs','--since',candidate_started,d['Id']],capture_output=True,text=True)
@@ -354,44 +382,45 @@ print('killed-one-application-worker')'''
    new=f.read().decode(errors='replace')
   bad=bool(re.search(r'PHP Fatal error|PHP Deprecated|PHP Warning|panic:|panicked at|segmentation fault',new,re.I))
   check('faults','no-new-core-crash-'+str(file.relative_to(B/'logs')),not bad)
- # Real-image rollback retains post-update client data and accumulated usage.
- run('rollback-pause-cron',['docker','stop','service-audit']);stopworker()
- code="require '/app/bot.php';$b=(new ReflectionClass('Bot'))->newInstanceWithoutConstructor();$s=$b->getXrayStats();$s['users'][0]['global']['download']=($s['users'][0]['global']['download']??0)+7779;exit($b->setXrayStats($s)?0:1);"
- php(code);preserve=identities()
- traffic="require '/app/bot.php';$b=(new ReflectionClass('Bot'))->newInstanceWithoutConstructor();echo $b->xrUserTraffic($b->getXrayStats(),0);"
- used=int(php(traffic))
- previous=json.loads(Path('/opt/vpnbot-hosted-ci/rollback-images.json').read_text())
- # Штатная очистка (cleanDocker при старте service) не хранит образы прежнего
- # комплекта: ручной откат скачивает их из реестра по digest.
- # Совпадающий с активным или подготовленным комплектом образ защищён законно.
- protected=set()
- for name in ('image-bundle.json','image-bundle.pending.json'):
-  if (B/'update'/name).exists():protected|=set(json.loads((B/'update'/name).read_text())['images'].values())
- check('update_rollback','previous-release-images-not-retained',all(subprocess.run(['docker','image','inspect',image],capture_output=True).returncode for image in previous.values() if image not in protected))
- for image in previous.values():
-  for attempt in range(3):
-   if subprocess.run(['docker','pull','-q',image],capture_output=True,timeout=300).returncode==0:break
-   time.sleep(15)
- expected_php=capture(['docker','run','--rm','--network','none','--entrypoint','php',previous['php'],'-r','echo PHP_VERSION;']).strip()
- rollback=dict(services={s:{'image':previous['php']} for s in ('php','service')})
- rollback['services'].update({s:{'image':previous['ng']} for s in ('ng','up','dockerproxy')})
- (O/'rollback-previous.json').write_text(json.dumps(rollback))
- # Pin all candidate protocols while reverting only the old PHP/NGINX pair.
- ib.atomic(O/'candidate-compose.json',ib.canonical(ib.overlay(candidate)))
- renv=baseenv|{'COMPOSE_FILE':baseenv['COMPOSE_FILE']+':'+str(O/'candidate-compose.json')+':'+str(O/'rollback-previous.json')}
- run('rollback-previous-release',['docker','compose','--env-file','.env','--env-file','override.env','up','-d','--no-deps','php','service','ng','up','dockerproxy'],environ=renv,timeout=400);ready()
- check('update_rollback','previous-PHP-actually-running',php('echo PHP_VERSION;')==expected_php)
- check('update_rollback','rollback-keeps-new-clients',identities()==preserve)
- check('update_rollback','rollback-keeps-new-usage',int(php(traffic))>=used)
- deploy(env,'return-candidate');drivers();startworker(env)
- check('update_rollback','PHP85-actually-running',php('echo (PHP_VERSION_ID >= 80513 && PHP_VERSION_ID < 80600) ? 1 : 0;')=='1')
- check('update_rollback','forward-keeps-new-clients',identities()==preserve)
- check('update_rollback','forward-keeps-new-usage',int(php(traffic))>=used)
- verify_images({s:candidate['images'][im] for s,im in ib.SERVICES.items()},'update_rollback')
- # Test the candidate's rejection and atomic-write cases inside the real test
- # host as well as hosted CI. These include all unsuccessful job outcomes.
- run('bundle-faults',['python3','-m','unittest','discover','-s','tests','-p','image_bundle_test.py'],work=a.checkout,timeout=180)
- counts['faults']+=10
+ if block('rollback'):
+  # Real-image rollback retains post-update client data and accumulated usage.
+  run('rollback-pause-cron',['docker','stop','service-audit']);stopworker()
+  code="require '/app/bot.php';$b=(new ReflectionClass('Bot'))->newInstanceWithoutConstructor();$s=$b->getXrayStats();$s['users'][0]['global']['download']=($s['users'][0]['global']['download']??0)+7779;exit($b->setXrayStats($s)?0:1);"
+  php(code);preserve=identities()
+  traffic="require '/app/bot.php';$b=(new ReflectionClass('Bot'))->newInstanceWithoutConstructor();echo $b->xrUserTraffic($b->getXrayStats(),0);"
+  used=int(php(traffic))
+  previous=json.loads(Path('/opt/vpnbot-hosted-ci/rollback-images.json').read_text())
+  # Штатная очистка (cleanDocker при старте service) не хранит образы прежнего
+  # комплекта: ручной откат скачивает их из реестра по digest.
+  # Совпадающий с активным или подготовленным комплектом образ защищён законно.
+  protected=set()
+  for name in ('image-bundle.json','image-bundle.pending.json'):
+   if (B/'update'/name).exists():protected|=set(json.loads((B/'update'/name).read_text())['images'].values())
+  check('update_rollback','previous-release-images-not-retained',all(subprocess.run(['docker','image','inspect',image],capture_output=True).returncode for image in previous.values() if image not in protected))
+  for image in previous.values():
+   for attempt in range(3):
+    if subprocess.run(['docker','pull','-q',image],capture_output=True,timeout=300).returncode==0:break
+    time.sleep(15)
+  expected_php=capture(['docker','run','--rm','--network','none','--entrypoint','php',previous['php'],'-r','echo PHP_VERSION;']).strip()
+  rollback=dict(services={s:{'image':previous['php']} for s in ('php','service')})
+  rollback['services'].update({s:{'image':previous['ng']} for s in ('ng','up','dockerproxy')})
+  (O/'rollback-previous.json').write_text(json.dumps(rollback))
+  # Pin all candidate protocols while reverting only the old PHP/NGINX pair.
+  ib.atomic(O/'candidate-compose.json',ib.canonical(ib.overlay(candidate)))
+  renv=baseenv|{'COMPOSE_FILE':baseenv['COMPOSE_FILE']+':'+str(O/'candidate-compose.json')+':'+str(O/'rollback-previous.json')}
+  run('rollback-previous-release',['docker','compose','--env-file','.env','--env-file','override.env','up','-d','--no-deps','php','service','ng','up','dockerproxy'],environ=renv,timeout=400);ready()
+  check('update_rollback','previous-PHP-actually-running',php('echo PHP_VERSION;')==expected_php)
+  check('update_rollback','rollback-keeps-new-clients',identities()==preserve)
+  check('update_rollback','rollback-keeps-new-usage',int(php(traffic))>=used)
+  deploy(env,'return-candidate');drivers();startworker(env)
+  check('update_rollback','PHP85-actually-running',php('echo (PHP_VERSION_ID >= 80513 && PHP_VERSION_ID < 80600) ? 1 : 0;')=='1')
+  check('update_rollback','forward-keeps-new-clients',identities()==preserve)
+  check('update_rollback','forward-keeps-new-usage',int(php(traffic))>=used)
+  verify_images({s:candidate['images'][im] for s,im in ib.SERVICES.items()},'update_rollback')
+  # Test the candidate's rejection and atomic-write cases inside the real test
+  # host as well as hosted CI. These include all unsuccessful job outcomes.
+  run('bundle-faults',['python3','-m','unittest','discover','-s','tests','-p','image_bundle_test.py'],work=a.checkout,timeout=180)
+  counts['faults']+=10
 except (subprocess.TimeoutExpired,InterruptedError):
  raise SystemExit(os.EX_TEMPFAIL) from None
 finally:

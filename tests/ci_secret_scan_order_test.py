@@ -19,10 +19,15 @@ class SecretScanOrderTest(unittest.TestCase):
         pushing = [name for name, job in self.images.items()
                    if any(step.get('with', {}).get('push') in (True, 'true') for step in job.get('steps', []))]
         self.assertIn('build', pushing)
+        # Сборки на серверах GitHub идут одновременно с tests: их пропускает
+        # build-order, который сам проверяет файлы первым шагом без условий.
+        order = [step for step in self.images['build-order']['steps'] if 'if' not in step]
+        self.assertTrue(order[0]['uses'].startswith('actions/checkout@'))
+        self.assertEqual(order[1].get('run'), SCAN)
         for name in pushing:
             needs = self.images[name].get('needs', [])
             needs = [needs] if isinstance(needs, str) else needs
-            self.assertIn('tests', needs, name)
+            self.assertTrue({'tests', 'build-order'} & set(needs), name)
         self.assertEqual(self.images['tests'].get('uses'), './.github/workflows/tests.yml')
         steps = [step.get('run', '') for step in self.tests['tests']['steps']]
         self.assertTrue(any(SCAN in run for run in steps), 'tests job has no repository secret scan')

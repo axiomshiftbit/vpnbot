@@ -70,7 +70,7 @@ def twice(name, attempt):
     return attempt()
 
 
-ctx = dict(candidate=candidate, checkout=a.checkout, results=O, run=run, check=check, counts=counts, twice=twice)
+ctx = dict(candidate=candidate, manifest=a.manifest, checkout=a.checkout, results=O, run=run, check=check, counts=counts, twice=twice)
 try:
     for name in cases:
         isolated.run_case(name, ctx)

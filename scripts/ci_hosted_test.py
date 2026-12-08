@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 import ci_retry
@@ -94,47 +95,167 @@ def evidence(bundle, checks, suite, warnings=None, allow_test_failures=False):
     return result
 
 
-# Self-contained suites that may run on separate runners; must equal
-# tests/integration/suite/isolated_cases.py CASES (checked by a unit test).
-ISOLATED = ('backup-node-cold', 'naive-upgrade', 'mieru-idle', 'ocserv-upgrade',
-            'telemt-native', 'masque-native', 'hysteria-native', 'snolc-native')
+def load_suite_module(name):
+    """Модули плана из tests/integration/suite: тот же файл, что исполняет стенд."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / 'tests/integration/suite' / (name + '.py')
+    spec = importlib.util.spec_from_file_location('ci_plan_' + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def part(bundle, counts, suite, split, cases=(), warnings=None):
-    """Counters of one runner's share; merge() turns all shares into evidence."""
+SHARDS = load_suite_module('native_shards')
+
+
+def plan_errors():
+    errors = SHARDS.validate(SHARDS.published_cases(Path(__file__).resolve().parents[1]))
+    isolated = [case for cases in SHARDS.ISOLATED.values() for case in cases]
+    if sorted(isolated) != sorted(load_suite_module('isolated_cases').CASES) or not all(SHARDS.ISOLATED.values()):
+        errors.append('isolated parts must cover every self-contained suite once')
+    return errors
+
+
+def part(bundle, counts, suite, split, name, warnings=None, blocks=(), passes=None, cases=()):
+    """Счётчики одной части; merge() собирает из всех частей один допуск."""
     if set(counts) != GROUPS or any(type(n) is not int or n < 0 for n in counts.values()):
         raise ValueError('malformed native counters')
-    return dict(source=bundle['source'], bundle=fingerprint(bundle), suite=suite, split=split,
-                cases=sorted(cases), counts=counts, warnings=warnings or [])
+    return dict(source=bundle['source'], bundle=fingerprint(bundle), suite=suite, split=split, part=name,
+                cases=sorted(cases), blocks=list(blocks), passes={k: list(v) for k, v in (passes or {}).items()},
+                counts=counts, warnings=warnings or [])
 
 
 def merge(bundle, parts, allow_test_failures=False):
-    """One admission from the core stand and the isolated runners of this run.
+    """Один допуск из всех частей этого прогона, и ничего меньше.
 
-    Every share must describe this very candidate and test suite; the isolated
-    shares must cover each self-contained suite exactly once.
+    Каждая часть описывает этот самый кандидат и набор тестов; каждая часть
+    плана (native_shards.py) есть ровно один раз; часть стенда выполнила ровно
+    свои блоки и наборы проходов, самостоятельная — ровно свои наборы.
     """
+    errors = plan_errors()
+    if errors:
+        raise ValueError('inconsistent native plan: ' + '; '.join(errors))
     if any(p.get('source') != bundle['source'] or p.get('bundle') != fingerprint(bundle) for p in parts):
         raise ValueError('native share of another candidate')
     suites = {p.get('suite') for p in parts}
     if len(suites) != 1 or not re.fullmatch('[0-9a-f]{64}', next(iter(suites)) or ''):
         raise ValueError('native shares of different test suites')
-    core = [p for p in parts if p.get('split') == 'core']
-    isolated = [p for p in parts if p.get('split') == 'isolated']
-    if len(core) != 1 or len(core) + len(isolated) != len(parts) or core[0]['cases']:
-        raise ValueError('exactly one core stand share is required')
-    covered = [case for p in isolated for case in p['cases']]
-    if not all(p['cases'] and not p['warnings'] for p in isolated) or sorted(covered) != sorted(ISOLATED):
-        raise ValueError('isolated native suites missing or repeated')
+    names = [p.get('part') for p in parts]
+    if sorted(names, key=str) != sorted(SHARDS.parts()):
+        raise ValueError('native parts missing, repeated or unknown')
+    cases = SHARDS.published_cases(Path(__file__).resolve().parents[1])
+    for p in parts:
+        name = p['part']
+        if name in SHARDS.STAND:
+            if (p.get('split') != 'stand' or p.get('cases') != [] or p.get('blocks') != list(SHARDS.blocks(name))
+                    or p.get('passes') != {k: list(v) for k, v in SHARDS.passes(name, cases).items()}):
+                raise ValueError('stand part did not run exactly its blocks: ' + name)
+        elif (p.get('split') != 'isolated' or p.get('cases') != sorted(SHARDS.ISOLATED[name])
+              or p.get('blocks') != [] or p.get('passes') != {} or p.get('warnings')):
+            raise ValueError('isolated part did not run exactly its suites: ' + name)
     counts = dict.fromkeys(GROUPS, 0)
     for p in parts:
         if set(p['counts']) != GROUPS or any(type(n) is not int or n < 0 for n in p['counts'].values()):
             raise ValueError('malformed native counters')
         for group, n in p['counts'].items():
             counts[group] += n
-    if not all(p['counts']['native'] + p['counts']['backup_restore'] > 0 for p in isolated):
-        raise ValueError('isolated native share without checks')
-    return evidence(bundle, counts, core[0]['suite'], core[0]['warnings'], allow_test_failures)
+    if not all(sum(p['counts'].values()) > 0 for p in parts):
+        raise ValueError('native part without checks')
+    warnings = [w for p in parts for w in p['warnings']]
+    return evidence(bundle, counts, parts[0]['suite'], warnings, allow_test_failures)
+
+
+STAGE_LINE = re.compile(r'START ([a-z][a-z0-9-]{0,70})')
+CASE_NAME = re.compile(r'[a-z][a-z0-9_]{0,63}')
+
+
+class StageClock:
+    """Время этапов по строкам START закрытого журнала: только имена и секунды.
+
+    Поток читает тот же файл, куда стенд пишет вывод, и отмечает момент
+    появления каждой строки START. Этап длится до следующего START, поэтому
+    учитывается и работа между командами (проверки, ожидания, вызовы бота).
+    """
+
+    def __init__(self, log):
+        self.log, self.offset, self.marks, self.total = log, 0, [], None
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def poll(self):
+        try:
+            with self.log.open('rb') as stream:
+                stream.seek(self.offset)
+                data = stream.read()
+        except OSError:
+            return
+        end = data.rfind(b'\n') + 1
+        self.offset += end
+        now = time.monotonic() - self.started
+        for line in data[:end].splitlines():
+            match = STAGE_LINE.fullmatch(line.decode(errors='replace'))
+            if match:
+                self.marks.append((match.group(1), now))
+
+    def loop(self):
+        while not self.done.wait(0.5):
+            self.poll()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join()
+        self.poll()
+        self.total = time.monotonic() - self.started
+
+    def report(self):
+        ends = [at for _, at in self.marks[1:]] + [self.total]
+        return {'total': round(self.total), 'stages': [[name, round(end - at)] for (name, at), end in zip(self.marks, ends)]}
+
+
+def case_timings(results):
+    """Секунды наборов published-main из копий results.json каждого прохода."""
+    passes = {}
+    for path in sorted(results.glob('*.json')):
+        try:
+            rows = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(rows, list) and rows and all(
+                isinstance(r, dict) and isinstance(r.get('case'), str) and CASE_NAME.fullmatch(r['case'])
+                and type(r.get('seconds')) in (int, float) for r in rows) and STAGE_LINE.fullmatch('START ' + path.stem):
+            passes[path.stem] = [[r['case'], round(r['seconds'])] for r in rows]
+    return passes
+
+
+def valid_timings(value):
+    """Принимает в журнал и допуск только имена этапов и целые секунды."""
+    return (isinstance(value, dict) and set(value) <= {'total', 'stages', 'cases'}
+            and type(value.get('total')) is int and value['total'] >= 0
+            and isinstance(value.get('stages'), list) and all(
+                isinstance(s, list) and len(s) == 2 and isinstance(s[0], str) and STAGE_LINE.fullmatch('START ' + s[0])
+                and type(s[1]) is int and s[1] >= 0 for s in value['stages'])
+            and isinstance(value.get('cases', {}), dict) and all(
+                STAGE_LINE.fullmatch('START ' + k) and isinstance(v, list) and all(
+                    isinstance(c, list) and len(c) == 2 and isinstance(c[0], str) and CASE_NAME.fullmatch(c[0])
+                    and type(c[1]) is int and c[1] >= 0 for c in v) for k, v in value.get('cases', {}).items()))
+
+
+def print_timings(timings, title, minimum=15, out=None):
+    if not valid_timings(timings):
+        return
+    write = (lambda line: print(line, file=out)) if out else print
+    write('%s: %d s' % (title, timings['total']))
+    for name, seconds in timings['stages']:
+        if seconds >= minimum:
+            write('  %-48s %5d s' % (name, seconds))
+    for label, rows in timings.get('cases', {}).items():
+        slow = sorted(rows, key=lambda r: -r[1])
+        write('  %s: ' % label + ', '.join('%s %d s' % (c, s) for c, s in slow if s >= minimum))
 
 
 def failed_checks(group, limit=10):
@@ -279,7 +400,8 @@ def build_clients(checkout, bundle):
     retrying(lambda: subprocess.run(args, check=True, timeout=1200), errors=(subprocess.CalledProcessError,))
 
 
-def test(checkout, manifest, output, allow_test_failures=False, split=None, cases=None):
+def test(checkout, manifest, output, allow_test_failures=False, name=None):
+    name = name or SHARDS.ALL
     if os.geteuid() != 0:
         raise ValueError('network namespace tests require root on the disposable VM')
     if ROOT.exists():
@@ -305,7 +427,20 @@ def test(checkout, manifest, output, allow_test_failures=False, split=None, case
     atomic(ROOT / 'rollback-bundle.json', canonical(previous))
     results = ROOT / 'results'
     results.mkdir(mode=0o700)
-    with (ROOT / 'private.log').open('wb') as log:
+    clock = StageClock(ROOT / 'private.log')
+    try:
+        stand(checkout, manifest, bundle, results, clock, allow_test_failures, name)
+    finally:
+        if clock.total is not None:
+            atomic(results / 'timings.json', canonical(clock.report() | {'cases': case_timings(results)}))
+    timings = json.loads((results / 'timings.json').read_text())
+    finish(checkout, manifest, bundle, output, suite, results, timings, name, allow_test_failures)
+
+
+def stand(checkout, manifest, bundle, results, clock, allow_test_failures, name):
+    import bootstrap
+    cases = SHARDS.ISOLATED.get(name)
+    with (ROOT / 'private.log').open('wb') as log, clock:
         # Redirect Python and child process output, including tracebacks, away
         # from the Actions log. The public result is an allowlist of counters.
         original_out, original_err = os.dup(1), os.dup(2)
@@ -326,11 +461,12 @@ def test(checkout, manifest, output, allow_test_failures=False, split=None, case
                                       '--cases', ','.join(cases)], timeout=6600)  # 2 suites x 2 attempts x 1500 s
             else:
                 bootstrap.bootstrap(checkout, bundle, CLIENT_IMAGE)
-                if split == 'core':
-                    os.environ['VPNBOT_NATIVE_SPLIT'] = 'core'
+                os.environ['VPNBOT_NATIVE_PART'] = name
                 run = subprocess.run([sys.executable, str(ROOT / 'suite/run.py'), '--checkout', str(checkout),
                                       '--manifest', str(manifest), '--results', str(results)] +
-                                     (['--allow-test-failures'] if allow_test_failures else []), timeout=9000)
+                                     (['--allow-test-failures'] if allow_test_failures else []),
+                                     # Монолит home-build проходит все блоки и наборы подряд (~2,5 ч).
+                                     timeout=13500 if name == SHARDS.ALL else 9000)
         finally:
             sys.stdout.flush(); sys.stderr.flush()
             os.dup2(original_out, 1); os.dup2(original_err, 2)
@@ -339,14 +475,29 @@ def test(checkout, manifest, output, allow_test_failures=False, split=None, case
         raise InterruptedError('ephemeral VPN matrix interrupted')
     if run.returncode:
         raise RuntimeError('ephemeral VPN matrix failed')
+
+
+def finish(checkout, manifest, bundle, output, suite, results, timings, name, allow_test_failures):
     checks = json.loads((results / 'summary.json').read_text())
     warnings = json.loads((results / 'warnings.json').read_text())
-    if cases or split == 'core':
-        result = part(bundle, checks, suite, 'isolated' if cases else 'core', cases or (), warnings)
-        if cases and warnings:
+    if name in SHARDS.ISOLATED:
+        if warnings:
             raise ValueError('isolated suites produce no warnings')
+        result = part(bundle, checks, suite, 'isolated', name, cases=SHARDS.ISOLATED[name])
     else:
-        result = evidence(bundle, checks, suite, warnings, allow_test_failures)
+        # Стенд сам отчитывается, какие блоки и наборы проходов выполнил:
+        # пропуск из-за ошибки в условиях виден здесь, а не только в merge().
+        blocks = json.loads((results / 'blocks.json').read_text())
+        passes = json.loads((results / 'passes.json').read_text())
+        cases = SHARDS.published_cases(checkout)
+        if blocks != list(SHARDS.blocks(name)) or passes != {k: list(v) for k, v in SHARDS.passes(name, cases).items()}:
+            raise ValueError('native stand skipped or repeated planned work')
+        if name == SHARDS.ALL:
+            result = evidence(bundle, checks, suite, warnings, allow_test_failures)
+        else:
+            result = part(bundle, checks, suite, 'stand', name, warnings, blocks, passes)
+    if name != SHARDS.ALL:
+        result['timings'] = timings
     if identity(checkout) != suite or bundle != read(manifest):
         raise ValueError('test inputs changed')
     if command('git', '-C', str(checkout), 'rev-parse', 'HEAD') != bundle['source']:
@@ -360,6 +511,7 @@ def test(checkout, manifest, output, allow_test_failures=False, split=None, case
     retried = retried_suites(results)
     if retried:
         print('Passed on the second attempt:', ', '.join(retried))
+    print_timings(timings, 'Stage timings')
 
 
 def cleanup():
@@ -387,40 +539,67 @@ def cleanup():
     print('Disposable data and one-run keys removed')
 
 
+def print_plan(runner):
+    """Матрица задания native для GITHUB_OUTPUT: план целиком из native_shards.py."""
+    errors = plan_errors()
+    if errors:
+        raise ValueError('inconsistent native plan: ' + '; '.join(errors))
+    if runner not in ('github-hosted', 'self-hosted'):
+        raise ValueError('unknown runner environment')
+    print('matrix=' + json.dumps({'include': SHARDS.matrix(runner == 'self-hosted')}, separators=(',', ':')))
+
+
+def summarize(parts):
+    """Время частей в журнал и в сводку задания: только имена и секунды."""
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    rows = sorted(((p.get('timings') or {}).get('total', 0), p.get('part')) for p in parts
+                  if valid_timings(p.get('timings')) and p.get('part') in SHARDS.parts())
+    lines = ['| Часть native | Время |', '|---|---|'] + ['| %s | %d мин |' % (n, t // 60) for t, n in reversed(rows)]
+    for p in sorted(parts, key=lambda p: -((p.get('timings') or {}).get('total', 0))):
+        if p.get('part') in SHARDS.parts():
+            print_timings(p.get('timings'), 'Part ' + p['part'], minimum=30)
+    if summary:
+        with open(summary, 'a') as out:
+            out.write('\n'.join(lines) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('assets', 'test', 'cleanup', 'merge'))
+    parser.add_argument('action', choices=('assets', 'test', 'cleanup', 'merge', 'plan'))
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--client-pack', type=Path)
     parser.add_argument('--client-sha')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--local-test', action='store_true')
     parser.add_argument('--allow-test-failures', action='store_true')
-    # Split native testing (GitHub-hosted only): the stand without the
-    # self-contained suites, or a comma-separated set of those suites.
-    parser.add_argument('--split', choices=('core',))
-    parser.add_argument('--cases')
+    # Часть native-проверки (native_shards.py): 'all' — полный стенд с
+    # самостоятельными наборами; остальные части — только на серверах GitHub.
+    parser.add_argument('--part', default=SHARDS.ALL)
     parser.add_argument('--parts', type=Path)
+    parser.add_argument('--runner')
     args = parser.parse_args()
     if (args.client_pack is None) != (args.client_sha is None) or (args.client_pack is not None and args.action != 'assets'):
         parser.error('client pack and digest are required together for assets')
-    cases = args.cases.split(',') if args.cases else None
-    if cases is not None and (len(set(cases)) != len(cases) or not set(cases) <= set(ISOLATED)):
-        raise ValueError('unknown or repeated isolated native suite')
-    if (args.split or cases) and (args.local_test or args.action != 'test' or (args.split and cases)):
+    if args.part != SHARDS.ALL and args.part not in SHARDS.parts():
+        raise ValueError('unknown native part')
+    if args.part != SHARDS.ALL and (args.local_test or args.action != 'test'):
         raise ValueError('split native testing runs on GitHub-hosted runners only')
+    if args.action == 'plan':
+        print_plan(args.runner)
+        return
     if args.action == 'merge':
         # Only reads shares already produced by the runners of this run.
         bundle = read(args.manifest.resolve())
         parts = [json.loads(path.read_text()) for path in sorted(args.parts.glob('*.json'))]
         atomic(args.output.resolve(), canonical(merge(bundle, parts, args.allow_test_failures)))
         print('Native admission merged from', len(parts), 'shares')
+        summarize(parts)
         return
     host(args.local_test)
     checkout = Path(__file__).resolve().parents[1]
     if args.action == 'assets': assets(checkout, args.manifest.resolve(), args.client_pack, args.client_sha)
     elif args.action == 'test': test(checkout, args.manifest.resolve(), args.output.resolve(), args.allow_test_failures,
-                                     args.split, cases)
+                                     args.part)
     else: cleanup()
 
 
@@ -450,4 +629,8 @@ if __name__ == '__main__':
             work = [stage for stage in stages if stage not in FINALLY_STAGES]
             if work and work[-1] != stages[-1]:
                 print('Failed test stage: ' + work[-1], file=sys.stderr)
+        try:
+            print_timings(json.loads((ROOT / 'results/timings.json').read_text()), 'Stage timings', out=sys.stderr)
+        except (OSError, ValueError):
+            pass
         sys.exit(os.EX_TEMPFAIL if isinstance(error, (InterruptedError, subprocess.TimeoutExpired)) else 1)

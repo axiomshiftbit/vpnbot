@@ -80,8 +80,37 @@ jobs:
       allow_test_failures: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit' && inputs.allow_test_failures || false }}
       allow_vulnerabilities: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit' && inputs.allow_vulnerabilities || false }}
       allow_waivers: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit' && inputs.allow_waivers || false }}
+  # needs не бывает условным, поэтому порядок задают задания *-order. На
+  # серверах GitHub у каждого задания своя машина: сборки идут одновременно с
+  # тестами, стенд — с проверкой CVE, а шаг ожидания пропускается. На home-build
+  # все задания делят одну VM: сборка отказывается работать рядом с
+  # контейнерами тестов, сетевой стенд не делит машину с Trivy. Там задание
+  # ждёт названные задания этого прогона и пропускает дальше только при их
+  # успехе. Публикация по-прежнему требует tests и security.
+  build-order:
+    needs: promote
+    if: needs.promote.outputs.promoted != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # CI-03: сборки выгружают образы-кандидаты в реестр (в публичном репозитории
+      # он открыт) и больше не ждут tests, поэтому секрет в файлах должен
+      # остановить прогон здесь, до первой выгрузки.
+      - name: Секреты в файлах репозитория до сборки образов
+        run: python3 scripts/ci_scan_layers.py --tree .
+      - name: Дождаться тестов на домашней VM
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_wait_jobs.py --prefix 'tests / '
   build:
-    needs: tests
+    needs: build-order
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -449,12 +478,16 @@ jobs:
           if docker image inspect "$image" >/dev/null 2>&1; then
             docker image rm "$image"
           fi
-  bundle:
-    needs: build
+  # Проверки без образов: идут одновременно со сборками, а не после них, и
+  # уязвимая закреплённая версия останавливает прогон в первые минуты.
+  # Контейнеров не запускают, поэтому на home-build не мешают сборкам.
+  components:
+    needs: promote
+    if: needs.promote.outputs.promoted != 'true'
     runs-on: ubuntu-24.04
-    outputs:
-      fingerprint: ${{ steps.manifest.outputs.fingerprint }}
-      runner_environment: ${{ steps.manifest.outputs.runner_environment }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -481,6 +514,16 @@ jobs:
         with:
           name: admission-security-assets
           path: ${{ runner.temp }}/admission/security-assets.json
+  bundle:
+    needs: [build, components]
+    runs-on: ubuntu-24.04
+    outputs:
+      fingerprint: ${{ steps.manifest.outputs.fingerprint }}
+      runner_environment: ${{ steps.manifest.outputs.runner_environment }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # Адреса боевых серверов и другие приметы установки известны только
       # своему runner (файл /etc/vpnbot-ci-private-markers): ни в репозиторий,
       # ни в секреты GitHub они не кладутся. Остальные правила те же, что в тестах.
@@ -554,8 +597,31 @@ jobs:
           set -euo pipefail
           image=$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/bundle.json"))["images"][os.environ["IMAGE_NAME"]])')
           python3 scripts/ci_scan_layers.py "$image"
+  native-order:
+    # Кроме порядка даёт матрицу native из tests/integration/suite/native_shards.py:
+    # план проверяется здесь, за минуты, а не после часов стенда.
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: План частей native
+        id: plan
+        run: python3 scripts/ci_hosted_test.py plan --runner "$RUNNER_ENVIRONMENT" >> "$GITHUB_OUTPUT"
+      - name: Дождаться проверки CVE на домашней VM
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_wait_jobs.py --prefix 'security (' --timeout 3000
   native-clients:
-    needs: [bundle, tests, security]
+    needs: [bundle, native-order]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -598,12 +664,18 @@ jobs:
           name: native-client-tools
           path: ${{ runner.temp }}/native-clients
   native:
-    # security в зависимостях: при нескольких runner сетевой стенд не должен
-    # делить машину с параллельными проверками CVE.
-    needs: [bundle, tests, security, native-clients]
+    # Части native из native_shards.py (матрица от native-order). На home-build
+    # одна часть 'all': полный стенд, самостоятельные наборы внутри него, допуск
+    # сразу (одна машина). На серверах GitHub каждая часть идёт на своей машине
+    # одновременно с остальными, а native-gate собирает общий допуск.
+    needs: [bundle, tests, native-order, native-clients]
     if: github.repository == 'axiomshiftbit/vpnbot' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # Монолит 'all' (home-build) — все блоки подряд, части GitHub — по одной.
+    timeout-minutes: ${{ matrix.part == 'all' && 240 || 150 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.native-order.outputs.matrix) }}
     permissions:
       contents: read
       packages: read
@@ -640,31 +712,29 @@ jobs:
       - name: Удалить доступ к registry перед запуском VPN-стенда
         if: always()
         run: docker logout ghcr.io
-      # На раннерах GitHub самостоятельные наборы идут параллельно в
-      # native-isolated, а native-gate собирает общий допуск. Домашний раннер
-      # (одна машина) проходит всё последовательно и сразу даёт допуск.
-      - name: Чистая установка, протоколы, бэкап, восстановление и откат
+      - name: Стенд native ${{ matrix.part }}
         id: integration
+        env:
+          NATIVE_PART: ${{ matrix.part }}
+          NATIVE_OUTPUT: ${{ runner.temp }}/${{ matrix.part == 'all' && 'native.json' || format('native-part-{0}.json', matrix.part) }}
         run: |
           sh scripts/ci_record_interruption.sh sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             python3 scripts/ci_hosted_test.py test ${{ (runner.environment == 'self-hosted') && '--local-test' || '' }} \
-            ${{ (runner.environment == 'github-hosted') && '--split core' || '' }} \
-            --manifest "$RUNNER_TEMP/bundle.json" \
-            --output "$RUNNER_TEMP/${{ (runner.environment == 'self-hosted') && 'native.json' || 'native-part-core.json' }}" \
+            --part "$NATIVE_PART" --manifest "$RUNNER_TEMP/bundle.json" --output "$NATIVE_OUTPUT" \
             ${{ github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit' && inputs.allow_test_failures && '--allow-test-failures' || '' }}
       - name: Подтверждено прерывание теста
         if: failure() && runner.environment == 'github-hosted' && steps.integration.outputs.interrupted == 'true'
         run: echo 'The native test process was interrupted.'
       - uses: ./.github/actions/upload-artifact
-        if: runner.environment == 'self-hosted'
+        if: matrix.part == 'all'
         with:
           name: native-admission
           path: ${{ runner.temp }}/native.json
       - uses: ./.github/actions/upload-artifact
-        if: runner.environment == 'github-hosted'
+        if: matrix.part != 'all'
         with:
-          name: native-part-core
-          path: ${{ runner.temp }}/native-part-core.json
+          name: native-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/native-part-${{ matrix.part }}.json
       # Подробности отказа — только шифротекстом (CMS AES-256-GCM, RSA-OAEP)
       # для .github/ci-diagnostics.crt; закрытый ключ вне GitHub. В журнал
       # попадают лишь счётчики и SHA-256 шифротекста; токен служит для сверки.
@@ -682,7 +752,7 @@ jobs:
       - uses: ./.github/actions/upload-artifact
         if: failure() && steps.diagnostics.outputs.produced == 'true'
         with:
-          name: native-diagnostics-encrypted
+          name: native-diagnostics-encrypted-${{ matrix.part }}
           path: ${{ runner.temp }}/native-diagnostics.cms
       - name: Удалить одноразовые ключи, конфиги и бэкапы
         if: always()
@@ -691,102 +761,11 @@ jobs:
             sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
               python3 scripts/ci_hosted_test.py cleanup ${{ (runner.environment == 'self-hosted') && '--local-test' || '' }}
           fi
-  native-isolated:
-    # Самостоятельные наборы (свои контейнеры, только образы-кандидаты) на
-    # отдельных раннерах GitHub, параллельно со стендом. На домашнем раннере
-    # шаги пропускаются: там те же наборы проходят внутри native.
-    needs: [bundle, tests, security, native-clients]
-    if: github.repository == 'axiomshiftbit/vpnbot' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: backup-upgrade
-            cases: backup-node-cold,naive-upgrade,mieru-idle,ocserv-upgrade
-          - group: telemt-snolc
-            cases: telemt-native,snolc-native
-          - group: masque-hysteria
-            cases: masque-native,hysteria-native
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: runner.environment == 'github-hosted'
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/download-artifact
-        if: runner.environment == 'github-hosted'
-        with:
-          name: image-bundle
-          path: ${{ runner.temp }}
-      - uses: ./.github/actions/download-artifact
-        if: runner.environment == 'github-hosted'
-        with:
-          name: native-client-tools
-          path: ${{ runner.temp }}/native-clients
-      - uses: ./.github/actions/prepare-native-host
-        if: runner.environment == 'github-hosted'
-      - uses: ./.github/actions/registry-login
-        if: runner.environment == 'github-hosted'
-        with:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Загрузить точные образы и проверенные тестовые клиенты
-        if: runner.environment == 'github-hosted'
-        env:
-          NATIVE_CLIENTS_SHA: ${{ needs.native-clients.outputs.digest }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci_hosted_test.py assets --manifest "$RUNNER_TEMP/bundle.json" --client-pack "$RUNNER_TEMP/native-clients" --client-sha "$NATIVE_CLIENTS_SHA"
-          rm -f -- "$RUNNER_TEMP/native-clients/client-image.tar"
-      - name: Удалить доступ к registry перед запуском наборов
-        if: always() && runner.environment == 'github-hosted'
-        run: docker logout ghcr.io
-      - name: Самостоятельные наборы ${{ matrix.group }}
-        id: integration
-        if: runner.environment == 'github-hosted'
-        run: |
-          sh scripts/ci_record_interruption.sh sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            python3 scripts/ci_hosted_test.py test --cases ${{ matrix.cases }} \
-            --manifest "$RUNNER_TEMP/bundle.json" --output "$RUNNER_TEMP/native-part-${{ matrix.group }}.json"
-      - name: Подтверждено прерывание теста
-        if: failure() && runner.environment == 'github-hosted' && steps.integration.outputs.interrupted == 'true'
-        run: echo 'The native test process was interrupted.'
-      - uses: ./.github/actions/upload-artifact
-        if: runner.environment == 'github-hosted'
-        with:
-          name: native-part-${{ matrix.group }}
-          path: ${{ runner.temp }}/native-part-${{ matrix.group }}.json
-      - name: Зашифровать журналы отказавших наборов
-        id: diagnostics
-        if: failure() && runner.environment == 'github-hosted'
-        env:
-          CI_DIAG_FORBIDDEN_1: ${{ github.token }}
-        run: |
-          if sudo test -f /opt/vpnbot-hosted-ci/owner; then
-            sudo --preserve-env=CI_DIAG_FORBIDDEN_1 python3 scripts/ci_diagnostics.py \
-              --certificate .github/ci-diagnostics.crt --output "$RUNNER_TEMP/native-diagnostics.cms"
-          fi
-          if [ -s "$RUNNER_TEMP/native-diagnostics.cms" ]; then echo produced=true >> "$GITHUB_OUTPUT"; fi
-      - uses: ./.github/actions/upload-artifact
-        if: failure() && steps.diagnostics.outputs.produced == 'true'
-        with:
-          name: native-diagnostics-encrypted-${{ matrix.group }}
-          path: ${{ runner.temp }}/native-diagnostics.cms
-      - name: Удалить одноразовые данные наборов
-        if: always() && runner.environment == 'github-hosted'
-        run: |
-          if sudo test -f /opt/vpnbot-hosted-ci/owner; then
-            sudo env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-              python3 scripts/ci_hosted_test.py cleanup
-          fi
   native-gate:
-    # Общий допуск только из долей этого прогона: тот же коммит, комплект
-    # образов и набор тестов; каждый самостоятельный набор ровно один раз.
-    needs: [bundle, native, native-isolated]
+    # Общий допуск только из частей этого прогона: тот же коммит, комплект
+    # образов и набор тестов; каждая часть плана ровно один раз и ровно со своей
+    # работой (ci_hosted_test.merge сверяет с native_shards.py).
+    needs: [bundle, native]
     if: github.repository == 'axiomshiftbit/vpnbot' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && github.actor == 'axiomshiftbit'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10

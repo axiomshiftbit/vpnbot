@@ -3,6 +3,12 @@ import json,os,signal,subprocess,time
 from registry import load_cases,validate_results
 base=Path(__file__).parent
 cases=load_cases(base)
+# Часть стенда на серверах GitHub выполняет только свои наборы (native_shards.py).
+selected=os.environ.get('VPNBOT_NATIVE_CASES')
+if selected is not None:
+ chosen=selected.split(',')
+ if not chosen or len(set(chosen))!=len(chosen) or not set(chosen)<=set(cases):raise SystemExit('unknown or repeated native case')
+ cases=[c for c in cases if c in chosen]
 rows=[]
 def attempt(name):
  start=time.monotonic()

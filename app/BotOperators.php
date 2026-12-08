@@ -261,11 +261,11 @@ trait BotOperators
         if (!$this->isOwner()) return;
         try {
             if (!empty($this->input['file_id'])) {
-                $file = $this->request('getFile', ['file_id'=>$this->input['file_id']])['result'] ?? [];
+                $file = $this->telegramGetFile((string) $this->input['file_id'])['result'] ?? [];
                 if (!preg_match('~^documents/[A-Za-z0-9_.-]+$~D', $file['file_path'] ?? '') || ($file['file_size'] ?? 0) > 32768) {
                     throw new InvalidArgumentException('Invalid policy document');
                 }
-                $json = @file_get_contents($this->file . $file['file_path'], false, null, 0, 32769);
+                $json = $this->telegramFile($file['file_path'], 32768);
                 if (!is_string($json)) throw new InvalidArgumentException('Unavailable policy document');
             }
             $p=json_decode($json,true,16,JSON_THROW_ON_ERROR);

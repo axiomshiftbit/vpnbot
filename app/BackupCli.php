@@ -34,9 +34,9 @@ class BackupCli extends Bot
         return ['ok' => true, 'result' => ['message_id' => 0]];
     }
 
-    protected function backupImportError(string $stage, bool $local, ?Throwable $error = null): bool
+    protected function backupImportError(string $stage, bool $local, ?Throwable $error = null, string $reason = ''): bool
     {
-        parent::backupImportError($stage, true, $error);
+        parent::backupImportError($stage, true, $error, $reason);
         fwrite($this->cliErr, '❌ ' . $this->i18n('backup restore interrupted') . ' ' . $this->i18n('backup stage ' . $stage) . "\n");
         return false;
     }

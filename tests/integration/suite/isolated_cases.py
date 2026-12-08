@@ -10,13 +10,13 @@ from pathlib import Path
 ROOT = Path('/opt/vpnbot-hosted-ci')
 # Order of the former sequential run.
 CASES = ('backup-node-cold', 'naive-upgrade', 'mieru-idle', 'ocserv-upgrade',
-         'telemt-native', 'masque-native', 'hysteria-native', 'snolc-native')
+         'telemt-native', 'masque-native', 'hysteria-native', 'snolc-native', 'managed-node')
 NATIVE_MINI = ('telemt-native', 'masque-native', 'hysteria-native', 'snolc-native')
 CLIENT_IMAGE = 'vpnbot-hosted-clients:current'
 
 
 def run_case(name, ctx):
-    """ctx: candidate, checkout, results, run, check, counts, twice."""
+    """ctx: candidate, manifest, checkout, results, run, check, counts, twice."""
     images, out = ctx['candidate']['images'], ctx['results']
     run, check, counts, twice = ctx['run'], ctx['check'], ctx['counts'], ctx['twice']
     if name == 'backup-node-cold':
@@ -64,5 +64,14 @@ def run_case(name, ctx):
             counts['native'] += sum(x['total'] for x in rows)
             (out / (name + '.json')).write_bytes(result.read_bytes())
         twice(name, attempt)
+    elif name == 'managed-node':
+        # Только образы-кандидаты и исходники, в своих сетевых пространствах:
+        # состояние стенда ей не нужно, поэтому она идёт один раз и отдельно.
+        output = out / name
+        run(name, ['python3', str(ROOT / 'managed-node-ci.py'), str(output), str(ctx['checkout']),
+                   '--manifest', str(ctx['manifest'])], timeout=2400)
+        rows = json.loads((output / 'results.json').read_text())
+        check('native', name + '-complete', len(rows) > 1500 and all(r['passed'] for r in rows))
+        counts['native'] += len(rows)
     else:
         raise ValueError('unknown isolated native case')

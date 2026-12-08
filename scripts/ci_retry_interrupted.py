@@ -39,7 +39,8 @@ def recoverable(jobs, lost_runner):
         if result in ('success', 'skipped'):
             continue
         if result not in RETRYABLE_RESULTS or not (
-            name in ('bundle', 'native', 'native-clients', 'native-gate') or name.startswith(('tests / ', 'native-isolated (', 'build (', 'security ('))
+            name in ('bundle', 'components', 'build-order', 'native-order', 'native-clients', 'native-gate')
+            or name.startswith(('tests / ', 'native (', 'build (', 'security ('))
         ):
             return False
         failed.append(job)
@@ -50,9 +51,8 @@ def recoverable(jobs, lost_runner):
         if broken and all(step in TRANSFER_STEPS for step in broken):
             continue
         marked = any(s['name'] == 'Подтверждено прерывание теста' and s.get('conclusion') == 'success' for s in steps)
-        if (marked and len(broken) == 1 and (broken[0] in ('Чистая установка, протоколы, бэкап, восстановление и откат',
-                                                       'Подготовить тестовые клиенты для всех стендов')
-                                             or broken[0].startswith('Самостоятельные наборы '))):
+        if (marked and len(broken) == 1 and (broken[0] == 'Подготовить тестовые клиенты для всех стендов'
+                                             or broken[0].startswith('Стенд native '))):
             continue
         if len(broken) > 1 or not lost_runner(job):
             return False

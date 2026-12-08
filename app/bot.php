@@ -8432,10 +8432,12 @@ NFT;
         }
         // Полный экспорт содержит ключи: отправляем из памяти, без временного
         // файла с обычными правами чтения в /logs.
+        $sha = hash('sha256', $json);
         $sent = $this->sendFile($c['admin'][0], new CURLStringFile(
             $json, "{$bot}_export_" . date('d_m_Y_H_i') . '.json', 'application/json'
-        ), $this->managedNodeBackupCaption($started));
+        ), self::backupCaption($sha, $this->managedNodeBackupCaption($started)));
         if (empty($sent['ok']) || !is_int($sent['result']['message_id'] ?? null)) return false;
+        $this->backupRememberSha($sha, $started);
         // Экспорт/Telegram могут занять секунды. Не возвращаем на диск старую
         // копию PAC поверх настроек, изменённых за это время.
         $pin = $sent['result']['message_id'];
@@ -9436,7 +9438,9 @@ NFT;
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} отправьте файл экспорта:", "@{$this->input['username']} send the export file:"),
+            $this->t("@{$this->input['username']} отправьте файл экспорта:", "@{$this->input['username']} send the export file:")
+                . "\n" . $this->t('Для сверки вставьте в подпись к файлу строку SHA-256 из сообщения с бэкапом.',
+                    'To verify it, put the SHA-256 line from the backup message into the file caption.'),
             $this->input['message_id'],
             reply: $this->t('отправьте файл экспорта:', 'send the export file:'),
         );
@@ -9448,11 +9452,66 @@ NFT;
         ]);
     }
 
-    protected function backupImportError(string $stage, bool $local, ?Throwable $error = null): bool
+    /** Caption of a backup document: the SHA-256 line first (never cut off), then node snapshot lines while
+     *  the caption stays within Telegram's 1024 characters. */
+    public static function backupCaption(string $sha, string $nodes): string
+    {
+        $caption = "SHA-256: <code>$sha</code>";
+        foreach ($nodes === '' ? [] : explode("\n", $nodes) as $i => $line) {
+            $next = $caption . ($i === 0 ? "\n\n" : "\n") . $line;
+            // Telegram counts the 1024 characters in UTF-16 units after parsing the HTML.
+            if (strlen(mb_convert_encoding(html_entity_decode(strip_tags($next), ENT_QUOTES | ENT_HTML5), 'UTF-16LE', 'UTF-8')) / 2 > 1024) break;
+            $caption = $next;
+        }
+        return $caption;
+    }
+
+    /** The checksum the administrator put into the caption of the uploaded file: 64 hex digits, with or without
+     *  the «SHA-256:» prefix. No such text — no check. */
+    public static function backupCaptionSha(string $caption): ?string
+    {
+        return preg_match('~(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])~i', $caption, $m) ? strtolower($m[1]) : null;
+    }
+
+    /** Checksums of the backups this bot sent, newest last. A separate file, not pac.json: restoring an older
+     *  pac must not forget newer exports. Caller holds the backup lock. */
+    public function backupShaFile(): string
+    {
+        return dirname($this->pac) . '/backup_sha256.json';
+    }
+
+    public function backupKnownSha(): array
+    {
+        $rows = json_decode((string) @file_get_contents($this->backupShaFile()), true);
+        return is_array($rows) ? array_values(array_filter($rows, static fn($row) => is_array($row)
+            && is_string($row['sha'] ?? null) && preg_match('~\A[0-9a-f]{64}\z~D', $row['sha']) && is_int($row['time'] ?? null))) : [];
+    }
+
+    private function backupRememberSha(string $sha, int $time): void
+    {
+        $rows = array_values(array_filter($this->backupKnownSha(), static fn($row) => $row['sha'] !== $sha));
+        $rows[] = ['sha' => $sha, 'time' => $time];
+        // A lost list only turns the restore note into a warning; the backup itself is already sent.
+        if (!$this->writePrivateKey($this->backupShaFile(), json_encode(array_slice($rows, -50)) . "\n")) error_log('pinBackup: checksum list not written');
+    }
+
+    /** The first line of the restore progress: whether the file is one this bot exported, unchanged. */
+    public function backupShaNote(string $sha, bool $captionMatched): string
+    {
+        $known = null;
+        foreach ($this->backupKnownSha() as $row) if (hash_equals($row['sha'], $sha)) $known = $row['time'];
+        $from = $known === null ? '' : ' ' . $this->t('Неизменённый бэкап этого бота от ', 'Unchanged backup of this bot from ') . date('d.m.Y H:i', $known) . '.';
+        if ($captionMatched) return '✅ ' . $this->t('Контрольная сумма SHA-256 совпала.', 'The SHA-256 checksum matches.') . $from;
+        if ($known !== null) return '✅' . $from;
+        return '⚠️ ' . $this->t('Файл не совпадает ни с одной выгрузкой этого бота: изменён вручную или сделан на другом сервере. Восстановление продолжается.',
+            'The file matches none of this bot\'s backups: edited by hand or made on another server. The restore continues.');
+    }
+
+    protected function backupImportError(string $stage, bool $local, ?Throwable $error = null, string $reason = ''): bool
     {
         // Сообщение исключения может содержать URL с токеном или секрет из
-        // файла. Сохраняем только этап, класс и место ошибки.
-        error_log('importFile: stage=' . $stage . ($error ? ' ' . get_class($error)
+        // файла. Сохраняем только этап, причину, класс и место ошибки.
+        error_log('importFile: stage=' . $stage . ($reason !== '' ? ' reason=' . $reason : '') . ($error ? ' ' . get_class($error)
             . ' at ' . basename($error->getFile()) . ':' . $error->getLine() : ''));
         if (!$local) {
             $this->send($this->input['chat'], '❌ ' . $this->i18n('backup restore interrupted')
@@ -9485,30 +9544,39 @@ NFT;
         if (!empty($file)) {
             $raw = $this->backupReadFile($file);
         } else {
-            if (empty($this->input['file_id'])) return $this->backupImportError('file', false);
-            $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-            if (empty($r['ok']) || !is_string($r['result']['file_path'] ?? null)) return $this->backupImportError('file', false);
-            // URL содержит токен бота: предупреждение PHP не должно попасть в лог.
-            if (($r['result']['file_size'] ?? 0) > self::BACKUP_MAX_BYTES) return $this->backupImportError('file', false);
-            $raw = @file_get_contents($this->file . $r['result']['file_path'], false, null, 0, self::BACKUP_MAX_BYTES + 1);
+            if (empty($this->input['file_id'])) return $this->backupImportError('file', false, null, 'no-document');
+            $r = $this->telegramGetFile((string) $this->input['file_id']);
+            if (empty($r['ok']) || !is_string($r['result']['file_path'] ?? null)) return $this->backupImportError('file', false, null, 'getfile');
+            if (($r['result']['file_size'] ?? 0) > self::BACKUP_MAX_BYTES) return $this->backupImportError('file', false, null, 'size');
+            // URL содержит токен бота: telegramFile() его не журналирует.
+            $raw = $this->telegramFile($r['result']['file_path'], self::BACKUP_MAX_BYTES);
+            if ($raw === false) return $this->backupImportError('file', false, null, 'download');
+            // Telegram сообщает размер файла: недокачанный или подменённый по пути файл не применяется.
+            if (is_int($r['result']['file_size'] ?? null) && strlen($raw) !== $r['result']['file_size']) {
+                return $this->backupImportError('file', false, null, 'size-mismatch');
+            }
+            $sha = hash('sha256', $raw);
+            $expected = self::backupCaptionSha((string) ($this->input['caption'] ?? ''));
+            if ($expected !== null && !hash_equals($expected, $sha)) return $this->backupImportError('checksum', false, null, 'checksum');
         }
-        if (!is_string($raw) || strlen($raw) > self::BACKUP_MAX_BYTES) return $this->backupImportError('file', !empty($file));
+        if (!is_string($raw) || strlen($raw) > self::BACKUP_MAX_BYTES) return $this->backupImportError('file', !empty($file), null, 'size');
         $json = json_decode($raw, true, 128);
         unset($raw);
         if (empty($json) || !is_array($json) || !array_intersect(array_keys($json), self::BACKUP_SECTIONS)) {
-            return $this->backupImportError('file', !empty($file));
+            return $this->backupImportError('file', !empty($file), null, is_array($json) ? 'sections' : 'json');
         } else {
             try { $this->validateBackup($json); }
             catch (Throwable $error) { return $this->backupImportError('file', !empty($file), $error); }
             foreach (['pac', 'wg', 'wg1', 'ad', 'hwid', 'ssl', 'dnstt', 'xray', 'hy', 'hy_users',
                 'ss', 'sl', 'cloak', 'ckusers', 'ovpn', 'ipsec', 'xraystats', 'managed_protocols', 'extra_files'] as $key) {
                 if (isset($json[$key]) && $json[$key] !== false && !is_array($json[$key])) {
-                    return $this->backupImportError('file', !empty($file));
+                    return $this->backupImportError('file', !empty($file), null, 'type-' . $key);
                 }
             }
             $ok = true;
             $xrayApplied = true;
-            $out = [];
+            // Сверка SHA-256 — первой строкой хода восстановления.
+            $out = isset($sha) ? [$this->backupShaNote($sha, $expected !== null)] : [];
             $failed = function (string $protocol, ?string $detail = null) use (&$ok, &$out): void {
                 $ok = false;
                 $out[] = '❌ ' . $protocol . ': ' . ($detail ?? $this->i18n('backup protocol failed'));
@@ -9530,7 +9598,7 @@ NFT;
             }
             foreach (['wg', 'wg1'] as $key) {
                 if (!empty($json[$key]['clients']) && empty($json[$key]['server']['interface'])) {
-                    return $this->backupImportError('file', !empty($file));
+                    return $this->backupImportError('file', !empty($file), null, 'interface-' . $key);
                 }
             }
             try {

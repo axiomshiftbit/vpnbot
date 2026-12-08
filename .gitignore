@@ -26,6 +26,7 @@
 /config/vpnbot.sqlite*
 /config/xray-core-probe.json
 /config/ipv6-egress.json
+/config/backup_sha256.json
 # Рантайм бота на сервере (проверено по git status на рабочих серверах 2026-10-31):
 # секреты — закрытый ключ узла DNSTT, пользователи Hysteria, Cloak, ShadowTLS и
 # TeleMT; личные данные — журналы подключений, онлайн, статистика, кеши.

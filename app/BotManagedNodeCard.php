@@ -335,10 +335,10 @@ trait BotManagedNodeCard
     protected function managedNodeImportDownload(): ?string
     {
         if (empty($this->input['file_id'])) return null;
-        $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
+        $r = $this->telegramGetFile((string) $this->input['file_id']);
         if (empty($r['ok']) || !is_string($r['result']['file_path'] ?? null) || ($r['result']['file_size'] ?? 0) > self::NODE_FILE_MAX_BYTES) return null;
-        // The file URL contains the bot token: no PHP warning may reach the log.
-        $data = @file_get_contents($this->file . $r['result']['file_path'], false, null, 0, self::NODE_FILE_MAX_BYTES + 1);
+        // The file URL contains the bot token: telegramFile() never logs it.
+        $data = $this->telegramFile($r['result']['file_path'], self::NODE_FILE_MAX_BYTES);
         return is_string($data) && strlen($data) <= self::NODE_FILE_MAX_BYTES ? $data : null;
     }
 

@@ -325,6 +325,10 @@ $i = [
         'ru' => 'Не удалось загрузить или прочитать JSON-файл бэкапа.',
         'en' => 'Could not download or read the backup JSON file.',
     ],
+    'backup stage checksum' => [
+        'ru' => 'Контрольная сумма SHA-256 в подписи не совпадает с файлом. Отправьте файл без подписи или с верной суммой.',
+        'en' => 'The SHA-256 checksum in the caption does not match the file. Send the file without a caption or with the right checksum.',
+    ],
     'backup stage telemt' => [
         'ru' => 'Ошибка проверки квот TeleMT в бэкапе.',
         'en' => 'The TeleMT quota snapshot is invalid.',

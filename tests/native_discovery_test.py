@@ -50,7 +50,8 @@ class NativeDiscoveryTest(unittest.TestCase):
             with self.subTest(count=len(bad)), self.assertRaises(ValueError):
                 registry.validate_results(bad, cases)
         script = (ROOT/'tests/integration/suite/run.py').read_text()
-        self.assertIn('case_registry.validate_results(rows,expected_cases)', script)
+        self.assertIn('case_registry.validate_results(rows,published)', script)
+        self.assertIn('published=[c for c in expected_cases if c in items]', script)
         self.assertIn("native('native-before-restore')", script)
         self.assertIn("native('native-after-restore')", script)
 

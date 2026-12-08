@@ -25,10 +25,10 @@ RUN = dict(id=8, head_repository={'full_name': retry.PUBLIC_REPO}, path='.github
            event='workflow_dispatch', head_branch='dev', status='completed', conclusion='failure',
            run_attempt=1, head_sha=SHA)
 MARK = 'Подтверждено прерывание теста'
-CORE = 'Чистая установка, протоколы, бэкап, восстановление и откат'
+CORE = 'Стенд native stand-before'
 
 
-def job(name='native', result='failure', steps=()):
+def job(name='native (stand-before)', result='failure', steps=()):
     return dict(name=name, status='completed', conclusion=result,
                 steps=[dict(name=n, conclusion=v) for n, v in steps])
 
@@ -51,7 +51,9 @@ class RetryTest(unittest.TestCase):
                  job('bundle', 'timed_out'), job('native-gate', 'timed_out'),
                  job('build (php)', steps=[('Set up job', 'failure')]),
                  job(steps=[('Run ./.github/actions/download-artifact', 'failure')]),
-                 job('native-isolated (network)', steps=[('Самостоятельные наборы network', 'failure'), (MARK, 'success')]),
+                 job('native (isolated-managed-node)', steps=[('Стенд native isolated-managed-node', 'failure'), (MARK, 'success')]),
+                 job('native (all)', steps=[('Стенд native all', 'failure'), (MARK, 'success')]),
+                 job('build-order', 'timed_out'), job('native-order', 'startup_failure'),
                  job('native-clients', steps=[('Подготовить тестовые клиенты для всех стендов', 'failure'), (MARK, 'success')]),
                  job(steps=[(CORE, 'failure'), (MARK, 'success')])]
         for test in cases:
@@ -59,7 +61,7 @@ class RetryTest(unittest.TestCase):
                 self.assertTrue(retry.recoverable([job('promote', 'success'), test, job('publish', 'skipped')], lambda _: False))
 
     def test_assertion_security_cancel_or_publication_blocks_repeat(self):
-        timeout = job('native-isolated (a)', 'timed_out')
+        timeout = job('native (isolated-a)', 'timed_out')
         cases = [job(steps=[(CORE, 'failure'), (MARK, 'skipped')]),
                  job('security (php)', steps=[('Проверка CVE точного digest', 'failure')]),
                  job('native-clients', steps=[('Подготовить тестовые клиенты для всех стендов', 'failure')]),
@@ -166,7 +168,7 @@ class RetryTest(unittest.TestCase):
         uploads = [s for s in producer['steps'] if s.get('with', {}).get('name') == 'native-client-tools']
         self.assertEqual(len(uploads), 1)
         self.assertEqual(producer['permissions'], {'contents': 'read', 'packages': 'read'})
-        for name in ('native', 'native-isolated'):
+        for name in ('native',):
             self.assertIn('native-clients', jobs[name]['needs'])
             consumer = next(s for s in jobs[name]['steps'] if '--client-pack' in s.get('run', ''))
             self.assertIn('needs.native-clients.outputs.digest', consumer['env']['NATIVE_CLIENTS_SHA'])

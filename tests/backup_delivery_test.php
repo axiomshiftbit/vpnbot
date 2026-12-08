@@ -15,6 +15,7 @@ class BackupDeliveryBot extends Bot {
     public bool $pinOk = true;
     public bool $saveOk = true;
     public string $snapshot = '{"pac":{"domain":"example.test"}}';
+    public string $caption = '';
     public function __construct() { global $dir; $this->pac="$dir/pac.json"; }
     public function getPacConf() { return $this->conf; }
     public function setPacConf($conf) { $this->calls[] = 'save'; if (!$this->saveOk) return false; $this->conf = $conf; return true; }
@@ -23,6 +24,7 @@ class BackupDeliveryBot extends Bot {
     public function sendFile($chat, $id_url_cFile, $caption = false, $to = false) {
         if (!$id_url_cFile instanceof CURLStringFile || $id_url_cFile->data !== $this->snapshot) throw new RuntimeException('Содержимое отправки изменилось');
         if ($this->concurrentEdit) $this->conf['domain']='changed-during-send.example';
+        $this->caption = (string) $caption;
         $this->calls[] = 'send'; return $this->response;
     }
     public function pinAdmin($pin, $unpin = false) { $this->calls[] = ($unpin ? 'unpin:' : 'pin:') . $pin; return ['ok' => $this->pinOk]; }
@@ -42,6 +44,10 @@ try {
     $b = new BackupDeliveryBot;
     deliveryCheck($b->pinBackup("$dir/local.json") === true && $b->calls === ['send','save','pin:20','unpin:10'], 'Сначала доставка и закрепление, затем открепление');
     deliveryCheck(file_get_contents("$dir/local.json") === $b->snapshot && (fileperms("$dir/local.json") & 0777) === 0600, 'Локальная копия полная и закрыта');
+    $sha = hash('sha256', $b->snapshot);
+    deliveryCheck(str_starts_with($b->caption, "SHA-256: <code>$sha</code>"), 'Подпись к бэкапу начинается с SHA-256 файла');
+    deliveryCheck(array_column($b->backupKnownSha(), 'sha') === [$sha] && (fileperms("$dir/backup_sha256.json") & 0777) === 0600, 'Сумма выгрузки запомнена в закрытом файле');
+    deliveryCheck(str_contains($b->backupShaNote($sha, false), 'Неизменённый бэкап этого бота от '), 'Известная выгрузка узнаётся без подписи');
     $b = new BackupDeliveryBot;
     deliveryCheck($b->pinBackup("$dir/missing/local.json") === false && !$b->calls, 'Отказ локальной копии останавливает обновление');
     $b = new BackupDeliveryBot; $b->snapshot = json_encode(['pac'=>['large'=>str_repeat('x', 20 * 1024 * 1024)]]);
