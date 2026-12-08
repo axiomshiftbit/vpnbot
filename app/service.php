@@ -22,7 +22,13 @@ if (!$bot->selfUpdate()) {
     exit(1);
 }
 $bot->ssPswdCheck();
-$bot->restartTelemt();
+// Отказ TeleMT не должен останавливать бота: без service.php не работают
+// cron и остальная настройка. Метка повтора остаётся, cron повторит запуск.
+try {
+    $bot->restartTelemt();
+} catch (Throwable $e) {
+    error_log('service.php restartTelemt: ' . get_class($e) . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
+}
 if (!empty($bot->selfupdate)) {
     $bot->offWarp();
 }

@@ -287,6 +287,13 @@ class TelemtStateTests(unittest.TestCase):
         finally:
             process.kill(); process.wait(); holder.close()
 
+    def test_alive_waits_for_dc_init(self):
+        # На серверах ядро занимает порт через 12 с (инициализация DC/ME).
+        import inspect
+        timeout = inspect.signature(self.state.alive).parameters['timeout'].default
+        self.assertGreaterEqual(timeout, 30)
+        self.assertLess(timeout, 60)  # Тайм-аут простоя ssh() бота.
+
     def test_stop_timeout_does_not_force_kill(self):
         self.initial()
         with patch.object(self.state, 'processes', return_value={123: '456'}), patch.object(self.state, 'checkpoint'), patch.object(MODULE.os, 'kill') as kill:

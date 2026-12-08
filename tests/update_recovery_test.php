@@ -164,12 +164,18 @@ class Bot {
     public function getPacConf() { return self::PAC_DEFAULTS; }
     public function selfUpdate() { return !is_file(__DIR__ . '/fail'); }
     public function sslip($initial) { echo json_encode(['initialSetup' => $initial]); }
+    public function restartTelemt() { if (is_file(__DIR__ . '/telemt-fail')) throw new RuntimeException('TeleMT did not start'); }
     public function __call($method, $args) {}
 }
 PHP);
     recoveryAssert(json_decode(recoveryRun(['php', 'service.php'], $boot), true)['initialSetup'] === true, 'Чистая установка настраивается автоматически');
     file_put_contents("$boot/json", 'synthetic snapshot');
     recoveryAssert(json_decode(recoveryRun(['php', 'service.php'], $boot), true)['initialSetup'] === false, 'Обновление не превращается в первый запуск');
+    // TeleMT занимает порт после инициализации DC; отказ его запуска не роняет
+    // service.php в цикл перезапусков контейнера (рабочие серверы, 08.12.2026).
+    touch("$boot/telemt-fail");
+    recoveryAssert(json_decode(recoveryRun(['php', 'service.php'], $boot), true)['initialSetup'] === false, 'Отказ TeleMT не останавливает запуск бота');
+    unlink("$boot/telemt-fail");
     file_put_contents("$boot/fail", '');
     recoveryAssert(recoveryRun(['php', 'service.php'], $boot, false) === '', 'Сбой восстановления останавливает автоконфигурацию');
 

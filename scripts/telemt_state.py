@@ -233,11 +233,14 @@ class TelemtState:
                     owned.add(target[8:-1])
         return owned
 
-    def alive(self, timeout=10):
+    def alive(self, timeout=45):
         # The start command runs in the background, and its exit status says
         # nothing: the core may exit on a busy port or a bad config a moment
         # later. Success needs the same core running for two checks, the API
         # answering and every configured listener held by the core itself.
+        # The core binds its ports only after the Telegram DC/ME init: about
+        # 6 s on the CI stand, 12 s on real servers. 10 s rejected every start
+        # there; 45 s stays under the 60 s idle timeout of the bot's ssh().
         ports = self.listen_ports()
         end = time.monotonic() + timeout
         seen = None
