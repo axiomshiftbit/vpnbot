@@ -22,6 +22,14 @@ nginx.org уже объявил четыре исправленные в 1.30.6 
 исправленное в закреплённой стабильной ветке, блокирует допуск независимо от
 важности: nginx стоит наружу, а исправление — номер патч-версии.
 
+Объявление безопасности бывает опубликовано не там, где его ищет проверка:
+GHSA-8xv2-p3c9-j63f, из-за которого вышел AdGuard Home v1.0.2, лежит в
+репозитории библиотеки golibs, без CVE и без записи в базах, из которых
+строится БД Trivy. Отставание версии только печаталось, и v1.0.1 проходил.
+Поэтому выпуск на GitHub новее закреплённого, в описании которого объявлено
+исправление безопасности (раздел Security/Vulnerabilities, CVE, GHSA,
+«security fix»), блокирует допуск, как пометка [SECURITY] у ocserv.
+
 Компиляторы Go и Rust, snolc, базовый Alpine и инструменты сборки проверяются
 только на свежесть (release/toolchain/git/alpine): уязвимости стандартной
 библиотеки Go и пакетов Rust находит Trivy в собранных бинарниках.
@@ -301,6 +309,40 @@ def advisory_findings(repo, version, token):
     return sorted(set(found))
 
 
+RELEASE_SECURITY = re.compile(
+    r'^[ \t]{0,3}#{1,6}[^\n]*\b(?:security|vulnerabilit)|\[SECURITY\]|\bCVE-\d{4}-\d{4,}|\bGHSA(?:-[2-9cfghjmpqrvwx]{4}){3}\b'
+    r'|\bsecurity (?:fix|issue|vulnerabilit|advisor|patch|release)', re.I | re.M)
+RELEASE_IDENT = re.compile(r'\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[2-9cfghjmpqrvwx]{4}){3})\b', re.I)
+
+
+def release_notes_findings(repo, version, prefix, token):
+    """Выпуски GitHub новее закреплённого с объявленным исправлением безопасности.
+
+    GitHub отдаёт выпуски от новых к старым: страницы читаются, пока не
+    встретится выпуск не новее закреплённого. Важность в описании не указана:
+    исправление уже выпущено, поэтому находка блокирует как HIGH."""
+    current, found, page = numbers(version), [], 1
+    while True:
+        data = fetch(f'https://api.github.com/repos/{repo}/releases?per_page=100&page={page}', token)
+        if not isinstance(data, list):
+            raise ValueError('unexpected releases response')
+        reached = False
+        for item in data:
+            tag = item.get('tag_name') or ''
+            if item.get('prerelease') or item.get('draft') or not tag.startswith(prefix) or not numbers(tag):
+                continue
+            if numbers(tag) <= current:
+                reached = True
+                continue
+            notes = item.get('body') or ''
+            if RELEASE_SECURITY.search(notes):
+                idents = sorted({ident[:4].upper() + ident[4:].lower() for ident in RELEASE_IDENT.findall(notes)}) or ['security fix in ' + tag]
+                found += [(ident, 'HIGH', True) for ident in idents]
+        if reached or len(data) < 100:
+            return sorted(set(found))
+        page += 1
+
+
 SECURITY_NOTE = re.compile(r'\[SECURITY\]|\bCVE-\d{4}-\d{4,}|\bsecurity (?:fix|issue|vulnerabilit)', re.I)
 
 
@@ -472,14 +514,29 @@ def check(root=ROOT, token=None, freshness=True):
         if any(item.get(key) for key in FRESHNESS_ONLY):
             latest, answered, notes = latest_only(item, version, token) if freshness else (None, True, [])
             source = 'go.dev' if item.get('toolchain') else 'git' if item.get('git') else 'alpinelinux.org' if item.get('alpine') else 'GitHub'
-            rows.append(dict(name=name, version=version, findings=[], newer=newer_than(item, latest, version), sources=[],
+            noted = []
+            if freshness and item.get('release'):
+                try:
+                    noted = [(ident, level, fixable, 'GitHub releases') for ident, level, fixable
+                             in release_notes_findings(item['release'], version, item.get('tag_prefix', ''), token)]
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    # Как и свежесть, недоступный источник здесь не блокирует допуск.
+                    answered = False
+            rows.append(dict(name=name, version=version, findings=noted, newer=newer_than(item, latest, version), sources=[],
                              freshness=source, unchecked=not answered, notes=notes))
+            blocked += [(name, version, *finding) for finding in noted]
             continue
         if item.get('gitlab'):
             noted, newer = gitlab_findings(item['gitlab'], version)
             findings += [(ident, level, fixable, 'GitLab') for ident, level, fixable in noted]
         if item.get('nginx'):
             findings += [(ident, level, fixable, 'nginx.org') for ident, level, fixable in nginx_findings(version)]
+        if freshness and item.get('repo') and not item.get('stale'):
+            # Старые ядра в слотах держатся сознательно, их выпуски-преемники не сверяем.
+            # Повтор объявления GitHub не убираем: там оно могло быть без исправленной
+            # версии (только note), а выпуск с исправлением уже вышел.
+            findings += [(ident, level, fixable, 'GitHub releases') for ident, level, fixable
+                         in release_notes_findings(item['repo'], version, item.get('tag_prefix', ''), token)]
         if freshness and (item.get('repo') or item.get('fresh')) and not item.get('stale'):
             newer = newer_than(item, latest_release(item.get('repo') or item['fresh'], item.get('tag_prefix', ''), token,
                                                     version if item.get('branch') else None), version)

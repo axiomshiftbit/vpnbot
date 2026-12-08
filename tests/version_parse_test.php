@@ -90,9 +90,10 @@ mkdir($dir, 0700);
 try {
     $probe = (new ReflectionClass(StrongSwanProbeBot::class))->newInstanceWithoutConstructor();
     $probe->binDir = $dir;
-    foreach (['modern', 'legacy', 'missing'] as $case) {
+    // strongSwan 6.2 поменял вывод swanctl --version: «strongSwan 6.2.0 swanctl».
+    foreach (['modern', 'modern62', 'legacy', 'missing'] as $case) {
         $commands = [
-            'swanctl' => $case === 'modern' ? 'echo "strongSwan swanctl 6.1.0"' : 'exit 127',
+            'swanctl' => match ($case) { 'modern' => 'echo "strongSwan swanctl 6.1.0"', 'modern62' => 'echo "strongSwan 6.2.0 swanctl"', default => 'exit 127' },
             'ipsec' => $case === 'legacy' ? 'echo "Linux strongSwan U6.0.7/K6.8.0"' : 'exit 127',
             'xl2tpd' => 'printf "\nxl2tpd version xl2tpd-1.3.19\n" >&2',
         ];
@@ -101,7 +102,7 @@ try {
             chmod("$dir/$name", 0700);
         }
         $versions = $probe->probeServiceVersions();
-        verAssert(($versions['ipsec'] ?? null) === match ($case) { 'modern' => '6.1.0', 'legacy' => '6.0.7', default => null },
+        verAssert(($versions['ipsec'] ?? null) === match ($case) { 'modern' => '6.1.0', 'modern62' => '6.2.0', 'legacy' => '6.0.7', default => null },
             "$case: strongSwan определяется по доступному CLI");
         verAssert(($versions['l2tp'] ?? '') === '1.3.19', "$case: версия xl2tpd остаётся отдельной");
     }

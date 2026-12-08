@@ -88,7 +88,10 @@ class Api:
             page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('page', ['1'])[0])
             return self.advisories.get(repo, [])[100 * (page - 1):100 * page]
         if '/releases' in url:
-            return [{'tag_name': tag, 'prerelease': pre, 'draft': False} for tag, pre in self.releases.get(repo, [])]
+            # Описание выпуска — необязательный третий элемент; страницы — по 100.
+            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('page', ['1'])[0])
+            return [{'tag_name': entry[0], 'prerelease': entry[1], 'draft': False, 'body': entry[2] if len(entry) > 2 else None}
+                    for entry in self.releases.get(repo, [])[100 * (page - 1):100 * page]]
         raise AssertionError('unexpected request: ' + url)
 
 
@@ -102,7 +105,7 @@ class ComponentsTest(unittest.TestCase):
         found = components.pins()
         self.assertEqual(set(found), {item['name'] for item in components.COMPONENTS})
         self.assertTrue(all(components.numbers(v) for v in found.values()))
-        self.assertEqual(found['strongSwan'], '6.1.0')
+        self.assertEqual(found['strongSwan'], '6.2.0')
 
     def test_version_numbers(self):
         self.assertEqual(components.numbers('v26.10.5-1858'), (26, 10, 5, 1858))
@@ -217,6 +220,53 @@ class ComponentsTest(unittest.TestCase):
         self.assertEqual(blocked, [])
         self.assertEqual({row['name']: row['newer'] for row in rows if row['newer']}, {'Hysteria': 'app/v9.0.0'})
         self.assertIn('вышла версия app/v9.0.0', components.report(rows, blocked))
+
+    def test_release_notes_with_a_security_fix_newer_than_the_pin_block(self):
+        # AdGuard Home v1.0.2: GHSA лежал в репозитории golibs, без CVE и вне баз Trivy.
+        pinned = components.pins()['AdGuard Home']
+        notes = '### Security\n\n- Fixed potential panics.\n\n  This is [GHSA-8xv2-p3c9-j63f].\n\n[GHSA-8xv2-p3c9-j63f]: https://github.com/x'
+        cases = [
+            ([(pinned, False, '### Security\n- CVE-2001-0001 fixed before the pin')], [], None),
+            ([('v99.0.0', False, '### Fixed\n- Improved TLS security defaults'), (pinned, False, '')], [], 'v99.0.0'),
+            ([('v99.0.0', False, notes), (pinned, False, '')], ['GHSA-8xv2-p3c9-j63f'], 'v99.0.0'),
+            ([('v99.1.0-b.1', True, '## Security\n- CVE-2099-0002'), ('v99.0.0', False, '#### Reliability and security\n- hardened'),
+              (pinned, False, '')], ['security fix in v99.0.0'], 'v99.0.0'),
+            ([('v99.0.0', False, '### Vulnerabilities\n* [CVE-2099-0001](https://x/cve-2099-0001.html)'), (pinned, False, '')],
+             ['CVE-2099-0001'], 'v99.0.0'),
+        ]
+        for releases, expected, latest in cases:
+            with self.subTest(expected=expected):
+                rows, blocked = self.run_check(Api(releases={'AdguardTeam/AdGuardHome': releases}))
+                self.assertEqual([b[2] for b in blocked], expected)
+                self.assertTrue(all(b[0] == 'AdGuard Home' and b[1] == pinned for b in blocked))
+                row = next(row for row in rows if row['name'] == 'AdGuard Home')
+                self.assertEqual(row['newer'], latest)
+        text = components.report(*self.run_check(Api(releases={'AdguardTeam/AdGuardHome': cases[2][0]})))
+        self.assertIn('BLOCK GHSA-8xv2-p3c9-j63f HIGH (GitHub releases)', text)
+        self.assertIn('вышла версия v99.0.0', text)
+
+    def test_release_notes_are_read_until_the_pinned_release(self):
+        pinned = components.pins()['AdGuard Home']
+        releases = [(f'v99.0.{n}', False, 'no notes') for n in range(100, 0, -1)]
+        releases += [('v98.0.0', False, 'Fixes CVE-2098-0001.'), (pinned, False, ''), ('v0.1.0', False, 'CVE-2000-0001')]
+        api = Api(releases={'AdguardTeam/AdGuardHome': releases})
+        _, blocked = self.run_check(api)
+        self.assertEqual([b[2] for b in blocked], ['CVE-2098-0001'])
+        pages = [url for url, _ in api.calls if 'AdguardTeam/AdGuardHome/releases' in url and '&page=' in url]
+        self.assertEqual([urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['page'] for url in pages], [['1'], ['2']])
+
+    def test_release_notes_of_freshness_only_tools_block_but_stale_slots_do_not(self):
+        xray = components.pins()['Xray']
+        api = Api(releases={'cbeuw/Cloak': [('v99.0.0', False, '## Security\n- GHSA-23cf-6789-ghjm')],
+                            'XTLS/Xray-core': [(xray, False, '## Security\n- CVE-2099-0003 fixed')]})
+        rows, blocked = self.run_check(api)
+        # Ядра в слотах 2 и 3 старше текущего Xray: его выпуск для них «новее», но слоты держатся сознательно.
+        self.assertEqual([(b[0], b[2]) for b in blocked], [('Cloak', 'GHSA-23cf-6789-ghjm')])
+        self.assertIn('BLOCK GHSA-23cf-6789-ghjm HIGH (GitHub releases)', components.report(rows, blocked))
+        # Недоступный источник у инструментов сборки не блокирует допуск.
+        rows, blocked = self.run_check(Api(broken=('cbeuw/Cloak/releases',)))
+        self.assertEqual(blocked, [])
+        self.assertTrue(next(row for row in rows if row['name'] == 'Cloak')['unchecked'])
 
     def test_toolchains_and_snolc_report_freshness_without_blocking(self):
         found = components.pins()

@@ -11,9 +11,9 @@ FROM $image
 #   docker compose build --build-arg APK_REFRESH=$(date +%F) ipsec
 # Дефолт статичный — обычный build переиспользует кеш.
 ARG APK_REFRESH=2026-10-05
-ARG STRONGSWAN_VERSION=6.1.0
+ARG STRONGSWAN_VERSION=6.2.0
 # Архив проверен по PGP-подписи upstream (DF42C170B34DBA77).
-ARG STRONGSWAN_SHA256=fe6c97481298767213cfc2e9a1da29fdd8018d481ff4cb9cf0283099654f20d4
+ARG STRONGSWAN_SHA256=d67e527b9d5c4293e5f018e58736e2617f51a2c1761665ca1b6ff34cf3a0421c
 COPY dockerfile/download-file.sh /build-tools/download-file.sh
 COPY scripts/ipsec_credentials.py /ipsec_credentials.py
 
