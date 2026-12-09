@@ -28615,7 +28615,8 @@ DNS-over-HTTPS with IP:
             $bundled = true;
             $bundle = json_decode((string) @file_get_contents($path), true);
             if (!is_array($bundle) || ($bundle['schema'] ?? null) !== 1
-                || !is_array($bundle['images'] ?? null) || !in_array(count($bundle['images']), [17, 18], true)) {
+                // 20 образов; в прежних выпусках не было snolc, turn и call (до 17).
+                || !is_array($bundle['images'] ?? null) || count($bundle['images']) < 17 || count($bundle['images']) > 20) {
                 error_log('cleanDocker: invalid image bundle; cleanup skipped');
                 return;
             }
