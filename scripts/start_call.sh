@@ -93,10 +93,10 @@ start_all() {
     case "$resources" in default|moderate|unlimited) ;; *) resources=moderate ;; esac
     # Бот пишет устройства объектами {"id", "name"}; имя здесь не нужно.
     ids=$(jq -r '.devices[]? | (if type == "object" then .id else . end) | select(type == "string" and test("^[0-9a-f]{8}$"))' "$CONFIG" | head -n 16)
-    # Ссылки удалённых устройств больше не нужны.
-    for file in "$STATE"/*.link; do
+    # Ссылки и вывод удалённых устройств больше не нужны.
+    for file in "$STATE"/*.link "$STATE"/*.out; do
         [ -e "$file" ] || continue
-        id=$(basename "$file" .link)
+        id=$(basename "$file"); id=${id%.*}
         printf '%s\n' "$ids" | grep -qx "$id" || rm -f "$file"
     done
     for id in $ids; do
@@ -104,16 +104,24 @@ start_all() {
         set -- --cookies "$cookies" --write-file "$STATE/$id.link" --resources "$resources"
         if [ -n "$link" ] && valid_link "$link"; then set -- "$@" "$flag" "$link"; fi
         echo "call: device $id"
-        "$bin" "$@" &
+        # stdout creator (CALL CREATED, STATUS:AUTH_ERROR) — в state/<id>.out:
+        # по нему бот показывает отказ cookies. Новые настройки или cookies
+        # начинают файл заново, перезапуски после отказа дописывают; не больше 64 КиБ.
+        out="$STATE/$id.out"
+        size=0; [ -f "$out" ] && size=$(wc -c < "$out")
+        if [ "$fresh" = 1 ] || [ $((size + 0)) -gt 65536 ]; then : > "$out"; fi
+        "$bin" "$@" >> "$out" &
         pids="$pids $!"
     done
 }
 
 delay=5
+fresh=1
 while :; do
     current=$(stamp)
     started=$(date +%s)
     start_all
+    fresh=0
     # Конфигурация или cookies сменились, либо любой creator завершился —
     # перезапускаем набор целиком (как upstream).
     changed=0
@@ -128,11 +136,12 @@ while :; do
     # Creator падает при истёкших cookies или запрете платформы: пауза растёт
     # до 5 минут, чтобы не долбить API с адреса сервера (риск блокировки
     # аккаунта). Новые cookies или устройства, как и долгая работа, — сразу 5 с.
+    [ "$changed" = 1 ] && fresh=1
     if [ "$changed" = 1 ] || [ $(( $(date +%s) - started )) -ge 600 ]; then delay=5
     else delay=$((delay * 2)); [ "$delay" -gt 300 ] && delay=300; fi
     waited=0
     while [ "$waited" -lt "$delay" ]; do
         sleep 5; waited=$((waited + 5))
-        [ "$(stamp)" = "$current" ] || { delay=5; break; }
+        [ "$(stamp)" = "$current" ] || { delay=5; fresh=1; break; }
     done
 done

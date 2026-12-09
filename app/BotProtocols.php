@@ -430,6 +430,7 @@ trait BotProtocols
             return array_values(array_filter($row, function ($button) {
                 if (($button['callback_data'] ?? '') === '/dnstt') return $this->protocolModuleEnabled('dnstt');
                 if (($button['callback_data'] ?? '') === '/telemt') return $this->protocolModuleEnabled('telemt');
+                if (in_array($button['callback_data'] ?? '', ['/turn', '/call'], true)) return $this->protocolModuleEnabled(substr($button['callback_data'], 1));
                 if (preg_match('~^/menu ([a-z0-9]+)$~', $button['callback_data'] ?? '', $m)) {
                     return $this->protocolModuleEnabled($m[1]);
                 }
@@ -476,7 +477,6 @@ trait BotProtocols
             $blocked = $settings[$key] && !$modules->enabled($key);
             $hint = $blocked ? ($key === 'ipsec' ? $this->t(' · IKEv2 и L2TP выключены', ' · IKEv2 and L2TP are off') : $this->t(' · IPsec выключен', ' · IPsec is off')) : '';
             $row = [['text' => ($blocked ? '🟡 ' : ($settings[$key] ? '🟢 ' : '🔴 ')) . $label . $hint, 'callback_data' => "/protocolModules $key"]];
-            if ($settings[$key] && in_array($key, ['turn', 'call'], true)) $row[] = ['text' => '⚙️ ' . $this->t('Настройки', 'Settings'), 'callback_data' => "/$key"];
             $buttons[] = $row;
         }
         foreach (ManagedProtocol::NAMES as $key => $label) {

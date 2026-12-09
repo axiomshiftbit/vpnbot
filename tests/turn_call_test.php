@@ -37,6 +37,15 @@ final class TurnCallBot extends Bot
     public function call(string $method, ...$args) { return (new ReflectionMethod(Bot::class, $method))->invoke($this, ...$args); }
     public function lastButtons(): array { return array_merge(...array_values(end($this->updates)[1])); }
     public function lastText(): string { return end($this->updates)[0]; }
+    public function pacConfUpdate(callable $fn) { $fn($this->pacConf); return true; }
+    public array $uploads = [];
+    public array $qrs = [];
+    public function upload($name, $code, $chat = false) { $this->uploads[] = [$name, $code]; return ['ok' => true]; }
+    public function sendQr($name, $code, $title = false) { $this->qrs[] = [$name, $code, $title]; }
+    public array $wgClients = [[], []];
+    public function readClients(): array { return $this->wgClients[$this->getInstanceWG(1) ? 1 : 0]; }
+    public function createConfig($data) { return "[Interface]\nPrivateKey = KEY\nAddress = 10.0.0.2/32\nDNS = 10.10.0.5\nMTU = 1350\n\n[Peer]\nPublicKey = PUB\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example:51820"; }
+    public function protocolModulesMenu(): void { $this->updates[] = ['MODULES', []]; }
 }
 
 $failed = 0; $count = 0;
@@ -45,6 +54,8 @@ $root = sys_get_temp_dir() . '/turn-call-' . bin2hex(random_bytes(4));
 mkdir("$root/config", 0700, true);
 $bot = new TurnCallBot($root);
 $mode = static fn(string $path) => fileperms($path) & 0777;
+// Обработчики TURN и call работают только у включённого модуля.
+(new ProtocolModules($bot->protocolModulesFile))->setMany(['turn' => true, 'call' => true]);
 
 // ── TURN: назначение ──────────────────────────────────────────────────────
 $check(($bot->ports['turn'] ?? '') === '56000/udp', 'TURN is in the port list of the bot');
@@ -80,10 +91,79 @@ $bot->compose = "$root/compose";
 // ── TURN: меню ────────────────────────────────────────────────────────────
 $bot->turnMenu();
 $callbacks = array_column($bot->lastButtons(), 'callback_data');
-$check(in_array('/changePort turn', $callbacks, true) && in_array('/turnTarget wg1', $callbacks, true) && in_array('/protocolModules', $callbacks, true), 'TURN menu: port, destination, back to protocols');
+$check(in_array('/turnPort', $callbacks, true) && in_array('/turnTarget wg1', $callbacks, true) && in_array('/menu', $callbacks, true), 'TURN menu: port, destination, back to the main menu');
+foreach (['/turnLink', '/turnClients 0', '/turnHelp 0', '/turnHelp 2', '/turn'] as $want) $check(in_array($want, $callbacks, true), "TURN menu offers $want");
 $check(str_contains($bot->lastText(), '203.0.113.7:57000'), 'TURN menu shows the address for the client');
 $bot->language = 'en'; $bot->turnMenu(); $bot->language = 'ru';
-$check(str_contains($bot->lastText(), 'Address for the client') && !preg_match('~[А-Яа-я]~u', $bot->lastText()), 'TURN menu in English has no Russian text');
+$check(str_contains($bot->lastText(), 'Client command') && !preg_match('~[А-Яа-я]~u', $bot->lastText()), 'TURN menu in English has no Russian text');
+
+// ── TURN: порт из меню TURN ───────────────────────────────────────────────
+$bot->turnPortPrompt();
+$check(($bot->stashed['callback'] ?? '') === 'turnPortSave', 'TURN port prompt waits for the answer');
+$bot->updates = [];
+$bot->turnPortSave('57001');
+$check(yaml_parse_file("$root/compose")['services']['turn']['ports'] === ['57001:56000/udp'], 'TURN port changed from the TURN menu');
+$check(str_contains($bot->lastText(), 'TURN · VK') && !str_contains(implode("\n", array_column($bot->updates, 0)), 'Settings -> Ports') && !$bot->portsReturnTurn, 'after the change the TURN menu is shown, not the port list');
+$bot->turnPortSave('57000');
+$check((string) $bot->getPorts()['turn']['port'] === '57000', 'TURN port restored');
+
+// ── TURN: ссылка на звонок, профили клиентов ─────────────────────────────
+$check(TurnCallBot::turnVkLinkValid('https://vk.com/call/join/AbC_d-123456') && !TurnCallBot::turnVkLinkValid('https://evil.example/call/join/AbCdefgh1')
+    && !TurnCallBot::turnVkLinkValid('https://vk.com/call/join/abc<b>defgh') && !TurnCallBot::turnVkLinkValid("https://vk.com/call/join/abcdefgh\n"), 'only VK call links are accepted');
+$bot->turnLinkSave('https://vk.ru/call/join/AbC_d-123456');
+$check($bot->turnVkLink() === 'https://vk.com/call/join/AbC_d-123456' && str_contains($bot->turnCommand(), '-vk-link https://vk.com/call/join/AbC_d-123456'), 'call link saved and put into the client command');
+$check(str_contains($bot->turnCommand(), '-peer 203.0.113.7:57000') && str_contains($bot->turnCommand(), '-listen 127.0.0.1:9000'), 'client command uses the server IP, the TURN port and the local listener');
+$bot->turnLinkSave('javascript:alert(1)');
+$check($bot->turnVkLink() === 'https://vk.com/call/join/AbC_d-123456' && str_contains(end($bot->sent), 'не сохранена'), 'a bad link is refused and the old one stays');
+$bot->turnLinkDelete();
+$check($bot->turnVkLink() === '' && str_contains($bot->turnCommand(), 'ССЫЛКА_НА_ЗВОНОК'), 'call link deleted, the command shows a placeholder');
+$bot->wgClients = [[['interface' => ['## name' => 'Phone']], ['interface' => ['## name' => 'Off'], '# off' => true]], [['interface' => ['## name' => 'Second']]]];
+$profile = $bot->turnProfile(0, 0);
+$check($profile['name'] === 'Phone' && str_contains($profile['conf'], "Endpoint = 127.0.0.1:9000") && str_contains($profile['conf'], 'MTU = 1280')
+    && !str_contains($profile['conf'], '51820') && str_contains($profile['conf'], 'AllowedIPs = 0.0.0.0/0, ::/0') && str_contains($profile['conf'], 'PrivateKey = KEY'), 'TURN profile: local endpoint, MTU 1280, the same key and routes');
+$novk = $bot->turnProfile(0, 0, true)['conf'];
+preg_match('~AllowedIPs = (.*)~', $novk, $m);
+$nets = array_map('trim', explode(',', $m[1]));
+$check(in_array('::/0', $nets, true) && !in_array('0.0.0.0/0', $nets, true) && count($nets) === 21, 'profile without VK keeps IPv6 and splits IPv4 around the VK range');
+$inside = static function (string $ip, array $nets): bool {
+    foreach ($nets as $n) {
+        if (!str_contains($n, '.')) continue;
+        [$a, $p] = explode('/', $n); $mask = $p ? (0xFFFFFFFF << (32 - $p)) & 0xFFFFFFFF : 0;
+        if ((ip2long($ip) & $mask) === (ip2long($a) & $mask)) return true;
+    }
+    return false;
+};
+// Границы диапазона VK вычисляются из константы: литералы публичных адресов
+// в репозитории запрещает ci_scan_layers_test (кроме известных).
+$vkBase = ip2long(explode('/', TurnCallBot::TURN_VK_RANGE)[0]);
+$vkLast = $vkBase + 4095;
+$ok = true;
+foreach ([$vkBase, $vkLast, $vkBase + 2058] as $n) $ok = $ok && !$inside(long2ip($n), $nets);
+foreach ([long2ip($vkBase - 1), long2ip($vkLast + 1), '1.1.1.1', '8.8.8.8', '255.255.255.255', '0.0.0.0', '10.10.0.5'] as $ip) $ok = $ok && $inside($ip, $nets);
+for ($i = 0; $i < 2000; $i++) { $ip = long2ip(random_int(0, 0xFFFFFFFF)); $vk = (ip2long($ip) & 0xFFFFF000) === $vkBase; $ok = $ok && ($inside($ip, $nets) !== $vk); }
+$check($ok, 'the split covers every IPv4 address except the VK range');
+// Ожидаемое разбиение — из ipaddress.address_exclude Python, на частных сетях.
+$check(TurnCallBot::cidrExclude(['192.168.0.0/16', '10.20.40.0/24', '10.0.0.0/8'], '10.20.32.0/20') === ['192.168.0.0/16', '10.0.0.0/12', '10.16.0.0/14', '10.20.0.0/19', '10.20.48.0/20', '10.20.64.0/18', '10.20.128.0/17', '10.21.0.0/16', '10.22.0.0/15', '10.24.0.0/13', '10.32.0.0/11', '10.64.0.0/10', '10.128.0.0/9'],
+    'exclusion keeps disjoint nets, drops nets inside the range and splits the containing one');
+$check($bot->turnProfile(0, 9) === null && $bot->turnProfile(1, 0)['name'] === 'Second', 'profiles come from the chosen WireGuard, a missing index gives nothing');
+$bot->turnClient(0, 1);
+$check(str_contains($bot->lastText(), 'выключен'), 'a disabled client is marked');
+$bot->turnSendProfile(0, 0, true, false);
+$check(end($bot->uploads)[0] === 'turn-Phone-novk.conf' && str_contains(end($bot->uploads)[1], long2ip($vkLast + 1) . '/20'), 'profile file without VK is sent');
+$bot->turnSendProfile(0, 0, false, true);
+$check(str_contains(end($bot->qrs)[1], 'Endpoint = 127.0.0.1:9000'), 'profile QR is sent');
+$bot->turnTarget() === 'wg' || $bot->turnSetTarget('wg');
+$bot->turnClients(0);
+$cb = array_column($bot->lastButtons(), 'callback_data');
+$check(in_array('/turnClient 0 0', $cb, true) && in_array('/turnClient 0 1', $cb, true) && in_array('/turn', $cb, true), 'client list opens profiles of the destination and returns to TURN');
+$bot->wgClients[0] = array_fill(0, 25, ['interface' => ['## name' => 'C']]);
+$bot->turnClients(2);
+$cb = array_column($bot->lastButtons(), 'callback_data');
+$check(in_array('/turnClient 0 24', $cb, true) && in_array('/turnClients 1', $cb, true) && !in_array('/turnClient 0 9', $cb, true), 'client list is paged');
+$bot->turnClient(0, 24);
+$check(in_array('/turnClients 2', array_column($bot->lastButtons(), 'callback_data'), true), 'a profile returns to its page');
+$dockerfile = static fn(string $f, string $arg) => preg_match("~ARG $arg=(\\S+)~", file_get_contents(__DIR__ . "/../dockerfile/$f"), $m) ? $m[1] : '';
+$check($dockerfile('turn.dockerfile', 'TURN_VERSION') === TurnCallBot::TURN_VERSION && $dockerfile('call.dockerfile', 'CALL_VERSION') === TurnCallBot::CALL_VERSION, 'versions in the menus match the images');
 
 // ── Call: настройки и устройства ──────────────────────────────────────────
 $conf = $bot->callConfig();
@@ -118,6 +198,36 @@ file_put_contents("$root/config/call/state/abcdef01.link", "https://vk.com/<scri
 $check($bot->callLink('abcdef01') === '', 'markup in a link is refused');
 $check($bot->callLink('../../pac') === '', 'link id is validated');
 
+// ── Call: состояние устройства, новая ссылка, ресурсы ────────────────────
+file_put_contents("$root/config/call/state/abcdef01.link", "https://vk.com/call/join/abc_DEF-123\n");
+$check($bot->callDeviceState('abcdef01') === 'ready', 'a device with a link is ready');
+file_put_contents("$root/config/call/state/abcdef01.out", "\n  CALL CREATED\n  join_link: x\nSTATUS:AUTH_ERROR:SESSION_EXPIRED\n");
+$check($bot->callDeviceState('abcdef01') === 'auth_expired', 'expired cookies are reported');
+file_put_contents("$root/config/call/state/abcdef01.out", "STATUS:AUTH_ERROR:INVALID_CREDENTIALS\n", FILE_APPEND);
+$check($bot->callDeviceState('abcdef01') === 'auth_invalid', 'a rejected login is reported');
+file_put_contents("$root/config/call/state/abcdef01.out", "\n  CALL CREATED\n", FILE_APPEND);
+$check($bot->callDeviceState('abcdef01') === 'ready', 'a later successful start clears the error');
+file_put_contents("$root/config/call/state/abcdef01.out", str_repeat('x', 200000) . "STATUS:AUTH_ERROR:SESSION_EXPIRED\n");
+$check($bot->callDeviceState('abcdef01') === 'auth_expired', 'a large output is read from its tail');
+$check($bot->callDeviceState('../../x') === 'creating', 'device id is validated');
+$bot->callSetResources('unlimited');
+$check($bot->callConfig()['resources'] === 'unlimited', 'resources mode is saved');
+$bot->callSetResources('custom');
+$check($bot->callConfig()['resources'] === 'unlimited', 'unknown resources mode is ignored');
+$bot->callDeviceMenu('abcdef01');
+$cb = array_column($bot->lastButtons(), 'callback_data');
+$check(in_array('/callRenew abcdef01', $cb, true) && in_array('/callDeviceDelete abcdef01', $cb, true) && in_array('/call', $cb, true), 'device menu: new link, delete, back to Call');
+$check(!in_array('/callQr abcdef01', $cb, true) && str_contains($bot->lastText(), 'cookies'), 'without cookies the device shows no link and no QR');
+$bot->callDeviceRenew('abcdef01');
+$devices = $bot->callConfig()['devices'];
+$check(count($devices) === 1 && $devices[0]['name'] === 'ok' && $devices[0]['id'] !== 'abcdef01', 'new link: same device, new call id');
+$renewed = $devices[0]['id'];
+$bot->callDeviceRenew('ffffffff');
+$check($bot->callConfig()['devices'][0]['id'] === $renewed, 'renewing an unknown device changes nothing');
+$bot->callDeviceMenu('ffffffff');
+$check(str_contains($bot->lastText(), 'Call · whitelist-bypass'), 'an unknown device opens the Call menu');
+$check(str_contains(file_get_contents(__DIR__ . '/../scripts/start_call.sh'), '"$bin" "$@" >> "$out" &'), 'the container writes creator output for the bot');
+
 // ── Call: cookies ─────────────────────────────────────────────────────────
 $valid = json_encode([['name' => 'remixsid', 'value' => 'v', 'domain' => '.vk.com', 'secure' => true, 'nested' => ['x' => 1]]]);
 $normal = TurnCallBot::callCookiesNormalize($valid);
@@ -150,7 +260,7 @@ $check(!glob("$root/config/call/cookies-*.json"), 'cookies deleted');
 // ── Call: меню ────────────────────────────────────────────────────────────
 $bot->callMenu();
 $callbacks = array_column($bot->lastButtons(), 'callback_data');
-foreach (['/callPlatform vk', '/callPlatform telemost', '/callPlatform wbstream', '/callCookies', '/callCookiesDelete', '/callDevice', '/callDeviceDelete abcdef01', '/call', '/protocolModules'] as $want) {
+foreach (['/callPlatform vk', '/callPlatform telemost', '/callPlatform wbstream', '/callCookies', '/callCookiesDelete', '/callDevice', "/callDev $renewed", '/callResources moderate', '/callHelp 0', '/callHelp 3', '/call', '/menu'] as $want) {
     $check(in_array($want, $callbacks, true), "call menu offers $want");
 }
 $bot->language = 'en'; $bot->callMenu(); $bot->language = 'ru';
@@ -161,23 +271,68 @@ $source = file_get_contents(__DIR__ . '/../app/bot.php');
 preg_match_all("#case (?:preg_match\\('(~\\^/(?:turn|call)[^']*)'|\\\$this->input\\['callback'\\] === '(/(?:turn|call)[A-Za-z]*)')#", $source, $routes, PREG_SET_ORDER);
 $patterns = array_filter(array_column($routes, 1));
 $exact = array_filter(array_column($routes, 2));
-$bot->turnMenu(); $all = array_column($bot->lastButtons(), 'callback_data');
-$bot->callMenu(); $all = array_merge($all, array_column($bot->lastButtons(), 'callback_data'));
+$bot->wgClients[0] = [['interface' => ['## name' => 'Phone']]];
+$all = [];
+foreach ([fn() => $bot->turnMenu(), fn() => $bot->turnClients(0), fn() => $bot->turnClient(0, 0), fn() => $bot->turnHelp(0),
+          fn() => $bot->callMenu(), fn() => $bot->callDeviceMenu($renewed), fn() => $bot->callHelp(0)] as $open) {
+    $open(); $all = array_merge($all, array_column($bot->lastButtons(), 'callback_data'));
+}
 foreach (array_unique($all) as $callback) {
     if (!preg_match('~^/(turn|call)~', $callback)) continue;
     $routed = in_array($callback, $exact, true) || array_filter($patterns, static fn($p) => preg_match($p, $callback));
     $check((bool) $routed, "button $callback has a route");
 }
 
-// ── Меню протоколов: настройки у включённых TURN и call ───────────────────
+// ── Строки главного меню ──────────────────────────────────────────────────
+file_put_contents("$root/config/protocol-services.status.json", json_encode(['settings' => ['turn' => true, 'call' => true], 'ok' => true, 'errors' => []]));
+$cols = $bot->turnCallMenuColumns();
+$check(count($cols[0]) === 2 && count($cols[1]) === 2 && str_contains($cols[0][0], 'TURN') && str_contains($cols[1][0], '57000') && str_contains($cols[0][1], 'Call'), 'main menu shows TURN with its port and Call');
+$check($bot->turnCallState('turn') === 'ok', 'the module state comes from the management service report');
+file_put_contents("$root/config/protocol-services.status.json", json_encode(['settings' => ['turn' => true, 'call' => false], 'ok' => false, 'errors' => ['call' => 'port_unavailable']]));
+$check($bot->turnCallState('call') === 'port_unavailable' && $bot->turnCallState('turn') === 'ok', 'an error of one module does not mark the other');
+$bot->callMenu();
+$check(str_contains($bot->lastText(), 'порт занят'), 'the Call menu shows the reason the container did not start');
+file_put_contents("$root/config/protocol-services.status.json", json_encode(['settings' => ['turn' => false], 'ok' => true, 'errors' => ['turn' => 'operation_pending']]));
+$check($bot->turnCallState('turn') === 'pending', 'a module not applied yet is pending');
+unlink("$root/config/protocol-services.status.json");
 $modules = new ProtocolModules($bot->protocolModulesFile);
-$modules->toggle('turn'); $modules->toggle('call');
-$bot->protocolModulesMenu();
-$callbacks = array_column($bot->lastButtons(), 'callback_data');
-$check(in_array('/turn', $callbacks, true) && in_array('/call', $callbacks, true) && in_array('/protocolModules turn', $callbacks, true), 'enabled TURN and call have a settings button');
-$modules->toggle('call');
-$bot->protocolModulesMenu();
-$check(!in_array('/call', array_column($bot->lastButtons(), 'callback_data'), true), 'disabled call has no settings button');
+$modules->setMany(['turn' => false]);
+$check(count($bot->turnCallMenuColumns()[0]) === 1, 'a disabled module has no main menu line');
+$modules->setMany(['turn' => true]);
+
+// ── Справка: разделы, длина, язык, возврат ───────────────────────────────
+foreach (['turn' => count(TurnCallHelp::turn(fn($r, $e) => $r, TurnCallBot::TURN_VERSION, TurnCallBot::TURN_VK_RANGE)), 'call' => count(TurnCallHelp::call(fn($r, $e) => $r, TurnCallBot::CALL_VERSION))] as $module => $pages) {
+    $check($pages >= 6, "$module help has at least six sections");
+    foreach (['ru', 'en'] as $lang) {
+        $bot->language = $lang;
+        for ($i = 0; $i < $pages; $i++) {
+            $module === 'turn' ? $bot->turnHelp($i) : $bot->callHelp($i);
+            $text = $bot->lastText(); $cb = array_column($bot->lastButtons(), 'callback_data');
+            $check(mb_strlen(strip_tags($text)) < 4000 && strlen($text) < 4096 * 2, "$module help $i ($lang) fits one message");
+            $check($lang === 'ru' || !preg_match('~[А-Яа-я]~u', $text), "$module help $i in English has no Russian text");
+            $check(in_array("/$module", $cb, true) && count(array_filter($cb, static fn($c) => str_starts_with($c, "/{$module}Help "))) === $pages, "$module help $i: table of contents and back to the module menu");
+            preg_match_all('~</?([a-z]+)[^>]*>~', $text, $tags);
+            $balanced = true; foreach (['b', 'code', 'i'] as $t) $balanced = $balanced && substr_count($text, "<$t>") === substr_count($text, "</$t>");
+            $check(!array_diff($tags[1], ['b', 'code', 'i']) && $balanced && !preg_match('~<(?![/a-z])~', $text), "$module help $i uses only balanced Telegram tags");
+        }
+    }
+    $bot->language = 'ru';
+}
+$bot->turnHelp(99);
+$check(str_contains($bot->lastText(), '(6/6)'), 'a page beyond the end shows the last section');
+
+// ── Главное меню: кнопки только у включённых модулей ─────────────────────
+$modules = new ProtocolModules($bot->protocolModulesFile);
+$rows = [[['text' => 'T', 'callback_data' => '/turn'], ['text' => 'C', 'callback_data' => '/call']]];
+$check(array_column($bot->filterProtocolButtons($rows)[0] ?? [], 'callback_data') === ['/turn', '/call'], 'main menu shows TURN and Call buttons when enabled');
+$modules->setMany(['call' => false]);
+$check(array_column($bot->filterProtocolButtons($rows)[0] ?? [], 'callback_data') === ['/turn'], 'disabled Call has no main menu button');
+$bot->updates = []; $bot->callMenu(); $bot->callDeviceAdd('Late');
+$check(array_column($bot->updates, 0) === ['MODULES', 'MODULES'] && !in_array('Late', array_column($bot->callConfig()['devices'], 'name'), true), 'a disabled module opens the switches and changes nothing');
+$modules->setMany(['call' => true]);
+$source = file_get_contents(__DIR__ . '/../app/bot.php');
+$check(str_contains($source, "['text' => '🛰 TURN · VK', 'callback_data' => '/turn']") && str_contains($source, "['text' => '📞 Call', 'callback_data' => '/call']"), 'main menu has the TURN and Call buttons');
+$check(!str_contains(file_get_contents(__DIR__ . '/../app/BotProtocols.php'), '"/$key"]'), 'the switch list no longer duplicates the settings');
 $check(ProtocolModules::DEFAULTS['turn'] === false && ProtocolModules::DEFAULTS['call'] === false, 'TURN and call are off by default');
 
 // ── Резервная копия ───────────────────────────────────────────────────────

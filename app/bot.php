@@ -248,6 +248,7 @@ class Bot
     public $dontshowcron;
     public $input_raw;
     public $wg;
+    public bool $portsReturnTurn = false;
     public $time;
     public $time2;
     public $time3;
@@ -986,6 +987,42 @@ class Bot
                 break;
             case $this->input['callback'] === '/callCookiesDelete':
                 $this->callCookiesDelete();
+                break;
+            case $this->input['callback'] === '/turnPort':
+                $this->turnPortPrompt();
+                break;
+            case $this->input['callback'] === '/turnLink':
+                $this->turnLinkPrompt();
+                break;
+            case $this->input['callback'] === '/turnLinkDelete':
+                $this->turnLinkDelete();
+                break;
+            case preg_match('~^/turnClients ([0-9]{1,4})$~D', $this->input['callback'], $m):
+                $this->turnClients((int) $m[1]);
+                break;
+            case preg_match('~^/turnClient ([01]) ([0-9]{1,5})$~D', $this->input['callback'], $m):
+                $this->turnClient((int) $m[1], (int) $m[2]);
+                break;
+            case preg_match('~^/turn(Dl|Qr) ([01]) ([0-9]{1,5}) ([01])$~D', $this->input['callback'], $m):
+                $this->turnSendProfile((int) $m[2], (int) $m[3], $m[4] === '1', $m[1] === 'Qr');
+                break;
+            case preg_match('~^/turnHelp ([0-9])$~D', $this->input['callback'], $m):
+                $this->turnHelp((int) $m[1]);
+                break;
+            case preg_match('~^/callDev ([0-9a-f]{8})$~D', $this->input['callback'], $m):
+                $this->callDeviceMenu($m[1]);
+                break;
+            case preg_match('~^/callRenew ([0-9a-f]{8})$~D', $this->input['callback'], $m):
+                $this->callDeviceRenew($m[1]);
+                break;
+            case preg_match('~^/callQr ([0-9a-f]{8})$~D', $this->input['callback'], $m):
+                $this->callQr($m[1]);
+                break;
+            case preg_match('~^/callResources (moderate|default|unlimited)$~D', $this->input['callback'], $m):
+                $this->callSetResources($m[1]);
+                break;
+            case preg_match('~^/callHelp ([0-9])$~D', $this->input['callback'], $m):
+                $this->callHelp((int) $m[1]);
                 break;
             case preg_match('~^/xp ([a-f0-9]{32})(?: (anytls|mieru|tuic|shadowtls|snolc|masque))?$~D', $this->input['callback'], $m):
                 $this->xrayProtocolsMenu($m[1], $m[2] ?? '');
@@ -22156,6 +22193,9 @@ DNS-over-HTTPS with IP:
                 }
                 $managedProtocolButtons[] = ['text' => $label, 'callback_data' => "/!protocol $protocol"];
             }
+            $turnCall = $this->turnCallMenuColumns();
+            array_push($protocolColumns[0], ...$turnCall[0]);
+            array_push($protocolColumns[1], ...$turnCall[1]);
             $main[] = implode("\n", array_map('rtrim', explode("\n", $this->alignColumns($protocolColumns))));
             $main[] = '';
             $main[] = $this->alignColumns([
@@ -22242,6 +22282,10 @@ DNS-over-HTTPS with IP:
                         ],
                     ],
                     array_chunk($managedProtocolButtons, 2),
+                    [[
+                        ['text' => '🛰 TURN · VK', 'callback_data' => '/turn'],
+                        ['text' => '📞 Call', 'callback_data' => '/call'],
+                    ]],
                     [
                         [
                             [
@@ -38354,6 +38398,12 @@ DNS-over-HTTPS with IP:
 
     public function ports(string $notice = '')
     {
+        // Смена порта из меню TURN возвращает в меню TURN, а не в общий список портов.
+        if ($this->portsReturnTurn) {
+            if ($notice !== '') $this->send($this->input['chat'], self::esc($notice));
+            $this->turnMenu();
+            return;
+        }
         $text[] = 'Settings -> Ports';
         if ($notice !== '') $text[] = self::esc($notice);
         $f      = $this->composeOverridePath();
