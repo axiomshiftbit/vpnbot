@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 import ci_release_policy as release
 
@@ -17,9 +18,14 @@ def run(root, directory, allow=False):
         raise ValueError('PHP test inventory is incomplete')
     warnings, blocked = [], []
     for path in files:
+        # Свой TMPDIR у каждого теста: на хосте с несколькими пользователями
+        # раннеров /tmp общий, и файл с постоянным именем, оставленный одним
+        # пользователем, закрыт для другого (sticky bit) — тест падал не по своей вине.
         try:
-            result = subprocess.run(['php', '-d', 'error_reporting=32767', '-d', 'error_log=/dev/stderr',
-                                     '-d', 'display_errors=1', str(path)], cwd=root, capture_output=True, timeout=150)
+            with tempfile.TemporaryDirectory(prefix='vpnbot-unit-', ignore_cleanup_errors=True) as tmp:
+                result = subprocess.run(['php', '-d', 'error_reporting=32767', '-d', 'error_log=/dev/stderr',
+                                         '-d', 'display_errors=1', str(path)], cwd=root, capture_output=True, timeout=150,
+                                        env=dict(os.environ, TMPDIR=tmp))
         except subprocess.TimeoutExpired:
             blocked.append(path.name)
             print('BLOCK timeout '+path.name, flush=True)
