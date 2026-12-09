@@ -261,13 +261,19 @@ try:
     run(['ip','address','add','10.10.0.1/24','dev','br-vpnbot0'])
     good=peer('v-good','br-vpnbot0'); bad=peer('v-bad','br-vpnbot0')
     bridge_mac=json.loads(run(['ip','-j','link','show','br-vpnbot0']))[0]['address']
-    for x in range(2,28):
+    for x in range(2,30):
         run(['ip','neigh','replace','10.10.0.'+str(x),'lladdr',bad['mac'] if x==6 else good['mac'],'nud','permanent','dev','br-vpnbot0'])
     text=source('nftables')
     run(['nft','-c','-f','-'],input=text); nft(text); witness()
     rows.append(dict(case='main-full-profile-load',passed=True))
     ports=[(80,'tcp'),(443,'tcp'),(443,'udp'),(9443,'tcp'),(5443,'udp'),(51820,'udp'),(51821,'udp'),(2443,'tcp'),(2443,'udp'),(1194,'tcp'),(1194,'udp'),(500,'udp'),(4500,'udp'),(8388,'tcp'),(8388,'udp'),(7443,'tcp'),(3443,'tcp'),(24445,'tcp'),(24445,'udp'),(9443,'udp'),(24447,'tcp'),(24448,'tcp'),(24449,'tcp'),(24449,'udp')]
-    check_published_ports('main-all-published-dnat-ports-covered', ports)
+    # TURN (UDP 56000) принимает трафик серверов звонков VK, а не клиентов:
+    # фильтра ASN нет, blacklist действует. В общий список ports не входит.
+    turn=[(56000,'udp')]
+    check_published_ports('main-all-published-dnat-ports-covered', ports+turn)
+    for tag,src,allow in [('asn','11.77.0.2',True),('own','11.77.0.3',True),('alien','11.77.0.200',True),('blacklisted-asn','11.77.0.4',False),('own-blacklist-override','11.77.0.6',True)]:
+        check('main-turn-'+tag+'-udp-56000',wan,src,'11.77.0.10',56000,'udp',allow)
+    check('main-turn-tcp-56000',wan,'11.77.0.2','11.77.0.10',56000,'tcp')
     for tag,src,allow in [('asn','11.77.0.2',True),('own','11.77.0.3',True),('alien','11.77.0.200',False),('blacklisted-asn','11.77.0.4',False),('own-blacklist-override','11.77.0.6',True)]:
         check('main-'+tag+'-ssh',wan,src,'11.77.0.10',expected=allow)
         for port,proto in ports: check('main-'+tag+'-'+proto+'-'+str(port),wan,src,'11.77.0.10',port,proto,allow)
@@ -285,7 +291,7 @@ try:
                             ('drop_fwd_cloak_bl',7443,'tcp'), ('drop_fwd_stls_bl',3443,'tcp'),
                             ('drop_fwd_hysteria_bl',5443,'udp'), ('drop_fwd_telemt_bl',9443,'tcp'),
                             ('drop_fwd_ipsec_bl',500,'udp'), ('drop_fwd_ipsec_bl',4500,'udp'),
-                            ('drop_docker_bl',443,'tcp')]:
+                            ('drop_docker_bl',443,'tcp'), ('drop_docker_bl',56000,'udp')]:
         before=chain_packets(name)
         check('main-blacklist-'+name+'-'+str(port)+'-'+proto,wan,'11.77.0.4','11.77.0.10',port,proto)
         rows.append(dict(case='main-blacklist-counted-'+name+'-'+str(port)+'-'+proto,passed=chain_packets(name)>before))
@@ -424,13 +430,29 @@ try:
             ('warp-udp-denied','10.10.0.2','10.10.0.13',20001,'udp',False),
             ('adguard-admin','10.10.0.6','10.10.0.5',3000,'tcp',False),
             ('telemt-metrics','10.10.0.6','10.10.0.20',9091,'tcp',False),
-            ('telemt-dns','10.10.0.20','10.10.0.5',53,'udp',True)]:
+            ('telemt-dns','10.10.0.20','10.10.0.5',53,'udp',True),
+            # TURN — только UDP к WireGuard (wg, wg1); call изолирован от всех контейнеров.
+            ('turn-wg','10.10.0.28','10.10.0.4',51820,'udp',True),
+            ('turn-wg1','10.10.0.28','10.10.0.14',51820,'udp',True),
+            ('turn-wg-tcp','10.10.0.28','10.10.0.4',51820,'tcp',False),
+            ('turn-adguard','10.10.0.28','10.10.0.5',53,'udp',False),
+            ('turn-php','10.10.0.28','10.10.0.7',80,'tcp',False),
+            ('call-adguard','10.10.0.29','10.10.0.5',53,'udp',False),
+            ('call-wg','10.10.0.29','10.10.0.4',51820,'udp',False),
+            ('call-php','10.10.0.29','10.10.0.7',80,'tcp',False),
+            # php/service/nginx — доверенная инфраструктура (правило выше по цепочке).
+            ('xray-call','10.10.0.9','10.10.0.29',80,'tcp',False),
+            ('wg-call','10.10.0.4','10.10.0.29',51820,'udp',False)]:
         check('main-container-'+service,bad,src,dst,port,proto,allowed,dmac=good['mac'])
     for label,src,dst,port,proto,allowed in [
             ('mask','10.10.0.20','11.77.0.2',443,'tcp',True),
             ('public-other-port','10.10.0.20','11.77.0.2',18443,'tcp',False),
             ('dns','10.10.0.20','1.1.1.1',53,'udp',True),
-            ('private','10.10.0.10','192.168.77.2',443,'tcp',False)]:
+            ('private','10.10.0.10','192.168.77.2',443,'tcp',False),
+            ('turn','10.10.0.28','11.77.0.2',443,'udp',False),
+            ('call','10.10.0.29','11.77.0.2',443,'tcp',True),
+            ('call-udp','10.10.0.29','11.77.0.2',3478,'udp',True),
+            ('call-private','10.10.0.29','192.168.77.2',443,'tcp',False)]:
         check('main-container-egress-'+label,good,src,dst,port,proto,allowed,dmac=bridge_mac)
     check('main-without-origin-spoof-control',bad,'10.10.0.7','10.10.0.8',2375,expected=True,dmac=good['mac'])
     origin=importlib.import_module('container_origin_guard')
@@ -451,7 +473,7 @@ try:
     optional = re.sub(r'^#(?= +meta mark \$ASN (?:tcp dport \{ 21115|udp dport 21116))','',optional,flags=re.M)
     nft(optional); witness()
     extra = [('dnstt',53,'tcp'),('dnstt',53,'udp'),('adguard-dot',853,'tcp'),('hysteria',30123,'udp')]
-    check_published_ports('main-all-optional-dnat-ports-covered', ports+[(port,proto) for _,port,proto in extra])
+    check_published_ports('main-all-optional-dnat-ports-covered', ports+turn+[(port,proto) for _,port,proto in extra])
     for name,port,proto in extra:
         check(f'main-optional-{name}-{proto}-{port}',wan,'11.77.0.2','11.77.0.10',port,proto,True)
     rustdesk = [(21115,'tcp'),(21116,'tcp'),(21117,'tcp'),(21116,'udp')]
