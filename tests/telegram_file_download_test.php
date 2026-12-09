@@ -26,6 +26,11 @@ $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if (str_ends_with($path, '/flaky.json')) {
     if ($n < 3) { http_response_code(503); exit; }
     echo '{"pac":{}}';
+} elseif (str_ends_with($path, '/limited.json')) {
+    if ($n < 2) { http_response_code(429); echo '{"ok":false,"error_code":429,"parameters":{"retry_after":2}}'; exit; }
+    echo '{"pac":{}}';
+} elseif (str_ends_with($path, '/long.json')) {
+    http_response_code(429); echo '{"ok":false,"error_code":429,"parameters":{"retry_after":120}}';
 } elseif (str_ends_with($path, '/big.json')) {
     echo str_repeat('x', 4096);
 } else {
@@ -53,6 +58,13 @@ try {
 
     telegramFileCheck($bot->telegramFile('documents/missing.json', 1024) === false, '404 — отказ');
     telegramFileCheck((int) file_get_contents("$root/count-" . md5('/file/botSYNTHETIC_TOKEN_DO_NOT_LOG/documents/missing.json')) === 1, '404 не повторяется');
+
+    // Аудит 09.12 № 21: 429 — повтор не раньше retry_after; слишком долгая пауза — отказ, а не ранний повтор.
+    $t = microtime(true);
+    telegramFileCheck($bot->telegramFile('documents/limited.json', 1024) === '{"pac":{}}' && microtime(true) - $t >= 1.9, '429: повтор после retry_after');
+    $t = microtime(true);
+    telegramFileCheck($bot->telegramFile('documents/long.json', 1024) === false && microtime(true) - $t < 10
+        && (int) file_get_contents("$root/count-" . md5('/file/botSYNTHETIC_TOKEN_DO_NOT_LOG/documents/long.json')) === 1, '429 с долгим retry_after: отказ без раннего повтора');
 
     $big = $bot->telegramFile('documents/big.json', 100);
     telegramFileCheck(is_string($big) && strlen($big) === 101, 'Лишний байт сверх предела виден вызывающему');

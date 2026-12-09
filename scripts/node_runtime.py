@@ -618,6 +618,11 @@ class Runtime:
                 helper = self.container(AWG_CONTAINER)
                 if not helper or not helper.get('State', {}).get('Running'):
                     raise RuntimeError('node Amnezia carrier failed to start')
+            if options.get('cover'):
+                # The port alone may be held by a foreign process: the cover itself must run.
+                site = self.container(COVER_CONTAINER)
+                if not site or not site.get('State', {}).get('Running'):
+                    raise RuntimeError('node cover failed to start')
             try:
                 for address, port in listeners:
                     with socket.create_connection((address, port), timeout=.2):

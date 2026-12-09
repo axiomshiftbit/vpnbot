@@ -12,8 +12,11 @@
 # случай ошибки в creator. Затем setpriv навсегда сбрасывает uid и все
 # capabilities. Правила не встали — звонки не создаются.
 set -u
-CONFIG=/call/call.json
-STATE=/state
+# Каталоги и такт переопределяет только тест (tests/start_call_test.py).
+CALL_DIR=${CALL_DIR:-/call}
+CONFIG=$CALL_DIR/call.json
+STATE=${CALL_STATE:-/state}
+TICK=${CALL_TICK:-5}
 NOBODY=65534
 pids=
 
@@ -61,8 +64,94 @@ if [ "$(id -u)" = 0 ]; then
         --inh-caps=-all --bounding-set=-all --no-new-privs /bin/sh "$0" "$@"
 fi
 
+# Ссылки, токены и идентификаторы звонков — только у бота: файлы state 0600.
+umask 077
+
 stamp() {
-    cat "$CONFIG" /call/cookies-*.json 2>/dev/null | cksum
+    cat "$CONFIG" "$CALL_DIR"/cookies-*.json 2>/dev/null | cksum
+}
+
+# Не больше 255 повторов: regex musl (busybox grep) отвергает {1,256} — со
+# старым пределом проверка ссылки всегда падала, и перезапуск создавал новый звонок.
+LINK_RE='^(https://|wbstream://)[A-Za-z0-9._~:/?#=&%+-]{1,255}$'
+
+# Вывод creator (оба потока) — через фильтр: ссылка приглашения, токен входа,
+# идентификаторы звонка и комнаты не попадают ни в журнал Docker, ни в
+# state/<id>.out. Файл ограничен 64 КиБ и во время работы: при переполнении
+# начинается заново с отметки текущего запуска. «== start» и «== exit» —
+# границы запуска: бот считает звонок готовым только внутри живого запуска.
+redact() {
+    awk -v out="$1" -v id="$2" -v max=65536 '
+    function hide(s,   n, i, k) {
+        gsub(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t"<>]+/, "<link>", s)
+        n = split("token call_id peer_id room_id room key-source join_link conference media_server", k, " ")
+        for (i = 1; i <= n; i++) {
+            gsub(k[i] "=\"[^\"]*\"", k[i] "=<hidden>", s)
+            gsub(k[i] "=[^ \t,]+", k[i] "=<hidden>", s)
+            gsub(k[i] ": *[^ \t,]+", k[i] ": <hidden>", s)
+        }
+        return s
+    }
+    # При переполнении последняя строка состояния (звонок создан, отказ входа)
+    # переносится в новый файл: иначе живой звонок выглядел бы «создаётся».
+    function put(s) {
+        if (size + length(s) + 1 > max) {
+            close(out); printf "== start\n" > out; size = 9
+            if (keep != "") { print keep >> out; size += length(keep) + 1 }
+        }
+        print s >> out; fflush(out); size += length(s) + 1
+        if (s ~ /CALL CREATED|STATUS:AUTH_ERROR:/) keep = s
+    }
+    BEGIN { printf "== start\n" >> out; fflush(out); size = 9; while ((getline l < out) > 0) size += length(l) + 1; close(out) }
+    { line = hide($0); put(line); print "call " id ": " line > "/dev/stderr"; fflush("/dev/stderr") }
+    '
+}
+
+# Одно правило выбора ссылки с ботом: последняя корректная строка файла.
+# creator дописывает ссылку при каждом запуске — перед запуском файл сводится
+# к одной строке (атомарно), чтобы не рос.
+current_link() {
+    tail -c 4096 "$1" 2>/dev/null | grep -E "$LINK_RE" | tail -n 1
+}
+
+# Устройство живёт в своём цикле: отказ одного не рвёт звонки остальных,
+# пауза перед повтором тоже своя. TERM останавливает creator устройства.
+run_device() {
+    id=$1 fresh=1 delay=$TICK child= filter=
+    link_file="$STATE/$id.link" out="$STATE/$id.out" pipe="$STATE/.$id.pipe"
+    trap '[ -n "$child" ] && kill "$child" 2>/dev/null; [ -n "$child" ] && wait "$child" 2>/dev/null; [ -n "$filter" ] && wait "$filter" 2>/dev/null; rm -f "$pipe"; exit 0' TERM INT
+    while :; do
+        link=$(current_link "$link_file")
+        if [ -n "$link" ]; then
+            printf '%s\n' "$link" > "$link_file.tmp" && mv -f "$link_file.tmp" "$link_file"
+        else
+            rm -f "$link_file"
+        fi
+        set -- --cookies "$cookies" --write-file "$link_file" --resources "$resources"
+        [ -n "$link" ] && set -- "$@" "$flag" "$link"
+        echo "call: device $id"
+        # Новые настройки или cookies начинают файл состояния заново.
+        [ "$fresh" = 1 ] && : > "$out"
+        fresh=0
+        rm -f "$pipe"; mkfifo "$pipe" || return 1
+        redact "$out" "$id" < "$pipe" &
+        filter=$!
+        started=$(date +%s)
+        "$bin" "$@" > "$pipe" 2>&1 &
+        child=$!
+        wait "$child"; code=$?
+        child=
+        wait "$filter"; filter=
+        rm -f "$pipe"
+        printf '== exit %s\n' "$code" >> "$out"
+        # Creator падает при истёкших cookies или запрете платформы: пауза растёт
+        # до 5 минут, чтобы не долбить API с адреса сервера (риск блокировки
+        # аккаунта). После долгой работы — снова короткая.
+        if [ $(( $(date +%s) - started )) -ge 600 ]; then delay=$TICK
+        else delay=$((delay * 2)); [ "$delay" -gt $((TICK * 60)) ] && delay=$((TICK * 60)); fi
+        sleep "$delay" &
+        child=$!; wait "$child"; child=
+    done
 }
 
 stop_all() {
@@ -72,10 +161,6 @@ stop_all() {
 }
 trap 'stop_all; exit 0' TERM INT
 
-valid_link() {
-    printf '%s' "$1" | grep -Eq '^(https://|wbstream://)[A-Za-z0-9._~:/?#=&%+-]{1,256}$'
-}
-
 start_all() {
     platform=$(jq -r '.platform // ""' "$CONFIG" 2>/dev/null)
     case "$platform" in
@@ -84,7 +169,7 @@ start_all() {
         wbstream) bin=headless-wbstream-creator; flag=--room ;;
         *) return ;;
     esac
-    cookies=/call/cookies-$platform.json
+    cookies=$CALL_DIR/cookies-$platform.json
     if [ ! -s "$cookies" ]; then
         echo "call: no cookies for $platform"
         return
@@ -100,48 +185,19 @@ start_all() {
         printf '%s\n' "$ids" | grep -qx "$id" || rm -f "$file"
     done
     for id in $ids; do
-        link=$(head -c 300 "$STATE/$id.link" 2>/dev/null | head -n 1)
-        set -- --cookies "$cookies" --write-file "$STATE/$id.link" --resources "$resources"
-        if [ -n "$link" ] && valid_link "$link"; then set -- "$@" "$flag" "$link"; fi
-        echo "call: device $id"
-        # stdout creator (CALL CREATED, STATUS:AUTH_ERROR) — в state/<id>.out:
-        # по нему бот показывает отказ cookies. Новые настройки или cookies
-        # начинают файл заново, перезапуски после отказа дописывают; не больше 64 КиБ.
-        out="$STATE/$id.out"
-        size=0; [ -f "$out" ] && size=$(wc -c < "$out")
-        if [ "$fresh" = 1 ] || [ $((size + 0)) -gt 65536 ]; then : > "$out"; fi
-        "$bin" "$@" >> "$out" &
+        run_device "$id" &
         pids="$pids $!"
     done
 }
 
-delay=5
-fresh=1
+# Конфигурация или cookies сменились — перезапускаем набор целиком.
 while :; do
     current=$(stamp)
-    started=$(date +%s)
     start_all
-    fresh=0
-    # Конфигурация или cookies сменились, либо любой creator завершился —
-    # перезапускаем набор целиком (как upstream).
-    changed=0
     while :; do
-        sleep 5
-        [ "$(stamp)" = "$current" ] || { changed=1; break; }
-        alive=1
-        for pid in $pids; do kill -0 "$pid" 2>/dev/null || alive=0; done
-        [ -n "$pids" ] && [ "$alive" = 0 ] && break
+        sleep "$TICK" &
+        wait $!
+        [ "$(stamp)" = "$current" ] || break
     done
     stop_all
-    # Creator падает при истёкших cookies или запрете платформы: пауза растёт
-    # до 5 минут, чтобы не долбить API с адреса сервера (риск блокировки
-    # аккаунта). Новые cookies или устройства, как и долгая работа, — сразу 5 с.
-    [ "$changed" = 1 ] && fresh=1
-    if [ "$changed" = 1 ] || [ $(( $(date +%s) - started )) -ge 600 ]; then delay=5
-    else delay=$((delay * 2)); [ "$delay" -gt 300 ] && delay=300; fi
-    waited=0
-    while [ "$waited" -lt "$delay" ]; do
-        sleep 5; waited=$((waited + 5))
-        [ "$(stamp)" = "$current" ] || { delay=5; fresh=1; break; }
-    done
 done

@@ -79,7 +79,11 @@ trait BotServiceChecks
     public function serviceCheckState(string $name, array $r): array
     {
         $code = (int) ($r['code'] ?? 0);
-        if ($code === 0) return ['down', $this->serviceCheckError((int) ($r['errno'] ?? 0))];
+        $errno = (int) ($r['errno'] ?? 0);
+        if ($code === 0) return ['down', $this->serviceCheckError($errno)];
+        // Заголовок пришёл, а передача оборвалась (тайм-аут, сброс): соединение
+        // есть, но ответ не завершён — это не «доступен».
+        if ($errno !== 0) return ['limited', $this->t('ответ оборван: ', 'the answer was cut off: ') . $this->serviceCheckError($errno) . " ($code)"];
         $body = (string) ($r['body'] ?? '');
         if ($name === 'Gemini' && $code === 200 && preg_match('~(?:is not |isn[\'’]t |is un)available in your (?:country|region)~iu', $body)) {
             return ['limited', $this->t('недоступен в стране сервера', 'not available in the server country')];
@@ -87,8 +91,12 @@ trait BotServiceChecks
         if ($name === 'OpenAI API' && $code === 403 && str_contains($body, 'unsupported_country')) {
             return ['limited', $this->t('недоступен в стране сервера', 'not available in the server country')];
         }
-        if ($name === 'trace' || in_array($code, self::SERVICE_CHECKS[$name][1] ?? [200], true)) {
+        // trace — только 200: иначе пояснение к отсутствующей стране звучало бы как «доступен (503)».
+        if (in_array($code, self::SERVICE_CHECKS[$name][1] ?? [200], true)) {
             if ($name === 'YouTube video' && (int) ($r['ttfb'] ?? 0) > 1500) return ['limited', $this->t('отвечает медленно — похоже на замедление', 'slow to answer, looks throttled')];
+            // chatgpt.com отдаёт запросу с сервера страницу проверки Cloudflare (403):
+            // сайт достижим, но работу приложения это не подтверждает.
+            if ($name === 'ChatGPT' && $code === 403) return ['ok', $this->t('сайт отвечает (403 — страница проверки Cloudflare, работу приложения это не подтверждает)', 'the site answers (403 is the Cloudflare check page; it does not confirm the app works)')];
             return ['ok', $this->t('доступен', 'reachable') . " ($code)"];
         }
         return ['limited', match (true) {

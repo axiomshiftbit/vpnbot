@@ -145,6 +145,37 @@ foreach (['/listSearch blocklist xtlsblock' => 0, '/listSearchDel rulessetlist x
     searchCheck($hit === [$want] && strlen($callback) <= 64, "exactly one route accepts $callback");
 }
 
+// Аудит 09.12 № 31: список false из принятого бэкапа открывается пустым, без TypeError.
+$bot->pacFake['packagelist'] = false;
+try { [$data] = $bot->listPac('packagelist', 0, 'xtlsapp'); $ok = in_array('/importList packagelist', $callbacks($data), true); }
+catch (Throwable $e) { $ok = false; }
+searchCheck($ok, 'audit 31: a false list from an accepted backup opens as an empty list');
+unset($bot->pacFake['packagelist']);
+
+// № 32: при фильтре экспорт и объединение дублей подписаны как действия над всем списком.
+$bot->pacFake['blocklist'] += ['domain:vk.com' => true];
+$bot->listSearchDo('nothing-here', 'blocklist', 'xtlsblock');
+$labels = array_column(array_merge(...end($bot->screens)[1]), 'text', 'callback_data');
+searchCheck(str_contains($labels['/exportList blocklist'] ?? '', 'всего списка'), 'audit 32: export under a filter says it exports the whole list');
+$bot->listSearchDo('vk', 'blocklist', 'xtlsblock');
+$labels = array_column(array_merge(...end($bot->screens)[1]), 'text', 'callback_data');
+$dedupe = current(array_filter(array_keys($labels), static fn($c) => str_starts_with($c, '/dedupeList blocklist')));
+searchCheck($dedupe !== false && str_contains($labels[$dedupe], 'во всём списке') && str_contains($labels['/exportList blocklist'] ?? '', 'всего списка'), 'audit 32: dedupe under a filter says it merges the whole list');
+$bot->listSearchDel('blocklist', 'xtlsblock');
+unset($bot->pacFake['blocklist']['domain:vk.com']);
+
+// № 33: экраны, бравшие только кнопки, показывают полную фразу и «найдено N из M».
+$bot->pacFake += ['tunpackage' => ['org.telegram.messenger' => true, 'com.example.app' => true], 'packagelist' => ['org.telegram.messenger' => true],
+    'processlist' => ['Telegram.exe' => true], 'subnetlist' => ['10.0.0.0/8' => true], 'tunprocess' => ['Telegram' => true]];
+$bot->pacFake['includelist'] = ['telegram.org' => true];
+$bot->pacFake['hashbot'] = 'testhash';
+$phrase = 'telegram-very-long-phrase-for-search';
+foreach (['tunpackage' => 'tunpackage', 'packagelist' => 'xtlsapp', 'processlist' => 'xtlsprocess', 'subnetlist' => 'xtlssubnet', 'tunprocess' => 'tunprocess', 'includelist' => 'pacMenu'] as $type => $menu) {
+    $bot->listSearchDo($phrase, $type, $menu);
+    searchCheck(str_contains(end($bot->screens)[0], "Поиск «{$phrase}»: найдено 0 из "), "audit 33: $menu shows the full phrase and the count");
+    $bot->listSearchDel($type, $menu);
+}
+
 // Английский интерфейс.
 $bot->language = 'en';
 $bot->listSearchDo('vk', 'blocklist', 'xtlsblock');

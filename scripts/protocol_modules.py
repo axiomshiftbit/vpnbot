@@ -600,13 +600,27 @@ PORT_STATUS = 'config/port-apply.status.json'
 
 
 def published(entries):
-    """Публикация в одном виде для compose config и docker inspect."""
+    """Публикация в одном виде для compose config и docker inspect.
+
+    Адрес — как записан: Compose и HostConfig.PortBindings хранят «без адреса»,
+    0.0.0.0 и :: раздельно (проверено на Docker Compose 5.6). Их слияние
+    скрывало смену семейства, а откат терял явный адрес и получал более
+    широкую публикацию Docker по умолчанию."""
     result = set()
     for item in entries:
-        host = item.get('host_ip') or ''
-        result.add(('' if host in ('0.0.0.0', '::') else host, str(item['published']), int(item['target']),
+        result.add((item.get('host_ip') or '', str(item['published']), int(item['target']),
                     item.get('protocol') or 'tcp'))
     return result
+
+
+def hosts_overlap(a, b):
+    """Пересекаются ли адреса двух привязок одного порта и протокола."""
+    if a == b or '' in (a, b):
+        return True
+    v6a, v6b = ':' in a, ':' in b
+    if v6a != v6b:
+        return False
+    return (a == '::' or b == '::') if v6a else (a == '0.0.0.0' or b == '0.0.0.0')
 
 
 def inspect_bindings(bindings):
@@ -652,13 +666,24 @@ def ports_free(added, own_ids=()):
     for host, port, _, protocol in added:
         used = subprocess.run(['docker', 'ps', '--filter', f'publish={port}/{protocol}', '--format', '{{.ID}}'],
                               capture_output=True, check=True, text=True).stdout.split()
-        if any(not any(own.startswith(uid) for own in own_ids) for uid in used):
-            return False
-        if used:
-            continue
-        # Диапазон (ручная правка override): проверяем сокетом, только если он короткий.
+        foreign = [uid for uid in used if not any(own.startswith(uid) for own in own_ids)]
         first, _, last = port.partition('-')
         numbers = range(int(first), int(last or first) + 1)
+        # Фильтр Docker не учитывает адрес: привязка чужого контейнера к другому
+        # адресу того же семейства (или к другому семейству) порт не занимает.
+        for uid in foreign:
+            raw = subprocess.run(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}', uid],
+                                 capture_output=True, check=True, text=True).stdout
+            for key, values in (json.loads(raw or 'null') or {}).items():
+                number, _, proto = key.partition('/')
+                for value in values or []:
+                    bound = str(value.get('HostPort') or '')
+                    if (proto or 'tcp') == protocol and bound.isdigit() and int(bound) in numbers \
+                            and hosts_overlap(host, value.get('HostIp') or ''):
+                        return False
+        if len(foreign) < len(used):
+            continue  # порт держит свой контейнер: сокетом его не проверить
+        # Диапазон (ручная правка override): проверяем сокетом, только если он короткий.
         # Без адреса Docker публикует и 0.0.0.0, и [::]: процесс, занявший порт
         # только на IPv6, иначе прошёл бы проверку и сорвал запуск.
         targets = [(host, socket.AF_INET6 if ':' in host else socket.AF_INET)] if host \
@@ -677,12 +702,14 @@ def ports_free(added, own_ids=()):
     return True
 
 
-def rollback_overlay(root, service, ports):
-    """Временный compose-файл с прежней публикацией сервиса (JSON — подмножество YAML)."""
+def rollback_overlay(root, service, ports, env=None):
+    """Временный compose-файл с прежней публикацией и прежними портами из окружения (JSON — подмножество YAML)."""
     entries = [{'target': target, 'published': port, 'protocol': protocol} | ({'host_ip': host} if host else {})
                for host, port, target, protocol in sorted(ports)]
     path = root / 'update' / f'port-rollback-{service}.yml'
     body = f'services:\n  {service}:\n    ports: !override {json.dumps(entries)}\n'
+    if env:
+        body += f'    environment: {json.dumps(env)}\n'
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     with open(temporary, 'x') as stream:
         stream.write(body)
@@ -709,19 +736,19 @@ def apply_port_service(root, current, service):
         return {'state': 'port_unavailable', 'ports': sorted(map(list, previous))}
     result = compose(current, ['up', '-d', '--no-deps', service], capture=True)
     after = actual_service(current, service) if result.returncode == 0 else None
-    if after is not None and after['running'] and after['ports'] == want['ports']:
+    if after is not None and after['running'] and after['ports'] == want['ports'] and after['env'] == want['env']:
         return {'state': 'applied', 'ports': sorted(map(list, after['ports']))}
-    # Не поднялся с новой публикацией — возвращаем прежнюю, пока бот не задаст
-    # другой порт. Прежнее окружение (PORT_ENV) откатить нечем: только отчёт.
+    # Не поднялся с новой публикацией — возвращаем прежнюю публикацию и прежние
+    # порты окружения (IPsec), пока бот не задаст другие.
     if have is not None and have['running']:
-        overlay = rollback_overlay(root, service, previous)
+        overlay = rollback_overlay(root, service, previous, have['env'])
         try:
             back = compose(current, ['up', '-d', '--no-deps', service], capture=True, extra_files=(overlay,))
         finally:
             overlay.unlink(missing_ok=True)
         # Успех Compose — ещё не работающий контейнер: сверяем, как и после up.
         restored = actual_service(current, service) if back.returncode == 0 else None
-        if restored is not None and restored['running'] and restored['ports'] == previous:
+        if restored is not None and restored['running'] and restored['ports'] == previous and restored['env'] == have['env']:
             return {'state': 'rolled_back', 'ports': sorted(map(list, previous))}
     return {'state': 'failed', 'ports': sorted(map(list, previous))}
 

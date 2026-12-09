@@ -60,6 +60,9 @@ class HwidIdentityBot extends Bot
         $this->hwidUpdate(function (array &$s) use ($uid, $hwid) { $s[$uid][$hwid]['blocked'] = true; });
     }
     public function call(string $method, ...$args) { return (new ReflectionMethod(Bot::class, $method))->invoke($this, ...$args); }
+    public bool $failRegistry = false;
+    public function hwidUpdate(callable $fn) { if ($this->failRegistry) throw new RuntimeException('registry down'); return parent::hwidUpdate($fn); }
+    public function storeTransaction(callable $fn) { if ($this->failRegistry) throw new RuntimeException('registry down'); return parent::storeTransaction($fn); }
 }
 final class HwidIdentityJsonBot extends HwidIdentityBot { public function store(): ?PDO { return null; } }
 
@@ -134,6 +137,27 @@ foreach ($modes as $mode) {
     try { $bot->call('regenIdXrLocked', $bot->index('bob')); $ok = !file_exists($bot->hwid); } catch (Throwable $e) { $ok = false; }
     chmod(dirname($bot->hwid), 0700);
     $check($ok, "$mode: new UUID without devices leaves the registry untouched");
+
+    // Аудит 09.12 № 02: перевыпуск оператором переносит привязки и блокировки.
+    $bot = $make('operator');
+    $bot->fetch('alice', 'DEV-A'); $bot->fetch('alice', 'DEV-B');
+    $bot->block('alice', 'DEV-A');
+    $i = $bot->index('alice');
+    $bot->call('operatorXrayEdit', ['index' => $i, 'id' => ManagedProtocol::xraySource($bot->x['inbounds'][0]['settings']['clients'][$i])], 'replace', null);
+    $check($bot->x['inbounds'][0]['settings']['clients'][$bot->index('alice')]['id'] !== $old, "$mode: operator reissue changes the UUID");
+    $check(!$bot->fetch('alice', 'DEV-A') && $bot->fetch('alice', 'DEV-B') && !isset($bot->getHwidStorage()[$old]), "$mode: operator reissue keeps the blocked and the allowed device");
+
+    // № 02: временный отказ реестра — перенос в очереди, повтор до проверки подписки.
+    $bot = $make('retry');
+    $bot->fetch('alice', 'DEV-A'); $bot->fetch('alice', 'DEV-B');
+    $bot->block('alice', 'DEV-A');
+    $bot->failRegistry = true;
+    $log = ini_set('error_log', '/dev/null');
+    $bot->call('regenIdXrLocked', $bot->index('alice'));
+    ini_set('error_log', (string) $log);
+    $bot->failRegistry = false;
+    $check(!$bot->fetch('alice', 'DEV-A') && $bot->fetch('alice', 'DEV-B') && !isset($bot->getHwidStorage()[$old]), "$mode: a move that failed is retried before the next subscription check");
+    $check(!file_exists(dirname($bot->hwid) . '/hwid_moves.json') || json_decode(file_get_contents(dirname($bot->hwid) . '/hwid_moves.json'), true) === [], "$mode: the retry queue is empty after the retry");
 
     // Deleting a client removes its devices, also while it is disabled.
     $bot = $make('delete');

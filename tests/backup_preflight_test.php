@@ -57,6 +57,11 @@ try {
         if ($result!==false || $b->writes!==0 || file_get_contents($b->pac)!==$before) $failed[]=$name;
     }
     $b->validateBackup(['ssl'=>['private'=>$pair['key'], 'public'=>$pair['server'].$pair['ca']]]);
+    // Аудит 09.12 № 31: пустой список routes как false допустим, строка или число вместо списка — нет.
+    $b->validateBackup(['pac'=>['packagelist'=>false, 'blocklist'=>[]]]);
+    foreach (['packagelist'=>'abc', 'warplist'=>5, 'tunpackage'=>true] as $key=>$value) {
+        try { $b->validateBackup(['pac'=>[$key=>$value]]); $failed[]="pac.$key"; } catch (InvalidArgumentException) {}
+    }
     if ($failed) throw new RuntimeException('Повреждённые секции изменили настройки: '.implode(', ',$failed));
     echo "backup_preflight_test OK\n";
 } finally { ini_set('error_log',$oldLog); (new BotCleanup)->remove($root); }

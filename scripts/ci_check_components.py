@@ -34,8 +34,11 @@ GHSA-8xv2-p3c9-j63f, из-за которого вышел AdGuard Home v1.0.2, 
 только на свежесть (release/toolchain/git/alpine): уязвимости стандартной
 библиотеки Go и пакетов Rust находит Trivy в собранных бинарниках. У тех, что
 выпускаются на GitHub (release), сверяются ещё и описания новых выпусков:
-объявленное исправление безопасности блокирует допуск. Недоступный источник
-здесь не блокирует допуск — репозиторий snolc уже бывал недоступен.
+объявленное исправление безопасности блокирует допуск. Недоступная свежесть
+только печатается, а непрочитанные описания выпусков — неполная проверка
+безопасности: находка release-notes-unavailable блокирует допуск до повторной
+успешной проверки или исключения в ci_vuln_waivers.json (репозиторий snolc уже
+бывал недоступен — тогда нужно именно явное исключение).
 
 Каждая закреплённая версия (`*_VERSION`, `*_REF` в .env и ARG Dockerfile)
 обязана быть в COMPONENTS или в UNCHECKED с причиной — это проверяет тест.
@@ -316,6 +319,7 @@ def advisory_findings(repo, version, token):
     return sorted(set(found))
 
 
+RELEASE_PAGES_MAX = 20
 RELEASE_SECURITY = re.compile(
     r'^[ \t]{0,3}#{1,6}[^\n]*\b(?:security|vulnerabilit)|\[SECURITY\]|\bCVE-\d{4}-\d{4,}|\bGHSA(?:-[2-9cfghjmpqrvwx]{4}){3}\b'
     r'|\bsecurity (?:fix|issue|vulnerabilit|advisor|patch|release)', re.I | re.M)
@@ -326,8 +330,9 @@ def release_notes_findings(repo, version, prefix, token):
     """Выпуски GitHub новее закреплённого с объявленным исправлением безопасности.
 
     GitHub отдаёт выпуски по дате создания, а не по номеру: бэкпорт старой
-    ветки может стоять выше выпусков новее закреплённого. Поэтому страницы
-    читаются до самого закреплённого выпуска (или до конца списка).
+    ветки может стоять выше выпусков новее закреплённого, а более новая
+    версия — оказаться на странице после закреплённой. Поэтому читается весь
+    список; слишком длинный — ошибка (неполная проверка), а не чистый итог.
     Кандидаты (rc, beta…) без пометки prerelease не считаются. Важность в
     описании не указана: исправление уже выпущено, находка блокирует как HIGH."""
     current, found, page = numbers(version), [], 1
@@ -335,21 +340,21 @@ def release_notes_findings(repo, version, prefix, token):
         data = fetch(f'https://api.github.com/repos/{repo}/releases?per_page=100&page={page}', token)
         if not isinstance(data, list):
             raise ValueError('unexpected releases response')
-        reached = False
         for item in data:
             tag = item.get('tag_name') or ''
             if item.get('prerelease') or item.get('draft') or not tag.startswith(prefix) or not numbers(tag) \
                     or re.search(r'(?i)(rc|beta|alpha|pre|dev)', tag.removeprefix(prefix)):
                 continue
             if numbers(tag) <= current:
-                reached = reached or numbers(tag) == current
                 continue
             notes = item.get('body') or ''
             if RELEASE_SECURITY.search(notes):
                 idents = sorted({ident[:4].upper() + ident[4:].lower() for ident in RELEASE_IDENT.findall(notes)}) or ['security fix in ' + tag]
                 found += [(ident, 'HIGH', True) for ident in idents]
-        if reached or len(data) < 100:
+        if len(data) < 100:
             return sorted(set(found))
+        if page >= RELEASE_PAGES_MAX:
+            raise ValueError('too many releases to read')
         page += 1
 
 
@@ -530,8 +535,11 @@ def check(root=ROOT, token=None, freshness=True):
                     noted = [(ident, level, fixable, 'GitHub releases') for ident, level, fixable
                              in release_notes_findings(item['release'], version, item.get('tag_prefix', ''), token)]
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                    # Как и свежесть, недоступный источник здесь не блокирует допуск.
+                    # Свежесть — только сведения, а непрочитанные описания выпусков —
+                    # неполная проверка безопасности: явная блокирующая находка,
+                    # её снимает повторная успешная проверка или исключение.
                     answered = False
+                    noted = [('release-notes-unavailable', 'HIGH', True, 'GitHub releases')]
             rows.append(dict(name=name, version=version, findings=noted, newer=newer_than(item, latest, version), sources=[],
                              freshness=source, unchecked=not answered, notes=notes))
             blocked += [(name, version, *finding) for finding in noted]

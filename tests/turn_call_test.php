@@ -146,21 +146,22 @@ $check($ok, 'the split covers every IPv4 address except the VK range');
 $check(TurnCallBot::cidrExclude(['192.168.0.0/16', '10.20.40.0/24', '10.0.0.0/8'], '10.20.32.0/20') === ['192.168.0.0/16', '10.0.0.0/12', '10.16.0.0/14', '10.20.0.0/19', '10.20.48.0/20', '10.20.64.0/18', '10.20.128.0/17', '10.21.0.0/16', '10.22.0.0/15', '10.24.0.0/13', '10.32.0.0/11', '10.64.0.0/10', '10.128.0.0/9'],
     'exclusion keeps disjoint nets, drops nets inside the range and splits the containing one');
 $check($bot->turnProfile(0, 9) === null && $bot->turnProfile(1, 0)['name'] === 'Second', 'profiles come from the chosen WireGuard, a missing index gives nothing');
-$bot->turnClient(0, 1);
+$tagOf = static fn(int $wg, int $i) => TurnCallBot::turnClientTag($bot->wgClients[$wg][$i]);
+$bot->turnClient(0, 1, $tagOf(0, 1));
 $check(str_contains($bot->lastText(), 'выключен'), 'a disabled client is marked');
-$bot->turnSendProfile(0, 0, true, false);
+$bot->turnSendProfile(0, 0, true, false, $tagOf(0, 0));
 $check(end($bot->uploads)[0] === 'turn-Phone-novk.conf' && str_contains(end($bot->uploads)[1], long2ip($vkLast + 1) . '/20'), 'profile file without VK is sent');
-$bot->turnSendProfile(0, 0, false, true);
+$bot->turnSendProfile(0, 0, false, true, $tagOf(0, 0));
 $check(str_contains(end($bot->qrs)[1], 'Endpoint = 127.0.0.1:9000'), 'profile QR is sent');
 $bot->turnTarget() === 'wg' || $bot->turnSetTarget('wg');
 $bot->turnClients(0);
 $cb = array_column($bot->lastButtons(), 'callback_data');
-$check(in_array('/turnClient 0 0', $cb, true) && in_array('/turnClient 0 1', $cb, true) && in_array('/turn', $cb, true), 'client list opens profiles of the destination and returns to TURN');
+$check(in_array('/turnClient 0 0 ' . $tagOf(0, 0), $cb, true) && in_array('/turnClient 0 1 ' . $tagOf(0, 1), $cb, true) && in_array('/turn', $cb, true), 'client list opens profiles of the destination and returns to TURN');
 $bot->wgClients[0] = array_fill(0, 25, ['interface' => ['## name' => 'C']]);
 $bot->turnClients(2);
 $cb = array_column($bot->lastButtons(), 'callback_data');
-$check(in_array('/turnClient 0 24', $cb, true) && in_array('/turnClients 1', $cb, true) && !in_array('/turnClient 0 9', $cb, true), 'client list is paged');
-$bot->turnClient(0, 24);
+$check(in_array('/turnClient 0 24 ' . $tagOf(0, 24), $cb, true) && in_array('/turnClients 1', $cb, true) && !in_array('/turnClient 0 9 ' . $tagOf(0, 9), $cb, true), 'client list is paged');
+$bot->turnClient(0, 24, $tagOf(0, 24));
 $check(in_array('/turnClients 2', array_column($bot->lastButtons(), 'callback_data'), true), 'a profile returns to its page');
 $dockerfile = static fn(string $f, string $arg) => preg_match("~ARG $arg=(\\S+)~", file_get_contents(__DIR__ . "/../dockerfile/$f"), $m) ? $m[1] : '';
 $check($dockerfile('turn.dockerfile', 'TURN_VERSION') === TurnCallBot::TURN_VERSION && $dockerfile('call.dockerfile', 'CALL_VERSION') === TurnCallBot::CALL_VERSION, 'versions in the menus match the images');
@@ -226,7 +227,7 @@ $bot->callDeviceRenew('ffffffff');
 $check($bot->callConfig()['devices'][0]['id'] === $renewed, 'renewing an unknown device changes nothing');
 $bot->callDeviceMenu('ffffffff');
 $check(str_contains($bot->lastText(), 'Call · whitelist-bypass'), 'an unknown device opens the Call menu');
-$check(str_contains(file_get_contents(__DIR__ . '/../scripts/start_call.sh'), '"$bin" "$@" >> "$out" &'), 'the container writes creator output for the bot');
+$check(str_contains(file_get_contents(__DIR__ . '/../scripts/start_call.sh'), '"$bin" "$@" > "$pipe" 2>&1 &'), 'the container passes both creator streams through the filter');
 
 // ── Call: cookies ─────────────────────────────────────────────────────────
 $valid = json_encode([['name' => 'remixsid', 'value' => 'v', 'domain' => '.vk.com', 'secure' => true, 'nested' => ['x' => 1]]]);
@@ -273,7 +274,7 @@ $patterns = array_filter(array_column($routes, 1));
 $exact = array_filter(array_column($routes, 2));
 $bot->wgClients[0] = [['interface' => ['## name' => 'Phone']]];
 $all = [];
-foreach ([fn() => $bot->turnMenu(), fn() => $bot->turnClients(0), fn() => $bot->turnClient(0, 0), fn() => $bot->turnHelp(0),
+foreach ([fn() => $bot->turnMenu(), fn() => $bot->turnClients(0), fn() => $bot->turnClient(0, 0, TurnCallBot::turnClientTag($bot->wgClients[0][0])), fn() => $bot->turnHelp(0),
           fn() => $bot->callMenu(), fn() => $bot->callDeviceMenu($renewed), fn() => $bot->callHelp(0)] as $open) {
     $open(); $all = array_merge($all, array_column($bot->lastButtons(), 'callback_data'));
 }
@@ -360,6 +361,70 @@ $ports = $bot->backupPorts();
 $check($ports['services']['turn'] === ['57000:56000/udp'], 'custom TURN port is in the copy');
 try { $bot->call('validateBackupPorts', $ports); $ok = true; } catch (Throwable $e) { $ok = false; }
 $check($ok, 'a copy with the TURN port validates');
+
+// ── Аудит 09.12 ───────────────────────────────────────────────────────────
+(new ProtocolModules($bot->protocolModulesFile))->setMany(['turn' => true, 'call' => true]);
+// № 06: кнопка профиля привязана к клиенту, а не к индексу; чужое назначение отвергается.
+$bot->turnTarget() === 'wg' || $bot->turnSetTarget('wg');
+$bot->wgClients[0] = [['interface' => ['## name' => 'Anna', 'Address' => '10.0.0.2/32']], ['interface' => ['## name' => 'Boris', 'Address' => '10.0.0.3/32']], ['interface' => ['## name' => 'Clara', 'Address' => '10.0.0.4/32']]];
+$bot->turnClients(0);
+$boris = current(array_filter(array_column($bot->lastButtons(), 'callback_data'), static fn($c) => str_starts_with($c, '/turnClient 0 1')));
+$check((bool) preg_match('~\A/turnClient 0 1 [0-9a-f]{8}\z~', (string) $boris), 'audit 06: a profile button carries a client fingerprint');
+$tag = substr((string) $boris, -8);
+array_shift($bot->wgClients[0]);
+$bot->uploads = [];
+try { $bot->turnSendProfile(0, 1, false, false, $tag); } catch (Throwable) {}
+$check(!$bot->uploads || !str_contains(end($bot->uploads)[0], 'Clara'), 'audit 06: a stale button does not send the next client');
+try { $bot->turnClient(0, 1, $tag); } catch (Throwable) {}
+$check(!str_contains($bot->lastText(), 'Clara'), 'audit 06: a stale button does not open the next client');
+$bot->turnSetTarget('wg1');
+$bot->uploads = [];
+$bot->wgClients[1] = [['interface' => ['## name' => 'Wg1only', 'Address' => '10.1.0.2/32']]];
+try { $bot->turnSendProfile(0, 0, false, false, $tag); } catch (Throwable) {}
+$check(!$bot->uploads, 'audit 06: a button of the previous TURN destination sends nothing');
+$bot->turnSetTarget('wg');
+
+// № 05: файл ссылки с несколькими строками (creator дописывает при каждом запуске).
+file_put_contents("$root/config/call/state/abcdef01.link", "https://vk.com/call/join/abc_DEF-123\nhttps://vk.com/call/join/abc_DEF-123\n");
+$check($bot->callLink('abcdef01') === 'https://vk.com/call/join/abc_DEF-123', 'audit 05: the link survives a restart that appended it again');
+file_put_contents("$root/config/call/state/abcdef01.link", "https://vk.com/call/join/old_one-1\nhttps://vk.com/call/join/new_one-2\n");
+$check($bot->callLink('abcdef01') === 'https://vk.com/call/join/new_one-2', 'audit 05: the latest valid line is the link, as in the supervisor');
+
+// № 25: состояние — по текущему запуску creator, а не по наличию ссылки.
+file_put_contents("$root/config/call/state/abcdef01.out", "== start\n  CALL CREATED\n  join_link: <link>\n== exit 1\n");
+$check($bot->callDeviceState('abcdef01') !== 'ready', 'audit 25: a stopped creator is not ready even with a saved link');
+file_put_contents("$root/config/call/state/abcdef01.out", "== start\n  CALL CREATED\n== exit 1\n== start\n");
+$check($bot->callDeviceState('abcdef01') === 'creating', 'audit 25: a new run without CALL CREATED is still being created');
+file_put_contents("$root/config/call/state/abcdef01.out", "== start\nSTATUS:AUTH_ERROR:SESSION_EXPIRED\n== exit 1\n== start\n  CALL CREATED\n");
+$check($bot->callDeviceState('abcdef01') === 'ready', 'audit 25: the current run decides, an old error is history');
+
+// № 24: удаление cookies затрагивает только выбранную платформу.
+foreach (['vk', 'telemost'] as $pl) file_put_contents("$root/config/call/cookies-$pl.json", "[]\n");
+file_put_contents("$root/config/call/call.json", json_encode(['platform' => 'vk', 'devices' => []]));
+$bot->callCookiesDelete();
+$check(!is_file("$root/config/call/cookies-vk.json") && is_file("$root/config/call/cookies-telemost.json"), 'audit 24: only the cookies of the chosen platform are deleted');
+@unlink("$root/config/call/cookies-telemost.json");
+
+// № 04: бот не утверждает, что удалил сообщение с файлом, если Telegram отказал.
+$bot->files['f3'] = $valid; $bot->input['file_id'] = 'f3';
+$bot->replyMessageDeleted = false;
+$bot->callCookiesUpload('', 'vk');
+$check(!str_contains(end($bot->sent), 'удалено из чата') && str_contains(end($bot->sent), 'не удалось удалить'), 'audit 04: a failed delete is reported, not claimed as done');
+$bot->replyMessageDeleted = true;
+$bot->callCookiesUpload('', 'vk');
+$check(str_contains(end($bot->sent), 'удалено из чата'), 'audit 04: a confirmed delete is reported');
+unset($bot->input['file_id']);
+
+// № 19: изменения call.json идут под одним замком: параллельный писатель ждёт.
+$lock = "$root/config/call/.call.lock";
+$ready = "$root/locked";
+$holder = proc_open([PHP_BINARY, '-r', '$h = fopen($argv[1], "c"); flock($h, LOCK_EX); touch($argv[2]); usleep(800000);', $lock, $ready], [], $pipes);
+for ($i = 0; $i < 100 && !is_file($ready); $i++) usleep(20000);
+$t = microtime(true);
+$bot->callDeviceAdd('Racer');
+$waited = microtime(true) - $t;
+proc_close($holder);
+$check($waited > 0.5, 'audit 19: a call settings change waits for the lock of another writer');
 
 exec('rm -rf ' . escapeshellarg($root));
 echo "turn_call_test: " . ($count - $failed) . "/$count passed\n";

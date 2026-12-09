@@ -134,6 +134,7 @@ trait BotOperatorAccounts
     {
         $x=$this->getXray(); $i=$row['index']; $u=&$x['inbounds'][0]['settings']['clients'][$i];
         if(!is_array($u) || ManagedProtocol::xraySource($u)!==$row['id']) throw new DomainException('Changed client');
+        $hwidFrom=self::hwidUid($u);
         switch($action){
             case 'rename':
                 foreach ($x['inbounds'][0]['settings']['clients'] as $index => $client) {
@@ -157,6 +158,8 @@ trait BotOperatorAccounts
             default: throw new DomainException('Unsupported action');
         }
         if($this->restartXray($x)===false) throw new RuntimeException('Client change unconfirmed');
+        // Перевыпуск меняет UUID: привязки и блокировки HWID переходят к новому, как у владельца.
+        if ($action === 'replace') $this->moveHwidUser($hwidFrom, self::hwidUid($u));
         if ($action === 'rename') $this->adguardXrayClients();
     }
 

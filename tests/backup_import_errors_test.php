@@ -81,7 +81,13 @@ try {
     backupCheck(str_contains((string) file_get_contents("$root/errors.log"), 'stage=checksum reason=checksum'), 'Причина checksum в журнале');
     $b = new BackupErrorBot($root, $i); $b->input['caption'] = 'SHA-256: ' . strtoupper(hash('sha256', $body));
     backupCheck($b->importFile() === false && !str_contains($b->messages[0] ?? '', 'Контрольная сумма') && str_contains($b->messages[0] ?? '', 'Восстановление прервано'), 'Верная сумма (в любом регистре) пропускает к проверке разделов');
-    backupCheck(Bot::backupCaptionSha('бэкап без суммы') === null && Bot::backupCaptionSha('x' . str_repeat('a', 65)) === null, 'Без 64 hex-цифр сверки нет');
+    backupCheck(Bot::backupCaptionSha('бэкап без суммы') === null && Bot::backupCaptionSha('id ' . str_repeat('a', 12)) === null, 'Без суммы в подписи сверки нет');
+    // Аудит 09.12 № 23: повреждённая или неоднозначная явная сумма — отказ, а не «суммы нет».
+    backupCheck(Bot::backupCaptionSha('SHA-256: ' . str_repeat('a', 63)) === '' && Bot::backupCaptionSha(str_repeat('a', 65)) === ''
+        && Bot::backupCaptionSha('SHA-256: ' . str_repeat('a', 64) . ' ' . str_repeat('b', 64)) === '' && Bot::backupCaptionSha('SHA-256:') === '', 'Повреждённая или двойная сумма распознаётся');
+    backupCheck(Bot::backupCaptionSha('SHA-256: ' . str_repeat('A', 64)) === str_repeat('a', 64), 'Верная сумма читается');
+    $b = new BackupErrorBot($root, $i); $b->input['caption'] = 'SHA-256: ' . substr(hash('sha256', $body), 1);
+    backupCheck($b->importFile() === false && $b->applied === 0 && str_contains((string) file_get_contents("$root/errors.log"), 'reason=checksum-format'), 'Сумма без одного символа — отказ до применения');
     $caption = Bot::backupCaption(str_repeat('c', 64), implode("\n", array_fill(0, 40, str_repeat('н', 60))));
     backupCheck(str_starts_with($caption, 'SHA-256: <code>' . str_repeat('c', 64) . '</code>') && mb_strlen(strip_tags($caption)) <= 1024, 'Подпись: сумма первой и не длиннее 1024');
     backupCheck(Bot::backupCaption(str_repeat('c', 64), '') === 'SHA-256: <code>' . str_repeat('c', 64) . '</code>', 'Подпись без нод — только сумма');

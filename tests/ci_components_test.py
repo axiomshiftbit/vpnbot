@@ -273,10 +273,12 @@ class ComponentsTest(unittest.TestCase):
         # Ядра в слотах 2 и 3 старше текущего Xray: его выпуск для них «новее», но слоты держатся сознательно.
         self.assertEqual([(b[0], b[2]) for b in blocked], [('Cloak', 'GHSA-23cf-6789-ghjm')])
         self.assertIn('BLOCK GHSA-23cf-6789-ghjm HIGH (GitHub releases)', components.report(rows, blocked))
-        # Недоступный источник у инструментов сборки не блокирует допуск.
+        # Аудит 09.12 № 16: непрочитанные описания выпусков — неполная проверка
+        # безопасности: явная блокирующая находка (снимается только исключением).
         rows, blocked = self.run_check(Api(broken=('cbeuw/Cloak/releases',)))
-        self.assertEqual(blocked, [])
+        self.assertEqual([(b[0], b[2]) for b in blocked], [('Cloak', 'release-notes-unavailable')])
         self.assertTrue(next(row for row in rows if row['name'] == 'Cloak')['unchecked'])
+        self.assertIn('BLOCK release-notes-unavailable HIGH (GitHub releases)', components.report(rows, blocked))
 
     def test_toolchains_and_snolc_report_freshness_without_blocking(self):
         found = components.pins()
@@ -296,10 +298,20 @@ class ComponentsTest(unittest.TestCase):
     def test_unreachable_freshness_source_is_reported_but_not_fatal(self):
         api = Api(broken=('go.dev', 'rust-lang/rust/releases', 'owenewans/snolc/releases'))
         rows, blocked = self.run_check(api)
-        self.assertEqual(blocked, [])
+        # Свежесть Go — только сведения; описания выпусков Rust и snolc не прочитаны — блок.
+        self.assertEqual(sorted({b[0] for b in blocked}), sorted(['Rust (snolc)', 'Rust (TrustTunnel)', 'Rust (TeleMT)', 'Rust (shadowsocks)', 'snolc']))
+        self.assertEqual({b[2] for b in blocked}, {'release-notes-unavailable'})
         text = components.report(rows, blocked)
         for name in ('Go', 'Rust (snolc)', 'snolc'):
             self.assertIn(f"{name} {components.pins()[name]}: источник свежести недоступен", text)
+
+    def test_release_notes_beyond_the_page_of_the_pin_are_read(self):
+        # № 17: закреплённая версия на первой странице, более новая с исправлением — на второй.
+        pinned = components.pins()['AdGuard Home']
+        page_one = [(f'v0.106.{n}', False, 'old') for n in range(98, 0, -1)] + [(pinned, False, ''), ('v0.1.0', False, 'x')]
+        page_two = [('v98.0.0', False, '### Security\n- CVE-2098-0003')]
+        _, blocked = self.run_check(Api(releases={'AdguardTeam/AdGuardHome': page_one + page_two}))
+        self.assertEqual([b[2] for b in blocked], ['CVE-2098-0003'])
 
     def test_ocserv_security_release_newer_than_the_pin_blocks(self):
         pinned = components.pins()['ocserv']

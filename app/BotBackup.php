@@ -472,6 +472,11 @@ trait BotBackup
             if (isset($pac[$key]) && !is_array($pac[$key])) throw new InvalidArgumentException($this->t('Неверные настройки бота', 'Invalid bot settings'));
         }
         foreach ($pac['domain_aliases'] ?? [] as $domain) if (!ManagedProtocol::hostname($domain)) throw new InvalidArgumentException($this->t('Неверный домен', 'Invalid domain'));
+        // Списки routes: прежние версии могли хранить пустой список как false или null —
+        // это допустимое пустое значение; иное значение не списком отвергается до записи.
+        foreach (['includelist', 'blocklist', 'warplist', 'packagelist', 'processlist', 'subnetlist', 'rulessetlist', 'tunpackage', 'tunprocess'] as $key) {
+            if (isset($pac[$key]) && $pac[$key] !== false && $pac[$key] !== '' && !is_array($pac[$key])) throw new InvalidArgumentException($this->t('Неверные настройки бота', 'Invalid bot settings'));
+        }
         foreach (['wg', 'wg1'] as $key) if (isset($json[$key])) {
             $wg = $json[$key];
             if (!is_array($wg['server'] ?? null) || !is_array($wg['clients'] ?? null)) throw new InvalidArgumentException($this->t('Неполный снимок WireGuard', 'Incomplete WireGuard snapshot'));
@@ -545,15 +550,17 @@ trait BotBackup
     private const BACKUP_PORT_ENV_DEFAULT = ['CKPORT' => 7443, 'STLSPORT' => 3443, 'IPSECIKEPORT' => null, 'IPSECNATTPORT' => null];
     private const BACKUP_PORT_ENV_SERVICE = ['TTPORT' => 'tt', 'OVPNPORT' => 'ovpn', 'CKPORT' => 'ss', 'STLSPORT' => 'ss', 'IPSECIKEPORT' => 'ipsec', 'IPSECNATTPORT' => 'ipsec'];
     public string $backupComposeFile = '/docker/compose';
+    /** Сервисы, чьи привязки экспорт не смог перенести (о них сообщает владельцу). */
+    public array $backupPortsSkipped = [];
     public string $backupEnvFile = '/mirror/.env';
 
     /** A new server starts with default ports; without this section client profiles with custom ports stop connecting. */
     public function backupPorts(): array
     {
-        $content = is_file($this->backupComposeFile) ? (string) file_get_contents($this->backupComposeFile) : '';
-        $compose = $content !== '' ? (yaml_parse($content) ?: []) : [];
-        $overrides = $this->detectComposeOverrides($content);
+        // Неразборчивый файл — ошибка экспорта, а не копия без портов.
+        [$compose, $overrides] = $this->composeOverrideRead($this->backupComposeFile);
         $result = ['services' => [], 'override' => [], 'env' => []];
+        $this->backupPortsSkipped = [];
         foreach (self::BACKUP_PORT_SERVICES as $service) {
             $entries = $compose['services'][$service]['ports'] ?? null;
             // TURN — только заданная публикация: копию без него принимают и версии до TURN.
@@ -561,7 +568,7 @@ trait BotBackup
             if (is_array($entries)) $entries = array_values($entries);
             // A binding this format cannot carry (edited by hand) is left out: restore keeps the target's own.
             try { $this->validateBackupPorts(['services' => [$service => $entries]]); }
-            catch (InvalidArgumentException $error) { continue; }
+            catch (InvalidArgumentException $error) { $this->backupPortsSkipped[] = $service; continue; }
             $result['services'][$service] = $entries;
             if (is_array($entries) && !empty($overrides[$service])) $result['override'][] = $service;
         }
@@ -580,15 +587,29 @@ trait BotBackup
         $invalid = fn() => new InvalidArgumentException($this->t('Неверный раздел: ports', 'Invalid section: ports'));
         if (!is_array($ports) || array_diff(array_keys($ports), ['services', 'override', 'env'])
             || !is_array($ports['services'] ?? null) || array_diff(array_keys($ports['services']), self::BACKUP_PORT_SERVICES)) throw $invalid();
-        $port = static fn($v) => is_scalar($v) && preg_match('~\A[0-9]{1,5}(?:-[0-9]{1,5})?\z~D', (string) $v);
+        // Номер или диапазон «a-b»: 1–65535, a ≤ b; число портов в диапазоне — для сверки сторон.
+        $range = static function ($v): ?int {
+            if (!is_scalar($v) || !preg_match('~\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z~D', (string) $v, $m)) return null;
+            $a = (int) $m[1]; $b = (int) ($m[2] ?? $m[1]);
+            return $a >= 1 && $b <= 65535 && $a <= $b ? $b - $a + 1 : null;
+        };
+        $port = static fn($v) => $range($v) !== null;
+        // Опубликованный диапазон — той же длины, что целевой (или один целевой порт).
+        $pair = static fn(?int $published, ?int $target) => $target !== null && ($published === null || $published === $target || $target === 1 && $published >= 1);
         foreach ($ports['services'] as $entries) {
             if ($entries === null) continue;
             if (!is_array($entries) || !array_is_list($entries) || count($entries) > 8) throw $invalid();
             foreach ($entries as $entry) {
                 if (is_string($entry)) {
-                    if (!preg_match('~\A(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}:)?(?:[0-9]{1,5}(?:-[0-9]{1,5})?:)?[0-9]{1,5}(?:/(?:tcp|udp))?\z~D', $entry)) throw $invalid();
+                    // [HOST:][PUBLISHED:]TARGET[/PROTO], HOST — IPv4 или [IPv6] (короткая запись Compose).
+                    if (!preg_match('~\A(?:(\[[0-9A-Fa-f:.]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):)?(?:([0-9-]+):)?([0-9-]+)(?:/(?:tcp|udp))?\z~D', $entry, $m)) throw $invalid();
+                    $host = $m[1] ?? '';
+                    if ($host !== '' && !filter_var(trim($host, '[]'), FILTER_VALIDATE_IP, $host[0] === '[' ? FILTER_FLAG_IPV6 : FILTER_FLAG_IPV4)) throw $invalid();
+                    $published = ($m[2] ?? '') !== '' ? $range($m[2]) : null;
+                    if ((($m[2] ?? '') !== '' && $published === null) || !$pair($published, $range($m[3]))) throw $invalid();
                 } elseif (!is_array($entry) || !isset($entry['target']) || array_diff(array_keys($entry), ['target', 'published', 'protocol', 'host_ip', 'mode'])
-                    || !$port($entry['target']) || (isset($entry['published']) && !$port($entry['published']))
+                    || !$port($entry['target']) || (isset($entry['published']) && !$pair($range($entry['published']), $range($entry['target'])))
+                    || (isset($entry['published']) && !$port($entry['published']))
                     || (isset($entry['protocol']) && !in_array($entry['protocol'], ['tcp', 'udp'], true))
                     || (isset($entry['host_ip']) && !filter_var($entry['host_ip'], FILTER_VALIDATE_IP))
                     || (isset($entry['mode']) && !in_array($entry['mode'], ['host', 'ingress'], true))) throw $invalid();
@@ -618,14 +639,16 @@ trait BotBackup
     }
 
     /** Writes the saved port bindings; like the port menu, the host recreates only the affected containers.
-     *  A service missing from the section keeps this server's binding; null removes the custom one. */
-    private function restoreBackupPorts(array $ports): bool
+     *  A service missing from the section keeps this server's binding; null removes the custom one.
+     *  Returns unchanged, queued (the host applies the request) or manual (written, but the apply
+     *  request was refused: the owner presses Restart). Any failed write is an exception. */
+    private function restoreBackupPorts(array $ports): string
     {
         $this->validateBackupPorts($ports);
-        $content = is_file($this->backupComposeFile) ? (string) file_get_contents($this->backupComposeFile) : '';
-        $overrides = $this->detectComposeOverrides($content);
-        $compose = $content !== '' ? (yaml_parse($content) ?: []) : [];
-        if (!is_array($compose)) throw new RuntimeException('compose override unreadable');
+        // Неразборчивый файл — исключение до любой записи.
+        [$now, $nowOverrides] = $this->composeOverrideRead($this->backupComposeFile);
+        $compose = $now;
+        $overrides = $nowOverrides;
         foreach ($ports['services'] as $service => $entries) {
             unset($overrides[$service]);
             if ($entries === null) {
@@ -636,21 +659,30 @@ trait BotBackup
             $compose['services'][$service]['ports'] = $entries;
             if (in_array($service, $ports['override'] ?? [], true)) $overrides[$service] = true;
         }
-        $changed = false;
-        $now = $content !== '' ? yaml_parse($content) : [];
+        $env = is_file($this->backupEnvFile) ? (string) file_get_contents($this->backupEnvFile) : '';
+        // Пара IPsec — после слияния: недостающее значение берётся с этого
+        // сервера (или по умолчанию). charon не слушает одинаковые порты.
+        $current = static fn(string $key, int $default) => preg_match('~^' . $key . '=([0-9]{1,5})\s*$~m', $env, $m) ? (int) $m[1] : $default;
+        if (isset($ports['env']['IPSECIKEPORT']) || isset($ports['env']['IPSECNATTPORT'])) {
+            $ike = (int) ($ports['env']['IPSECIKEPORT'] ?? $current('IPSECIKEPORT', 500));
+            $natt = (int) ($ports['env']['IPSECNATTPORT'] ?? $current('IPSECNATTPORT', 4500));
+            if ($ike === $natt) throw new InvalidArgumentException($this->t('Неверный раздел: ports', 'Invalid section: ports'));
+        }
         $services = [];
         foreach (self::BACKUP_PORT_SERVICES as $service) {
-            if (($compose['services'][$service]['ports'] ?? null) != ($now['services'][$service]['ports'] ?? null)) $services[] = $service;
+            // Изменился список портов или только тег !override — сервис пересоздаётся.
+            if (($compose['services'][$service]['ports'] ?? null) != ($now['services'][$service]['ports'] ?? null)
+                || isset($overrides[$service]) !== isset($nowOverrides[$service])) $services[] = $service;
         }
-        if (($compose['services'] ?? []) != ($now['services'] ?? []) || $overrides != $this->detectComposeOverrides($content)) {
-            $body = empty($compose['services']) ? '' : $this->emitComposeWithOverrides($compose, $overrides);
-            if (file_put_contents($this->backupComposeFile, $body) !== strlen($body)) throw new RuntimeException('compose override not written');
+        $changed = false;
+        if ($compose != $now || $overrides != $nowOverrides) {
+            $this->composeOverrideWrite($this->backupComposeFile, $compose, $overrides);
             $changed = true;
         }
-        $env = is_file($this->backupEnvFile) ? (string) file_get_contents($this->backupEnvFile) : '';
         foreach ($ports['env'] ?? [] as $key => $value) {
             if (preg_match('~^' . $key . '=' . $value . '\s*$~m', $env)) continue;
-            $this->setEnvVar($key, (string) $value);
+            // Окружение процесса, upstream и очередь — только после подтверждённой записи.
+            if ($this->setEnvVar($key, (string) $value) !== true) throw new RuntimeException("$key not written");
             // Меню и ссылки читают порт через getenv() до перезапуска php.
             putenv("$key=$value");
             if ($key === 'TTPORT') $this->setUpstreamPortTt($value);
@@ -658,10 +690,9 @@ trait BotBackup
             $services[] = self::BACKUP_PORT_ENV_SERVICE[$key];
             $changed = true;
         }
-        // Только «!override» без смены списка портов — сервисы не названы:
-        // пересоздаём всё, что могло измениться.
-        if ($changed && !$services) $services = self::BACKUP_PORT_SERVICES;
-        if ($changed) $this->queuePortApply(array_unique($services));
-        return $changed;
+        if (!$changed) return 'unchanged';
+        // Изменились только разделы вне перечисленных сервисов — пересоздаём всё.
+        if (!$services) $services = self::BACKUP_PORT_SERVICES;
+        return $this->queuePortApply(array_values(array_unique($services))) ? 'queued' : 'manual';
     }
 }

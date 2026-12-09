@@ -79,11 +79,18 @@ trait BotTelegramApi
             $transient = in_array($curl, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT,
                 CURLE_SSL_CONNECT_ERROR, CURLE_GOT_NOTHING, CURLE_SEND_ERROR, CURLE_RECV_ERROR, CURLE_PARTIAL_FILE], true)
                 || ($curl === 0 && ($http === 429 || $http >= 500));
+            // 429: повтор не раньше срока Telegram; дольше 30 с владелец ждать не
+            // станет — отказ сразу, а не ранние повторы, продлевающие ограничение.
+            $wait = $attempt;
+            if ($curl === 0 && $http === 429) {
+                $wait = max(1, (int) (json_decode($body, true)['parameters']['retry_after'] ?? 5));
+                if ($wait > 30) $transient = false;
+            }
             if (!$transient || $attempt >= 3) {
                 error_log("telegramFile: http=$http curl=$curl attempts=$attempt");
                 return false;
             }
-            sleep($attempt);
+            sleep($wait);
         }
     }
 

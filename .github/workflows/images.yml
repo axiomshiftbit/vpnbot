@@ -199,7 +199,9 @@ jobs:
         with:
           files: docker-compose.yml
           targets: ${{ matrix.service }}
-          push: true
+          # Не в реестр, а в локальный OCI-архив: наружу уходят только байты,
+          # прошедшие проверку слоёв (аудит 09.12, М02).
+          push: false
           pull: true
           no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           provenance: false
@@ -207,6 +209,7 @@ jobs:
           set: |
             *.platform=linux/amd64
             *.tags=ghcr.io/axiomshiftbit/vpnbot-${{ matrix.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
+            *.output=type=oci,dest=${{ runner.temp }}/image.tar
             *.cache-from=type=gha,scope=${{ matrix.service }}
             *.cache-to=${{ (runner.environment == 'self-hosted') && 'type=inline' || format('type=gha,mode=max,scope={0}', matrix.service) }}
             *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -221,7 +224,9 @@ jobs:
         with:
           files: docker-compose.yml
           targets: ${{ matrix.service }}
-          push: true
+          # Не в реестр, а в локальный OCI-архив: наружу уходят только байты,
+          # прошедшие проверку слоёв (аудит 09.12, М02).
+          push: false
           pull: true
           no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           provenance: false
@@ -229,10 +234,28 @@ jobs:
           set: |
             *.platform=linux/amd64
             *.tags=ghcr.io/axiomshiftbit/vpnbot-${{ matrix.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
+            *.output=type=oci,dest=${{ runner.temp }}/image.tar
             *.cache-from=type=gha,scope=${{ matrix.service }}
             *.cache-to=${{ (runner.environment == 'self-hosted') && 'type=inline' || format('type=gha,mode=max,scope={0}', matrix.service) }}
             *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             *.labels.org.opencontainers.image.revision=${{ github.sha }}
+      # Секреты и приметы установки ищутся в архиве сборки до публикации:
+      # кандидат с находкой в открытый реестр не попадает. На home-build
+      # действует и закрытый словарь. Задание security повторяет проверку
+      # уже опубликованного образа так, как его видит посторонний.
+      - name: Секреты в слоях до публикации кандидата
+        run: python3 scripts/ci_scan_layers.py --oci-archive "$RUNNER_TEMP/image.tar"
+      - name: Опубликовать проверенный кандидат того же digest
+        id: publish
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          digest=$(python3 scripts/ci_push_oci.py "$RUNNER_TEMP/image.tar" "ghcr.io/${GITHUB_REPOSITORY,,}-${IMAGE_NAME}:candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" | sed -n 's/^Published scanned image //p')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Проверить версии sing-box, Mihomo и Mieru
         if: contains(fromJSON('["php","anytls","mieru"]'), matrix.service)
         env:
@@ -456,6 +479,7 @@ jobs:
       - name: Идентификатор проверенного образа
         env:
           METADATA: ${{ steps.image.outcome == 'success' && steps.image.outputs.metadata || steps.image_retry.outputs.metadata }}
+          PUBLISHED: ${{ steps.publish.outputs.digest }}
           SERVICE: ${{ matrix.service }}
           IMAGE_NAME: ${{ matrix.image }}
         run: |
@@ -463,6 +487,8 @@ jobs:
           import json,os,pathlib,re
           e=os.environ; digest=json.loads(e['METADATA'])[e['SERVICE']]['containerimage.digest']
           assert re.fullmatch(r'sha256:[0-9a-f]{64}',digest)
+          # В реестре ровно тот образ, что проверен в архиве.
+          assert digest==e['PUBLISHED'], 'published digest differs from the build'
           value=dict(image=e['IMAGE_NAME'],digest=digest,source=e['GITHUB_SHA'],run=int(e['GITHUB_RUN_ID']),attempt=int(e['GITHUB_RUN_ATTEMPT']))
           path=pathlib.Path(e['RUNNER_TEMP'])/'descriptor';path.mkdir()
           (path/(e['IMAGE_NAME']+'.json')).write_text(json.dumps(value))
@@ -480,6 +506,9 @@ jobs:
           if docker image inspect "$image" >/dev/null 2>&1; then
             docker image rm "$image"
           fi
+      - name: Удалить архив сборки
+        if: always()
+        run: rm -f "$RUNNER_TEMP/image.tar"
   # Проверки без образов: идут одновременно со сборками, а не после них, и
   # уязвимая закреплённая версия останавливает прогон в первые минуты.
   # Контейнеров не запускают, поэтому на home-build не мешают сборкам.

@@ -58,7 +58,9 @@ try {
         $check(Bot::pollBackoff(['ok' => false, 'error_code' => $code, 'description' => $text], 0, null)['delay'] === 60, "$code: pause 60 s");
     }
     $check(Bot::pollBackoff(['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 17]], 0, null)['delay'] === 17, '429: retry_after');
-    $check(Bot::pollBackoff(['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 9999]], 0, null)['delay'] === 60, '429: retry_after capped at 60 s');
+    // Аудит 09.12 № 21: срок Telegram соблюдается; предел — только защита от мусора.
+    $check(Bot::pollBackoff(['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 180]], 0, null)['delay'] === 180, '429: retry_after above a minute is honoured');
+    $check(Bot::pollBackoff(['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 99999]], 0, null)['delay'] === 3600, '429: an absurd retry_after is capped at an hour');
     $check(Bot::pollBackoff(['ok' => false, 'error_code' => 429], 0, null)['delay'] === 5, '429 without retry_after: 5 s');
     $check(Bot::pollBackoff(['ok' => false, 'error_code' => 500, 'description' => 'Internal'], 0, null)['delay'] === 3, 'other API error: 3 s');
     $check(Bot::pollBackoff(['ok' => false], 0, null)['error'] === 'code 0', 'ok=false without code is an error, not an empty success');

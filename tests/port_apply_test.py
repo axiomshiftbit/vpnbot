@@ -112,8 +112,8 @@ class PortApplyTests(unittest.TestCase):
         self.assertEqual(len(fake.calls), calls, 'processed request must not touch Docker again')
 
     def test_unchanged_service_is_not_recreated(self):
-        same = [{'target': 443, 'published': '9443', 'protocol': 'tcp'}]
-        fake = FakeDocker({'telemt': same}, {'telemt': [dict(same[0], host_ip='0.0.0.0')]})
+        same = [{'target': 443, 'published': '9443', 'protocol': 'tcp', 'host_ip': '0.0.0.0'}]
+        fake = FakeDocker({'telemt': same}, {'telemt': list(same)})
         self.request(['telemt'])
         self.run_apply(fake)
         self.assertFalse([c for c in fake.calls if c[0][:1] == ['up']])
@@ -211,7 +211,11 @@ class PortApplyTests(unittest.TestCase):
 
     def test_ports_free_rejects_foreign_container_and_bound_socket(self):
         import socket
-        with patch.object(modules.subprocess, 'run', return_value=done(0, 'abc123\n')):
+        def foreign(args, **kwargs):
+            if args[:2] == ['docker', 'inspect']:
+                return done(0, json.dumps({'1/tcp': [{'HostIp': '', 'HostPort': '40001'}]}))
+            return done(0, 'abc123\n')
+        with patch.object(modules.subprocess, 'run', side_effect=foreign):
             self.assertFalse(modules.ports_free({('', '40001', 1, 'tcp')}, ['ffff']))
             self.assertTrue(modules.ports_free({('', '40001', 1, 'tcp')}, ['abc123full']))
         holder = socket.socket(); holder.bind(('127.0.0.1', 0)); port = holder.getsockname()[1]; holder.listen()
@@ -245,6 +249,62 @@ class PortApplyTests(unittest.TestCase):
                 with patch.object(modules.subprocess, 'run', return_value=done(0, '')):
                     # Порт занят только на IPv6: Docker не опубликует [::]:порт.
                     self.assertFalse(modules.ports_free({('', str(wild6.getsockname()[1]), 1, 'tcp')}))
+
+    # Аудит 09.12 № 12: явные адреса и семейства сравниваются и откатываются по отдельности.
+    def test_address_family_change_is_a_change_and_rollback_keeps_the_family(self):
+        fake = FakeDocker({'wg': [{'target': 51820, 'published': '51820', 'protocol': 'udp', 'host_ip': '::'}]},
+                          {'wg': [{'target': 51820, 'published': '51820', 'protocol': 'udp', 'host_ip': '0.0.0.0'}]}, up_fails={'wg'})
+        self.request(['wg'])
+        self.run_apply(fake)
+        ups = [c for c in fake.calls if c[0][:1] == ['up']]
+        self.assertEqual(len(ups), 2, 'IPv4 wildcard -> IPv6 wildcard is not "unchanged"')
+        self.assertIn('"host_ip": "0.0.0.0"', fake.rollback_text, 'rollback keeps the explicit IPv4 wildcard')
+        self.assertEqual(self.status()['results']['wg']['state'], 'rolled_back')
+
+    def test_explicit_wildcard_and_no_address_differ(self):
+        fake = FakeDocker({'telemt': [{'target': 443, 'published': '9443', 'protocol': 'tcp'}]},
+                          {'telemt': [{'target': 443, 'published': '9443', 'protocol': 'tcp', 'host_ip': '0.0.0.0'}]})
+        self.request(['telemt'])
+        self.run_apply(fake)
+        self.assertEqual([c[0] for c in fake.calls if c[0][:1] == ['up']], [['up', '-d', '--no-deps', 'telemt']])
+
+    # № 13: откат IPsec возвращает и окружение; иначе это не «rolled_back».
+    def test_ipsec_rollback_restores_the_environment(self):
+        want = {'ports': set(), 'env': {'IPSECIKEPORT': '600', 'IPSECNATTPORT': '4500'}}
+        have = {'running': True, 'ports': set(), 'env': {'IPSECIKEPORT': '500', 'IPSECNATTPORT': '4500'}}
+        texts = []
+
+        def compose(current, arguments, capture=False, extra_files=(), **kwargs):
+            if arguments[:1] == ['ps']: return done(0, 'id-ipsec\n')
+            if extra_files: texts.append(Path(extra_files[0]).read_text())
+            return done(1 if not extra_files else 0)
+        for restored_env, expected in ((have['env'], 'rolled_back'), (want['env'], 'failed')):
+            texts.clear()
+            states = iter([have, dict(have, env=restored_env)])
+            with patch.object(modules, 'compose', side_effect=compose), \
+                 patch.object(modules, 'desired_service', return_value=want), \
+                 patch.object(modules, 'actual_service', side_effect=lambda *a: next(states)), \
+                 patch.object(modules, 'ports_free', return_value=True):
+                result = modules.apply_port_service(self.root, modules.settings(self.root), 'ipsec')
+            self.assertEqual(result['state'], expected, restored_env)
+            self.assertIn('"IPSECIKEPORT": "500"', texts[0], 'the rollback overlay carries the previous environment')
+
+    # № 20: занятость порта учитывает адрес привязки чужого контейнера.
+    def test_ports_free_compares_the_binding_address(self):
+        def run(args, **kwargs):
+            if args[:2] == ['docker', 'ps']: return done(0, 'f00d\n')
+            if args[:2] == ['docker', 'inspect']:
+                return done(0, json.dumps({'40002/udp': [{'HostIp': '127.0.0.1', 'HostPort': '40002'}]}))
+            raise AssertionError(args)
+        with patch.object(modules.subprocess, 'run', side_effect=run):
+            self.assertTrue(modules.ports_free({('127.0.0.2', '40002', 1, 'udp')}), 'another loopback address is free')
+            self.assertFalse(modules.ports_free({('127.0.0.1', '40002', 1, 'udp')}), 'the same address is busy')
+            self.assertFalse(modules.ports_free({('', '40002', 1, 'udp')}), 'a wildcard overlaps the foreign address')
+            self.assertFalse(modules.ports_free({('0.0.0.0', '40002', 1, 'udp')}), 'the IPv4 wildcard overlaps it too')
+            self.assertTrue(modules.ports_free({('::1', '40002', 1, 'udp')}), 'another family does not overlap')
+            # Диапазон из ручной правки: чужая привязка к одному порту внутри него занимает диапазон.
+            self.assertFalse(modules.ports_free({('', '40000-40005', 1, 'udp')}), 'a foreign port inside the range is busy')
+            self.assertFalse(modules.ports_free({('127.0.0.1', '40001-40003', 1, 'udp')}), 'the same address inside a range is busy')
 
     def test_update_loop_runs_apply_without_module_settings(self):
         script = (ROOT / 'update/update.sh').read_text()

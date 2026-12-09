@@ -194,14 +194,27 @@ trait BotTurnCall
         return array_filter($clients, static fn($c) => is_array($c) && is_array($c['interface'] ?? null));
     }
 
-    /** Профиль клиента для TURN: Endpoint — локальный клиент vk-turn-proxy, MTU 1280. */
-    public function turnProfile(int $instance, int $index, bool $noVk = false): ?array
+    /**
+     * Отпечаток клиента для кнопок: удаление более раннего клиента
+     * перенумеровывает массив, и старая кнопка по одному индексу выдала бы
+     * чужой профиль с его ключом. 32 бита SHA-256 записи клиента.
+     */
+    public static function turnClientTag(array $client): string
     {
+        return substr(hash('sha256', json_encode($client['interface'] ?? null)), 0, 8);
+    }
+
+    /** Профиль клиента для TURN: Endpoint — локальный клиент vk-turn-proxy, MTU 1280. */
+    public function turnProfile(int $instance, int $index, bool $noVk = false, ?string $tag = null): ?array
+    {
+        // Кнопка прежнего назначения TURN (wg ↔ wg1) не выдаёт профиль.
+        if ($tag !== null && ($instance ? 'wg1' : 'wg') !== $this->turnTarget()) return null;
         $prev = $this->wg;
         $this->wg = $instance;
         try {
             $client = $this->readClients()[$index] ?? null;
             if (!is_array($client) || !is_array($client['interface'] ?? null)) return null;
+            if ($tag !== null && !hash_equals(self::turnClientTag($client), $tag)) return null;
             $conf = $this->createConfig($client);
             $name = $this->getName($client['interface']);
         } finally {
@@ -263,7 +276,7 @@ trait BotTurnCall
         if (!$clients) $text[] = $this->t('Клиентов нет.', 'No clients.');
         $buttons = [];
         foreach (array_slice($clients, $page * self::TURN_PAGE, self::TURN_PAGE, true) as $index => $client) {
-            $buttons[] = [['text' => (!empty($client['# off']) ? '⏸ ' : '') . $this->getName($client['interface']), 'callback_data' => "/turnClient $instance $index"]];
+            $buttons[] = [['text' => (!empty($client['# off']) ? '⏸ ' : '') . $this->getName($client['interface']), 'callback_data' => "/turnClient $instance $index " . self::turnClientTag($client)]];
         }
         if ($pages > 1) {
             $nav = [];
@@ -276,10 +289,10 @@ trait BotTurnCall
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n\n", $text), $buttons);
     }
 
-    public function turnClient(int $instance, int $index): void
+    public function turnClient(int $instance, int $index, string $tag): void
     {
         if (!$this->turnCallOpen('turn')) return;
-        $profile = $this->turnProfile($instance, $index);
+        $profile = $this->turnProfile($instance, $index, false, $tag);
         if ($profile === null) { $this->turnClients(0); return; }
         $text = ['<b>TURN · ' . self::esc($profile['name']) . '</b>'];
         if ($profile['off']) $text[] = '⏸ ' . $this->t('Клиент выключен в меню WireGuard: подключиться он не сможет.', 'The client is off in the WireGuard menu: it cannot connect.');
@@ -290,17 +303,17 @@ trait BotTurnCall
             . $this->t('3. Выведите приложение клиента из туннеля (исключения WireGuard) и включите WireGuard. Если исключения недоступны — профиль «без VK»: диапазон ', '3. Exclude the client app from the tunnel (WireGuard exclusions) and turn WireGuard on. Without exclusions use the “without VK” profile: the range ')
             . self::TURN_VK_RANGE . $this->t(' идёт мимо туннеля.', ' bypasses the tunnel.');
         $buttons = [
-            [['text' => '📄 ' . $this->t('Файл', 'File'), 'callback_data' => "/turnDl $instance $index 0"], ['text' => '🔳 QR', 'callback_data' => "/turnQr $instance $index 0"]],
-            [['text' => '📄 ' . $this->t('Файл без VK', 'File without VK'), 'callback_data' => "/turnDl $instance $index 1"], ['text' => '🔳 ' . $this->t('QR без VK', 'QR without VK'), 'callback_data' => "/turnQr $instance $index 1"]],
+            [['text' => '📄 ' . $this->t('Файл', 'File'), 'callback_data' => "/turnDl $instance $index 0 $tag"], ['text' => '🔳 QR', 'callback_data' => "/turnQr $instance $index 0 $tag"]],
+            [['text' => '📄 ' . $this->t('Файл без VK', 'File without VK'), 'callback_data' => "/turnDl $instance $index 1 $tag"], ['text' => '🔳 ' . $this->t('QR без VK', 'QR without VK'), 'callback_data' => "/turnQr $instance $index 1 $tag"]],
             [['text' => '📖 ' . $this->t('Справка', 'Help'), 'callback_data' => '/turnHelp 1'], ['text' => $this->i18n('back'), 'callback_data' => '/turnClients ' . intdiv($index, self::TURN_PAGE)]],
         ];
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n\n", $text), $buttons);
     }
 
-    public function turnSendProfile(int $instance, int $index, bool $noVk, bool $qr): void
+    public function turnSendProfile(int $instance, int $index, bool $noVk, bool $qr, string $tag): void
     {
         if (!$this->turnCallOpen('turn')) return;
-        $profile = $this->turnProfile($instance, $index, $noVk);
+        $profile = $this->turnProfile($instance, $index, $noVk, $tag);
         if ($profile === null) { $this->turnClients(0); return; }
         $file = self::safeFileName('turn-' . preg_replace('~\s+~', '_', $profile['name']) . ($noVk ? '-novk' : ''), 'turn');
         if ($qr) $this->sendQr($file, $profile['conf'], self::esc($profile['name']) . ' · TURN' . ($noVk ? $this->t(' без VK', ' without VK') : ''));
@@ -351,14 +364,15 @@ trait BotTurnCall
     public function turnEnsurePort(): void
     {
         $f = $this->composeOverridePath();
-        $content = is_file($f) ? file_get_contents($f) : '';
-        $c = $content !== '' ? (yaml_parse($content) ?: []) : [];
-        if (array_key_exists('turn', $c['services'] ?? [])) return;
-        $overrides = $this->detectComposeOverrides($content);
+        // Неразборчивый файл — отказ до записи (исключение): иначе пропали бы соседние разделы.
+        [$c, $overrides] = $this->composeOverrideRead($f);
+        // Решает ключ ports, а не наличие раздела: раздел с одним restart
+        // публикации не даёт. Явный пустой список — решение администратора.
+        if (is_array($c['services']['turn'] ?? null) && array_key_exists('ports', $c['services']['turn'])) return;
         $c['services']['turn']['ports'] = ['56000:56000/udp'];
-        $body = $this->emitComposeWithOverrides($c, $overrides);
         // Порт не записан — модуль не включаем: TURN без публикации бесполезен.
-        if (@file_put_contents($f, $body) !== strlen($body)) throw new RuntimeException('turn port');
+        try { $this->composeOverrideWrite($f, $c, $overrides); }
+        catch (RuntimeException $error) { throw new RuntimeException('turn port', 0, $error); }
     }
 
     // ── Call ────────────────────────────────────────────────────────────────
@@ -406,11 +420,42 @@ trait BotTurnCall
         $this->callWrite('call.json', json_encode($conf, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
     }
 
+    /**
+     * Чтение, изменение и запись call.json под одним замком: запросы
+     * администратора идут параллельно, и без замка последняя запись вернула бы
+     * удалённое устройство или потеряла добавленное. $fn меняет копию и
+     * возвращает результат; файл пишется, только если копия изменилась.
+     */
+    private function callUpdate(callable $fn): mixed
+    {
+        $dir = $this->callDir();
+        if (!is_dir($dir) && !@mkdir($dir, 0750, true)) throw new RuntimeException('call directory');
+        $lock = @fopen("$dir/.call.lock", 'c');
+        if ($lock === false || !flock($lock, LOCK_EX)) throw new RuntimeException('call lock');
+        try {
+            $conf = $this->callConfig();
+            $before = $conf;
+            $result = $fn($conf);
+            if ($conf !== $before) $this->callSave($conf);
+            return $result;
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
     public function callLink(string $id): string
     {
         if (!preg_match('~\A[0-9a-f]{8}\z~', $id)) return '';
-        $link = trim((string) @file_get_contents($this->callDir() . "/state/$id.link", false, null, 0, 512));
-        return preg_match('~\A(?:https://|wbstream://)[A-Za-z0-9._\~:/?#=&%+-]{1,256}\z~', $link) ? $link : '';
+        // creator дописывает ссылку при каждом запуске: как и start_call.sh,
+        // берём последнюю корректную строку (файл между запусками — одна строка).
+        $file = $this->callDir() . "/state/$id.link";
+        $size = (int) @filesize($file);
+        $raw = (string) @file_get_contents($file, false, null, max(0, $size - 4096), 4096);
+        foreach (array_reverse(preg_split('~\R~', $raw)) as $line) {
+            if (preg_match('~\A(?:https://|wbstream://)[A-Za-z0-9._\~:/?#=&%+-]{1,255}\z~', $line)) return $line;
+        }
+        return '';
     }
 
     public function callCookiesPresent(string $platform): bool
@@ -430,15 +475,22 @@ trait BotTurnCall
         $file = $this->callDir() . "/state/$id.out";
         if (is_file($file) && ($h = @fopen($file, 'rb'))) {
             $size = (int) @filesize($file);
-            if ($size > 65536) fseek($h, -65536, SEEK_END);
-            $tail = (string) stream_get_contents($h, 65536);
+            // Файл до 64 КиБ плюс строка «== exit»: запас, чтобы не отрезать отметку запуска.
+            if ($size > 131072) fseek($h, -131072, SEEK_END);
+            $tail = (string) stream_get_contents($h, 131072);
             fclose($h);
         }
-        $auth = strrpos($tail, 'STATUS:AUTH_ERROR:');
-        $created = strrpos($tail, 'CALL CREATED');
+        // start_call.sh отмечает границы запуска: «== start» и «== exit <код>».
+        // Решает текущий запуск; после его выхода сохранённая ссылка не значит «готово».
+        $run = ($start = strrpos($tail, "== start\n")) !== false ? substr($tail, $start) : $tail;
+        $auth = strrpos($run, 'STATUS:AUTH_ERROR:');
+        $created = strrpos($run, 'CALL CREATED');
+        $exit = strrpos($run, "\n== exit ");
         if ($auth !== false && ($created === false || $auth > $created)) {
-            return str_starts_with(substr($tail, $auth + 18, 19), 'INVALID_CREDENTIALS') ? 'auth_invalid' : 'auth_expired';
+            return str_starts_with(substr($run, $auth + 18, 19), 'INVALID_CREDENTIALS') ? 'auth_invalid' : 'auth_expired';
         }
+        if ($start !== false && ($created === false || $exit !== false)) return 'creating';
+        // Без отметок (вывод прежней версии) — как раньше, по ссылке.
         return $this->callLink($id) !== '' ? 'ready' : 'creating';
     }
 
@@ -480,7 +532,7 @@ trait BotTurnCall
         $buttons = [[]];
         foreach (self::CALL_PLATFORMS as $key => $label) $buttons[0][] = ['text' => ($key === $p ? '✅ ' : '') . $label, 'callback_data' => "/callPlatform $key"];
         $buttons[] = [['text' => $this->t('Загрузить cookies', 'Upload cookies'), 'callback_data' => '/callCookies'],
-            ['text' => $this->t('Удалить cookies', 'Delete cookies'), 'callback_data' => '/callCookiesDelete']];
+            ['text' => $this->t('Удалить cookies ', 'Delete cookies of ') . self::CALL_PLATFORMS[$p], 'callback_data' => '/callCookiesDelete']];
         foreach (array_chunk($conf['devices'], 2) as $chunk) {
             $buttons[] = array_map(fn($d) => ['text' => '📱 ' . $d['name'], 'callback_data' => "/callDev {$d['id']}"], $chunk);
         }
@@ -526,10 +578,11 @@ trait BotTurnCall
     public function callDeviceRenew(string $id): void
     {
         if (!$this->turnCallOpen('call')) return;
-        $conf = $this->callConfig();
-        $new = $id;
-        foreach ($conf['devices'] as $i => $d) if ($d['id'] === $id) $conf['devices'][$i]['id'] = $new = bin2hex(random_bytes(4));
-        if ($new !== $id) $this->callSave($conf);
+        $new = $this->callUpdate(static function (array &$conf) use ($id) {
+            $new = $id;
+            foreach ($conf['devices'] as $i => $d) if ($d['id'] === $id) $conf['devices'][$i]['id'] = $new = bin2hex(random_bytes(4));
+            return $new;
+        });
         $new !== $id ? $this->callDeviceMenu($new) : $this->callMenu();
     }
 
@@ -537,7 +590,8 @@ trait BotTurnCall
     {
         if (!$this->turnCallOpen('call')) return;
         $device = $this->callDeviceFind($id);
-        $link = $device ? $this->callLink($id) : '';
+        $ready = $device && $this->callCookiesPresent($this->callConfig()['platform']) && $this->callDeviceState($id) === 'ready';
+        $link = $ready ? $this->callLink($id) : '';
         if ($link === '') { $this->callMenu(); return; }
         $this->sendQr('call-' . $id, $link, self::esc($device['name']) . ' · whitelist-bypass');
     }
@@ -545,21 +599,19 @@ trait BotTurnCall
     public function callSetResources(string $mode): void
     {
         if (!$this->turnCallOpen('call') || !in_array($mode, self::CALL_RESOURCES, true)) return;
-        $conf = $this->callConfig();
-        if ($conf['resources'] !== $mode) { $conf['resources'] = $mode; $this->callSave($conf); }
+        $this->callUpdate(static function (array &$conf) use ($mode) { $conf['resources'] = $mode; });
         $this->callMenu();
     }
 
     public function callSetPlatform(string $platform): void
     {
         if (!$this->turnCallOpen('call') || !isset(self::CALL_PLATFORMS[$platform])) return;
-        $conf = $this->callConfig();
-        if ($conf['platform'] !== $platform) {
+        $this->callUpdate(static function (array &$conf) use ($platform) {
+            if ($conf['platform'] === $platform) return;
             // Ссылки прежней платформы для новой не годятся: звонки создаются заново.
             foreach ($conf['devices'] as $i => $d) $conf['devices'][$i]['id'] = bin2hex(random_bytes(4));
             $conf['platform'] = $platform;
-            $this->callSave($conf);
-        }
+        });
         $this->callMenu();
     }
 
@@ -575,23 +627,25 @@ trait BotTurnCall
     {
         if (!$this->turnCallOpen('call')) return;
         $name = trim((string) $name);
-        $conf = $this->callConfig();
-        if (!self::callNameValid($name) || count($conf['devices']) >= self::CALL_DEVICES_MAX) {
+        $added = self::callNameValid($name) && $this->callUpdate(static function (array &$conf) use ($name) {
+            if (count($conf['devices']) >= self::CALL_DEVICES_MAX) return false;
+            $conf['devices'][] = ['id' => bin2hex(random_bytes(4)), 'name' => $name];
+            return true;
+        });
+        if (!$added) {
             $this->send($this->input['chat'], '⚠️ ' . $this->t('Устройство не добавлено: неверное имя или уже 16 устройств.', 'The device was not added: invalid name or already 16 devices.'));
             $this->callMenu();
             return;
         }
-        $conf['devices'][] = ['id' => bin2hex(random_bytes(4)), 'name' => $name];
-        $this->callSave($conf);
         $this->callMenu();
     }
 
     public function callDeviceDelete(string $id): void
     {
         if (!$this->turnCallOpen('call')) return;
-        $conf = $this->callConfig();
-        $conf['devices'] = array_values(array_filter($conf['devices'], static fn($d) => $d['id'] !== $id));
-        $this->callSave($conf);
+        $this->callUpdate(static function (array &$conf) use ($id) {
+            $conf['devices'] = array_values(array_filter($conf['devices'], static fn($d) => $d['id'] !== $id));
+        });
         $this->callMenu();
     }
 
@@ -600,8 +654,8 @@ trait BotTurnCall
         if (!$this->turnCallOpen('call')) return;
         $p = $this->callConfig()['platform'];
         $file = ['vk' => 'cookies-vk.json', 'telemost' => 'cookies-yandex.json', 'wbstream' => 'cookies-wbstream.json'][$p];
-        $r = $this->send($this->input['chat'], $this->t("Отправьте файл $file из архива cookies.zip десктопного Creator (до 256 КиБ). Содержимое не показывается, сообщение с файлом бот удалит из чата.",
-            "Send the file $file from the cookies.zip archive of the desktop Creator (up to 256 KiB). The content is not shown; the bot deletes the message with the file from the chat."),
+        $r = $this->send($this->input['chat'], $this->t("Отправьте файл $file из архива cookies.zip десктопного Creator (до 256 КиБ). Содержимое не показывается; файл проходит через Telegram, и сообщение с ним бот попробует удалить из чата — если не выйдет, предупредит.",
+            "Send the file $file from the cookies.zip archive of the desktop Creator (up to 256 KiB). The content is not shown; the file passes through Telegram, and the bot tries to delete the message with it from the chat; if that fails, it warns you."),
             $this->input['message_id'], reply: 'cookies');
         $this->stashReply($r, ['start_message' => $this->input['message_id'], 'callback' => 'callCookiesUpload', 'args' => [$p]]);
     }
@@ -637,7 +691,11 @@ trait BotTurnCall
             $this->send($this->input['chat'], '⚠️ ' . $this->t('Cookies не сохранены: нужен JSON-файл cookies из Creator до 256 КиБ.', 'Cookies were not saved: a cookies JSON file from Creator up to 256 KiB is needed.'));
         } else {
             $this->callWrite("cookies-$platform.json", $body);
-            $this->send($this->input['chat'], '✅ ' . $this->t('Cookies сохранены, сообщение с файлом удалено из чата.', 'Cookies saved; the message with the file was deleted from the chat.'));
+            // reply() удаляет сообщение с файлом до вызова; Telegram может отказать.
+            $this->send($this->input['chat'], $this->replyMessageDeleted
+                ? '✅ ' . $this->t('Cookies сохранены, сообщение с файлом удалено из чата.', 'Cookies saved; the message with the file was deleted from the chat.')
+                : '⚠️ ' . $this->t('Cookies сохранены, но сообщение с файлом не удалось удалить из чата: удалите его сами — в нём действующий сеанс аккаунта.',
+                    'Cookies saved, but the message with the file could not be deleted from the chat: delete it yourself, it holds a live account session.'));
         }
         $this->callMenu();
     }
@@ -645,7 +703,12 @@ trait BotTurnCall
     public function callCookiesDelete(): void
     {
         if (!$this->turnCallOpen('call')) return;
-        foreach (array_keys(self::CALL_PLATFORMS) as $p) @unlink($this->callDir() . "/cookies-$p.json");
+        // Только выбранная платформа: сеансы остальных не трогаем.
+        $p = $this->callConfig()['platform'];
+        $file = $this->callDir() . "/cookies-$p.json";
+        if (is_file($file) && !@unlink($file)) {
+            $this->send($this->input['chat'], '⚠️ ' . $this->t('Не удалось удалить cookies ', 'Could not delete the cookies of ') . self::CALL_PLATFORMS[$p] . '.');
+        }
         $this->callMenu();
     }
 }

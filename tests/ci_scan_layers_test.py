@@ -285,14 +285,36 @@ class PrivateMarkersTest(unittest.TestCase):
         self.assertEqual([row[0] for row in scan({'/x': pem()}, private=None)], ['private key'])
 
 
-class Registry:
-    """Подмена реестра: манифесты и слои по адресу."""
+def digest(data):
+    return 'sha256:' + hashlib.sha256(data).hexdigest()
 
-    def __init__(self, layers_data, attestation=b'{}', config=None, index=True, fail_first=()):
-        self.blobs = {'sha256:config': json.dumps(config or {'config': {}, 'history': []}).encode(), 'sha256:att': attestation}
-        self.blobs.update({f'sha256:l{n}': data for n, data in enumerate(layers_data, 1)})
-        self.image = {'config': {'digest': 'sha256:config'}, 'layers': [{'digest': f'sha256:l{n}'} for n in range(1, len(layers_data) + 1)]}
-        self.index, self.fail_first, self.calls = index, set(fail_first), []
+
+class Registry:
+    """Подмена реестра: манифесты и слои по настоящему digest содержимого."""
+
+    def __init__(self, layers_data, attestation=b'{}', config=None, index=True, fail_first=(), platforms=('amd64',)):
+        self.blobs, self.manifests = {}, {}
+        config_raw = self.blob(json.dumps(config or {'config': {}, 'history': []}).encode())
+        image = self.manifest({'config': config_raw, 'layers': [self.blob(data) for data in layers_data]})
+        children = [dict(image, platform={'architecture': arch, 'os': 'linux'}) for arch in platforms]
+        att = self.manifest({'config': self.blob(b'{}'), 'layers': [self.blob(attestation)]})
+        self.top = self.manifest({'manifests': [*children, dict(att, platform={'architecture': 'unknown', 'os': 'unknown'},
+                                 annotations={'vnd.docker.reference.type': 'attestation-manifest'})]}) if index else image
+        self.ref = 'ghcr.io/axiomshiftbit/vpnbot-demo@' + self.top['digest']
+        self.fail_first, self.calls, self.tamper = {self.url(name) for name in fail_first}, [], {}
+
+    def blob(self, data):
+        self.blobs[digest(data)] = data
+        return {'digest': digest(data), 'size': len(data)}
+
+    def manifest(self, value):
+        raw = json.dumps(value).encode()
+        self.manifests[digest(raw)] = raw
+        return {'digest': digest(raw), 'size': len(raw)}
+
+    def url(self, number):
+        layer = json.loads(self.manifests[[d for d, raw in self.manifests.items() if b'"layers"' in raw and b'"manifests"' not in raw][0]])
+        return 'https://ghcr.io/v2/axiomshiftbit/vpnbot-demo/blobs/' + layer['layers'][number - 1]['digest']
 
     def __call__(self, url, headers):
         self.calls.append((url, dict(headers)))
@@ -302,23 +324,14 @@ class Registry:
         if '/token?' in url:
             return io.BytesIO(b'{"token": "pull-t0ken"}')
         name = url.rsplit('/', 1)[1]
-        if '/manifests/' in url:
-            if name == 'sha256:top' and self.index:
-                return io.BytesIO(json.dumps({'manifests': [
-                    {'digest': 'sha256:amd', 'platform': {'architecture': 'amd64', 'os': 'linux'}},
-                    {'digest': 'sha256:prov', 'platform': {'architecture': 'unknown', 'os': 'unknown'}}]}).encode())
-            if name == 'sha256:prov':
-                return io.BytesIO(json.dumps({'layers': [{'digest': 'sha256:att'}]}).encode())
-            return io.BytesIO(json.dumps(self.image).encode())
-        return io.BytesIO(self.blobs[name])
+        data = (self.manifests if '/manifests/' in url else self.blobs)[name]
+        return io.BytesIO(self.tamper.get(name, data))
 
 
 class ImageTest(unittest.TestCase):
-    REF = 'ghcr.io/axiomshiftbit/vpnbot-demo@sha256:top'
-
-    def run_scan(self, registry, **environment):
+    def run_scan(self, registry, private=None, **environment):
         with patch.object(layers, 'open_url', registry), patch.object(ci_retry.time, 'sleep'), patch.dict(os.environ, environment, clear=False):
-            return layers.scan_image(self.REF, set())
+            return layers.scan_image(registry.ref, set(), private)
 
     def test_every_layer_the_config_and_the_attestation_are_inspected(self):
         registry = Registry([layer({'/bin/sh': b'\x7fELF'}), layer({'/opt/app/id_ed25519': pem()}), layer({'/opt/app/id_ed25519': None})],
@@ -343,8 +356,8 @@ class ImageTest(unittest.TestCase):
         self.assertTrue(all(headers['Authorization'] == 'Bearer pull-t0ken' for url, headers in registry.calls if '/token?' not in url))
 
     def test_interrupted_layer_is_read_again_and_a_dead_registry_is_an_error(self):
-        url = 'https://ghcr.io/v2/axiomshiftbit/vpnbot-demo/blobs/sha256:l1'
-        registry = Registry([layer({'/opt/id_rsa': pem()})], fail_first=[url])
+        registry = Registry([layer({'/opt/id_rsa': pem()})], fail_first=[1])
+        url = registry.url(1)
         found, _ = self.run_scan(registry)
         self.assertEqual(len(found), 2)
         self.assertEqual(sum(call[0] == url for call in registry.calls), 2)
@@ -358,12 +371,90 @@ class ImageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_scan(Registry([]))
 
+    # Аудит маркеров 09.12.
+    def test_m09_bytes_must_match_the_descriptor(self):
+        registry = Registry([layer({'/bin/sh': b'x'})])
+        registry.tamper[registry.url(1).rsplit('/', 1)[1]] = layer({'/bin/sh': b'y'})
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            self.run_scan(registry)
+        registry = Registry([layer({'/bin/sh': b'x'})])
+        registry.tamper[registry.top['digest']] = registry.manifests[registry.top['digest']] + b' '
+        with self.assertRaisesRegex(ValueError, 'descriptor|digest'):
+            self.run_scan(registry)
+
+    def test_m07_a_reset_while_reading_json_is_retried(self):
+        registry = Registry([layer({'/bin/sh': b'x'})])
+        top = registry.top['digest']
+        calls = []
+
+        class Cut(io.BytesIO):
+            def read(self, size=-1):
+                raise ConnectionResetError('cut')
+
+        def flaky(url, headers):
+            calls.append(url)
+            if url.endswith(top) and calls.count(url) == 1:
+                return Cut()
+            if '/token?' in url and calls.count(url) == 1:
+                return Cut()
+            return registry(url, headers)
+        with patch.object(layers, 'open_url', flaky), patch.object(ci_retry.time, 'sleep'):
+            self.assertEqual(layers.scan_image(registry.ref, set()), ([], 1))
+        self.assertEqual(sum(url.endswith(top) for url in calls), 2)
+
+    def test_m05_every_platform_names_and_link_targets_are_inspected(self):
+        private = layers.markers(self.marker_file('secret-host.example.net'))
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w') as archive:
+            for name, kind, target in (('srv/secret-host.example.net', tarfile.DIRTYPE, ''), ('srv/link', tarfile.SYMTYPE, '/etc/secret-host.example.net'),
+                                       ('srv/empty-secret-host.example.net', tarfile.REGTYPE, '')):
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname = kind, target
+                archive.addfile(info, io.BytesIO(b''))
+        found = layers.scan_layer(io.BytesIO(stream.getvalue()), 1, set(), private)
+        self.assertEqual(len(found), 3)
+        self.assertTrue(all(row[0] == 'private marker #1 in a name' for row in found))
+        registry = Registry([layer({'/bin/sh': b'x'})], platforms=('amd64', 'arm64'),
+                            config={'config': {}, 'history': [{'comment': 'built on secret-host.example.net'}]})
+        found, count = self.run_scan(registry, private)
+        self.assertEqual(count, 2)
+        self.assertEqual([row[0] for row in found], ['private marker #1'])
+
+    def test_m03_a_private_path_is_never_printed(self):
+        path = '/srv/secret-host.example.net/notes.txt'
+        registry = Registry([layer({path: SAMPLES['GitHub token']})])
+        out = io.StringIO()
+        with patch.object(layers, 'open_url', registry), patch.object(ci_retry.time, 'sleep'), patch('sys.stdout', out), \
+                patch.object(layers, 'MARKERS', Path(self.marker_file('secret-host.example.net'))):
+            self.assertEqual(layers.main([registry.ref]), 1)
+        self.assertNotIn('secret-host', out.getvalue())
+        self.assertIn('path sha256:', out.getvalue())
+
+    def test_m06_authorization_stays_with_the_registry_host(self):
+        import urllib.error
+        import urllib.request
+        handler = layers.Redirect()
+        request = urllib.request.Request('https://ghcr.io/v2/x/blobs/sha256:1', headers={'Authorization': 'Bearer pull-t0ken'})
+        moved = handler.redirect_request(request, None, 307, 'moved', {}, 'https://pkg-containers.example.test/blob?sig=1')
+        self.assertFalse(moved.has_header('Authorization'))
+        same = handler.redirect_request(request, None, 307, 'moved', {}, 'https://ghcr.io/v2/x/blobs/other')
+        self.assertEqual(same.get_header('Authorization'), 'Bearer pull-t0ken')
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(request, None, 302, 'moved', {}, 'http://ghcr.io/v2/x')
+
+    def marker_file(self, value):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.markers', delete=False)
+        handle.write(value + '\n')
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
     def test_command_line_exit_codes(self):
         def run(registry):
             out = io.StringIO()
             with patch.object(layers, 'open_url', registry), patch.object(ci_retry.time, 'sleep'), patch('sys.stdout', out), \
                     patch.object(layers, 'MARKERS', Path('/nonexistent')):
-                return layers.main([self.REF]), out.getvalue()
+                return layers.main([registry.ref]), out.getvalue()
         code, text = run(Registry([layer({'/bin/sh': b'x'})]))
         self.assertEqual(code, 0)
         self.assertIn('Layer gate: 0 findings in 1 layers of vpnbot-demo', text)

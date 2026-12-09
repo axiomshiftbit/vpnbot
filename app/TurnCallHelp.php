@@ -224,7 +224,7 @@ final class TurnCallHelp
                 . "• Телемост — <code>cookies-yandex.json</code>;\n"
                 . "• WB Stream — <code>cookies-wbstream.json</code>.\n"
                 . "\n"
-                . "<b>4. Загрузка.</b> Выберите в меню Call платформу, нажмите «Загрузить cookies» и отправьте файл ответом. Бот проверит его (JSON-список cookie, до 256 КиБ), сохранит только на сервере с правами 0600 и удалит сообщение с файлом из чата.\n"
+                . "<b>4. Загрузка.</b> Выберите в меню Call платформу, нажмите «Загрузить cookies» и отправьте файл ответом. Бот проверит его (JSON-список cookie, до 256 КиБ), сохранит на сервере с правами 0600 и попробует удалить сообщение с файлом из чата; если Telegram откажет, бот предупредит — тогда удалите сообщение сами. «Удалить cookies» стирает cookies только выбранной платформы.\n"
                 . "\n"
                 . "<b>Срок действия.</b> Cookies со временем истекают. Тогда у устройств появится «❌ cookies истекли» или «платформа отвергла вход»: войдите в Creator заново и загрузите новые cookies. Creator после отказа перезапускается с растущей паузой до 5 минут, новые cookies запускают его сразу.\n"
                 . "\n"
@@ -238,7 +238,7 @@ final class TurnCallHelp
                 . "• Telemost: <code>cookies-yandex.json</code>;\n"
                 . "• WB Stream: <code>cookies-wbstream.json</code>.\n"
                 . "\n"
-                . "<b>4. Upload.</b> Pick the platform in the Call menu, press “Upload cookies” and send the file as a reply. The bot checks it (a JSON list of cookies, up to 256 KiB), keeps it only on the server with mode 0600 and deletes the message with the file from the chat.\n"
+                . "<b>4. Upload.</b> Pick the platform in the Call menu, press “Upload cookies” and send the file as a reply. The bot checks it (a JSON list of cookies, up to 256 KiB), stores it on the server with mode 0600 and tries to delete the message with the file from the chat; if Telegram refuses, the bot warns you, then delete the message yourself. “Delete cookies” erases the cookies of the chosen platform only.\n"
                 . "\n"
                 . "<b>Lifetime.</b> Cookies expire over time. Devices then show “❌ cookies expired” or “the platform rejected the login”: log in to Creator again and upload new cookies. After a refusal the creator restarts with a growing pause of up to 5 minutes; new cookies start it at once.\n"
                 . "\n"
@@ -336,7 +336,7 @@ final class TurnCallHelp
                 . "• <b>Подключился чужой.</b> «Новая ссылка» в карточке устройства.\n"
                 . "• <b>Сервер с малой памятью.</b> Ресурсы moderate и меньше устройств.\n"
                 . "\n"
-                . "Подробный журнал creator: <code>docker logs call-…</code> на сервере.",
+                . "Подробный журнал creator: <code>docker logs call-…</code> на сервере. Ссылки, токены и идентификаторы звонков в журнале скрыты; отказ одного устройства не перезапускает остальные.",
                 "• <b>The link does not appear.</b> Check the cookies and the device state in the menu. “⚠️” in the “State” line means the management service did not start the container; the reason is shown there.\n"
                 . "• <b>“cookies expired” / “the platform rejected the login”.</b> Log in to Creator again, export and upload new cookies. The account may have been banned for calls from a data-centre address.\n"
                 . "• <b>Telegram works, sites do not open.</b> In Android DNS “Automatic”, without Private DNS; in the app Settings → DNS → Custom (8.8.8.8). The operator's DNS is unreachable under whitelists.\n"
@@ -344,18 +344,18 @@ final class TurnCallHelp
                 . "• <b>A stranger connected.</b> “New link” in the device card.\n"
                 . "• <b>A server with little memory.</b> moderate resources and fewer devices.\n"
                 . "\n"
-                . "The detailed creator log: <code>docker logs call-…</code> on the server.")],
+                . "The detailed creator log: <code>docker logs call-…</code> on the server. Links, tokens and call identifiers are hidden in the log; a failure of one device does not restart the others.")],
             [$t('Безопасность', 'Security'), $t(
                 "• Снаружи к контейнеру call подключиться нельзя: порт не публикуется, входящие из интернета и от других контейнеров запрещены.\n"
                 . "• call выходит в интернет, но частные и служебные сети ему закрыты: контейнеры, шлюз Docker, 169.254.0.0/16 (metadata) и публичный адрес самого сервера. Обращения устройства к частным адресам creator отклоняет и сам.\n"
                 . "• Контейнер стартует от root только на время установки правил iptables, затем навсегда работает от uid 65534 без capabilities, с файловой системой только для чтения. Правила не встали — звонки не создаются.\n"
-                . "• Cookies хранятся только на сервере (0600), не показываются в чате и не входят в резервную копию. Сообщение с файлом бот удаляет.\n"
+                . "• Cookies хранятся на сервере (0600), не показываются в чате и не входят в резервную копию. Файл при загрузке проходит через Telegram: сообщение с ним бот удаляет, а при отказе Telegram предупреждает.\n"
                 . "• Трафик пользователей выходит с адреса сервера: за него отвечает владелец сервера, как и за любой VPN.\n"
                 . "• Аккаунт платформы может быть заблокирован: используйте отдельный аккаунт, не личный.",
                 "• Nobody can connect to the call container from outside: no port is published, incoming traffic from the internet and other containers is denied.\n"
                 . "• call goes to the internet, but private and service networks are closed to it: containers, the Docker gateway, 169.254.0.0/16 (metadata) and the server's own public address. The creator itself also refuses the device's requests to private addresses.\n"
                 . "• The container starts as root only to install iptables rules, then runs as uid 65534 for good, without capabilities, with a read-only file system. If the rules fail, no calls are created.\n"
-                . "• Cookies stay only on the server (0600), are never shown in the chat and are not part of the backup. The bot deletes the message with the file.\n"
+                . "• Cookies stay on the server (0600), are never shown in the chat and are not part of the backup. On upload the file passes through Telegram: the bot deletes the message with it and warns you if Telegram refuses.\n"
                 . "• User traffic leaves from the server address: the server owner is responsible for it, as with any VPN.\n"
                 . "• The platform account may be banned: use a separate account, not a personal one.")],
         ];

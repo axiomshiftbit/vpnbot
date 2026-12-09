@@ -18,6 +18,7 @@
 
   ci_scan_layers.py ghcr.io/…@sha256:… [ещё образы]
   ci_scan_layers.py --tree КАТАЛОГ      файлы репозитория
+  ci_scan_layers.py --oci-archive ФАЙЛ  образ сборки до публикации
 """
 import base64
 import hashlib
@@ -30,6 +31,8 @@ import re
 import subprocess
 import sys
 import tarfile
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from ci_retry import retrying
@@ -159,12 +162,23 @@ def shadow(path, data, where):
     return found
 
 
+def private_names(path, member, where, private):
+    """Закрытые приметы в имени записи и в цели ссылки: у каталога, ссылки и пустого файла тоже."""
+    found = []
+    for name in filter(None, (path, member.linkname)):
+        for match in private.finditer(name.encode(errors='surrogateescape')):
+            found.append((f'private marker #{int(match.lastgroup[1:]) + 1} in a name', path, where))
+    return found
+
+
 def scan_layer(stream, layer, allowed, private=None):
     """Находки одного слоя: [(вид, путь, где)]."""
     found, where = [], f'layer {layer}'
     with tarfile.open(fileobj=stream, mode='r|*') as archive:
         for member in archive:
             path = '/' + member.name.lstrip('./')
+            if private:
+                found += private_names(path, member, where, private)
             if not member.isfile() or member.size == 0:
                 continue
             for label, pattern in PATHS:
@@ -188,7 +202,8 @@ def scan_config(config, allowed, private=None):
     history = '\n'.join(item.get('created_by', '') for item in config.get('history') or [])
     for match in re.finditer(r'\b(\w*(?:TOKEN|SECRET|PASSW|PRIVATE|CREDENTIAL|API_?KEY)\w*)=(?!\$)["\']?[^\s"\']', history, re.I):
         found.append(('secret-like value in the build history', match.group(1), 'image config'))
-    return found + scan_bytes('', (history + '\n' + json.dumps(settings)).encode(), 'image config or build history', allowed, private)
+    # Вся конфигурация: комментарии истории, метки, rootfs и прочие поля тоже публикуются.
+    return found + scan_bytes('', (history + '\n' + json.dumps(config, ensure_ascii=False)).encode(), 'image config or build history', allowed, private)
 
 
 def tracked(root):
@@ -208,6 +223,8 @@ def scan_tree(root, allowed, private=None, addresses=None):
     found = []
     for name in tracked(root):
         path = Path(root) / name
+        if private:
+            found += [(f'private marker #{int(m.lastgroup[1:]) + 1} in a name', name, 'repository') for m in private.finditer(name.encode())]
         if not path.is_file() or path.is_symlink():
             continue
         data = path.read_bytes()
@@ -220,8 +237,56 @@ def scan_tree(root, allowed, private=None, addresses=None):
     return sorted(set(found))
 
 
+class Redirect(urllib.request.HTTPRedirectHandler):
+    """Переадресация только на HTTPS; другому узлу (хранилищу слоёв) авторизация не передаётся."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            target, source = urllib.parse.urlsplit(new.full_url), urllib.parse.urlsplit(req.full_url)
+            if target.scheme != 'https':
+                raise urllib.error.HTTPError(req.full_url, code, 'redirect away from HTTPS', headers, fp)
+            if (target.hostname, target.port) != (source.hostname, source.port):
+                new.remove_header('Authorization')
+        return new
+
+
+OPENER = urllib.request.build_opener(Redirect)
+
+
 def open_url(url, headers):
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=180)
+    return OPENER.open(urllib.request.Request(url, headers=headers), timeout=180)
+
+
+class Verified:
+    """Поток с проверкой: полученные байты совпадают с digest и size дескриптора OCI."""
+
+    def __init__(self, stream, digest, size=None):
+        algorithm, _, value = (digest or '').partition(':')
+        if algorithm != 'sha256' or not re.fullmatch('[0-9a-f]{64}', value):
+            raise ValueError('unsupported digest')
+        self.stream, self.digest, self.size, self.hash, self.count = stream, value, size, hashlib.sha256(), 0
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.hash.update(data)
+        self.count += len(data)
+        if self.size is not None and self.count > self.size:
+            raise ValueError('blob is larger than its descriptor')
+        return data
+
+    def check(self):
+        while self.read(CHUNK):
+            pass
+        if (self.size is not None and self.count != self.size) or self.hash.hexdigest() != self.digest:
+            raise ValueError('blob does not match its digest')
+
+
+def verified_bytes(stream, digest, size=None):
+    reader = Verified(stream, digest, size)
+    data = reader.read()
+    reader.check()
+    return data
 
 
 def registry(ref):
@@ -234,8 +299,11 @@ def registry(ref):
     user, password = os.environ.get('REGISTRY_USERNAME'), os.environ.get('REGISTRY_PASSWORD')
     if user and password:
         headers['Authorization'] = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
-    with retrying(open_url, f'https://{host}/token?scope=repository:{repo}:pull&service={host}', headers, errors=(OSError, http.client.HTTPException)) as response:
-        token = json.load(response)['token']
+    def token():
+        with open_url(f'https://{host}/token?scope=repository:{repo}:pull&service={host}', headers) as response:
+            return json.load(response)['token']
+    # Обрыв при чтении ответа повторяется так же, как при открытии.
+    token = retrying(token, errors=(OSError, ValueError, http.client.HTTPException))
     return f'https://{host}/v2/{repo}', {'Authorization': 'Bearer ' + token}, digest
 
 
@@ -243,40 +311,99 @@ ACCEPT = ', '.join(['application/vnd.oci.image.index.v1+json', 'application/vnd.
                     'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'])
 
 
+def attestation(descriptor):
+    return (descriptor.get('annotations') or {}).get('vnd.docker.reference.type') == 'attestation-manifest' \
+        or (descriptor.get('platform') or {}).get('architecture') == 'unknown'
+
+
+def scan_descriptors(tops, open_blob, allowed, private=None, retry=()):
+    """Все дескрипторы: каждая платформа индекса — как образ, аттестации — по байтам.
+    Каждый манифест, конфигурация и слой сверяются с digest и size.
+    open_blob(kind, descriptor) — поток байтов манифеста ('manifests') или blob ('blobs');
+    retry — ошибки, при которых чтение повторяется целиком (сеть)."""
+    def fetch(kind, descriptor):
+        def read():
+            with open_blob(kind, descriptor) as response:
+                return verified_bytes(response, descriptor['digest'], descriptor.get('size'))
+        return retrying(read, errors=retry)
+
+    def checked(descriptor, scan):
+        with open_blob('blobs', descriptor) as stream:
+            reader = Verified(stream, descriptor['digest'], descriptor.get('size'))
+            found = scan(reader)
+            reader.check()
+            return found
+
+    found, layers, images = [], 0, 0
+
+    def walk(descriptor, as_attestation=False):
+        nonlocal layers, images
+        raw = fetch('manifests', descriptor)
+        manifest = json.loads(raw)
+        # Аннотации и прочие поля манифеста тоже публикуются.
+        found.extend(scan_bytes('', raw, 'manifest', allowed, private))
+        if 'manifests' in manifest:
+            for child in manifest['manifests']:
+                walk(child, as_attestation or attestation(child))
+            return
+        if as_attestation:
+            # Аттестации (происхождение, SBOM) несут параметры сборки.
+            for blob in [manifest.get('config') or {}, *(manifest.get('layers') or [])]:
+                if blob.get('digest'):
+                    found.extend(retrying(checked, blob, lambda r: [row for data in pieces(r) for row in scan_bytes('', data, 'attestation', allowed, private)], errors=retry))
+            return
+        if not manifest.get('layers'):
+            raise ValueError('image has no layers')
+        images += 1
+        found.extend(scan_config(json.loads(fetch('blobs', manifest['config'])), allowed, private))
+        for layer in manifest['layers']:
+            layers += 1
+            number = layers
+            # Обрыв посреди слоя: читаем слой заново целиком.
+            found.extend(retrying(checked, layer, lambda r: scan_layer(r, number, allowed, private), errors=retry + (EOFError, tarfile.TarError) if retry else ()))
+
+    for top in tops:
+        walk(top, attestation(top))
+    if not images:
+        raise ValueError('image has no layers')
+    return sorted(set(found)), layers
+
+
 def scan_image(ref, allowed, private=None):
+    """Образ из реестра — так, как его видит посторонний."""
     base, auth, digest = registry(ref)
 
-    def fetch_json(path):
-        with retrying(open_url, base + path, auth | {'Accept': ACCEPT}, errors=(OSError, http.client.HTTPException)) as response:
-            return json.load(response)
+    def open_blob(kind, descriptor):
+        return open_url(f'{base}/{kind}/{descriptor["digest"]}', auth | ({'Accept': ACCEPT} if kind == 'manifests' else {}))
+    return scan_descriptors([{'digest': digest}], open_blob, allowed, private, retry=(OSError, http.client.HTTPException))
 
-    def layer_findings(blob, index):
-        with open_url(base + '/blobs/' + blob, auth) as stream:
-            return scan_layer(stream, index, allowed, private)
 
-    def blob_findings(blob, where):
-        with open_url(base + '/blobs/' + blob, auth) as stream:
-            return [row for data in pieces(stream) for row in scan_bytes('', data, where, allowed, private)]
+def scan_archive(path, allowed, private=None):
+    """Образ из локального OCI-архива (buildx output type=oci) — до публикации в реестре."""
+    with tarfile.open(path, 'r:') as archive:
+        def member(name):
+            item = archive.getmember(name)
+            if not item.isfile():
+                raise ValueError('unexpected archive entry')
+            return archive.extractfile(item)
 
-    manifest, found = fetch_json('/manifests/' + digest), []
-    if 'manifests' in manifest:
-        images = [m for m in manifest['manifests'] if (m.get('platform') or {}).get('architecture') == 'amd64']
-        if len(images) != 1:
-            raise ValueError('expected exactly one amd64 image')
-        # Аттестации (происхождение, SBOM) публикуются рядом с образом и несут
-        # параметры сборки.
-        for other in manifest['manifests']:
-            if other is not images[0]:
-                for layer in fetch_json('/manifests/' + other['digest']).get('layers') or []:
-                    found += retrying(blob_findings, layer['digest'], 'attestation', errors=(OSError, http.client.HTTPException))
-        manifest = fetch_json('/manifests/' + images[0]['digest'])
-    found += scan_config(fetch_json('/blobs/' + manifest['config']['digest']), allowed, private)
-    if not manifest.get('layers'):
-        raise ValueError('image has no layers')
-    for index, layer in enumerate(manifest['layers'], 1):
-        # Обрыв посреди слоя: читаем слой заново целиком.
-        found += retrying(layer_findings, layer['digest'], index, errors=(OSError, EOFError, tarfile.TarError, http.client.HTTPException))
-    return sorted(set(found)), len(manifest['layers'])
+        index = json.loads(member('index.json').read())
+        if index.get('schemaVersion') != 2 or not index.get('manifests'):
+            raise ValueError('not an OCI image archive')
+
+        def open_blob(kind, descriptor):
+            algorithm, _, value = descriptor['digest'].partition(':')
+            if algorithm != 'sha256' or not re.fullmatch('[0-9a-f]{64}', value):
+                raise ValueError('unsupported digest')
+            return member(f'blobs/sha256/{value}')
+        return scan_descriptors(index['manifests'], open_blob, allowed, private)
+
+
+def shown(path, private):
+    """Путь для журнала: имя с закрытой приметой заменяется отпечатком."""
+    if private and private.search(path.encode(errors='surrogateescape')):
+        return 'path sha256:' + hashlib.sha256(path.encode(errors='surrogateescape')).hexdigest()[:16]
+    return path
 
 
 def main(arguments):
@@ -285,14 +412,21 @@ def main(arguments):
     if arguments[:1] == ['--tree']:
         found = scan_tree(arguments[1], allowed, private)
         for kind, path, where in found:
-            print('BLOCK', kind + ':', path, '(' + where + ')')
+            print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
         print(f'Repository gate: {len(found)} findings')
+        return 1 if found else 0
+    if arguments[:1] == ['--oci-archive']:
+        # Проверка до публикации: архив сборки, а не тег в реестре.
+        found, layers = scan_archive(arguments[1], allowed, private)
+        for kind, path, where in found:
+            print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
+        print(f'Layer gate: {len(found)} findings in {layers} layers of the local archive')
         return 1 if found else 0
     for ref in arguments:
         found, layers = scan_image(ref, allowed, private)
         total += len(found)
         for kind, path, where in found:
-            print('BLOCK', kind + ':', path, '(' + where + ')')
+            print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
         print(f'Layer gate: {len(found)} findings in {layers} layers of {ref.split("@")[0].rsplit("/", 1)[-1]}')
     return 1 if total else 0
 

@@ -13,7 +13,7 @@ final class BackupPortsBot extends Bot
         $this->backupComposeFile = "$dir/compose"; $this->backupEnvFile = "$dir/.env";
         $this->protocolModulesFile = "$dir/protocol-services.json"; $this->portApplyWait = 0;
     }
-    public function setEnvVar($key, $value) { $this->env[$key] = $value; }
+    public function setEnvVar($key, $value) { $this->env[$key] = $value; return true; }
     public function setUpstreamPortTt($port) { $this->upstream['tt'] = (int) $port; }
     public function setUpstreamPortOvpn($port, $proto = null) { $this->upstream['ovpn'] = (int) $port; }
     public function pacConfUpdate(callable $fn) { $fn($this->pacConf); return true; }
@@ -42,7 +42,7 @@ services:
     - 853:853
   ss:
     ports:
-    - "[::]:8388:8388"
+    - "host.example:8388:8388"
   foo:
     environment:
       A: b
@@ -52,7 +52,7 @@ $source = new BackupPortsBot("$root/source");
 $ports = $source->backupPorts();
 $check($ports['services']['hy'] === ['8555:443/udp'] && $ports['services']['wg'] === ['51999:51820/udp'], 'export keeps custom published ports');
 $check($ports['services']['wg1'] === null && $ports['services']['telemt'] === null, 'export marks default services');
-$check(!array_key_exists('ss', $ports['services']), 'unrepresentable binding is left out instead of failing the export');
+$check(!array_key_exists('ss', $ports['services']) && $source->backupPortsSkipped === ['ss'], 'unrepresentable binding is left out (and reported) instead of failing the export');
 $check($ports['override'] === ['tt'] && $ports['env'] === ['TTPORT' => 9555, 'OVPNPORT' => 1194], 'export keeps !override and .env ports');
 $check(!isset($ports['services']['foo']) && !str_contains(json_encode($ports), 'environment'), 'export carries only port entries');
 
@@ -89,10 +89,10 @@ file_put_contents("$root/target/.env", "VER=1\nTTPORT=9555\nOVPNPORT=1194\n");
 $again = new BackupPortsBot("$root/target");
 file_put_contents("$root/target/.env", "TTPORT=9555\nOVPNPORT=1194\n");
 $mtime = filemtime("$root/target/compose"); clearstatcache();
-$check($again->call('restoreBackupPorts', json_decode(json_encode($ports), true)) === false && empty($again->pacConf['restart'])
+$check($again->call('restoreBackupPorts', json_decode(json_encode($ports), true)) === 'unchanged' && empty($again->pacConf['restart'])
     && $again->env === [] && $again->upstream === [] && file_get_contents("$root/target/compose") === $restored, 'restoring the same ports changes nothing and asks no restart');
 $fresh = new BackupPortsBot("$root/none");
-$check($fresh->call('restoreBackupPorts', ['services' => ['hy' => null, 'wg' => null], 'override' => [], 'env' => []]) === false && !file_exists("$root/none/compose"), 'default ports on a server without an override write nothing');
+$check($fresh->call('restoreBackupPorts', ['services' => ['hy' => null, 'wg' => null], 'override' => [], 'env' => []]) === 'unchanged' && !file_exists("$root/none/compose"), 'default ports on a server without an override write nothing');
 $second = $again->backupPorts();
 foreach (['hy', 'wg', 'tt', 'ad', 'wg1'] as $service) $check($second['services'][$service] === $ports['services'][$service], "round trip keeps $service");
 

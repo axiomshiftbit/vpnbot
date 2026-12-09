@@ -17,7 +17,8 @@ class SecretScanOrderTest(unittest.TestCase):
 
     def test_every_pushing_job_waits_for_a_tree_scan(self):
         pushing = [name for name, job in self.images.items()
-                   if any(step.get('with', {}).get('push') in (True, 'true') for step in job.get('steps', []))]
+                   if any(step.get('with', {}).get('push') in (True, 'true') or 'ci_push_oci.py' in step.get('run', '')
+                          for step in job.get('steps', []))]
         self.assertIn('build', pushing)
         # Сборки на серверах GitHub идут одновременно с tests: их пропускает
         # build-order, который сам проверяет файлы первым шагом без условий.
@@ -34,6 +35,27 @@ class SecretScanOrderTest(unittest.TestCase):
         # The scan precedes the long unit suites, so a leak stops the run early.
         index = next(i for i, run in enumerate(steps) if SCAN in run)
         self.assertLess(index, 6)
+
+    def test_candidate_layers_are_scanned_before_they_reach_the_registry(self):
+        # Аудит 09.12, М02: bake пишет локальный OCI-архив, его слои проверяются,
+        # и только затем тот же digest уходит в открытый реестр.
+        steps = self.images['build']['steps']
+        bakes = [step for step in steps if str(step.get('uses', '')).startswith('docker/bake-action@')]
+        self.assertEqual(len(bakes), 2)
+        for bake in bakes:
+            self.assertIs(bake['with']['push'], False)
+            self.assertIn('*.output=type=oci,dest=${{ runner.temp }}/image.tar', bake['with']['set'])
+        runs = [step.get('run', '') for step in steps]
+        scan = next(i for i, run in enumerate(runs) if 'ci_scan_layers.py --oci-archive "$RUNNER_TEMP/image.tar"' in run)
+        push = next(i for i, run in enumerate(runs) if 'ci_push_oci.py "$RUNNER_TEMP/image.tar"' in run)
+        pulls = [i for i, run in enumerate(runs) if 'docker pull' in run]
+        self.assertLess(steps.index(bakes[1]), scan)
+        self.assertLess(scan, push)
+        self.assertTrue(pulls and min(pulls) > push, 'candidate is pulled before it is published')
+        self.assertNotIn('if', steps[scan])
+        self.assertNotIn('continue-on-error', steps[scan])
+        descriptor = next(run for run in runs if "containerimage.digest" in run)
+        self.assertIn("digest==e['PUBLISHED']", descriptor)
 
     def test_bundle_job_keeps_the_private_marker_scan(self):
         self.assertTrue(any(SCAN in step.get('run', '') for step in self.images['bundle']['steps']))

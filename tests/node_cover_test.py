@@ -10,6 +10,42 @@ import node_cover as cover
 from node_config_test import HOST, KEYS, OPTIONS
 
 
+class CoverAdmission(unittest.TestCase):
+    """Audit 09.12 No. 30: a foreign listener on the cover port is not a ready cover."""
+
+    def test_stopped_cover_container_fails_admission_even_if_the_port_answers(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import node_runtime
+        from node_state_test import VALUE
+        value = dict(VALUE, options=dict(VALUE['options'], cover=True))
+        store = MagicMock()
+        store.load.return_value = value
+        runtime = node_runtime.Runtime(store, HOST)
+        runtime.prepared = 'a' * 32
+        runtime.prepared_rules = None
+        states = {None: True, node_runtime.COVER_CONTAINER: False}
+
+        def container(name=None, strict=False):
+            if strict:
+                return None
+            return {'State': {'Running': states[name]}} if name in states else None
+        connection = MagicMock()
+        connection.__enter__ = MagicMock(return_value=connection)
+        connection.__exit__ = MagicMock(return_value=False)
+        with patch.object(runtime, 'container', side_effect=container), patch.object(runtime, 'load_firewall'), \
+                patch.object(runtime, 'stop'), patch.object(runtime, 'docker_arguments', return_value=[]), \
+                patch.object(runtime, 'cover_arguments', return_value=[]), \
+                patch.object(node_runtime, 'command', return_value=SimpleNamespace(returncode=0, stdout=b'', stderr=b'')), \
+                patch.object(node_runtime.socket, 'create_connection', return_value=connection), \
+                patch.object(node_runtime.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'cover'):
+                runtime.apply('a' * 32)
+            states[node_runtime.COVER_CONTAINER] = True
+            runtime.prepared = 'a' * 32
+            runtime.apply('a' * 32)
+
+
 class NodeCover(unittest.TestCase):
     def test_password_hash_cost_is_bounded(self):
         for cost in ('00', '03', '13', '31', '99'):

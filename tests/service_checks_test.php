@@ -31,6 +31,12 @@ try {
     $check($s('Telegram API', ['code' => 0, 'errno' => 28]) === ['down', 'no answer (timeout)'], 'timeout');
     $check(str_contains($s('Telegram API', ['code' => 0, 'errno' => 60])[1], 'TLS error'), 'bad certificate is a TLS error, not reachable');
     $check($s('Telegram API', ['code' => 0, 'errno' => 56])[0] === 'down', 'reset');
+    // Аудит 09.12 № 22: код до обрыва передачи — не «доступен»; trace только с 200; 403 ChatGPT — не подтверждение работы.
+    $check($s('YouTube', ['code' => 200, 'errno' => 28])[0] !== 'ok', 'a code received before a transfer timeout is not reachable');
+    $check($s('Gemini', ['code' => 200, 'errno' => 56, 'body' => '<html>'])[0] !== 'ok', 'a page cut off by a reset is not reachable');
+    $check($s('trace', ['code' => 503])[0] !== 'ok', 'trace with 503 is not reachable');
+    $check($s('trace', ['code' => 200, 'body' => "loc=FI\n"])[0] === 'ok', 'trace with 200 is reachable');
+    $check(str_contains($s('ChatGPT', ['code' => 403])[1], 'Cloudflare'), 'ChatGPT 403 is explained as the Cloudflare check page');
 
     $trace = ['code' => 200, 'body' => "fl=1\nip=203.0.113.7\nloc=FI\ncolo=AMS\nwarp=off\nevil=<b>x</b>\n"];
     $check(ServiceChecksBot::serviceTrace($trace) === ['fl' => '1', 'ip' => '203.0.113.7', 'loc' => 'FI', 'colo' => 'AMS', 'warp' => 'off'], 'trace parsed, odd values dropped');

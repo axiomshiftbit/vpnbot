@@ -249,6 +249,9 @@ class Bot
     public $input_raw;
     public $wg;
     public bool $portsReturnTurn = false;
+    // Telegram подтвердил удаление ответа на запрос (reply()): обработчик
+    // не должен обещать удаление, которого не было (cookies Call).
+    public bool $replyMessageDeleted = false;
     public $time;
     public $time2;
     public $time3;
@@ -1000,11 +1003,11 @@ class Bot
             case preg_match('~^/turnClients ([0-9]{1,4})$~D', $this->input['callback'], $m):
                 $this->turnClients((int) $m[1]);
                 break;
-            case preg_match('~^/turnClient ([01]) ([0-9]{1,5})$~D', $this->input['callback'], $m):
-                $this->turnClient((int) $m[1], (int) $m[2]);
+            case preg_match('~^/turnClient ([01]) ([0-9]{1,5}) ([0-9a-f]{8})$~D', $this->input['callback'], $m):
+                $this->turnClient((int) $m[1], (int) $m[2], $m[3]);
                 break;
-            case preg_match('~^/turn(Dl|Qr) ([01]) ([0-9]{1,5}) ([01])$~D', $this->input['callback'], $m):
-                $this->turnSendProfile((int) $m[2], (int) $m[3], $m[4] === '1', $m[1] === 'Qr');
+            case preg_match('~^/turn(Dl|Qr) ([01]) ([0-9]{1,5}) ([01]) ([0-9a-f]{8})$~D', $this->input['callback'], $m):
+                $this->turnSendProfile((int) $m[2], (int) $m[3], $m[4] === '1', $m[1] === 'Qr', $m[5]);
                 break;
             case preg_match('~^/turnHelp ([0-9])$~D', $this->input['callback'], $m):
                 $this->turnHelp((int) $m[1]);
@@ -7072,7 +7075,7 @@ NFT;
         $b64    = 'ss://' . rtrim(strtr(base64_encode("{$ss['method']}:{$ss['password']}"), '+/', '-_'), '=');
 
         if (!empty($ck['Enabled'])) {
-            $ckPort = (int) (getenv('CKPORT') ?: 7443);
+            $ckPort = $this->envPort('CKPORT', 7443);
             $ckSrv  = $ck['ServerName'] ?? ($ck['RedirAddr'] ?? $domain);
             $effUid = $cloakUid !== null && $cloakUid !== '' ? $cloakUid : ($ck['UID'] ?? '');
             $opts   = "ck-client;UID=" . $effUid
@@ -7086,7 +7089,7 @@ NFT;
         }
 
         if (!empty($st['Enabled'])) {
-            $stPort  = (int) (getenv('STLSPORT') ?: 3443);
+            $stPort  = $this->envPort('STLSPORT', 3443);
             $stSrv   = $st['ServerName'] ?? $domain;
             // Если используется self-signed cert — клиенту нужен no-verify,
             // иначе TLS-handshake провалится. LE-бандл валидируется штатно.
@@ -7246,7 +7249,7 @@ NFT;
     {
         $c = $this->ensureCloakIdentity();
         $domain = $this->getPacConf()['domain'] ?: $this->ip;
-        $port   = (int) (getenv('CKPORT') ?: 7443);
+        $port   = $this->envPort('CKPORT', 7443);
         $ssport = self::SS_INTERNAL_PORT;
 
         if (!empty($c['Enabled'])) {
@@ -7607,7 +7610,7 @@ NFT;
 
         if ($wasOn) {
             $domain = $this->getPacConf()['domain'] ?: $this->ip;
-            $port   = (int) (getenv('CKPORT') ?: 7443);
+            $port   = $this->envPort('CKPORT', 7443);
             $ssport = self::SS_INTERNAL_PORT;
 
             $c['Enabled']    = 1;
@@ -8540,7 +8543,7 @@ NFT;
         $sha = hash('sha256', $json);
         $sent = $this->sendFile($c['admin'][0], new CURLStringFile(
             $json, "{$bot}_export_" . date('d_m_Y_H_i') . '.json', 'application/json'
-        ), self::backupCaption($sha, $this->managedNodeBackupCaption($started)));
+        ), self::backupCaption($sha, $this->backupPortsNote($this->managedNodeBackupCaption($started))));
         if (empty($sent['ok']) || !is_int($sent['result']['message_id'] ?? null)) return false;
         $this->backupRememberSha($sha, $started);
         // Экспорт/Telegram могут занять секунды. Не возвращаем на диск старую
@@ -9565,6 +9568,15 @@ NFT;
         ]);
     }
 
+    /** Привязки портов, которые экспорт не смог перенести, — первой строкой подписи: на новом сервере у них будут значения по умолчанию. */
+    private function backupPortsNote(string $nodes): string
+    {
+        if (!$this->backupPortsSkipped) return $nodes;
+        $line = '⚠️ ' . $this->t('Порты не перенесены (запись в docker-compose.override.yml не поддерживается копией): ', 'Ports not carried (the docker-compose.override.yml entry is not supported by the copy): ')
+            . self::esc(implode(', ', $this->backupPortsSkipped));
+        return $nodes === '' ? $line : "$line\n$nodes";
+    }
+
     /** Caption of a backup document: the SHA-256 line first (never cut off), then node snapshot lines while
      *  the caption stays within Telegram's 1024 characters. */
     public static function backupCaption(string $sha, string $nodes): string
@@ -9580,10 +9592,16 @@ NFT;
     }
 
     /** The checksum the administrator put into the caption of the uploaded file: 64 hex digits, with or without
-     *  the «SHA-256:» prefix. No such text — no check. */
+     *  the «SHA-256:» prefix. No such text — no check (older backups). A damaged or ambiguous explicit sum —
+     *  the «SHA-256» prefix without exactly one 64-digit value, two different values, or a hex run of nearly
+     *  64 digits (a character lost or added on copying) — returns '' and the restore is refused. */
     public static function backupCaptionSha(string $caption): ?string
     {
-        return preg_match('~(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])~i', $caption, $m) ? strtolower($m[1]) : null;
+        preg_match_all('~(?<![0-9a-f])([0-9a-f]+)(?![0-9a-f])~i', $caption, $runs);
+        $exact = array_values(array_unique(array_map('strtolower', array_filter($runs[1], static fn($run) => strlen($run) === 64))));
+        $near = array_filter($runs[1], static fn($run) => strlen($run) !== 64 && strlen($run) >= 56 && strlen($run) <= 72);
+        if (count($exact) === 1 && !$near) return $exact[0];
+        return $exact || $near || preg_match('~sha-?256~i', $caption) ? '' : null;
     }
 
     /** Checksums of the backups this bot sent, newest last. A separate file, not pac.json: restoring an older
@@ -9670,6 +9688,7 @@ NFT;
             }
             $sha = hash('sha256', $raw);
             $expected = self::backupCaptionSha((string) ($this->input['caption'] ?? ''));
+            if ($expected === '') return $this->backupImportError('checksum', false, null, 'checksum-format');
             if ($expected !== null && !hash_equals($expected, $sha)) return $this->backupImportError('checksum', false, null, 'checksum');
         }
         if (!is_string($raw) || strlen($raw) > self::BACKUP_MAX_BYTES) return $this->backupImportError('file', !empty($file), null, 'size');
@@ -9978,7 +9997,9 @@ NFT;
             $ports = $this->backupPortsToRestore($json);
             if ($ports !== null) {
                 try {
-                    if ($this->restoreBackupPorts($ports)) $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
+                    $portsResult = $this->restoreBackupPorts($ports);
+                    if ($portsResult === 'queued') $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
+                    elseif ($portsResult === 'manual') $out[] = '⚠️ ' . $this->t('Порты записаны, но запрос на применение не записан: нажмите «Перезапуск» в меню портов.', 'The ports are written, but the apply request was not: press Restart in the ports menu.');
                 } catch (Throwable $error) { $failed('Ports'); }
             }
             foreach ($this->verifyBackupServices($json) as $protocol) $failed($protocol);
@@ -12690,7 +12711,11 @@ NFT;
             $this->delete($this->input['chat'], $this->input['reply']);
             // Документ с бэкапом остаётся у администратора, в том числе при
             // отказе проверки или обрыве восстановления.
-            if ($callback !== 'importFile') $this->delete($this->input['chat'], $this->input['message_id']);
+            $this->replyMessageDeleted = false;
+            if ($callback !== 'importFile') {
+                $deleted = $this->delete($this->input['chat'], $this->input['message_id']);
+                $this->replyMessageDeleted = is_array($deleted) && !empty($deleted['ok']);
+            }
             // Форма TeleMT, открытая до выключения модуля: поздний ответ не
             // должен менять настройки выключенного модуля.
             if (preg_match('~^(?:set)?telemt~i', (string) $callback) && !$this->protocolModuleEnabled('telemt')) {
@@ -19068,7 +19093,10 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/addLegizFilter",
             ],
         ];
-        $data   = array_merge($data, $this->listPac('includelist', $page, 'pacMenu')[0]);
+        [$list, $found] = $this->listPac('includelist', $page, 'pacMenu');
+        $data   = array_merge($data, $list);
+        // Из текста списка — только строка поиска: записи PAC этот экран не перечисляет.
+        if ($line = preg_grep('~^🔍~u', $found)) $text .= "\n\n" . implode("\n", $line);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -19258,7 +19286,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('package');
 
-        [$data] = $this->listPac('tunpackage', $page, 'tunpackage');
+        [$data, $tmp] = $this->listPac('tunpackage', $page, 'tunpackage');
+        $text = array_merge($text, $tmp ?: []);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -19277,7 +19306,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('process');
 
-        [$data] = $this->listPac('tunprocess', $page, 'tunprocess');
+        [$data, $tmp] = $this->listPac('tunprocess', $page, 'tunprocess');
+        $text = array_merge($text, $tmp ?: []);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -19371,7 +19401,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> package list';
 
-        [$data] = $this->listPac('packagelist', $page, 'xtlsapp');
+        [$data, $tmp] = $this->listPac('packagelist', $page, 'xtlsapp');
+        $text = array_merge($text, $tmp ?: []);
         $p      = $this->getPacConf();
         $data[] = [
             [
@@ -19391,7 +19422,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> process list';
 
-        [$data] = $this->listPac('processlist', $page, 'xtlsprocess');
+        [$data, $tmp] = $this->listPac('processlist', $page, 'xtlsprocess');
+        $text = array_merge($text, $tmp ?: []);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -19410,7 +19442,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> subnet';
 
-        [$data] = $this->listPac('subnetlist', $page, 'xtlssubnet');
+        [$data, $tmp] = $this->listPac('subnetlist', $page, 'xtlssubnet');
+        $text = array_merge($text, $tmp ?: []);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -19457,6 +19490,9 @@ DNS-over-HTTPS with IP:
         // добавлено ни одной записи, ключа в pac.json нет, и открытие меню
         // писало «Undefined array key» на каждый клик (11 типов списков).
         $domains = $this->getPacConf()[$type] ?? [];
+        // Бэкап мог принести false или null вместо пустого списка (валидатор их
+        // допускает как пустое значение): меню открывается пустым, без TypeError.
+        if (!is_array($domains)) $domains = [];
         $data[] = [
             [
                 'text'          => $this->i18n('add'),
@@ -19466,11 +19502,13 @@ DNS-over-HTTPS with IP:
         // Кнопка чистки — только когда есть что чистить. Списки, накопленные до
         // появления канона, держат дубли, которые глазами в меню не разглядеть:
         // vk.com и domain:vk.com стоят в разных местах отсортированного списка.
+        $filter = $this->listFilter($type);
         if ($this->isRouteEntryList($type) && !empty($domains)) {
             $dupes = $this->dedupeRouteList($domains)['removed'];
             if ($dupes > 0) {
                 $data[0][] = [
-                    'text'          => $this->i18n('dedupe') . " ($dupes)",
+                    // При поиске видна часть списка, а дубли сводятся во всём.
+                    'text'          => ($filter !== '' ? $this->t('объединить дубли во всём списке', 'merge duplicates in the whole list') : $this->i18n('dedupe')) . " ($dupes)",
                     'callback_data' => "/dedupeList $type $page",
                 ];
             }
@@ -19479,7 +19517,6 @@ DNS-over-HTTPS with IP:
         // Кнопки адресуют запись хешем ключа, поэтому правка и удаление из
         // отфильтрованной страницы попадают в ту же запись.
         $total  = count($domains);
-        $filter = $this->listFilter($type);
         if ($filter !== '') {
             $domains = array_filter($domains, fn($v, $k) => mb_stripos((string) $k, $filter) !== false
                 || mb_stripos($this->listEntryLabel($type, (string) $k), $filter) !== false, ARRAY_FILTER_USE_BOTH);
@@ -19490,7 +19527,7 @@ DNS-over-HTTPS with IP:
         if ($filter !== '' && empty($domains) && $total > 0) {
             $data[] = [
                 [
-                    'text'          => $this->i18n('export'),
+                    'text'          => $filter !== '' ? $this->t('экспорт всего списка', 'export the whole list') : $this->i18n('export'),
                     'callback_data' => "/exportList $type",
                 ],
                 [
@@ -19582,7 +19619,7 @@ DNS-over-HTTPS with IP:
                     'callback_data' => "/deleteAll $type",
                 ],
                 [
-                    'text'          => $this->i18n('export'),
+                    'text'          => $filter !== '' ? $this->t('экспорт всего списка', 'export the whole list') : $this->i18n('export'),
                     'callback_data' => "/exportList $type",
                 ],
                 [
@@ -19769,14 +19806,14 @@ DNS-over-HTTPS with IP:
 
         $ck       = $this->getCloakConfig();
         $cloakOn  = !empty($ck['Enabled']);
-        $ckPort   = (int) (getenv('CKPORT') ?: 7443);
+        $ckPort   = $this->envPort('CKPORT', 7443);
         $ckSrv    = $ck['ServerName'] ?? ($ck['RedirAddr'] ?? 'www.bing.com');
 
         $ssWarpOn = self::ssWarpOn($ss);
 
         $st       = $this->getStlsConfig();
         $stlsOn   = !empty($st['Enabled']);
-        $stPort   = (int) (getenv('STLSPORT') ?: 3443);
+        $stPort   = $this->envPort('STLSPORT', 3443);
         $stSrv    = $st['ServerName'] ?? $domain;
 
         // Порт для display: тот же приоритет, что в buildSSLink
@@ -25005,28 +25042,91 @@ DNS-over-HTTPS with IP:
         return (string) (!empty($client['off']) ? $client['off'] : ($client['id'] ?? ''));
     }
 
-    /** A new UUID keeps the subscription link, so its devices, blocks and enrollment order move with it. */
+    /** A new UUID keeps the subscription link, so its devices, blocks and enrollment order move with it.
+     *  A registry failure after Xray applied the UUID queues the move: it is retried before the next one
+     *  and before every subscription check, so the policy of the reissued profile is not lost. */
     private function moveHwidUser(string $from, string $to): void
     {
         if ($from === '' || $to === '' || $from === $to) return;
+        // Порядок важен (A→B, затем B→C): пока очередь не пуста, новый перенос встаёт за ней.
+        if (!$this->retryHwidMoves()) { $this->queueHwidMove($from, $to); return; }
         try {
-            if ($this->store()) {
-                $this->storeTransaction(function (PDO $pdo) use ($from, $to) {
-                    $pdo->prepare('DELETE FROM hwid WHERE uid = ? AND hwid IN (SELECT hwid FROM hwid WHERE uid = ?)')->execute([$to, $from]);
-                    $pdo->prepare('UPDATE hwid SET uid = ? WHERE uid = ?')->execute([$to, $from]);
-                });
-                return;
-            }
-            // A client without devices must not rewrite hwid.json.
-            if (empty($this->getHwidStorage()[$from])) return;
-            $this->hwidUpdate(function (array &$storage) use ($from, $to) {
-                if (empty($storage[$from])) return;
-                $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
-                unset($storage[$from]);
-            });
+            $this->moveHwidUserNow($from, $to);
         } catch (Throwable $error) {
             // Xray already serves the new UUID: a registry failure must not report the applied change as failed.
-            error_log('moveHwidUser: HWID registry was not moved: ' . $error->getMessage());
+            error_log('moveHwidUser: HWID registry was not moved, queued: ' . $error->getMessage());
+            $this->queueHwidMove($from, $to);
+        }
+    }
+
+    private function moveHwidUserNow(string $from, string $to): void
+    {
+        if ($this->store()) {
+            $this->storeTransaction(function (PDO $pdo) use ($from, $to) {
+                $pdo->prepare('DELETE FROM hwid WHERE uid = ? AND hwid IN (SELECT hwid FROM hwid WHERE uid = ?)')->execute([$to, $from]);
+                $pdo->prepare('UPDATE hwid SET uid = ? WHERE uid = ?')->execute([$to, $from]);
+            });
+            return;
+        }
+        // A client without devices must not rewrite hwid.json.
+        if (empty($this->getHwidStorage()[$from])) return;
+        $this->hwidUpdate(function (array &$storage) use ($from, $to) {
+            if (empty($storage[$from])) return;
+            $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
+            unset($storage[$from]);
+        });
+    }
+
+    private function hwidMovesFile(): string
+    {
+        return dirname($this->hwid) . '/hwid_moves.json';
+    }
+
+    private function queueHwidMove(string $from, string $to): void
+    {
+        $file = $this->hwidMovesFile();
+        $h = @fopen($file, 'c+');
+        if ($h === false || !flock($h, LOCK_EX)) { error_log('moveHwidUser: retry queue unavailable'); return; }
+        try {
+            $moves = json_decode((string) stream_get_contents($h), true);
+            $moves = is_array($moves) ? $moves : [];
+            $moves[] = [$from, $to];
+            $json = json_encode($moves);
+            if (!ftruncate($h, 0) || !rewind($h) || fwrite($h, $json) !== strlen($json) || !fflush($h)) error_log('moveHwidUser: retry queue not written');
+        } finally {
+            flock($h, LOCK_UN);
+            fclose($h);
+        }
+    }
+
+    /** Applies queued moves in order; true when the queue is empty afterwards. */
+    private function retryHwidMoves(): bool
+    {
+        $file = $this->hwidMovesFile();
+        // Обычно очереди нет или она пуста («[]»): запрос подписки не берёт замок.
+        clearstatcache(true, $file);
+        if (!is_file($file) || filesize($file) <= 2) return true;
+        $h = @fopen($file, 'c+');
+        if ($h === false || !flock($h, LOCK_EX)) return false;
+        try {
+            $moves = json_decode((string) stream_get_contents($h), true);
+            $moves = is_array($moves) ? array_values($moves) : [];
+            while ($moves) {
+                [$from, $to] = array_map('strval', array_values((array) $moves[0]) + ['', '']);
+                try {
+                    if ($from !== '' && $to !== '' && $from !== $to) $this->moveHwidUserNow($from, $to);
+                } catch (Throwable $error) {
+                    break;
+                }
+                array_shift($moves);
+            }
+            $json = json_encode($moves);
+            if (ftruncate($h, 0) && rewind($h)) fwrite($h, $json);
+            fflush($h);
+            return $moves === [];
+        } finally {
+            flock($h, LOCK_UN);
+            fclose($h);
         }
     }
 
@@ -25136,6 +25236,8 @@ DNS-over-HTTPS with IP:
     public function processHwidRequest(array $client, bool $htmlPreview = false)
     {
         $this->recordSubClient($client);
+        // Перенос реестра, не удавшийся при перевыпуске UUID, — до решения о доступе.
+        $this->retryHwidMoves();
         $limit = $this->subscriptionDeviceLimit($client, $this->getPacConf());
         if ($limit === 0) {
             self::subscriptionHwidHeaders(false);
@@ -38526,9 +38628,9 @@ DNS-over-HTTPS with IP:
         $ckCfg  = $this->getCloakConfig();
         $stCfg  = $this->getStlsConfig();
         if (!empty($ckCfg['Enabled'])) {
-            $ssPort = (int) (getenv('CKPORT') ?: 7443);
+            $ssPort = $this->envPort('CKPORT', 7443);
         } elseif (!empty($stCfg['Enabled'])) {
-            $ssPort = (int) (getenv('STLSPORT') ?: 3443);
+            $ssPort = $this->envPort('STLSPORT', 3443);
         } elseif (!empty($ssCfg['plugin'])) {
             $ssPort = $this->nginxGetTypeCert() ? 443 : 80;
         } else {
@@ -38627,13 +38729,81 @@ DNS-over-HTTPS with IP:
     // override — контейнер получит и старый, и новый порт.
     private function detectComposeOverrides(string $content): array
     {
+        return self::composeOverrideParse($content)[1];
+    }
+
+    /**
+     * Разбор compose-override: [структура, сервисы с `ports: !override`].
+     * Тег находится по структуре YAML, а не по соседству строк: в корректном
+     * файле перед ports стоят restart и другие ключи, и прежний поиск по
+     * строкам терял тег — Compose сливал публикации основного файла и
+     * override. Ошибка разбора — исключение: пустой массив вместо файла
+     * стирал при записи соседние настройки и сетевые ограничения.
+     */
+    protected static function composeOverrideParse(string $content): array
+    {
+        if (trim($content) === '') return [[], []];
+        $mark = "\0override";
+        $c = @yaml_parse($content, 0, $docs, ['!override' => static fn($value) => [$mark => $value]]);
+        if ($c === null) return [[], []];
+        if (!is_array($c) || (isset($c['services']) && !is_array($c['services']))) {
+            throw new RuntimeException('compose override unreadable');
+        }
         $overrides = [];
-        if (preg_match_all('/(\w+):\s*\n\s+ports:\s*!override/m', $content, $matches)) {
-            foreach ($matches[1] as $service) {
-                $overrides[$service] = true;
+        foreach ($c['services'] ?? [] as $name => $service) {
+            if (is_array($service) && is_array($service['ports'] ?? null) && array_key_exists($mark, $service['ports'])) {
+                $c['services'][$name]['ports'] = $service['ports'][$mark];
+                $overrides[$name] = true;
             }
         }
-        return $overrides;
+        // Тег в другом месте записать обратно не получится: отказ вместо потери.
+        if (str_contains(serialize($c), $mark)) throw new RuntimeException('compose override: unsupported !override');
+        return [$c, $overrides];
+    }
+
+    protected function composeOverrideRead(string $file): array
+    {
+        if (!is_file($file)) return [[], []];
+        // Запись идёт на месте (ftruncate + fwrite) под LOCK_EX: без общего
+        // замка чтение могло застать пустой или недописанный файл.
+        $h = @fopen($file, 'r');
+        if ($h === false) throw new RuntimeException('compose override unreadable');
+        try {
+            if (!flock($h, LOCK_SH)) throw new RuntimeException('compose override unreadable');
+            $content = stream_get_contents($h);
+        } finally {
+            flock($h, LOCK_UN);
+            fclose($h);
+        }
+        if ($content === false) throw new RuntimeException('compose override unreadable');
+        return self::composeOverrideParse($content);
+    }
+
+    /**
+     * Запись compose-override с проверкой до записи: написанное обязано
+     * читаться в ту же структуру и с теми же тегами. Опустевший раздел
+     * services убирается, остальные верхние разделы (networks, volumes)
+     * остаются. Файл смонтирован в контейнер отдельным bind mount — rename
+     * поверх него невозможен, поэтому запись на месте под замком и с
+     * проверкой полного объёма.
+     */
+    protected function composeOverrideWrite(string $file, array $c, array $overrides): void
+    {
+        if (array_key_exists('services', $c) && empty($c['services'])) unset($c['services']);
+        $overrides = array_filter($overrides, static fn($v, $service) => is_array($c['services'][$service]['ports'] ?? null), ARRAY_FILTER_USE_BOTH);
+        $body = $c ? $this->emitComposeWithOverrides($c, $overrides) : '';
+        [$again, $tags] = self::composeOverrideParse($body);
+        if ($again != $c || $tags != $overrides) throw new RuntimeException('compose override: the written form differs');
+        $h = @fopen($file, 'c');
+        if ($h === false) throw new RuntimeException('compose override not written');
+        try {
+            if (!flock($h, LOCK_EX) || !ftruncate($h, 0) || fwrite($h, $body) !== strlen($body) || !fflush($h)) {
+                throw new RuntimeException('compose override not written');
+            }
+        } finally {
+            flock($h, LOCK_UN);
+            fclose($h);
+        }
     }
 
     // Сериализует compose-структуру обратно в YAML и возвращает `ports: !override`
@@ -38660,28 +38830,30 @@ DNS-over-HTTPS with IP:
             'ad'    => '853:853',
             'dnstt' => '53:53/udp',
         ];
-        $f = '/docker/compose';
-        $content = is_file($f) ? file_get_contents($f) : '';
+        if (!isset($ports[$container])) return;
+        $f = $this->composeOverridePath();
+        [$c, $overrides] = $this->composeOverrideRead($f);
 
-        // Находим все сервисы с !override для ports (фиксируем до парсинга)
-        $overrides = $this->detectComposeOverrides($content);
-
-        // Парсим YAML
-        $c = $content ? yaml_parse($content) : [];
-
-        // Изменяем структуру
-        if (!empty($c['services'][$container])) {
-            unset($c['services'][$container]);
+        // Переключается только своя публикация: ограничения ресурсов,
+        // restart и прочие ключи сервиса остаются. Состояние — по наличию
+        // записи нужного порта, а не по наличию секции сервиса.
+        [$target, $protocol] = array_pad(explode('/', explode(':', $ports[$container])[1], 2), 2, 'tcp');
+        $entries = is_array($c['services'][$container]['ports'] ?? null) ? $c['services'][$container]['ports'] : [];
+        $own = static function ($entry) use ($target, $protocol): bool {
+            if (is_array($entry)) return (string) ($entry['target'] ?? '') === $target && ($entry['protocol'] ?? 'tcp') === $protocol;
+            return is_scalar($entry) && preg_match('~(?:^|:)' . preg_quote($target, '~') . '(?:/([a-z]+))?\z~D', (string) $entry, $m)
+                && ($m[1] ?? 'tcp') === $protocol;
+        };
+        $kept = array_values(array_filter($entries, static fn($entry) => !$own($entry)));
+        if (count($kept) === count($entries)) {
+            $c['services'][$container]['ports'] = array_merge($entries, [$ports[$container]]);
+        } elseif ($kept) {
+            $c['services'][$container]['ports'] = $kept;
         } else {
-            $c['services'][$container]['ports'][] = $ports[$container];
+            unset($c['services'][$container]['ports'], $overrides[$container]);
+            if (empty($c['services'][$container])) unset($c['services'][$container]);
         }
-
-        // Записываем обратно (с восстановлением !override)
-        if (empty($c['services'])) {
-            file_put_contents($f, '');
-        } else {
-            file_put_contents($f, $this->emitComposeWithOverrides($c, $overrides));
-        }
+        $this->composeOverrideWrite($f, $c, $overrides);
 
         $this->applyPortsNow([$container]);
     }
@@ -38724,13 +38896,12 @@ DNS-over-HTTPS with IP:
         $forceOverride = ['tt' => true];
 
         $f = $this->composeOverridePath();
-        $content = is_file($f) ? file_get_contents($f) : '';
-
-        // Находим все сервисы с !override для ports (фиксируем до парсинга)
-        $overrides = $this->detectComposeOverrides($content);
-
-        // Парсим YAML
-        $c = $content ? yaml_parse($content) : [];
+        try {
+            [$c, $overrides] = $this->composeOverrideRead($f);
+        } catch (RuntimeException $error) {
+            return $this->ports('⚠️ ' . $this->t('Порт не сохранён: файл docker-compose.override.yml не разбирается. Исправьте его вручную.',
+                'The port was not saved: docker-compose.override.yml cannot be parsed. Fix it by hand.'));
+        }
 
         // Изменяем структуру
         if (!$off) {
@@ -38749,14 +38920,17 @@ DNS-over-HTTPS with IP:
             // Снимаем только публикацию: соседние параметры сервиса в
             // override (restart и т. п.) остаются.
             unset($c['services'][$container]['ports'], $overrides[$container]);
+            // TURN: пустой список — явное решение администратора; без него
+            // следующее включение модуля вернуло бы публикацию по умолчанию.
+            if ($container === 'turn') $c['services']['turn']['ports'] = [];
             if (empty($c['services'][$container])) unset($c['services'][$container]);
         }
 
-        // Записываем обратно (с восстановлением !override)
-        if (empty($c['services'])) {
-            file_put_contents($f, '');
-        } else {
-            file_put_contents($f, $this->emitComposeWithOverrides($c, $overrides));
+        try {
+            $this->composeOverrideWrite($f, $c, $overrides);
+        } catch (RuntimeException $error) {
+            return $this->ports('⚠️ ' . $this->t('Порт не сохранён: не удалось записать docker-compose.override.yml.',
+                'The port was not saved: docker-compose.override.yml could not be written.'));
         }
 
         // TT идёт через nginx в upstream-контейнере: client → host:PORT
@@ -38945,12 +39119,26 @@ DNS-over-HTTPS with IP:
         $this->editUpstream(fn($nginx) => preg_replace($re, $block, $nginx));
     }
 
+    /**
+     * Порт из .env: его пишет меню портов и восстановление, и другие процессы
+     * PHP видят новое значение сразу. Окружение процесса задаётся при запуске
+     * контейнера и до пересоздания хранит прежнее — ссылки с ним вели клиента
+     * на старый порт. Нет значения в .env — окружение, затем значение по умолчанию.
+     */
+    public function envPort(string $key, int $default): int
+    {
+        $env = is_file($this->backupEnvFile) ? (string) @file_get_contents($this->backupEnvFile) : '';
+        if (preg_match('~^' . preg_quote($key, '~') . '=([0-9]{1,5})\s*$~m', $env, $m) && (int) $m[1] >= 1 && (int) $m[1] <= 65535) return (int) $m[1];
+        $value = (int) getenv($key);
+        return $value >= 1 && $value <= 65535 ? $value : $default;
+    }
+
     public function setEnvVar($key, $value)
     {
-        // Контейнер php монтирует корневой .env как /mirror/.env.
-        $f = '/mirror/.env';
+        // Контейнер php монтирует корневой .env как /mirror/.env (backupEnvFile).
+        $f = $this->backupEnvFile;
         if (!file_exists($f) || !preg_match('~^[A-Z_][A-Z0-9_]*$~', $key)) {
-            return;
+            return false;
         }
         $content = file_get_contents($f);
         $line    = "$key=$value";
@@ -38959,7 +39147,7 @@ DNS-over-HTTPS with IP:
         } else {
             $content = rtrim($content, "\n") . "\n$line\n";
         }
-        file_put_contents($f, $content);
+        return file_put_contents($f, $content) === strlen($content);
     }
 
     public function branches()
@@ -40879,7 +41067,7 @@ DNS-over-HTTPS with IP:
      *    растёт), иначе бот молча стоит, пока кто-то не уберёт вебхук; 409 от
      *    второго экземпляра с тем же токеном снятием не лечится — только пауза;
      *  - 401/404 (токен отозван или неверный): 60 с, частые запросы — только шум;
-     *  - 429: retry_after из ответа (1–60 с);
+     *  - 429: retry_after из ответа (1 с – 1 ч);
      *  - прочие ошибки API: 3 с.
      */
     public static function pollBackoff($r, int $delay, ?string $previous): array
@@ -40906,8 +41094,11 @@ DNS-over-HTTPS with IP:
             case 404:
                 return ['delay' => 60, 'deleteWebhook' => false, 'error' => $error];
             case 429:
+                // Срок Telegram соблюдается: ранние повторы лишь продлевают
+                // ограничение. Час — только защита от мусора в ответе; sleep()
+                // прерывается сигналом, остановка контейнера не ждёт паузы.
                 $after = (int) ($r['parameters']['retry_after'] ?? 5);
-                return ['delay' => max(1, min(60, $after)), 'deleteWebhook' => false, 'error' => $error];
+                return ['delay' => max(1, min(3600, $after)), 'deleteWebhook' => false, 'error' => $error];
         }
         return ['delay' => 3, 'deleteWebhook' => false, 'error' => $error];
     }
@@ -42731,21 +42922,20 @@ DNS-over-HTTPS with IP:
     // суффикс под текущий getOvpnProto(). Вызывается после смены proto.
     public function syncOvpnOverridePort()
     {
-        $f = '/docker/compose';
+        $f = $this->composeOverridePath();
         if (!is_file($f)) {
             return;
         }
-        $content = file_get_contents($f);
-        // Фиксируем !override-сервисы до парсинга: yaml_emit ниже их теряет,
-        // и без восстановления docker-compose сольёт ports (например tt
-        // получит и старый TTPORT, и текущий override-порт).
-        $overrides = $this->detectComposeOverrides($content);
-        $c = $content ? yaml_parse($content) : [];
+        // Теги !override сохраняет общая пара чтения и записи: без них
+        // docker-compose сольёт ports (tt получит и старый TTPORT, и новый).
+        try { [$c, $overrides] = $this->composeOverrideRead($f); }
+        catch (RuntimeException $error) { error_log('ovpn ports: ' . $error->getMessage()); return; }
         if (!isset($c['services']['ovpn']['ports'][0])) {
             return;
         }
         $c['services']['ovpn']['ports'] = ComposePorts::update($c['services']['ovpn']['ports'], 1194, $this->ovpnListenProtos(), null);
-        file_put_contents($f, $this->emitComposeWithOverrides($c, $overrides));
+        try { $this->composeOverrideWrite($f, $c, $overrides); }
+        catch (RuntimeException $error) { error_log('ovpn ports: ' . $error->getMessage()); }
     }
 
     public function toggleOvpnIsolation()
@@ -43227,8 +43417,8 @@ DNS-over-HTTPS with IP:
     public function ipsecPorts()
     {
         return [
-            'ike'  => (int) (getenv('IPSECIKEPORT') ?: 500),
-            'natt' => (int) (getenv('IPSECNATTPORT') ?: 4500),
+            'ike'  => $this->envPort('IPSECIKEPORT', 500),
+            'natt' => $this->envPort('IPSECNATTPORT', 4500),
         ];
     }
 
