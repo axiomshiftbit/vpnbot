@@ -482,7 +482,7 @@ class Runtime:
         directory = self.store.path(generation)/'runtime/cover'
         return ['--network', 'host', '--user', f"{self.host['cover_uid']}:{self.host['gid']}",
                 '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-                '--pids-limit', '64', '--memory', '96m', '--memory-swap', '96m',
+                '--pids-limit', '64', '--memory', '640m', '--memory-swap', '640m',
                 '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m',
                 '--mount', f'type=bind,src={directory},dst=/node,readonly',
                 # -e: the read-only image cannot open the compiled-in error log

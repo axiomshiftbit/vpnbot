@@ -52,6 +52,8 @@ class MetadataTest(unittest.TestCase):
         arguments = runtime.cover_arguments('a'*32)
         # The read-only image cannot open its compiled-in error log path.
         self.assertEqual(arguments[arguments.index('ng-image')+1:], ['-e', 'stderr'])
+        # 16384 connections at ~67 KiB per proxied TLS session: the memory cap must not end below the connection cap.
+        self.assertEqual(arguments[arguments.index('--memory')+1:arguments.index('--memory')+4], ['640m', '--memory-swap', '640m'])
 
     def test_legacy_awg_status_can_be_submitted_unchanged(self):
         from unittest.mock import Mock

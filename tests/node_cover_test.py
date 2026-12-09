@@ -22,6 +22,14 @@ class NodeCover(unittest.TestCase):
         self.host = HOST | {'cover_uid': 997}
         self.options = OPTIONS | {'cover': True, 'domain': 'node.example.test'}
 
+    def test_connection_limits_match_the_full_bot(self):
+        # Through ws/gRPC/XHTTP every tunnel stream passes nginx: 1024 connections and the
+        # container's soft limit of 1024 files capped the node at about 500 streams.
+        conf = cover.nginx(self.options | {'transport': 'ws'}, {'path': 'p'*32}, False)
+        self.assertIn('worker_rlimit_nofile 32768;', conf)
+        self.assertIn('events { worker_connections 16384; }', conf)
+        self.assertIn('worker_processes 1;', conf)
+
     def test_own_domain_reality_and_clients_agree(self):
         options = config.settings(self.options)
         server = config.core_config(options, self.host, KEYS)['inbounds'][0]

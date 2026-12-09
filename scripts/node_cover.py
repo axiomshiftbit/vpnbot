@@ -34,9 +34,14 @@ def nginx(options, keys, ipv6):
                      ' grpc_pass grpc://127.0.0.1:9444;',
                      ' grpc_read_timeout 3600s;', ' grpc_send_timeout 3600s;',
                      ' grpc_set_header Host $host;', ' grpc_socket_keepalive on;', ' }']
+    # As in the full bot's nginx: the container's soft open-files limit is 1024, and a proxied
+    # session takes two connections, so 1024 connections held about 500 tunnel streams (ws,
+    # gRPC, XHTTP pass through nginx). One worker at 16384 connections is ~9 MiB idle; the
+    # files limit is twice the connections. If the host's hard limit is lower, nginx logs an
+    # [alert] and keeps the previous one.
     return '\n'.join([
-        'worker_processes 1;', 'pid /tmp/nginx.pid;', 'error_log /dev/stderr crit;',
-        'events { worker_connections 1024; }', 'http {', ' access_log off;', ' server_tokens off;',
+        'worker_processes 1;', 'worker_rlimit_nofile 32768;', 'pid /tmp/nginx.pid;', 'error_log /dev/stderr crit;',
+        'events { worker_connections 16384; }', 'http {', ' access_log off;', ' server_tokens off;',
         ' client_body_temp_path /tmp/client_body;', ' proxy_temp_path /tmp/proxy;',
         ' fastcgi_temp_path /tmp/fastcgi;', ' uwsgi_temp_path /tmp/uwsgi;', ' scgi_temp_path /tmp/scgi;',
         ' client_max_body_size 2m;', ' client_body_timeout 15s;', ' client_header_timeout 10s;',
