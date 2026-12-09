@@ -88,10 +88,11 @@ class Api:
             page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('page', ['1'])[0])
             return self.advisories.get(repo, [])[100 * (page - 1):100 * page]
         if '/releases' in url:
-            # Описание выпуска — необязательный третий элемент; страницы — по 100.
-            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('page', ['1'])[0])
+            # Описание выпуска — необязательный третий элемент; размер страницы — из запроса.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            page, size = int(query.get('page', ['1'])[0]), int(query.get('per_page', ['30'])[0])
             return [{'tag_name': entry[0], 'prerelease': entry[1], 'draft': False, 'body': entry[2] if len(entry) > 2 else None}
-                    for entry in self.releases.get(repo, [])[100 * (page - 1):100 * page]]
+                    for entry in self.releases.get(repo, [])[size * (page - 1):size * page]]
         raise AssertionError('unexpected request: ' + url)
 
 
@@ -253,7 +254,9 @@ class ComponentsTest(unittest.TestCase):
         _, blocked = self.run_check(api)
         self.assertEqual([b[2] for b in blocked], ['CVE-2098-0001'])
         pages = [url for url, _ in api.calls if 'AdguardTeam/AdGuardHome/releases' in url and '&page=' in url]
-        self.assertEqual([urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['page'] for url in pages], [['1'], ['2']])
+        # Весь список, небольшими страницами: тяжёлая страница по 100 упиралась в 504.
+        queries = [urllib.parse.parse_qs(urllib.parse.urlsplit(url).query) for url in pages]
+        self.assertEqual([(q['per_page'], q['page']) for q in queries], [(['30'], [str(n)]) for n in range(1, 5)])
 
     def test_release_notes_are_read_past_a_backport_to_the_pin_and_skip_candidates(self):
         # Бэкпорт старой ветки создан позже: он на первой странице, а более новые

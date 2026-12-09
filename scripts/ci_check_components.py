@@ -319,7 +319,10 @@ def advisory_findings(repo, version, token):
     return sorted(set(found))
 
 
-RELEASE_PAGES_MAX = 20
+# Страница по 100 выпусков с файлами весит десятки МБ: у sing-box первая —
+# 27 МБ и почти 10 с, GitHub отвечает 504 (прогон 48355400428). По 30 — 1–3 с.
+RELEASE_PAGE = 30
+RELEASE_PAGES_MAX = 60
 RELEASE_SECURITY = re.compile(
     r'^[ \t]{0,3}#{1,6}[^\n]*\b(?:security|vulnerabilit)|\[SECURITY\]|\bCVE-\d{4}-\d{4,}|\bGHSA(?:-[2-9cfghjmpqrvwx]{4}){3}\b'
     r'|\bsecurity (?:fix|issue|vulnerabilit|advisor|patch|release)', re.I | re.M)
@@ -337,7 +340,7 @@ def release_notes_findings(repo, version, prefix, token):
     описании не указана: исправление уже выпущено, находка блокирует как HIGH."""
     current, found, page = numbers(version), [], 1
     while True:
-        data = fetch(f'https://api.github.com/repos/{repo}/releases?per_page=100&page={page}', token)
+        data = fetch(f'https://api.github.com/repos/{repo}/releases?per_page={RELEASE_PAGE}&page={page}', token)
         if not isinstance(data, list):
             raise ValueError('unexpected releases response')
         for item in data:
@@ -351,7 +354,7 @@ def release_notes_findings(repo, version, prefix, token):
             if RELEASE_SECURITY.search(notes):
                 idents = sorted({ident[:4].upper() + ident[4:].lower() for ident in RELEASE_IDENT.findall(notes)}) or ['security fix in ' + tag]
                 found += [(ident, 'HIGH', True) for ident in idents]
-        if len(data) < 100:
+        if len(data) < RELEASE_PAGE:
             return sorted(set(found))
         if page >= RELEASE_PAGES_MAX:
             raise ValueError('too many releases to read')
