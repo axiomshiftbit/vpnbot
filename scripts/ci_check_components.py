@@ -41,6 +41,7 @@ GHSA-8xv2-p3c9-j63f, из-за которого вышел AdGuard Home v1.0.2, 
 обязана быть в COMPONENTS или в UNCHECKED с причиной — это проверяет тест.
 Перед полным прогоном: `make versions`.
 """
+import http.client
 import json
 import os
 from pathlib import Path
@@ -166,7 +167,9 @@ def http_json(url, token=None):
 
 
 def fetch(url, token=None):
-    return retrying(http_json, url, token, errors=(OSError, ValueError))
+    # Обрыв посреди тела (IncompleteRead) — HTTPException, а не OSError: страница
+    # выпусков GitHub бывает на десятки МБ, и одно разорванное чтение роняло допуск.
+    return retrying(http_json, url, token, errors=(OSError, ValueError, http.client.HTTPException))
 
 
 def http_text(url):
@@ -176,7 +179,7 @@ def http_text(url):
 
 
 def fetch_text(url):
-    return retrying(http_text, url, errors=(OSError, ValueError))
+    return retrying(http_text, url, errors=(OSError, ValueError, http.client.HTTPException))
 
 
 def severity(cve):

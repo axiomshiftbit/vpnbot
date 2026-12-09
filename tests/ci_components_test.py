@@ -452,6 +452,23 @@ class ComponentsTest(unittest.TestCase):
 
 
 
+class TruncatedResponseRetryTest(unittest.TestCase):
+    def test_body_cut_off_mid_read_is_retried(self):
+        import http.client
+        calls = []
+
+        def http_json(url, token=None):
+            calls.append(url)
+            if len(calls) == 1:
+                raise http.client.IncompleteRead(b'x' * 10, 100)
+            return [{'tag_name': 'v1'}]
+
+        with patch.object(components, 'http_json', http_json), patch.object(ci_retry.time, 'sleep'), \
+                patch('sys.stdout', io.StringIO()):
+            self.assertEqual([{'tag_name': 'v1'}], components.fetch('https://api.github.com/repos/x/releases'))
+        self.assertEqual(2, len(calls))
+
+
 class TokenRecipientTest(unittest.TestCase):
     def test_keys_reach_only_their_exact_hosts_over_https(self):
         sent = []

@@ -234,7 +234,7 @@ def registry(ref):
     user, password = os.environ.get('REGISTRY_USERNAME'), os.environ.get('REGISTRY_PASSWORD')
     if user and password:
         headers['Authorization'] = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
-    with retrying(open_url, f'https://{host}/token?scope=repository:{repo}:pull&service={host}', headers, errors=(OSError,)) as response:
+    with retrying(open_url, f'https://{host}/token?scope=repository:{repo}:pull&service={host}', headers, errors=(OSError, http.client.HTTPException)) as response:
         token = json.load(response)['token']
     return f'https://{host}/v2/{repo}', {'Authorization': 'Bearer ' + token}, digest
 
@@ -247,7 +247,7 @@ def scan_image(ref, allowed, private=None):
     base, auth, digest = registry(ref)
 
     def fetch_json(path):
-        with retrying(open_url, base + path, auth | {'Accept': ACCEPT}, errors=(OSError,)) as response:
+        with retrying(open_url, base + path, auth | {'Accept': ACCEPT}, errors=(OSError, http.client.HTTPException)) as response:
             return json.load(response)
 
     def layer_findings(blob, index):
@@ -268,14 +268,14 @@ def scan_image(ref, allowed, private=None):
         for other in manifest['manifests']:
             if other is not images[0]:
                 for layer in fetch_json('/manifests/' + other['digest']).get('layers') or []:
-                    found += retrying(blob_findings, layer['digest'], 'attestation', errors=(OSError,))
+                    found += retrying(blob_findings, layer['digest'], 'attestation', errors=(OSError, http.client.HTTPException))
         manifest = fetch_json('/manifests/' + images[0]['digest'])
     found += scan_config(fetch_json('/blobs/' + manifest['config']['digest']), allowed, private)
     if not manifest.get('layers'):
         raise ValueError('image has no layers')
     for index, layer in enumerate(manifest['layers'], 1):
         # Обрыв посреди слоя: читаем слой заново целиком.
-        found += retrying(layer_findings, layer['digest'], index, errors=(OSError, EOFError, tarfile.TarError))
+        found += retrying(layer_findings, layer['digest'], index, errors=(OSError, EOFError, tarfile.TarError, http.client.HTTPException))
     return sorted(set(found)), len(manifest['layers'])
 
 
