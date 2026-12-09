@@ -85,7 +85,8 @@ foreach (['blocklist', 'warplist'] as $type) {
 
 $bot->conf['blocklist'] = ['b.test' => true, 'c.test' => true];
 [$menu] = $bot->listPac('blocklist', 0, 'xtlsblock');
-$button = $menu[1][1]['callback_data'];
+// Первая кнопка удаления записи — по шаблону: над списком стоят строки «добавить» и «поиск».
+$button = current(preg_grep('~^/deleteblocklist ~', array_column(array_merge(...$menu), 'callback_data')));
 $bot->conf['blocklist'] = ['a.test' => true] + $bot->conf['blocklist'];
 preg_match('~^/deleteblocklist (\S+) (\d+)$~', $button, $m);
 $bot->listPacChange('blocklist', 'delete', $m[1], $m[2]);

@@ -2785,6 +2785,12 @@ class Bot
             case preg_match('~^/include (\w+)$~', $this->input['callback'], $m):
                 $this->include($m[1]);
                 break;
+            case preg_match('~^/listSearch (\w+) (\w+)$~D', $this->input['callback'], $m):
+                $this->listSearch($m[1], $m[2]);
+                break;
+            case preg_match('~^/listSearchDel (\w+) (\w+)$~D', $this->input['callback'], $m):
+                $this->listSearchDel($m[1], $m[2]);
+                break;
             case preg_match('~^/dedupeList (\w+)(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->dedupeList($m[1], (int) ($m[2] ?? 0));
                 break;
@@ -19469,7 +19475,30 @@ DNS-over-HTTPS with IP:
                 ];
             }
         }
-        if (!empty($domains)) {
+        // Поиск: фильтр по вхождению фразы без учёта регистра, до постраничности.
+        // Кнопки адресуют запись хешем ключа, поэтому правка и удаление из
+        // отфильтрованной страницы попадают в ту же запись.
+        $total  = count($domains);
+        $filter = $this->listFilter($type);
+        if ($filter !== '') {
+            $domains = array_filter($domains, fn($v, $k) => mb_stripos((string) $k, $filter) !== false
+                || mb_stripos($this->listEntryLabel($type, (string) $k), $filter) !== false, ARRAY_FILTER_USE_BOTH);
+            $text[] = '🔍 ' . sprintf($this->t('Поиск «%s»: найдено %d из %d', 'Search “%s”: %d of %d found'),
+                htmlspecialchars($filter, ENT_QUOTES), count($domains), $total);
+        }
+        if ($total > 0 || $filter !== '') $data[] = $this->listSearchRow($type, $menu, $filter, count($domains));
+        if ($filter !== '' && empty($domains) && $total > 0) {
+            $data[] = [
+                [
+                    'text'          => $this->i18n('export'),
+                    'callback_data' => "/exportList $type",
+                ],
+                [
+                    'text'          => $this->i18n('import'),
+                    'callback_data' => "/importList $type",
+                ],
+            ];
+        } elseif (!empty($domains)) {
             $all     = (int) ceil(count($domains) / $this->limit);
             $page    = min($page, $all - 1);
             $page    = $page < 0 ? $all - 1 : $page;
@@ -19521,7 +19550,7 @@ DNS-over-HTTPS with IP:
                 }
                 $data[] = [
                     [
-                        'text'          => $this->i18n($v ? 'on' : 'off') . ' ' . ($basename ? basename($k) . ' ' : '') . (in_array($type, ['rulessetlist', 'datlist', 'packagelist', 'processlist', 'subnetlist']) ? $k : $this->routeEntryLabel($k)),
+                        'text'          => $this->i18n($v ? 'on' : 'off') . ' ' . ($basename ? basename($k) . ' ' : '') . $this->listEntryLabel($type, (string) $k),
                         'callback_data' => "/change$type k" . substr(hash('sha256', (string) $k), 0, 20) . " $page",
                     ],
                     [
@@ -19547,7 +19576,7 @@ DNS-over-HTTPS with IP:
                     ],
                 ];
             }
-            $data[] = [
+            $row = [
                 [
                     'text'          => $this->i18n('delete all'),
                     'callback_data' => "/deleteAll $type",
@@ -19561,6 +19590,9 @@ DNS-over-HTTPS with IP:
                     'callback_data' => "/importList $type",
                 ],
             ];
+            // «Удалить всё» стирает весь список, а не найденное: при фильтре скрыта.
+            if ($filter !== '') array_shift($row);
+            $data[] = $row;
         } else {
             $data[] = [
                 [
@@ -19570,6 +19602,85 @@ DNS-over-HTTPS with IP:
             ];
         }
         return [$data, $text];
+    }
+
+    /** Экраны, которые показывают список: поиск возвращается только в них. */
+    public const LIST_SEARCH_MENUS = [
+        'datlist' => ['xtlsdat'], 'includelist' => ['pacMenu', 'xtlsproxy'], 'tunpackage' => ['tunpackage'],
+        'tunprocess' => ['tunprocess'], 'blocklist' => ['xtlsblock'], 'warplist' => ['xtlswarp'],
+        'packagelist' => ['xtlsapp'], 'processlist' => ['xtlsprocess'], 'subnetlist' => ['xtlssubnet'],
+        'rulessetlist' => ['xtlsrulesset'],
+    ];
+    public const LIST_SEARCH_MAX = 64;
+
+    /** Подпись записи — та же, что на кнопке: у доменов IDN развёрнут из punycode. */
+    public function listEntryLabel(string $type, string $key): string
+    {
+        return in_array($type, ['rulessetlist', 'datlist', 'packagelist', 'processlist', 'subnetlist'], true) ? $key : $this->routeEntryLabel($key);
+    }
+
+    /** Фильтр живёт в сессии диалога (у каждого админа свой), не в pac.json: тот попадает в бэкап. */
+    public function listFilter(string $type): string
+    {
+        $filter = $_SESSION['listfilter'][$type] ?? '';
+        return is_string($filter) ? $filter : '';
+    }
+
+    private function listSearchRow(string $type, string $menu, string $filter, int $found): array
+    {
+        if ($filter === '') return [['text' => '🔍 ' . $this->t('Поиск', 'Search'), 'callback_data' => "/listSearch $type $menu"]];
+        return [
+            ['text' => '🔍 «' . (mb_strlen($filter) > 20 ? mb_substr($filter, 0, 20) . '…' : $filter) . "» · $found", 'callback_data' => "/listSearch $type $menu"],
+            ['text' => '✖ ' . $this->t('Сброс', 'Reset'), 'callback_data' => "/listSearchDel $type $menu"],
+        ];
+    }
+
+    private static function listSearchTarget(string $type, string $menu): bool
+    {
+        return in_array($menu, self::LIST_SEARCH_MENUS[$type] ?? [], true);
+    }
+
+    public function listSearch(string $type, string $menu): void
+    {
+        if (!self::listSearchTarget($type, $menu)) return;
+        $r = $this->send(
+            $this->input['chat'],
+            $this->t("@{$this->input['username']} введите фразу для поиска: покажутся записи, в которых она встречается (регистр не важен). Пустая строка или «-» — сброс.",
+                "@{$this->input['username']} enter a search phrase: entries containing it are shown (case-insensitive). An empty line or “-” resets the search."),
+            $this->input['message_id'],
+            reply: $this->t('фраза для поиска', 'search phrase'),
+        );
+        $this->stashReply($r, [
+            'start_message' => $this->input['message_id'],
+            'callback'      => 'listSearchDo',
+            'args'          => [$type, $menu],
+        ]);
+    }
+
+    public function listSearchDo($text, string $type, string $menu): void
+    {
+        if (!self::listSearchTarget($type, $menu)) return;
+        $phrase = trim((string) preg_replace('~[\x00-\x1f\x7f]+~u', ' ', (string) $text));
+        $phrase = mb_substr($phrase, 0, self::LIST_SEARCH_MAX);
+        if ($phrase === '-') $phrase = '';
+        $this->listFilterSet($type, $phrase);
+        $this->$menu(0);
+    }
+
+    public function listSearchDel(string $type, string $menu): void
+    {
+        if (!self::listSearchTarget($type, $menu)) return;
+        $this->listFilterSet($type, '');
+        $this->$menu(0);
+    }
+
+    private function listFilterSet(string $type, string $phrase): void
+    {
+        // Запись должна пережить запрос: сессия закрыта с момента диспатча.
+        $this->sessionApply(function () use ($type, $phrase) {
+            if ($phrase === '') unset($_SESSION['listfilter'][$type]);
+            else $_SESSION['listfilter'][$type] = $phrase;
+        });
     }
 
     /**
