@@ -11,8 +11,9 @@
 * самостоятельные части (ISOLATED) — наборы isolated_cases.py без стенда.
 
 Проходы по протоколам (PASSES) можно разрезать: часть выполняет перечисленные
-наборы прохода, а часть с REST — все остальные, включая новые. Каждый блок,
-каждый набор прохода и каждый самостоятельный набор выполняется ровно в одной
+наборы прохода, а часть с REST — все остальные, включая новые. Блок прохода
+может идти в нескольких частях, каждая со своими наборами; остальные блоки,
+каждый набор прохода и каждый самостоятельный набор выполняются ровно в одной
 части; merge() сверяет это по отчётам частей, а тесты — по этому файлу.
 """
 import importlib.util
@@ -23,6 +24,10 @@ BLOCKS = ('unit', 'cleanup', 'modules', 'fixtures', 'native-before-restore', 'ba
           'native-after-restore', 'optional', 'telegram', 'rollback')
 # Блок требует, чтобы в той же части перед ним прошёл другой (общее состояние стенда).
 DEPENDS = {'native-after-restore': 'backup'}
+# Блоку нужны наборы прохода, прошедшие перед ним в той же части: проверка
+# бэкапа (backup-protocols-native/stand-entry.py) берёт профиль IKEv2 из
+# results/ikev2 и CA OpenConnect у клиента, их оставляют эти наборы.
+NEEDS = {'backup': ('native-before-restore', ('ikev2', 'openconnect'))}
 # Проходы по протоколам: наборы published-main и дополнительные проверки стенда.
 PASSES = ('native-before-restore', 'native-after-restore')
 EXTRAS = ('warp-udp', 'nginx-transports', 'warp-modules', 'backup-new-state')
@@ -31,7 +36,8 @@ REST = 'REST'
 STAND = {
     'stand-modules': {'blocks': ('unit', 'cleanup', 'modules', 'fixtures', 'optional', 'telegram', 'rollback')},
     'stand-before': {'blocks': ('native-before-restore',), 'passes': {'native-before-restore': REST}},
-    'stand-restore': {'blocks': ('backup', 'native-after-restore'), 'passes': {'native-after-restore': REST}},
+    'stand-restore': {'blocks': ('native-before-restore', 'backup', 'native-after-restore'),
+                      'passes': {'native-before-restore': ('ikev2', 'openconnect'), 'native-after-restore': REST}},
 }
 ISOLATED = {
     'isolated-backup-upgrade': ('backup-node-cold', 'naive-upgrade', 'mieru-idle', 'ocserv-upgrade'),
@@ -95,8 +101,8 @@ def validate(cases):
     if len(set(names)) != len(names) or ALL in names:
         errors.append('part names repeat')
     seen = [b for spec in STAND.values() for b in spec['blocks']]
-    if sorted(seen) != sorted(BLOCKS):
-        errors.append('every block must belong to exactly one stand part')
+    if set(seen) != set(BLOCKS) or any(seen.count(b) != 1 for b in BLOCKS if b not in PASSES):
+        errors.append('every block must belong to a stand part, a non-pass block to exactly one')
     for name, spec in STAND.items():
         if set(spec) - {'blocks', 'passes'} or not spec['blocks']:
             errors.append(name + ': malformed part')
@@ -105,6 +111,9 @@ def validate(cases):
                 errors.append(name + ': ' + block + ' needs ' + required + ' in the same part')
         if {label for label in PASSES if label in spec['blocks']} != set(spec.get('passes', {})):
             errors.append(name + ': pass blocks and pass items disagree')
+        for block, (label, required) in NEEDS.items():
+            if block in spec['blocks'] and not set(required) <= set(passes(name, cases).get(label, ())):
+                errors.append(name + ': ' + block + ' needs ' + label + ' items ' + ', '.join(required) + ' in the same part')
     items = pass_items(cases)
     for label in PASSES:
         chosen = [spec['passes'][label] for spec in STAND.values() if label in spec.get('passes', {})]

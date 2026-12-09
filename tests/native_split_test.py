@@ -139,12 +139,30 @@ class PlanTests(unittest.TestCase):
 
     def test_every_block_pass_item_and_suite_runs_exactly_once_on_github(self):
         blocks = [b for name in shards.STAND for b in shards.blocks(name)]
-        self.assertEqual(sorted(blocks), sorted(shards.BLOCKS))
+        self.assertEqual(set(blocks), set(shards.BLOCKS))
+        for block in shards.BLOCKS:
+            if block not in shards.PASSES:
+                self.assertEqual(blocks.count(block), 1, block)
         for label in shards.PASSES:
             items = [i for name in shards.STAND for i in shards.passes(name, PUBLISHED).get(label, ())]
             self.assertEqual(sorted(items), sorted(shards.pass_items(PUBLISHED)))
         self.assertEqual(shards.blocks(shards.ALL), shards.BLOCKS)
         self.assertEqual(shards.passes(shards.ALL, PUBLISHED), {l: shards.pass_items(PUBLISHED) for l in shards.PASSES})
+
+    def test_backup_runs_after_the_suites_whose_files_it_reuses(self):
+        # Отказ прогона 48198554437: stand-restore шёл без профиля IKEv2 из results/ikev2.
+        for name in shards.STAND:
+            if 'backup' not in shards.blocks(name):
+                continue
+            label, required = shards.NEEDS['backup']
+            order = list(shards.blocks(name))
+            self.assertLess(order.index(label), order.index('backup'))
+            self.assertTrue({'ikev2', 'openconnect'} <= set(required) <= set(shards.passes(name, PUBLISHED)[label]))
+        entry = (ROOT / 'tests/integration/fixtures/backup-protocols-native/stand-entry.py').read_text()
+        self.assertIn('results/ikev2/swanctl.conf', entry)
+        self.assertIn('/tmp/audit-oc-ca.crt', entry)
+        for case, made in (('ikev2', "OUT=ROOT/'results/ikev2'"), ('openconnect', ":/tmp/audit-oc-ca.crt'")):
+            self.assertIn(made, (ROOT / 'tests/integration/fixtures/tests/published-main' / (case + '.py')).read_text())
 
     def test_a_new_protocol_suite_goes_to_the_rest(self):
         extended = PUBLISHED + ('new_protocol',)
@@ -162,6 +180,13 @@ class PlanTests(unittest.TestCase):
             {n: dict(v, passes={k: () for k in v.get('passes', {})}) for n, v in stand.items()},
             {n: dict(v, passes={k: ('unknown',) for k in v.get('passes', {})}) for n, v in stand.items()},
             dict(stand, **{first: dict(stand[first], extra=1)}),
+            {n: dict(v, blocks=v['blocks'] + ('backup',)) if n == first else v for n, v in stand.items()},
+            {n: dict(v, passes=dict(v['passes'], **{'native-before-restore': ('ikev2',)}))
+             if 'native-before-restore' in v.get('passes', {}) and v['passes']['native-before-restore'] != shards.REST else v
+             for n, v in stand.items()},
+            {n: dict(v, blocks=tuple(b for b in v['blocks'] if b != 'native-before-restore'),
+                     passes={k: c for k, c in v.get('passes', {}).items() if k != 'native-before-restore'})
+             if 'backup' in v['blocks'] else v for n, v in stand.items()},
         ]
         for plan in broken:
             with self.subTest(plan=plan), patch.object(shards, 'STAND', plan):
