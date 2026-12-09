@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compose entry point and bounded host worker for optional protocol containers."""
+import errno
 import fcntl
 import json
 import os
@@ -624,10 +625,21 @@ def ports_free(added, own_ids=()):
         # Диапазон (ручная правка override): проверяем сокетом, только если он короткий.
         first, _, last = port.partition('-')
         numbers = range(int(first), int(last or first) + 1)
+        # Без адреса Docker публикует и 0.0.0.0, и [::]: процесс, занявший порт
+        # только на IPv6, иначе прошёл бы проверку и сорвал запуск.
+        targets = [(host, socket.AF_INET6 if ':' in host else socket.AF_INET)] if host \
+            else [('0.0.0.0', socket.AF_INET), ('::', socket.AF_INET6)]
         for number in numbers if len(numbers) <= 64 else ():
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if protocol == 'udp' else socket.SOCK_STREAM) as probe:
-                try: probe.bind((host or '0.0.0.0', number))
-                except OSError: return False
+            for address, family in targets:
+                try: probe = socket.socket(family, socket.SOCK_DGRAM if protocol == 'udp' else socket.SOCK_STREAM)
+                except OSError: continue  # IPv6 в ядре выключен — Docker его тоже не публикует
+                with probe:
+                    if family == socket.AF_INET6: probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    try: probe.bind((address, number))
+                    except OSError as error:
+                        # Адреса :: нет (IPv6 отключён в sysctl) — не повод считать порт занятым.
+                        if family == socket.AF_INET6 and not host and error.errno == errno.EADDRNOTAVAIL: continue
+                        return False
     return True
 
 
@@ -673,7 +685,9 @@ def apply_port_service(root, current, service):
             back = compose(current, ['up', '-d', '--no-deps', service], capture=True, extra_files=(overlay,))
         finally:
             overlay.unlink(missing_ok=True)
-        if back.returncode == 0:
+        # Успех Compose — ещё не работающий контейнер: сверяем, как и после up.
+        restored = actual_service(current, service) if back.returncode == 0 else None
+        if restored is not None and restored['running'] and restored['ports'] == previous:
             return {'state': 'rolled_back', 'ports': sorted(map(list, previous))}
     return {'state': 'failed', 'ports': sorted(map(list, previous))}
 

@@ -22,11 +22,12 @@ def done(code=0, out=''):
 class FakeDocker:
     """Compose config — желаемое, inspect — фактическое; up применяет желаемое."""
 
-    def __init__(self, desired, actual, up_fails=(), running=True):
+    def __init__(self, desired, actual, up_fails=(), running=True, rollback_dead=False):
         self.desired = desired          # service -> list of compose port dicts
         self.actual = actual            # service -> list of compose port dicts (как опубликовано)
         self.running = running
         self.up_fails = set(up_fails)
+        self.rollback_dead = rollback_dead
         self.calls = []
         self.env = {}
 
@@ -44,6 +45,7 @@ class FakeDocker:
                 text = Path(extra_files[0]).read_text()
                 self.rollback_text = text
                 self.actual[service] = json.loads(text.split('!override', 1)[1])
+                self.running = not self.rollback_dead
                 return done(0)
             if service in self.up_fails:
                 self.actual[service] = []
@@ -140,6 +142,14 @@ class PortApplyTests(unittest.TestCase):
         self.assertEqual(self.status()['results']['tt']['state'], 'rolled_back')
         self.assertFalse((self.root / 'update/port-rollback-tt.yml').exists(), 'overlay is removed')
 
+    def test_rollback_that_compose_accepts_but_does_not_run_is_a_failure(self):
+        old = [{'target': 8443, 'published': '2443', 'protocol': 'tcp'}]
+        fake = FakeDocker({'tt': [{'target': 8443, 'published': '2999', 'protocol': 'tcp'}]}, {'tt': list(old)},
+                          up_fails={'tt'}, rollback_dead=True)
+        self.request(['tt'])
+        self.run_apply(fake)
+        self.assertEqual(self.status()['results']['tt']['state'], 'failed')
+
     def test_disabled_module_is_not_started(self):
         (self.root / 'config/protocol-services.json').write_text(json.dumps({'hy': False}))
         fake = FakeDocker({'hy': [{'target': 443, 'published': '5999', 'protocol': 'udp'}]}, {})
@@ -211,6 +221,30 @@ class PortApplyTests(unittest.TestCase):
             # Диапазон из ручной правки: короткий проверяется по каждому порту, длинный не роняет проверку.
             self.assertFalse(modules.ports_free({('127.0.0.1', f'{port - 1}-{port + 1}', 1, 'tcp')}))
             self.assertTrue(modules.ports_free({('127.0.0.1', '20000-29999', 1, 'udp')}))
+        if socket.has_ipv6:
+            try:
+                holder6 = socket.socket(socket.AF_INET6); holder6.bind(('::1', 0))
+            except OSError:
+                holder6 = None
+            if holder6:
+                self.addCleanup(holder6.close)
+                holder6.listen()
+                port6 = holder6.getsockname()[1]
+                with patch.object(modules.subprocess, 'run', return_value=done(0, '')):
+                    # Адрес IPv6 в публикации проверяется сокетом IPv6, а не считается занятым.
+                    self.assertFalse(modules.ports_free({('::1', str(port6), 1, 'tcp')}))
+                    holder6.close()
+                    self.assertTrue(modules.ports_free({('::1', str(port6), 1, 'tcp')}))
+            try:
+                wild6 = socket.socket(socket.AF_INET6); wild6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                wild6.bind(('::', 0)); wild6.listen()
+            except OSError:
+                wild6 = None
+            if wild6:
+                self.addCleanup(wild6.close)
+                with patch.object(modules.subprocess, 'run', return_value=done(0, '')):
+                    # Порт занят только на IPv6: Docker не опубликует [::]:порт.
+                    self.assertFalse(modules.ports_free({('', str(wild6.getsockname()[1]), 1, 'tcp')}))
 
     def test_update_loop_runs_apply_without_module_settings(self):
         script = (ROOT / 'update/update.sh').read_text()
