@@ -166,7 +166,10 @@ try {
     } finally {
         proc_terminate($server);
         // Полное восстановление доходит до DNSTT и создаёт его каталог настроек.
-        foreach (glob("$root/dnstt/{,.}*", GLOB_BRACE) ?: [] as $path) if (is_file($path)) unlink($path);
+        // Не glob(GLOB_BRACE): на musl (Alpine) в PHP 8.4 такой константы нет.
+        foreach (is_dir("$root/dnstt") ? array_diff(scandir("$root/dnstt") ?: [], ['.', '..']) : [] as $name) {
+            if (is_file("$root/dnstt/$name")) unlink("$root/dnstt/$name");
+        }
         if (is_dir("$root/dnstt")) rmdir("$root/dnstt");
     }
     echo "backup_import_errors_test OK\n";
