@@ -328,8 +328,9 @@ echo "enabled\n";'''
         raise RuntimeError('first start of the enabled protocol containers failed: '
                            + ','.join(sorted(set(status.get('errors') or {}) | missing)))
     # Optional managed cores stay synthetic input, configured by the suites.
+    # TURN and Call are off by default; the stand runs every image of the bundle.
     run('docker', 'exec', 'php-audit', 'php', '-r', "require '/app/ProtocolModules.php'; (new ProtocolModules())->setMany("
-        + "array_fill_keys(['anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque'], true));")
+        + "array_fill_keys(['anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque', 'turn', 'call'], true));")
     run('python3', 'scripts/protocol_modules.py', 'compose', 'up', '-d', '--no-build', '--pull', 'never', cwd=BOT, timeout=500)
     wait_frontend()
     print('Protocols enabled after the fresh installation', flush=True)
