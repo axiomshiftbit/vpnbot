@@ -149,6 +149,8 @@ class ProtocolModulesTests(unittest.TestCase):
         # Docker создал бы отсутствующие каталоги томов от root, и nobody в
         # контейнере не смог бы писать ссылки звонков.
         self.state(modules.DEFAULTS)
+        import os
+        previous = os.umask(0o077); self.addCleanup(os.umask, previous)
         with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
             self.desired.write_text(json.dumps(modules.DEFAULTS | {'turn': True, 'call': True}))
             modules.apply(self.root)
@@ -156,7 +158,7 @@ class ProtocolModulesTests(unittest.TestCase):
                          [call.args[1] for call in compose.call_args_list])
         for path, mode in (('config/turn', 0o755), ('config/call', 0o750), ('config/call/state', 0o700)):
             self.assertTrue((self.root / path).is_dir(), path)
-            self.assertEqual(mode, (self.root / path).stat().st_mode & 0o777 & ~0o022, path)
+            self.assertEqual(mode, (self.root / path).stat().st_mode & 0o777, path)
         self.assertTrue(json.loads(self.status.read_text())['ok'])
 
     def test_a_symlink_instead_of_a_directory_fails_only_that_service(self):

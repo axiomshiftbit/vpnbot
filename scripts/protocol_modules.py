@@ -331,13 +331,13 @@ def prepare_dirs(root, service):
     for path, owner, group, mode in paths:
         if path.is_symlink(): raise RuntimeError('symlink instead of a directory: ' + str(path))
         path.mkdir(mode=mode, exist_ok=True)
-        if os.geteuid() == 0:
-            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fchown(fd, owner, group)
-                os.fchmod(fd, mode)
-            finally:
-                os.close(fd)
+        # Права — независимо от umask (у main он 077); владелец — только от root.
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.geteuid() == 0: os.fchown(fd, owner, group)
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
 
 
 def environment(s):
