@@ -96,7 +96,37 @@ $check($fresh->call('restoreBackupPorts', ['services' => ['hy' => null, 'wg' => 
 $second = $again->backupPorts();
 foreach (['hy', 'wg', 'tt', 'ad', 'wg1'] as $service) $check($second['services'][$service] === $ports['services'][$service], "round trip keeps $service");
 
+// Порты в .env, которые меню тоже меняет: Cloak, simple-tls, IPsec. Значения по
+// умолчанию в копию не идут (её принимают и прежние версии), заданные — идут.
+mkdir("$root/env", 0700);
+file_put_contents("$root/env/.env", "TTPORT=2443\nOVPNPORT=1194\nCKPORT=7443\nSTLSPORT=3443\n");
+$defaults = (new BackupPortsBot("$root/env"))->backupPorts();
+$check($defaults['env'] === ['TTPORT' => 2443, 'OVPNPORT' => 1194], 'default Cloak/simple-tls ports and unset IPsec ports stay out of the copy: ' . json_encode($defaults['env']));
+file_put_contents("$root/env/.env", "TTPORT=2443\nOVPNPORT=1194\nCKPORT=7555\nSTLSPORT=3555\nIPSECIKEPORT=1500\nIPSECNATTPORT=14500\n");
+$custom = (new BackupPortsBot("$root/env"))->backupPorts();
+$check(($custom['env']['CKPORT'] ?? 0) === 7555 && ($custom['env']['STLSPORT'] ?? 0) === 3555
+    && ($custom['env']['IPSECIKEPORT'] ?? 0) === 1500 && ($custom['env']['IPSECNATTPORT'] ?? 0) === 14500, 'custom Cloak, simple-tls and IPsec ports are saved');
+mkdir("$root/envtarget", 0700);
+file_put_contents("$root/envtarget/.env", "TTPORT=2443\nOVPNPORT=1194\nCKPORT=7443\nSTLSPORT=3443\n");
+$envTarget = new BackupPortsBot("$root/envtarget");
+$envTarget->call('restoreBackupPorts', ['services' => [], 'override' => [], 'env' => $custom['env']]);
+$check($envTarget->env === ['CKPORT' => '7555', 'STLSPORT' => '3555', 'IPSECIKEPORT' => '1500', 'IPSECNATTPORT' => '14500'] && $envTarget->upstream === [],
+    'restore writes the Cloak, simple-tls and IPsec ports to .env only: ' . json_encode($envTarget->env));
+$check(getenv('CKPORT') === '7555' && getenv('IPSECNATTPORT') === '14500', 'restored ports are visible to the running bot without a restart');
+$request = json_decode((string) @file_get_contents("$root/envtarget/port-apply.request.json"), true);
+$check(($request['services'] ?? null) === ['ss', 'ipsec'], 'Cloak/simple-tls recreate ss, IPsec ports recreate ipsec: ' . json_encode($request['services'] ?? null));
+foreach (['CKPORT', 'STLSPORT', 'IPSECIKEPORT', 'IPSECNATTPORT'] as $key) putenv($key);
+// Порт включённого Cloak — из его восстановленного BindAddr, в том числе для копий до CKPORT.
+$cloak = static fn(array $json) => $envTarget->backupPortsToRestore($json);
+$check(($cloak(['cloak' => ['Enabled' => 1, 'BindAddr' => [':7555']]])['env']['CKPORT'] ?? null) === 7555, 'old copy without ports: Cloak port comes from its BindAddr');
+$check(($cloak(['ports' => ['services' => [], 'env' => ['TTPORT' => 2443]], 'cloak' => ['Enabled' => 1, 'BindAddr' => [':7443']]])['env'] ?? null) === ['TTPORT' => 2443, 'CKPORT' => 7443],
+    'default Cloak port left out of the copy is still restored from BindAddr');
+$check(($cloak(['ports' => ['services' => [], 'env' => ['CKPORT' => 7600]], 'cloak' => ['Enabled' => 1, 'BindAddr' => [':7555']]])['env']['CKPORT'] ?? null) === 7600, 'an explicit CKPORT wins');
+$check($cloak(['cloak' => ['Enabled' => 0, 'BindAddr' => [':8443']]]) === null && $cloak([]) === null, 'disabled Cloak (stale BindAddr) and no Cloak change nothing');
+$check($cloak(['ports' => 'bad', 'cloak' => ['Enabled' => 1, 'BindAddr' => [':7555']]]) === 'bad' && $cloak(['cloak' => ['Enabled' => 1, 'BindAddr' => [':99999']]]) === null, 'malformed section is left to validation, invalid port ignored');
+
 $bad = [
+    'equal IKE and NAT-T ports' => ['services' => [], 'env' => ['IPSECIKEPORT' => 4500, 'IPSECNATTPORT' => 4500]],
     'unknown service' => ['services' => ['php' => ['80:80']]],
     'malformed entry' => ['services' => ['hy' => ['8555:443/udp; rm -rf /']]],
     'newline in entry' => ['services' => ['hy' => ["8555:443/udp\nx"]]],

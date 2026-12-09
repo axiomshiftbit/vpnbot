@@ -538,8 +538,12 @@ trait BotBackup
     }
 
     /** Published ports the administrator sets in the port menu: compose override and .env, outside config/. */
-    private const BACKUP_PORT_SERVICES = ['hy', 'wg', 'wg1', 'ss', 'ad', 'dnstt', 'telemt', 'tt', 'ovpn'];
-    private const BACKUP_PORT_ENV = ['TTPORT', 'OVPNPORT'];
+    private const BACKUP_PORT_SERVICES = ['hy', 'wg', 'wg1', 'ss', 'ad', 'dnstt', 'telemt', 'tt', 'ovpn', 'turn'];
+    private const BACKUP_PORT_ENV = ['TTPORT', 'OVPNPORT', 'CKPORT', 'STLSPORT', 'IPSECIKEPORT', 'IPSECNATTPORT'];
+    /** Порты, появившиеся в копии позже: пишутся, только если отличаются от значения
+     *  по умолчанию (null — только заданные), чтобы копию принимали и прежние версии. */
+    private const BACKUP_PORT_ENV_DEFAULT = ['CKPORT' => 7443, 'STLSPORT' => 3443, 'IPSECIKEPORT' => null, 'IPSECNATTPORT' => null];
+    private const BACKUP_PORT_ENV_SERVICE = ['TTPORT' => 'tt', 'OVPNPORT' => 'ovpn', 'CKPORT' => 'ss', 'STLSPORT' => 'ss', 'IPSECIKEPORT' => 'ipsec', 'IPSECNATTPORT' => 'ipsec'];
     public string $backupComposeFile = '/docker/compose';
     public string $backupEnvFile = '/mirror/.env';
 
@@ -552,6 +556,8 @@ trait BotBackup
         $result = ['services' => [], 'override' => [], 'env' => []];
         foreach (self::BACKUP_PORT_SERVICES as $service) {
             $entries = $compose['services'][$service]['ports'] ?? null;
+            // TURN — только заданная публикация: копию без него принимают и версии до TURN.
+            if ($service === 'turn' && $entries === null) continue;
             if (is_array($entries)) $entries = array_values($entries);
             // A binding this format cannot carry (edited by hand) is left out: restore keeps the target's own.
             try { $this->validateBackupPorts(['services' => [$service => $entries]]); }
@@ -561,7 +567,9 @@ trait BotBackup
         }
         $env = is_file($this->backupEnvFile) ? (string) file_get_contents($this->backupEnvFile) : '';
         foreach (self::BACKUP_PORT_ENV as $key) {
-            if (preg_match('~^' . $key . '=([0-9]{1,5})\s*$~m', $env, $m) && (int) $m[1] >= 1 && (int) $m[1] <= 65535) $result['env'][$key] = (int) $m[1];
+            if (!preg_match('~^' . $key . '=([0-9]{1,5})\s*$~m', $env, $m) || (int) $m[1] < 1 || (int) $m[1] > 65535) continue;
+            if (array_key_exists($key, self::BACKUP_PORT_ENV_DEFAULT) && (int) $m[1] === self::BACKUP_PORT_ENV_DEFAULT[$key]) continue;
+            $result['env'][$key] = (int) $m[1];
         }
         $this->validateBackupPorts($result);
         return $result;
@@ -589,6 +597,24 @@ trait BotBackup
         if (!is_array($ports['override'] ?? []) || array_diff($ports['override'] ?? [], array_keys(array_filter($ports['services'], 'is_array')))) throw $invalid();
         if (!is_array($ports['env'] ?? []) || array_diff(array_keys($ports['env'] ?? []), self::BACKUP_PORT_ENV)) throw $invalid();
         foreach ($ports['env'] ?? [] as $value) if (!is_int($value) || $value < 1 || $value > 65535) throw $invalid();
+        // charon не слушает одинаковые port и port_nat_t (как в setIpsecPort).
+        if (isset($ports['env']['IPSECIKEPORT'], $ports['env']['IPSECNATTPORT']) && $ports['env']['IPSECIKEPORT'] === $ports['env']['IPSECNATTPORT']) throw $invalid();
+    }
+
+    /** Раздел ports для восстановления. Порт включённого Cloak — из BindAddr его
+     *  восстановленного ckserver.json (при включении и смене порта бот пишет туда
+     *  CKPORT): публикация берётся из CKPORT в .env, а копии до него в разделе ports
+     *  его не несут. У выключенного BindAddr устаревший — его перепишут при включении. */
+    public function backupPortsToRestore(array $json): mixed
+    {
+        $ports = array_key_exists('ports', $json) ? $json['ports'] : null;
+        $bind = !empty($json['cloak']['Enabled']) ? ($json['cloak']['BindAddr'][0] ?? null) : null;
+        if (is_string($bind) && preg_match('~:([0-9]{1,5})\z~', $bind, $m) && (int) $m[1] >= 1 && (int) $m[1] <= 65535
+            && ($ports === null || is_array($ports)) && !isset($ports['env']['CKPORT'])) {
+            $ports = is_array($ports) ? $ports : ['services' => []];
+            $ports['env']['CKPORT'] = (int) $m[1];
+        }
+        return $ports;
     }
 
     /** Writes the saved port bindings; like the port menu, the host recreates only the affected containers.
@@ -625,9 +651,11 @@ trait BotBackup
         foreach ($ports['env'] ?? [] as $key => $value) {
             if (preg_match('~^' . $key . '=' . $value . '\s*$~m', $env)) continue;
             $this->setEnvVar($key, (string) $value);
+            // Меню и ссылки читают порт через getenv() до перезапуска php.
+            putenv("$key=$value");
             if ($key === 'TTPORT') $this->setUpstreamPortTt($value);
-            else $this->setUpstreamPortOvpn($value);
-            $services[] = $key === 'TTPORT' ? 'tt' : 'ovpn';
+            elseif ($key === 'OVPNPORT') $this->setUpstreamPortOvpn($value);
+            $services[] = self::BACKUP_PORT_ENV_SERVICE[$key];
             $changed = true;
         }
         // Только «!override» без смены списка портов — сервисы не названы:

@@ -1311,6 +1311,89 @@ services:
         pids_limit: 128
         logging: *default-logging
 
+    # TURN (vk-turn-proxy): UDP-мост от TURN-серверов звонков VK к WireGuard.
+    # Порт публикует меню «порты» (override, как у wg), назначение wg/wg1 —
+    # config/turn/target. Без авторизации: доступ даёт только ключ WireGuard.
+    turn:
+        profiles: ["turn"]
+        image: ghcr.io/axiomshiftbit/vpnbot-turn:${VPNBOT_TAG:-latest}
+        build:
+            dockerfile: dockerfile/turn.dockerfile
+            args:
+                PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.4}
+                image: ${IMAGE:-alpine:3.25}
+                TURN_VERSION: ${TURN_VERSION:-v1.8.3}
+        environment:
+            GODEBUG: multipathtcp=0
+        volumes:
+            - ./config/turn:/turn:ro
+            - ./scripts/start_turn.sh:/start_turn.sh:ro
+        tmpfs:
+            - /run:size=1m,mode=0755
+        hostname: turn
+        container_name: turn-${VER}
+        # Root и эти capabilities — только start_turn.sh на время установки
+        # правил iptables; затем setpriv: uid 65534, без capabilities.
+        read_only: true
+        cap_drop: [ALL]
+        cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]
+        security_opt: [no-new-privileges:true]
+        restart: unless-stopped
+        stop_grace_period: 5s
+        init: true
+        command: ["/bin/sh", "/start_turn.sh"]
+        networks:
+            default:
+                ipv4_address: 10.10.0.28
+        cpus: 1.0
+        mem_limit: 256m
+        pids_limit: 128
+        logging: *default-logging
+
+    # Call (whitelist-bypass creator): туннель через звонок VK, Телемоста или
+    # WB Stream; трафик пользователя выходит с адреса сервера. Видит только
+    # config/call (cookies — только чтение) и свой каталог ссылок.
+    call:
+        profiles: ["call"]
+        image: ghcr.io/axiomshiftbit/vpnbot-call:${VPNBOT_TAG:-latest}
+        build:
+            dockerfile: dockerfile/call.dockerfile
+            args:
+                PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.4}
+                image: ${IMAGE:-alpine:3.25}
+                CALL_VERSION: ${CALL_VERSION:-v0.5.3}
+        environment:
+            GODEBUG: multipathtcp=0
+            HOME: /tmp
+            # Публичный адрес сервера закрыт для трафика пользователя звонка.
+            IP: ${IP:-}
+        volumes:
+            - ./config/call:/call:ro
+            - ./config/call/state:/state
+            - ./scripts/start_call.sh:/start_call.sh:ro
+        tmpfs:
+            - /tmp:size=16m,mode=1777
+            - /run:size=1m,mode=0755
+        hostname: call
+        container_name: call-${VER}
+        # Root и эти capabilities — только start_call.sh на время установки
+        # правил iptables; затем setpriv: uid 65534, без capabilities.
+        read_only: true
+        cap_drop: [ALL]
+        cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]
+        security_opt: [no-new-privileges:true]
+        restart: unless-stopped
+        stop_grace_period: 5s
+        init: true
+        command: ["/bin/sh", "/start_call.sh"]
+        networks:
+            default:
+                ipv4_address: 10.10.0.29
+        cpus: 2.0
+        mem_limit: 768m
+        pids_limit: 512
+        logging: *default-logging
+
     snolc:
         profiles: ["snolc"]
         image: ghcr.io/axiomshiftbit/vpnbot-snolc:${VPNBOT_TAG:-latest}

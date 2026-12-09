@@ -12,12 +12,17 @@ import sys
 import time
 import uuid
 
-DEFAULTS = {"oc": True, "ovpn": True, "tt": True, "hy": True, "ss": True, "dnstt": True, "telemt": True, "ipsec": True, "ikev2": True, "l2tp": True, "anytls": False, "mieru": False, "tuic": False, "shadowtls": False, "snolc": False, "masque": False}
+DEFAULTS = {"oc": True, "ovpn": True, "tt": True, "hy": True, "ss": True, "dnstt": True, "telemt": True, "ipsec": True, "ikev2": True, "l2tp": True, "anytls": False, "mieru": False, "tuic": False, "shadowtls": False, "snolc": False, "masque": False, "turn": False, "call": False}
 # Новая установка (init.sh): только TeleMT, остальные контейнеры протоколов
 # включает администратор в боте. Без файла настроек (установки до появления
 # модулей) по-прежнему действуют DEFAULTS, поэтому работающие серверы это не меняет.
 FRESH = {name: name == "telemt" for name in DEFAULTS}
-SERVICES = ("oc", "ovpn", "tt", "hy", "ss", "dnstt", "telemt", "ipsec", "anytls", "mieru", "tuic", "shadowtls", "snolc", "masque")
+SERVICES = ("oc", "ovpn", "tt", "hy", "ss", "dnstt", "telemt", "ipsec", "anytls", "mieru", "tuic", "shadowtls", "snolc", "masque",
+            "turn", "call")
+# turn и call работают от nobody: каталоги нужны с этим владельцем до того, как
+# Docker создаст отсутствующие от root. cookies call читают только контейнер
+# (0600, nobody) и root.
+NOBODY = 65534
 SYSTEMD_UNIT = Path('/etc/systemd/system/vpnbot.service')
 
 
@@ -315,6 +320,26 @@ def enabled(s, service):
     return s[service] and (service != "ipsec" or s["ikev2"] or s["l2tp"])
 
 
+def prepare_dirs(root, service):
+    """Каталоги turn и call с нужными владельцем и правами; ссылка вместо каталога — отказ."""
+    if service == 'turn':
+        paths = ((root / 'config/turn', 0, 0, 0o755),)
+    elif service == 'call':
+        paths = ((root / 'config/call', 0, NOBODY, 0o750), (root / 'config/call/state', NOBODY, NOBODY, 0o700))
+    else:
+        return
+    for path, owner, group, mode in paths:
+        if path.is_symlink(): raise RuntimeError('symlink instead of a directory: ' + str(path))
+        path.mkdir(mode=mode, exist_ok=True)
+        if os.geteuid() == 0:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fchown(fd, owner, group)
+                os.fchmod(fd, mode)
+            finally:
+                os.close(fd)
+
+
 def environment(s):
     env = os.environ.copy()
     env["COMPOSE_PROFILES"] = ",".join(service for service in SERVICES if enabled(s, service))
@@ -395,6 +420,11 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None, e
     host_setup = Path(__file__).with_name('host_services.py')
     if starting:
         subprocess.run([sys.executable, str(host_setup), 'prepare', '--bot-dir', str(Path.cwd())], check=True)
+        # Каталоги только тех сервисов, что поднимаются: подложенная ссылка у
+        # call не должна мешать пересозданию другого контейнера.
+        named = [item for item in arguments[1:] if item in SERVICES]
+        for service in named or SERVICES:
+            if enabled(s, service): prepare_dirs(Path.cwd(), service)
     result = subprocess.run(["docker", "compose"] + files + ["--env-file", ".env", "--env-file", "override.env"] + arguments,
                             env=env, capture_output=capture, input=input_data, check=False)
     if starting and result.returncode == 0 and '--no-deps' not in arguments:
@@ -514,6 +544,10 @@ def apply_modules(root):
                     except (OSError, RuntimeError, subprocess.SubprocessError):
                         failures[service] = 'port_unavailable'
                         continue
+            try: prepare_dirs(root, service)
+            except (OSError, RuntimeError):
+                failures[service] = 'operation_failed'
+                continue
             result = compose(current, ["up", "-d", "--no-deps", service], capture=True)
         else:
             # Explicit service names activate profiles for stop/rm, never for a pull.
@@ -558,7 +592,7 @@ def apply_modules(root):
 # запущенного контейнера, поэтому пересоздаём только названный сервис тем же
 # Compose, что и make start (те же файлы, образы комплекта и окружение). Бот
 # Docker API не получает: всё делает этот процесс на хосте.
-PORT_SERVICES = ('wg', 'wg1', 'ad', 'telemt', 'hy', 'tt', 'ovpn', 'ss', 'dnstt', 'ipsec')
+PORT_SERVICES = ('wg', 'wg1', 'ad', 'telemt', 'hy', 'tt', 'ovpn', 'ss', 'dnstt', 'ipsec', 'turn')
 # Порты, которые сервис читает из окружения, а не из публикации Docker.
 PORT_ENV = {'ipsec': ('IPSECIKEPORT', 'IPSECNATTPORT')}
 PORT_REQUEST = 'config/port-apply.request.json'

@@ -2,8 +2,8 @@ from pathlib import Path
 import hashlib, json, os, re, subprocess, time, sys
 R=Path('/opt/vpnbot-hosted-ci/tests')
 B=Path('/opt/vpnbot-hosted-ci/stand/bot')
-SERVICES=['oc','ovpn','tt','hy','ss','dnstt','telemt','ipsec','anytls','mieru','tuic','shadowtls','masque','snolc']
-MANAGED=SERVICES[8:]
+MANAGED=['anytls','mieru','tuic','shadowtls','masque','snolc']
+SERVICES=['oc','ovpn','tt','hy','ss','dnstt','telemt','ipsec','turn','call',*MANAGED]
 rows=[]
 def run(*args,timeout=75):
     return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
@@ -39,7 +39,9 @@ def ready(service):
     # ssserver запускает supervisor по полному пути: BusyBox pgrep -x сравнивает
     # argv[0] (/usr/bin/ssserver) целиком. Бот проверяет так же, без -x.
     if service=='ss':return run('docker','exec',i,'pgrep','ssserver').returncode==0
-    pattern={'oc':'ocserv','ovpn':'openvpn','hy':'hysteria','ss':'ssserver','dnstt':'dnstt-server','telemt':'telemt','ipsec':'charon'}[service]
+    # call без устройств только ждёт настроек: жив его цикл (уже от nobody).
+    if service=='call':return run('docker','exec',i,'pgrep','-u','65534','-f','start_call.sh').returncode==0
+    pattern={'oc':'ocserv','ovpn':'openvpn','hy':'hysteria','ss':'ssserver','dnstt':'dnstt-server','telemt':'telemt','ipsec':'charon','turn':'turn-server'}[service]
     return run('docker','exec',i,'pgrep','-x',pattern).returncode==0
 def wait(predicate,seconds=70):
     end=time.monotonic()+seconds

@@ -31,8 +31,8 @@ class ImageBundleTests(unittest.TestCase):
     def test_complete_set_covers_shared_and_optional_containers(self):
         value = candidate()
         overlay = bundle.overlay(value)['services']
-        self.assertEqual(18, len(value['images']))
-        self.assertEqual(26, len(overlay))
+        self.assertEqual(20, len(value['images']))
+        self.assertEqual(28, len(overlay))
         for a, b in [('php', 'service'), ('wg', 'wp'), ('ng', 'dockerproxy'), ('anytls', 'tuic')]:
             self.assertEqual(overlay[a], overlay[b])
 
@@ -86,9 +86,9 @@ class ImageBundleTests(unittest.TestCase):
         # Обновление выполняет установленный код: образ контейнера, которого он
         # не знает, не должен отменять обновление, а в Compose он не попадает.
         newer = candidate(); newer['run'] += 1
-        for name in ('turn', 'call'): newer['images'][name] = bundle.REGISTRY + name + '@sha256:' + 'c' * 64
+        for name in ('future', 'later'): newer['images'][name] = bundle.REGISTRY + name + '@sha256:' + 'c' * 64
         self.assertEqual(newer, bundle.validate(newer))
-        self.assertNotIn(bundle.REGISTRY + 'turn@sha256:' + 'c' * 64, json.dumps(bundle.overlay(newer)))
+        self.assertNotIn(bundle.REGISTRY + 'future@sha256:' + 'c' * 64, json.dumps(bundle.overlay(newer)))
         active = self.root / 'update/image-bundle.json'
         bundle.atomic(active, bundle.canonical(candidate()))
         with patch.object(bundle, 'command', return_value=newer['source']): bundle.activate(self.root, newer)
@@ -100,9 +100,24 @@ class ImageBundleTests(unittest.TestCase):
             value = json.loads(json.dumps(newer))
             if mutation == 'missing': del value['images']['php']
             if mutation == 'name': value['images']['../x'] = bundle.REGISTRY + '../x@sha256:' + 'c' * 64
-            if mutation == 'digest': value['images']['turn'] = bundle.REGISTRY + 'php@sha256:' + 'c' * 64
+            if mutation == 'digest': value['images']['future'] = bundle.REGISTRY + 'php@sha256:' + 'c' * 64
             if mutation == 'many': value['images'].update({f'n{i}': bundle.REGISTRY + f'n{i}@sha256:' + 'c' * 64 for i in range(20)})
             with self.subTest(mutation=mutation), self.assertRaises(ValueError): bundle.validate(value)
+
+    def test_bundle_before_turn_and_call_is_accepted_only_as_previous(self):
+        # Выпуск с TURN и call заменяет комплект без их образов: тот остаётся
+        # для отката, а текущим без них быть не может.
+        old = candidate()
+        for name in ('turn', 'call'): del old['images'][name]
+        active = self.root / 'update/image-bundle.json'
+        bundle.atomic(active, bundle.canonical(old))
+        new = candidate(); new['run'] += 1
+        with patch.object(bundle, 'command', return_value=new['source']): bundle.activate(self.root, new)
+        self.assertEqual(new, bundle.read(active))
+        self.assertEqual(old, bundle.read(active.with_name('image-bundle.previous.json'), previous=True))
+        with self.assertRaises(ValueError): bundle.validate(old)
+        overlay = bundle.overlay(new)['services']
+        for name in ('turn', 'call'): self.assertEqual(overlay[name]['image'], new['images'][name])
 
     def test_bundle_without_snolc_is_accepted_only_as_previous(self):
         # Комплекты, выпущенные до возвращения snolc, нужны только для отката:

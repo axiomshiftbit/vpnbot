@@ -35,7 +35,7 @@ INCLUDES = ('include "/etc/nftables.d/vpnbot-origin.nft"',
 DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
 NAME = re.compile(r'[A-Za-z0-9_.:-]{1,15}\Z')
 SERVICES = frozenset(('php service dockerproxy ng up xr wg wg1 ad wp proxy ss np oc ovpn '
-                      'hy tt dnstt telemt ipsec anytls mieru tuic shadowtls snolc masque').split())
+                      'hy tt dnstt telemt ipsec anytls mieru tuic shadowtls snolc masque turn call').split())
 # Полная сверка с Docker запускает десятки процессов docker/nsenter/ip. Раньше
 # она шла каждые 2 с и на каждое событие Docker, включая exec_* от healthcheck,
 # и занимала ~20 % ядра. Теперь: по событиям, меняющим endpoint, и раз в

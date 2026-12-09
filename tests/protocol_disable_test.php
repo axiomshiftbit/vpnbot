@@ -7,6 +7,7 @@ class ProtocolDisableBot extends Bot
     public function __construct(string $root) {
         $this->protocolRoot = "$root/protocols";
         $this->protocolModulesFile = "$root/modules.json";
+        $this->composeFile = "$root/compose";
         $this->admin = true;
     }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) {
@@ -14,6 +15,9 @@ class ProtocolDisableBot extends Bot
         flock($lock, LOCK_EX);
         try { return $fn(); } finally { flock($lock, LOCK_UN); fclose($lock); }
     }
+    public string $composeFile;
+    // Включение TURN публикует его порт в override (turnEnsurePort).
+    protected function composeOverridePath(): string { return $this->composeFile; }
     public function getPacConf() { return self::PAC_DEFAULTS; }
     public function protocolModulesMenu(): void {}
     public function protocolMenu(string $protocol, string $id = '', int $page = 0): void {}

@@ -238,7 +238,7 @@ python3 scripts/ci_unit_tests.py --stage native --report /results/unit.json --lo
   # Both full off/on cycles, including shared IKEv2/L2TP and deleted TeleMT.
   (R/'module-cycle-results.json').unlink(missing_ok=True)
   run('module-cycles',['python3',str(R/'module-cycles.py')],timeout=1500)
-  rows=json.loads((R/'module-cycle-results.json').read_text());check('modules','full-module-cycles',len(rows)==357 and all(x['ok'] for x in rows));counts['modules']+=len(rows)
+  rows=json.loads((R/'module-cycle-results.json').read_text());check('modules','full-module-cycles',len(rows)==403 and all(x['ok'] for x in rows));counts['modules']+=len(rows)
   verify_images({s:candidate['images'][im] for s,im in ib.SERVICES.items()},'modules')
   # Regression found on a production server: settings/status say ON, Docker container vanished
   # during an external compose deployment. No toggle/settings change is sent.

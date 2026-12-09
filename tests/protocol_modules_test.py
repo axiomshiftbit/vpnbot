@@ -145,6 +145,56 @@ class ProtocolModulesTests(unittest.TestCase):
                     self.assertTrue(json.loads(self.status.read_text())['ok'])
                     self.assertEqual(b'synthetic credentials and settings\x00', saved.read_bytes())
 
+    def test_turn_and_call_directories_exist_before_their_containers_start(self):
+        # Docker создал бы отсутствующие каталоги томов от root, и nobody в
+        # контейнере не смог бы писать ссылки звонков.
+        self.state(modules.DEFAULTS)
+        with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
+            self.desired.write_text(json.dumps(modules.DEFAULTS | {'turn': True, 'call': True}))
+            modules.apply(self.root)
+        self.assertEqual([['up', '-d', '--no-deps', 'turn'], ['up', '-d', '--no-deps', 'call']],
+                         [call.args[1] for call in compose.call_args_list])
+        for path, mode in (('config/turn', 0o755), ('config/call', 0o750), ('config/call/state', 0o700)):
+            self.assertTrue((self.root / path).is_dir(), path)
+            self.assertEqual(mode, (self.root / path).stat().st_mode & 0o777 & ~0o022, path)
+        self.assertTrue(json.loads(self.status.read_text())['ok'])
+
+    def test_a_symlink_instead_of_a_directory_fails_only_that_service(self):
+        outside = self.root / 'outside'; outside.mkdir(mode=0o700)
+        (self.root / 'config/call').symlink_to(outside)
+        self.state(modules.DEFAULTS | {'oc': False})
+        with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
+            self.desired.write_text(json.dumps(modules.DEFAULTS | {'call': True}))
+            modules.apply(self.root)
+        status = json.loads(self.status.read_text())
+        self.assertEqual('operation_failed', status['errors']['call'])
+        self.assertNotIn(['up', '-d', '--no-deps', 'call'], [call.args[1] for call in compose.call_args_list])
+        self.assertEqual(['up', '-d', '--no-deps', 'oc'], compose.call_args_list[0].args[1])
+        self.assertEqual([], list(outside.iterdir()))
+        self.assertEqual(0o700, outside.stat().st_mode & 0o777)
+
+    def test_compose_prepares_directories_only_of_the_services_it_starts(self):
+        import os
+        previous = os.getcwd(); os.chdir(self.root); self.addCleanup(os.chdir, previous)
+        current = modules.DEFAULTS | {'turn': True, 'call': True}
+        done = subprocess.CompletedProcess([], 0)
+        with patch.object(modules.subprocess, 'run', return_value=done), patch.object(modules, 'prepare_dirs') as prepare, \
+                patch.dict(os.environ, {'VER': 'test'}):
+            modules.compose(current, ['up', '-d', '--no-deps', 'oc'])
+            self.assertEqual([], [c.args[1] for c in prepare.call_args_list if c.args[1] in ('turn', 'call')])
+            prepare.reset_mock()
+            modules.compose(current, ['up', '-d', '--no-deps', 'turn'])
+            self.assertEqual(['turn'], [c.args[1] for c in prepare.call_args_list])
+            prepare.reset_mock()
+            modules.compose(current, ['up', '-d', '--force-recreate'])
+            self.assertEqual({'turn', 'call'}, {c.args[1] for c in prepare.call_args_list} & {'turn', 'call'})
+            prepare.reset_mock()
+            modules.compose(current | {'call': False}, ['up', '-d'])
+            self.assertNotIn('call', [c.args[1] for c in prepare.call_args_list])
+            prepare.reset_mock()
+            modules.compose(current, ['ps', '-q', 'call'])
+            prepare.assert_not_called()
+
     def test_failed_stop_or_remove_is_reported_and_retried(self):
         for failed_action in ('stop', 'rm'):
             with self.subTest(failed_action=failed_action):

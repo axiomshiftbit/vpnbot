@@ -37,6 +37,8 @@ GO_TARGETS = {
     'protocol': {'usr/local/bin/sing-box', 'usr/local/bin/protocol-stats'},
     'mieru': {'usr/local/bin/mita', 'usr/local/bin/mieru-control'},
     'masque': {'usr/local/bin/xray'},
+    'turn': {'usr/local/bin/turn-server'},
+    'call': {'usr/local/bin/headless-vk-creator', 'usr/local/bin/headless-telemost-creator', 'usr/local/bin/headless-wbstream-creator'},
 }
 
 

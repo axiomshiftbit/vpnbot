@@ -100,6 +100,9 @@ COMPONENTS = [
     dict(name='Rust (TeleMT)', pin='dockerfile/telemt.dockerfile:RUST_VERSION', release='rust-lang/rust'),
     dict(name='Rust (shadowsocks)', pin='dockerfile/shadowsocks.dockerfile:RUST_VERSION', release='rust-lang/rust'),
     dict(name='snolc', pin='dockerfile/snolc.dockerfile:SNOLC_VERSION', release='owenewans/snolc'),
+    # TURN и call: только свежесть, у проектов нет CPE и объявлений GitHub.
+    dict(name='vk-turn-proxy', pin='dockerfile/turn.dockerfile:TURN_VERSION', release='cacggghp/vk-turn-proxy'),
+    dict(name='whitelist-bypass', pin='dockerfile/call.dockerfile:CALL_VERSION', release='kulikov0/whitelist-bypass'),
     # Только свежесть: у этих проектов нет ни CPE в NVD, ни объявлений GitHub,
     # либо это инструменты сборки, не попадающие в образ.
     dict(name='wgcf', pin='WGCF_VERSION', release='ViRb3/wgcf'),

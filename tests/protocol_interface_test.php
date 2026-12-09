@@ -44,6 +44,8 @@ class ProtocolInterfaceBot extends Bot {
     public function telemtWriteToml(string $toml): void {}
     protected function sessionApply(callable $fn) { $fn(); }
     public function getPacConf() { return self::PAC_DEFAULTS; }
+    public string $composeFile = '';
+    protected function composeOverridePath(): string { return $this->composeFile; }
     public function stashReply($r, array $state) { $_SESSION['reply'][$r['result']['message_id']] = $state + ['chat' => $this->input['chat']]; }
 }
 function uiLast(ProtocolInterfaceBot $bot): array {
@@ -74,7 +76,7 @@ function snolcDeniedUi(callable $call, string $name): void
 try {
     $bot = new ProtocolInterfaceBot($i, $root);
     $bot->protocolRoot = "$root/protocols"; $bot->protocolModulesFile = "$root/protocol-services.json";
-    $bot->upstreamFile = "$root/upstream.conf";
+    $bot->upstreamFile = "$root/upstream.conf"; $bot->composeFile = "$root/compose";
     file_put_contents($bot->upstreamFile, "#anytls\n# disabled\n#anytls\n");
     $modules = new ProtocolModules($bot->protocolModulesFile);
     $bot->protocolModulesMenu(); [$text, $buttons] = uiLast($bot);
@@ -89,11 +91,12 @@ try {
         $before = $modules->read();
         $bot->input['callback'] = "/protocolModules $key";
         $bot->action();
-        uiCheck($modules->read() === array_replace($before, [$key => false]), "$label: callback выключает только выбранный модуль");
+        // turn и call по умолчанию выключены: первое нажатие их включает.
+        uiCheck($modules->read() === array_replace($before, [$key => !$before[$key]]), "$label: callback переключает только выбранный модуль");
         [, $changedButtons] = uiLast($bot);
-        uiCheck(in_array('🔴 ' . $label, array_column(array_merge(...$changedButtons), 'text'), true), "$label: кнопка показывает отключение");
+        uiCheck(in_array(($before[$key] ? '🔴 ' : '🟢 ') . $label, array_column(array_merge(...$changedButtons), 'text'), true), "$label: кнопка показывает новое состояние");
         $bot->action();
-        uiCheck($modules->read() === $before, "$label: повторное нажатие включает модуль");
+        uiCheck($modules->read() === $before, "$label: повторное нажатие возвращает модуль");
         $bot->admin = false; $calls = count($bot->transport->calls);
         $bot->action();
         uiCheck($modules->read() === $before && count($bot->transport->calls) === $calls, "$label: чужое нажатие ничего не меняет");

@@ -132,6 +132,12 @@ try{
  $b->restoreBackupExtraFiles(['stlsserver.json'=>base64_encode('{"Enabled":1}'),'telemt/decoy/index.html'=>base64_encode('Custom decoy'),
  'warp/wgcf-profile.conf'=>base64_encode('synthetic-profile'),'sing.json'=>base64_encode('{"outbounds":[]}'),
  'warp/masque/device.json'=>base64_encode('{"id":"synthetic"}'),'warp/masque/key.pem'=>base64_encode('synthetic-key'),'warp/masque/license.sha256'=>base64_encode('mark')]);
+ // TURN и call: назначение и устройства идут в копию, cookies call — нет.
+ mkdir("$root/config/turn",0755);file_put_contents("$root/config/turn/target","wg1\n");
+ $callConf='{"platform":"telemost","resources":"moderate","devices":[{"id":"abcdef01","name":"Phone"}]}'."\n";
+ mkdir("$root/config/call",0750);file_put_contents("$root/config/call/call.json",$callConf);
+ file_put_contents("$root/config/call/cookies-telemost.json",'[{"name":"Session_id","value":"synthetic"}]');
+ (new ProtocolModules($b->protocolModulesFile))->setMany(['turn'=>true,'call'=>true]);
  $key=openssl_pkey_new(['private_key_bits'=>2048]);$csr=openssl_csr_new(['commonName'=>'example.test'],$key);$crt=openssl_csr_sign($csr,null,$key,1);
  openssl_pkey_export($key,$private);openssl_x509_export($crt,$public);
  file_put_contents("$root/certs/cert_private",$private);file_put_contents("$root/certs/cert_public",$public);
@@ -192,6 +198,9 @@ try{
  rtCheck($snapshot['ssl']===['private'=>$private,'public'=>$public],'TLS-пара в копии целиком');
  foreach(['pac','telemt_quota','extra_files','managed_protocols','hy_users','wg','wg1','ssl','ss','sl','xray','ad','tt','ovpn','ipsec'] as $section)rtCheck(array_key_exists($section,$snapshot),"Секция $section присутствует");
  foreach(['warp/masque/device.json','warp/masque/key.pem','warp/masque/license.sha256'] as $name)rtCheck(isset($snapshot['extra_files'][$name]),"Устройство WARP MASQUE в копии: $name");
+ rtCheck(base64_decode($snapshot['extra_files']['turn/target']??'')==="wg1\n" && base64_decode($snapshot['extra_files']['call/call.json']??'')===$callConf,'Назначение TURN и устройства call в копии');
+ rtCheck(!array_filter(array_keys($snapshot['extra_files']),static fn($n)=>str_contains($n,'cookies')),'Cookies call в копию не входят');
+ rtCheck(($snapshot['managed_protocols']['modules']['turn']??null)===true && ($snapshot['managed_protocols']['modules']['call']??null)===true,'Включённые TURN и call в модулях копии');
  // Неподтверждённая регистрация MASQUE в копию не идёт.
  touch("$root/warp/masque/.pending");rtCheck(!isset(json_decode($b->export(),true)['extra_files']['warp/masque/device.json']),'Неподтверждённое устройство MASQUE не сохраняется');
  $b->setPacConf(['language'=>'ru']);file_put_contents("$root/certs/cert_public",'changed');file_put_contents("$root/certs/cert_private",'changed');file_put_contents("$root/config/wg0.conf",'changed');file_put_contents("$root/config/wg1.conf",'changed');
@@ -199,11 +208,15 @@ try{
  file_put_contents("$root/warp/masque/device.json",'{"id":"other"}');file_put_contents("$root/config/xray.json",'{"inbounds":[{"settings":{"clients":[]}}],"outbounds":[],"routing":{"rules":[]}}');
  foreach (array_keys($nodeFiles) as $n) unlink("$root/nodes/c0ffee00/$n");
  rmdir("$root/nodes/c0ffee00");
+ file_put_contents("$root/config/turn/target","wg\n");unlink("$root/config/call/call.json");
  rtCheck($b->importFile($b->update)===true,'Полное восстановление возвращает успех');
  foreach ($nodeFiles as $n=>$v) rtCheck(file_get_contents("$root/nodes/c0ffee00/$n")===$v && (fileperms("$root/nodes/c0ffee00/$n")&0777)===0600,"Файл ноды $n восстановлен побайтно и закрыт");
  rtCheck((fileperms("$root/nodes/c0ffee00")&0777)===0700 && ($b->managedNodes()['c0ffee00']['backup_time']??0)===$confirmed['backup_time']
   && ($b->managedNodes()['c0ffee00']['confirmed_snapshot']??null)===$binding,'Каталог ноды закрыт, время и привязка копии восстановлены');
  rtCheck(file_get_contents("$root/config/ipv6-egress.json")===$localMarker,'Restore preserves this host IPv6 network marker');
+ rtCheck(file_get_contents("$root/config/turn/target")==="wg1\n" && (fileperms("$root/config/turn/target")&0777)===0644,'Назначение TURN восстановлено и читается контейнером (nobody)');
+ rtCheck(file_get_contents("$root/config/call/call.json")===$callConf && (fileperms("$root/config/call/call.json")&0777)===0600,'Устройства call восстановлены, файл закрыт');
+ rtCheck(is_file("$root/config/call/cookies-telemost.json"),'Восстановление не трогает cookies этого сервера');
  rtCheck($b->syncedDomain===$snapshot['pac']['domain'],'Маршруты протоколов применены после восстановления домена');
  $after=json_decode($b->export(),true,512,JSON_THROW_ON_ERROR);
  foreach(['pac','telemt_quota','extra_files','wg','wg1','ssl','ss','sl','xray','ad','tt'] as $section)rtCheck($after[$section]===$snapshot[$section],"$section: данные пережили полный цикл");

@@ -10,6 +10,7 @@ require_once __DIR__ . '/BotHysteria.php';
 require_once __DIR__ . '/BotAccessPolicies.php';
 require_once __DIR__ . '/BotServiceDiagnostics.php';
 require_once __DIR__ . '/BotServiceChecks.php';
+require_once __DIR__ . '/BotTurnCall.php';
 require_once __DIR__ . '/BotAccessBatch.php';
 require_once __DIR__ . '/BotAccessPreview.php';
 require_once __DIR__ . '/BotAccessGroups.php';
@@ -44,6 +45,7 @@ class Bot
     use BotAccessPolicies;
     use BotServiceDiagnostics;
     use BotServiceChecks;
+    use BotTurnCall;
     use BotAccessBatch;
     use BotAccessPreview;
     use BotAccessGroups;
@@ -331,6 +333,7 @@ class Bot
             'ad'    => '853',
             'dnstt' => '53/udp',
             'telemt' => '443',
+            'turn'  => '56000/udp',
         ];
     }
 
@@ -959,6 +962,30 @@ class Bot
                     if (isset($m[1])) $this->protocolModulesToggle($m[1]);
                     else $this->protocolModulesMenu();
                 }
+                break;
+            case $this->input['callback'] === '/turn':
+                $this->turnMenu();
+                break;
+            case preg_match('~^/turnTarget (wg|wg1)$~D', $this->input['callback'], $m):
+                $this->turnSetTarget($m[1]);
+                break;
+            case $this->input['callback'] === '/call':
+                $this->callMenu();
+                break;
+            case preg_match('~^/callPlatform (vk|telemost|wbstream)$~D', $this->input['callback'], $m):
+                $this->callSetPlatform($m[1]);
+                break;
+            case $this->input['callback'] === '/callDevice':
+                $this->callDevicePrompt();
+                break;
+            case preg_match('~^/callDeviceDelete ([0-9a-f]{8})$~D', $this->input['callback'], $m):
+                $this->callDeviceDelete($m[1]);
+                break;
+            case $this->input['callback'] === '/callCookies':
+                $this->callCookiesPrompt();
+                break;
+            case $this->input['callback'] === '/callCookiesDelete':
+                $this->callCookiesDelete();
                 break;
             case preg_match('~^/xp ([a-f0-9]{32})(?: (anytls|mieru|tuic|shadowtls|snolc|masque))?$~D', $this->input['callback'], $m):
                 $this->xrayProtocolsMenu($m[1], $m[2] ?? '');
@@ -9118,6 +9145,8 @@ NFT;
         $paths = [];
         foreach (['stlsserver.json', 'ss.acl', 'clash.json', 'sing.json', 'v2ray.json',
             'trusttunnel/hosts.toml', 'trusttunnel/rules.toml'] as $name) $paths[$name] = "$root/$name";
+        // TURN и call: назначение и устройства. Cookies call в копию не идут.
+        foreach (['turn/target', 'call/call.json'] as $name) $paths[$name] = "$root/$name";
         foreach (['index.html', 'loading.css'] as $name) $paths['telemt/decoy/' . $name] = $this->telemtDecoyDir . '/' . $name;
         $paths['webapp/override.html'] = dirname($this->htpasswd) . '/override.html';
         $panel = getenv('PANEL_DIR') ?: "$root/panel";
@@ -9293,8 +9322,14 @@ NFT;
                 // Запись может отказать уже после rename (например, на fsync).
                 $written[] = $path;
                 if (!$this->writePrivateKey($path, $body)) throw new RuntimeException($this->t('Не удалось восстановить дополнительный файл', 'Could not restore an additional file'));
-                if (str_ends_with($name, '.html') || str_ends_with($name, '.css')) {
+                if (str_ends_with($name, '.html') || str_ends_with($name, '.css') || $name === 'turn/target') {
                     if (!chmod($path, 0644)) throw new RuntimeException($this->t('Не удалось установить права страницы', 'Could not set the page permissions'));
+                }
+                // Контейнер call работает от nobody: свой файл он читает как владелец.
+                // posix в образе php нет: владелец нового файла — действующий uid процесса.
+                if ($name === 'call/call.json') clearstatcache(true, $path);
+                if ($name === 'call/call.json' && fileowner($path) === 0 && !chown($path, self::CALL_UID)) {
+                    throw new RuntimeException($this->t('Не удалось восстановить дополнительный файл', 'Could not restore an additional file'));
                 }
             }
             foreach ($retiredBefore as $directory => $_) {
@@ -9897,9 +9932,10 @@ NFT;
                 try { $this->syncManagedUpstreams(); }
                 catch (Throwable $error) { $failed('NGINX AnyTLS'); }
             }
-            if (array_key_exists('ports', $json)) {
+            $ports = $this->backupPortsToRestore($json);
+            if ($ports !== null) {
                 try {
-                    if ($this->restoreBackupPorts($json['ports'])) $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
+                    if ($this->restoreBackupPorts($ports)) $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
                 } catch (Throwable $error) { $failed('Ports'); }
             }
             foreach ($this->verifyBackupServices($json) as $protocol) $failed($protocol);
@@ -38375,6 +38411,12 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/changePort ovpn",
             ]],
         ];
+        if ($this->protocolModuleEnabled('turn')) {
+            $data[] = [[
+                'text'          => $this->i18n($p['turn']['enable'] ? 'on' : 'off') . ($p['turn']['enable'] ? ' ' . $p['turn']['port'] : ' port unavailable') . ' TURN',
+                'callback_data' => "/changePort turn",
+            ]];
+        }
         foreach (ManagedProtocol::NAMES as $protocol => $name) {
             $state = $this->protocolStore($protocol)->read();
             $enabled = $this->protocolModuleEnabled($protocol) && $state['enabled'];
@@ -38585,7 +38627,7 @@ DNS-over-HTTPS with IP:
     // хосте (scripts/protocol_modules.py apply_ports) пересоздаёт названные
     // сервисы тем же Compose, что make start, проверив, что новый порт свободен,
     // и откатив прежний, если контейнер с новым не поднялся.
-    public const PORT_APPLY_SERVICES = ['wg', 'wg1', 'ad', 'telemt', 'hy', 'tt', 'ovpn', 'ss', 'dnstt', 'ipsec'];
+    public const PORT_APPLY_SERVICES = ['wg', 'wg1', 'ad', 'telemt', 'hy', 'tt', 'ovpn', 'ss', 'dnstt', 'ipsec', 'turn'];
 
     protected function portApplyFile(string $name): string
     {
@@ -38673,7 +38715,7 @@ DNS-over-HTTPS with IP:
     public function portApplyNotes(): array
     {
         $names = ['wg' => 'WireGuard', 'wg1' => 'WireGuard 1', 'ad' => 'AdGuard DoT', 'telemt' => 'TeleMT',
-            'hy' => 'Hysteria', 'tt' => 'TrustTunnel', 'ovpn' => 'OpenVPN', 'ss' => 'Shadowsocks', 'dnstt' => 'dnstt', 'ipsec' => 'IPsec'];
+            'hy' => 'Hysteria', 'tt' => 'TrustTunnel', 'ovpn' => 'OpenVPN', 'ss' => 'Shadowsocks', 'dnstt' => 'dnstt', 'ipsec' => 'IPsec', 'turn' => 'TURN'];
         $request = $this->portApplyRead('request');
         $status  = $this->portApplyRead('status');
         if (!isset($request['id'])) return [[], false];

@@ -308,9 +308,16 @@ trait BotProtocols
         return $missing;
     }
 
+    /** Модули, которых нет в копиях до их появления: в копии только включённые. */
+    public const BACKUP_OPTIONAL_MODULES = ['turn', 'call'];
+
     public function exportManagedProtocols(): array
     {
-        $out = ['modules' => (new ProtocolModules($this->protocolModulesFile))->read(), 'protocols' => [], 'certificates' => []];
+        $modules = (new ProtocolModules($this->protocolModulesFile))->read();
+        // Выключенные TURN и call не пишутся: такую копию принимают и версии до
+        // них (неизвестный модуль там — отказ). При восстановлении их нет — выключены.
+        foreach (self::BACKUP_OPTIONAL_MODULES as $key) if (!$modules[$key]) unset($modules[$key]);
+        $out = ['modules' => $modules, 'protocols' => [], 'certificates' => []];
         foreach (ManagedProtocol::NAMES as $protocol => $_) {
             $store = $this->protocolStore($protocol);
             if (!is_file($store->directory() . '/desired.json')) continue;
@@ -412,7 +419,7 @@ trait BotProtocols
         if ($certificates) $this->restoreBackupTree($certificates, $this->protocolCertRoot);
         foreach ($data['protocols'] as $protocol => $snapshot) $this->protocolStore($protocol)->restore($snapshot);
         $modules = new ProtocolModules($this->protocolModulesFile);
-        $modules->setMany($data['modules']);
+        $modules->setMany($data['modules'] + array_fill_keys(self::BACKUP_OPTIONAL_MODULES, false));
         if ($syncUpstreams) $this->syncManagedUpstreams();
     }
 
@@ -468,7 +475,9 @@ trait BotProtocols
             if (isset(ManagedProtocol::NAMES[$key])) continue;
             $blocked = $settings[$key] && !$modules->enabled($key);
             $hint = $blocked ? ($key === 'ipsec' ? $this->t(' · IKEv2 и L2TP выключены', ' · IKEv2 and L2TP are off') : $this->t(' · IPsec выключен', ' · IPsec is off')) : '';
-            $buttons[] = [['text' => ($blocked ? '🟡 ' : ($settings[$key] ? '🟢 ' : '🔴 ')) . $label . $hint, 'callback_data' => "/protocolModules $key"]];
+            $row = [['text' => ($blocked ? '🟡 ' : ($settings[$key] ? '🟢 ' : '🔴 ')) . $label . $hint, 'callback_data' => "/protocolModules $key"]];
+            if ($settings[$key] && in_array($key, ['turn', 'call'], true)) $row[] = ['text' => '⚙️ ' . $this->t('Настройки', 'Settings'), 'callback_data' => "/$key"];
+            $buttons[] = $row;
         }
         foreach (ManagedProtocol::NAMES as $key => $label) {
             $buttons[] = [['text' => ($settings[$key] ? '🟢 ' : '🔴 ') . $label, 'callback_data' => "/protocol $key"]];
@@ -521,7 +530,11 @@ trait BotProtocols
             if (!isset(ProtocolModules::DEFAULTS[$module]) || (isset(ManagedProtocol::NAMES[$module]) && $module !== 'masque')) return;
             if ($module === 'masque') $this->toggleManagedProtocol($module);
             elseif ($module === 'telemt') $this->toggleTelemtService();
-            else $modules->toggle($module);
+            else {
+                // Без опубликованного порта TURN бесполезен: при включении — 56000/udp, как у wg.
+                if ($module === 'turn' && !$modules->read()['turn']) $this->turnEnsurePort();
+                $modules->toggle($module);
+            }
             $this->protocolModulesMenu();
             // Ответ сразу: дождаться хоста и перерисовать меню с итогом.
             if ($this->awaitProtocolModules()) $this->protocolModulesMenu();
