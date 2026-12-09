@@ -240,7 +240,7 @@ networks:
     run('python3', 'scripts/protocol_modules.py', 'fresh-minimal', cwd=BOT)
     if json.loads((BOT / 'config/protocol-services.json').read_text()) != {
             n: n == 'telemt' for n in ('oc', 'ovpn', 'tt', 'hy', 'ss', 'dnstt', 'telemt', 'ipsec', 'ikev2', 'l2tp',
-                                       'anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque')}:
+                                       'anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque', 'turn', 'call')}:
         raise RuntimeError('fresh installation must enable TeleMT only')
     config = json.loads(run('docker', 'compose', '--profile', '*', '--env-file', '.env',
                             '--env-file', 'override.env', 'config', '--format', 'json', cwd=BOT))
