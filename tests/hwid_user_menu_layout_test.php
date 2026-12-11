@@ -23,6 +23,9 @@ class HwidLayoutBot extends Bot
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->alert = $notify ? (string) $textNotify : ''; return []; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function getPacConf() { return ['hwid_limit_enabled' => $this->globalHwid, 'hwid_device_count' => 1]; }
+    public function pacConfUpdate(callable $fn) {
+        $pac = $this->getPacConf(); $fn($pac); $this->globalHwid = (bool) $pac['hwid_limit_enabled'];
+    }
     public function getHwidDevicesByUser($uid) { return $this->devices; }
     protected function sessionApply(callable $fn) { return null; }
     protected function getHwidTokenScope($index) { return 'scope'; }
@@ -81,7 +84,25 @@ $check(!empty($client['hwid_disabled']) && empty($client['hwid_enabled']) && $of
 $b->hwidUserToggle(0, 'default');
 $client = $b->xr['inbounds'][0]['settings']['clients'][0];
 $check(!isset($client['hwid_disabled']) && !isset($client['hwid_enabled']) && $client['hwid_limit'] === 2
-    && $offers('on') && $offers('off') && !$offers('default'), 'an inheriting client can choose either override without changing the individual count');
+    && !$offers('on') && $offers('off') && !$offers('default'), 'an inheriting client follows global on and can disable protection without changing its count');
+foreach (['ru', 'en'] as $language) {
+    $display = new HwidLayoutBot($i, $language);
+    foreach (['off', 'on'] as $mode) {
+        $display->toggleHwidLimit(null, $mode);
+        $display->toggleHwidLimit(null, $mode);
+        $switch = $display->rows[0][0];
+        $check($display->globalHwid === ($mode === 'on') && str_contains($switch['text'], $mode === 'on' ? '🟢' : '🔴')
+            && $switch['callback_data'] === '/toggleHwidLimit ' . ($mode === 'on' ? 'off' : 'on'), "$language: a repeated global button preserves its requested mode");
+    }
+    foreach ([false, true] as $global) foreach (['default', 'on', 'off'] as $mode) {
+        $display->globalHwid = $global;
+        $display->hwidUserToggle(0, $mode);
+        $enabled = $mode === 'default' ? $global : $mode === 'on';
+        $switches = array_values(array_filter(array_merge(...$display->rows), static fn($button) => preg_match('~^/hwidUserToggle 0 (?:on|off)(?: |$)~', $button['callback_data'])));
+        $check(count($switches) === 1 && str_contains($switches[0]['text'], $enabled ? '🟢' : '🔴')
+            && str_starts_with($switches[0]['callback_data'], '/hwidUserToggle 0 ' . ($enabled ? 'off' : 'on') . ' !'), "$language: one indicator reflects effective protection for $mode");
+    }
+}
 $check($i['set hwid devices count']['ru'] === 'Устройств по умолчанию' && $i['client hwid devices count']['ru'] === 'Устройств для клиента', 'default and client labels differ');
 foreach (['ru' => ['on' => 'включена', 'off' => 'выключена', 'default' => 'общую настройку'],
           'en' => ['on' => 'enabled', 'off' => 'disabled', 'default' => 'global HWID setting']] as $language => $states) {

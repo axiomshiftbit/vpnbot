@@ -345,7 +345,7 @@ class Bot
     {
         $this->administrativeUpdate = true;
         try { return $this->processUpdate($data); }
-        finally { $this->administrativeUpdate = false; }
+        finally { $this->administrativeUpdate = false; $this->chatNavigationActive = false; }
     }
 
     // Язык и размер страницы из pac.json. В polling (init.php) один объект Bot
@@ -1520,8 +1520,8 @@ class Bot
             case preg_match('~^/hwidLimit$~', $this->input['callback'], $m):
                 $this->hwidLimit();
                 break;
-            case preg_match('~^/toggleHwidLimit(?: (\w+))?$~', $this->input['callback'], $m):
-                $this->toggleHwidLimit($m[1] ?? null);
+            case preg_match('~^/toggleHwidLimit(?: (xray))?(?: (on|off))?$~', $this->input['callback'], $m):
+                $this->toggleHwidLimit($m[1] ?? null, $m[2] ?? null);
                 break;
             case preg_match('~^/setHwidDevices(?: (\w+))?$~', $this->input['callback'], $m):
                 $this->setHwidDevices($m[1] ?? null);
@@ -24681,8 +24681,8 @@ DNS-over-HTTPS with IP:
 
         $data[] = [
             [
-                'text'          => $this->i18n($enabled ? 'on' : 'off'),
-                'callback_data' => '/toggleHwidLimit',
+                'text'          => $this->i18n('hwid limit') . ' ' . $this->i18n($enabled ? 'on' : 'off'),
+                'callback_data' => '/toggleHwidLimit ' . ($enabled ? 'off' : 'on'),
             ],
         ];
         $data[] = [
@@ -24707,10 +24707,10 @@ DNS-over-HTTPS with IP:
         );
     }
 
-    public function toggleHwidLimit($context = null)
+    public function toggleHwidLimit($context = null, ?string $mode = null)
     {
-        $this->pacConfUpdate(function (&$pac) {
-            $pac['hwid_limit_enabled'] = !empty($pac['hwid_limit_enabled']) ? 0 : 1;
+        $this->pacConfUpdate(function (&$pac) use ($mode) {
+            $pac['hwid_limit_enabled'] = (int) ($mode === null ? empty($pac['hwid_limit_enabled']) : $mode === 'on');
             if (!empty($pac['hwid_limit_enabled']) && empty($pac['hwid_device_count'])) {
                 $pac['hwid_device_count'] = 1;
             }
@@ -24727,7 +24727,7 @@ DNS-over-HTTPS with IP:
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите число устройств HWID", "@{$this->input['username']} enter hwid devices count"),
+            $this->i18n('hwid notice') . "\n\n" . $this->t('Введите число устройств по умолчанию.', 'Enter the default device count.'),
             $this->input['message_id'],
             reply: $this->t('введите число устройств HWID', 'enter hwid devices count'),
         );
@@ -24747,7 +24747,6 @@ DNS-over-HTTPS with IP:
         $this->pacConfUpdate(function (&$pac) use ($count) {
             $pac['hwid_device_count'] = $count;
         });
-        $this->send($this->input['chat'], $this->i18n('hwid notice'), $this->input['message_id']);
         if ($context === 'xray') {
             $this->xray();
         } else {
@@ -28343,8 +28342,10 @@ DNS-over-HTTPS with IP:
             $c['inbounds'][0]['settings']['clients'][$i]['protocol_source'] = ManagedProtocol::xraySource($c['inbounds'][0]['settings']['clients'][$i]);
             $c['inbounds'][0]['settings']['clients'][$i]['subtoken'] = bin2hex(random_bytes(16));
             $slot = $c['inbounds'][0]['settings']['clients'][$i]['device_slot'] ?? '';
-            if (isset($c['vpnbot_devices'][$slot])) self::invalidateDeviceLink($c['vpnbot_devices'][$slot]);
+            $previousPlace = $c['vpnbot_devices'][$slot] ?? null;
+            if ($previousPlace) self::invalidateDeviceLink($c['vpnbot_devices'][$slot]);
             $this->saveXray($c);
+            if (($previousPlace['state'] ?? '') === 'pending') $this->dismissDeviceNotice($previousPlace);
             $done = true;
         }
         // The new token only changes the (hidden) href of the sub links — the
@@ -29520,7 +29521,8 @@ DNS-over-HTTPS with IP:
 
     public function delxr($i, $menu = true, ?string $expectedSource = null)
     {
-        $remove = fn() => $this->withXrayApplyLock(function () use ($i, $expectedSource) {
+        $removedPlace = null;
+        $apply = function () use ($i, $expectedSource, &$removedPlace) {
             if (!$this->xrayClientMatches((int) $i)) return false;
             $r = $this->getXray();
             $client = $r['inbounds'][0]['settings']['clients'][$i] ?? null;
@@ -29531,6 +29533,10 @@ DNS-over-HTTPS with IP:
             catch (XrayStatsUnavailable $error) { $before = null; }
             $st = $before ?? [];
             unset($r['inbounds'][0]['settings']['clients'][$i], $st['users'][$i], $st['group_epochs'][ManagedProtocol::xraySource($client)]);
+            if (isset($client['device_slot'])) {
+                $removedPlace = $r['vpnbot_devices'][$client['device_slot']] ?? null;
+                unset($r['vpnbot_devices'][$client['device_slot']]);
+            }
             // restartXray переиндексирует клиентов и сворачивает session в
             // global. Счётчики должны иметь тот же порядок до его вызова.
             $rows = $st['users'] ?? []; $st['users'] = [];
@@ -29554,9 +29560,11 @@ DNS-over-HTTPS with IP:
             $this->deleteWarpClient($client['email'] ?? '');
             $this->adguardXrayClients();
             return true;
-        });
+        };
+        $remove = fn() => $this->withXrayApplyLock($apply);
         $ok = isset($this->heldLocks['xray']) ? $remove() : $this->withLock('xray', $remove);
         if ($menu) {
+            if ($ok) $this->dismissDeviceNotice($removedPlace);
             if (!$ok) $this->send($this->input['chat'], $this->t('Удаление пользователя Xray не подтверждено. Проверьте состояние пользователя.', 'Xray user deletion is unconfirmed. Check the user state.'));
             $this->xray();
         }
@@ -31845,7 +31853,7 @@ DNS-over-HTTPS with IP:
             ],
             [
                 'text'          => $this->i18n('hwid limit') . ': ' . $this->i18n($hwidEnabled ? 'on' : 'off') . " ({$defaultHwids})",
-                'callback_data' => '/toggleHwidLimit xray',
+                'callback_data' => '/toggleHwidLimit xray ' . ($hwidEnabled ? 'off' : 'on'),
             ],
         ];
         $data[] = [
@@ -32936,7 +32944,8 @@ DNS-over-HTTPS with IP:
         $data[] = $qrButtons;
         $data[] = [
             [
-                'text'          => $this->i18n('hwid limit') . ': ' . ($hwidLimit ?: $this->i18n('off')) . ' (' . count($devices) . ')',
+                'text'          => $this->i18n('hwid limit') . ' ' . $this->i18n($hwidLimit ? 'on' : 'off')
+                    . ($hwidLimit ? ' ' . $hwidLimit : '') . ' (' . count($devices) . ')',
                 'callback_data' => "/hwidUser $i",
             ],
         ];
@@ -33642,8 +33651,8 @@ DNS-over-HTTPS with IP:
         $data = [[['text' => '↻ ' . $this->t('Обновить', 'Refresh'), 'callback_data' => "/hwidUser {$i}_$page"]]];
         // One button per row: two long labels did not fit side by side.
         if (empty($client['exit_relay'])) {
-            if (empty($client['hwid_enabled'])) $data[] = [['text' => $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i on"]];
-            if (empty($client['hwid_disabled'])) $data[] = [['text' => $this->t('Выключить для клиента', 'Disable for client'), 'callback_data' => "/hwidUserToggle $i off"]];
+            $data[] = [['text' => $this->i18n('hwid limit') . ' ' . $this->i18n($limit ? 'on' : 'off'),
+                'callback_data' => "/hwidUserToggle $i " . ($limit ? 'off' : 'on')]];
             if ($ownMode) $data[] = [['text' => $this->t('Проверка как в общем меню', 'Use global HWID setting'), 'callback_data' => "/hwidUserToggle $i default"]];
         }
         $own = (int) ($client['hwid_limit'] ?? 0);
@@ -33764,7 +33773,7 @@ DNS-over-HTTPS with IP:
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите число устройств HWID", "@{$this->input['username']} enter hwid devices count"),
+            $this->i18n('hwid notice') . "\n\n" . $this->t('Введите число устройств для клиента или 0, чтобы использовать общее значение.', 'Enter the device count for this client or 0 to use the default.'),
             $this->input['message_id'],
             reply: $this->t('введите число устройств HWID', 'enter hwid devices count'),
         );
@@ -33797,7 +33806,6 @@ DNS-over-HTTPS with IP:
             unset($xray['inbounds'][0]['settings']['clients'][$i]['hwid_limit']);
         }
         $this->saveXray($xray);
-        $this->send($this->input['chat'], $this->i18n('hwid notice'), $this->input['message_id']);
         $this->hwidUserLocked($i);
     }
 

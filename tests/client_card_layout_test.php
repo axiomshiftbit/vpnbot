@@ -55,6 +55,7 @@ class CardLayoutBot extends Bot
         VlessEncryption::applyServer($this->testXr, $this->testPac);
     }
     public function getPacConf() { return $this->testPac; }
+    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function getXray() { return $this->testXr; }
     public function getDomain($cdn = false) { return 'vpn.example.test'; }
     public function getHashBot($notset = false) { return '12345678'; }
@@ -139,9 +140,23 @@ $bot = new CardLayoutBot($i, 'off', false);
 $bot->testPac['hwid_limit_enabled'] = false;
 $assignedRelay = 'Реле & # 🇷🇺';
 $bot->testXr['inbounds'][0]['settings']['clients'][0]['operator_route'] = $assignedRelay;
-$bot->testXr['inbounds'][0]['settings']['clients'][0]['hwid_enabled'] = 1;
 $capture = new CardCaptureTransport();
 $bot->transport = $capture;
+foreach ([false, true] as $global) foreach (['default', 'on', 'off'] as $mode) {
+    $bot->testPac['hwid_limit_enabled'] = $global;
+    $client = &$bot->testXr['inbounds'][0]['settings']['clients'][0];
+    $client['hwid_enabled'] = $mode === 'on';
+    $client['hwid_disabled'] = $mode === 'off';
+    unset($client);
+    $capture->calls = [];
+    $bot->userXr(0);
+    $buttons = array_merge(...json_decode($capture->calls[0][1]['reply_markup'], true)['inline_keyboard']);
+    $hwid = array_values(array_filter($buttons, static fn($button) => str_starts_with($button['callback_data'] ?? '', '/hwidUser 0 !')));
+    cardAssert(count($hwid) === 1 && str_contains($hwid[0]['text'], ($mode === 'default' ? $global : $mode === 'on') ? '🟢' : '🔴'), 'Цвет на карточке отражает действующую защиту клиента');
+}
+$bot->testPac['hwid_limit_enabled'] = false;
+unset($bot->testXr['inbounds'][0]['settings']['clients'][0]['hwid_disabled']);
+$bot->testXr['inbounds'][0]['settings']['clients'][0]['hwid_enabled'] = 1;
 foreach ([1, 2] as $format) {
     $capture->calls = [];
     $bot->qrXray(0, $format);

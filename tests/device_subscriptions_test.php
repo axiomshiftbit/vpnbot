@@ -26,8 +26,9 @@ final class DeviceTestBot extends Bot
     public function xray($page = 0) {}
     public function saveXray(array $x): void { $this->x = $x; }
     public function restartXray($x,$norestart=false) {
+        if (!$this->apply) return false;
         $x['inbounds'][0]['settings']['clients'] = array_values($x['inbounds'][0]['settings']['clients']);
-        $this->x = $x; return $this->apply; }
+        $this->x = $x; return true; }
     public function linkXray($i,$s=false) { return 'vless://' . $this->x['inbounds'][0]['settings']['clients'][$i]['id'] . '@vpn.example.test:443#test'; }
     public function subscription($return=false) {
         $slot = is_array($return) ? $return['approved_device'] : null;
@@ -37,6 +38,7 @@ final class DeviceTestBot extends Bot
         if (($_GET['t'] ?? '') === 's') return json_encode(['outbounds'=>[['tag'=>'proxy', 'protocol'=>'vless', 'settings'=>['vnext'=>[['users'=>[['id'=>$uuid]]]]]]]]);
         return json_encode(['proxies'=>[['type'=>'vless', 'uuid'=>$uuid, 'name'=>'test', 'server'=>'vpn.example.test', 'port'=>443]]]);
     }
+    /** Captures both new messages and edits so tests can assert which Telegram method ran. */
     public array $sent = [];
     public array $updated = [];
     public array $exitStub = [];
@@ -45,13 +47,25 @@ final class DeviceTestBot extends Bot
     public array $requests = [];
     public function request($method, $data, $json = false) { $this->requests[] = [$method, $data]; return []; }
     public function exitNodes(?array $p = null): array { return $this->exitStub ?: parent::exitNodes($p); }
-    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->updated = ['text' => (string) $text, 'button' => $button]; }
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') {
+        $this->sent[] = $this->updated = ['method' => 'editMessageText', 'id' => $message_id, 'chat' => (string) $chat, 'text' => (string) $text, 'button' => $button];
+        return ['ok' => true, 'result' => ['message_id' => $message_id]];
+    }
+    public function session() {}
+    protected function sessionApply(callable $fn) { return $fn(); }
+    public array $ledger = [];
+    public function captureAccessGroupUsage(): void {}
+    public function getXrayStats() { return $this->ledger; }
+    public function setXrayStats($stats) { $this->ledger = $stats; return true; }
+    public function deleteHwidUser($uid) {}
+    public function deleteWarpClient($email) {}
+    public function adguardXrayClients() {}
     public array $photos = [];
     public array $stashed = [];
     public function sendPhoto($chat, $id_url_cFile, $caption = false, $to = false) { $this->photos[] = ['chat' => (string) $chat, 'caption' => (string) $caption]; }
     public function stashReply($r, array $state) { $this->stashed[] = $state; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) {
-        $this->sent[] = ['chat' => (string) $chat, 'text' => (string) $text, 'button' => $button];
+        $this->sent[] = ['method' => 'sendMessage', 'chat' => (string) $chat, 'text' => (string) $text, 'button' => $button];
     }
     /** One Telegram update from the current person, as text or as a button press. */
     public function telegram(string $text, bool $callback = false): bool {
@@ -321,7 +335,7 @@ foreach (['invited'=>'c', 'pending'=>'d', 'applying'=>'r', 'active'=>'r', 'revok
     $record = $paused->x['vpnbot_devices'][$pauseSlot];
     $nonce = $state === 'invited' ? substr($record['token_hash'], 0, 16) : $record['request'];
     dsCheck(str_contains($menu['text'], 'HWID') && in_array("dev:$action:$pauseSlot:$nonce", $actions, true)
-        && count($actions) === 3, "paused $state offers only the permitted cleanup and navigation");
+        && !array_filter($actions, static fn($command) => !in_array($command, ["dev:$action:$pauseSlot:$nonce", "dev:x:$pauseSlot:o0", 'dev:list:0', 'dev:help:0', '/deviceAdmin', '/menu'], true)), "paused $state offers only the permitted cleanup and navigation");
     foreach (['m','w'] as $button) {
         dsCheck($paused->telegram("dev:$button:$pauseSlot", true) && !str_contains($paused->sent[0]['text'], '/deviceage')
             && !str_contains($paused->sent[0]['text'], '/devicehwid'), 'old button cannot request input for a prohibited action');
@@ -430,7 +444,10 @@ dsCheck($tg->telegram("dev:x:$tablet", true) && isset($tg->x['vpnbot_devices'][$
 dsCheck($tg->telegram("/devicegrant 600 extra") && count($tg->x['vpnbot_devices']) === $count && $tg->sent === [], 'owner cannot grant');
 foreach (['/device', "/devices@VPNBot", "/devices\n"] as $text) dsCheck($tg->telegram($text) && str_contains($tg->sent[0]['text'], 'realme'), 'owner menu: ' . json_encode($text));
 $tg->person('500', true);
-dsCheck($tg->telegram("dev:x:$tablet", true) && !isset($tg->x['vpnbot_devices'][$tablet]), 'admin removes an unused place');
+dsCheck($tg->telegram("dev:x:$tablet", true) && isset($tg->x['vpnbot_devices'][$tablet]), 'a cached remove button opens confirmation');
+$confirm = $tg->sent[0]['button'][0][0]['callback_data'];
+dsCheck($tg->telegram($confirm, true) && !isset($tg->x['vpnbot_devices'][$tablet])
+    && array_column($tg->sent, 'method') === ['editMessageText'], 'admin confirms unused place removal on the same screen');
 $tg->person('600');
 $realme = array_keys($tg->x['vpnbot_devices'])[0];
 foreach (['ru' => 'ПУБЛИЧНЫЙ_КЛЮЧ', 'en' => 'PUBLIC_KEY'] as $language => $placeholder) {
@@ -463,9 +480,43 @@ dsCheck(count($tg->sent) === 1 && $tg->sent[0]['chat'] === '600' && str_contains
 (new ReflectionMethod(Bot::class, 'notifyDevicePending'))->invoke($tg);
 dsCheck(count($tg->sent) === 1, 'one notice per registration');
 dsCheck($tg->deviceDocument($realmePath, 'GET', 'f0aa7ccc4a5a1316')[0] === 403 && $tg->telegram("dev:a:$realme:" . $pending['request'], true)
-    && count($tg->sent) === 2 && $tg->deviceDocument($realmePath, 'GET', 'f0aa7ccc4a5a1316')[0] === 200, 'approval from the notice opens the profile');
+    && count($tg->sent) === 1 && $tg->deviceDocument($realmePath, 'GET', 'f0aa7ccc4a5a1316')[0] === 200, 'approval from the notice opens the profile with one response');
 $tg->person('500', true);
 dsCheck($tg->telegram("dev:x:$realme", true) && isset($tg->x['vpnbot_devices'][$realme]), 'approved place is not removed by the admin list');
+// Removing a previously revoked place must also remove its retained Xray client.
+$removal = new DeviceTestBot;
+$removal->person('800', true);
+$place = $removal->allocateDevice('800', 'Phone');
+$removal->deviceInvite($place, 'happ');
+$urlPath = substr(parse_url($removal->url, PHP_URL_PATH), strlen('/pactest/device/'));
+$removal->deviceDocument($urlPath, 'GET', 'fixture-phone');
+$request = $removal->x['vpnbot_devices'][$place]['request'];
+$removal->deviceDecision($place, $request, 'approve');
+$removal->telegram("dev:x:$place:o0", true);
+$oldConfirm = $removal->sent[0]['button'][0][0]['callback_data'];
+dsCheck($removal->deviceDocument($urlPath, 'GET', 'fixture-phone')[0] === 200, 'opening removal confirmation keeps the subscription working');
+$removal->deviceDecision($place, $request, 'revoke');
+$removal->telegram($oldConfirm, true);
+dsCheck(isset($removal->x['vpnbot_devices'][$place]) && str_contains($removal->sent[0]['text'], 'изменилось'), 'old confirmation cannot remove a changed place');
+$neighbor = ['email' => 'neighbor', 'id' => 'stored-neighbor', 'subtoken' => 'neighbor-token'];
+$removal->x['inbounds'][0]['settings']['clients'][] = $neighbor;
+$removal->ledger = ['users' => [1 => ['used' => 20], 2 => ['used' => 30]]];
+$removal->telegram("dev:x:$place:o0", true);
+$confirm = $removal->sent[0]['button'][0][0]['callback_data'];
+$removal->person('800');
+$removal->telegram($confirm, true);
+dsCheck($removal->sent === [] && isset($removal->x['vpnbot_devices'][$place]), 'an owner cannot replay an administrator confirmation');
+$removal->person('800', true);
+$removal->apply = false;
+$snapshot = [$removal->x, $removal->ledger];
+$removal->telegram($confirm, true);
+dsCheck([$removal->x, $removal->ledger] === $snapshot && str_contains($removal->sent[0]['text'], 'не подтвердил удаление'), 'failed Xray apply preserves the place, clients and counters');
+$removal->apply = true;
+$removal->telegram($confirm, true);
+dsCheck(!isset($removal->x['vpnbot_devices'][$place]) && $removal->x['inbounds'][0]['settings']['clients'][1] === $neighbor
+    && $removal->ledger['users'] === [1 => ['used' => 30]] && $removal->deviceDocument($urlPath, 'GET', 'fixture-phone')[0] === 404, 'revoked place deletion removes its account and preserves the neighboring account and usage');
+$removal->telegram($confirm, true);
+dsCheck(array_column($removal->sent, 'method') === ['editMessageText'] && str_contains($removal->sent[0]['text'], 'уже удалено'), 'a repeated removal redraws the same menu');
 // A person without Telegram: the administrator owns the place, gets 24 hours, a QR code and pre-binding.
 $tg->person('500', true);
 $edge = 'dev:s:' . substr(hash('sha256', 'edge-SPB'), 0, 8);
@@ -656,14 +707,34 @@ try {
 } finally {
     foreach (array_filter($ageKeys) as [$identity]) @unlink($identity);
 }
-// Many idle places split into several messages under Telegram's limits, mandatory HWID included.
+// Pagination retains one screen and reaches all places for both application policies.
 foreach ([true, false] as $strict) {
     $menu = new DeviceTestBot; $menu->strict = $strict; $menu->person('900');
     for ($n = 1; $n <= 40; $n++) $menu->x['vpnbot_devices'][sprintf('%016x', $n)] = ['owner' => '900', 'name' => "Phone $n", 'relay' => '', 'state' => 'idle'];
-    (new ReflectionMethod(Bot::class, 'deviceOwnerMenu'))->invoke($menu);
-    $buttons = array_map(static fn($m) => array_sum(array_map('count', $m['button'] ?: [])), $menu->sent);
-    dsCheck(count($menu->sent) > 1 && max($buttons) <= 100 && array_sum($buttons) === 40 * ($strict ? 3 : 5) + 2
-        && max(array_map(static fn($m) => mb_strlen($m['text']), $menu->sent)) <= 4096, 'owner menu splits 40 idle places' . ($strict ? ' with mandatory HWID' : ''));
+    $menu->x['vpnbot_devices']['aaaaaaaaaaaaaaaa'] = ['owner' => '901', 'name' => 'Other owner', 'relay' => '', 'state' => 'idle'];
+    $seen = [];
+    for ($page = 0; $page < 10; $page++) {
+        $menu->telegram("dev:list:$page", true);
+        [$screen] = $menu->sent;
+        $actions = array_column(array_merge(...$screen['button']), 'callback_data');
+        foreach (preg_grep('~^dev:p:~', $actions) as $action) $seen[] = substr($action, 6);
+        dsCheck(array_column($menu->sent, 'method') === ['editMessageText'] && $screen['id'] === 1
+            && in_array("dev:list:$page", $actions, true) && ($page === 9 || in_array('dev:list:' . ($page + 1), $actions, true))
+            && count(preg_grep('~^dev:[pmhgj]:~', $actions)) === 4 * ($strict ? 3 : 5)
+            && !str_contains($screen['text'], 'Other owner') && count($actions) <= 100 && mb_strlen($screen['text']) <= 4096,
+            'owner pages use a single edited message and show only the allowed apps');
+    }
+    dsCheck(count(array_unique($seen)) === 40, 'every owner place is reachable');
+    $menu->person('900', true);
+    $menu->telegram('dev:admin:5', true);
+    $last = $menu->sent[0]['button'];
+    $remove = array_values(preg_grep('~^dev:x:~', array_column(array_merge(...$last), 'callback_data')))[0];
+    $menu->telegram($remove, true);
+    $confirm = $menu->sent[0]['button'][0][0]['callback_data'];
+    $menu->telegram($confirm, true);
+    $actions = array_column(array_merge(...$menu->sent[0]['button']), 'callback_data');
+    dsCheck(in_array('dev:admin:4', $actions, true) && !in_array('dev:admin:5', $actions, true) && count($menu->x['vpnbot_devices']) === 40,
+        'deleting the final item of an admin page returns to the last populated page');
 }
 $tg->requests = [];
 $tg->setcommands([]);

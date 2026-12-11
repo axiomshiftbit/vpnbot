@@ -43,12 +43,114 @@ class NavigationBot extends Bot {
     }
     public function stop() { $this->chatNavigationActive=false; }
 }
+// Use normal Telegram update dispatch, sessions and message cleanup with an in-memory Bot API.
+class DeviceNavigationBot extends NavigationBot {
+    public NavigationTransport $wire;
+    public string $issuedPath = '';
+    public array $state = ['inbounds' => [['settings' => ['clients' => []]]]];
+    public function __construct($i) {
+        parent::__construct($i);
+        $this->pac = session_save_path() . '/unused-pac.json';
+        $this->wire = $this->transport;
+        $this->transport = null;
+    }
+    public function auth() {
+        $this->admin = $this->input['from'] === 710;
+        $this->adminRole = $this->admin ? 'owner' : 'none';
+    }
+    public function isOwner(): bool { return $this->admin; }
+    public function request($method, $data, $json_header = 0) { return $this->wire->call($method, $data, $json_header); }
+    public function getXray() { return $this->state; }
+    protected function deviceBaseUrl(string $slot, string $token): string {
+        $this->issuedPath = "$slot/$token";
+        return 'https://vpn.example.test/device/' . $this->issuedPath;
+    }
+    public function saveXray(array $x): void { $this->state = $x; }
+    public function exitAutoNodes(?array $p = null): array { return []; }
+    public function restartXray($x, $norestart = false) { $this->state = $x; return true; }
+    public function withLock(string $name, callable $fn, int $timeout=0, $busy=null) { return $fn(); }
+    protected function withXrayApplyLock(callable $fn) { return $fn(); }
+    public function menu($type = false, $arg = false, $return = false) {
+        // Stand-in for the root menu's service inventory; its dispatch and Telegram calls are real.
+        return parent::menu('lang', $arg, $return);
+    }
+    public function click(int $chat, int $id, string $data): void {
+        $this->input(['callback_query' => ['id' => 'fixture', 'from' => ['id' => $chat], 'data' => $data,
+            'message' => ['message_id' => $id, 'chat' => ['id' => $chat, 'type' => 'private']]]]);
+    }
+    public function type(int $chat, string $text, ?int $reply = null): void {
+        $id = ++$this->wire->next;
+        $this->wire->messages[$chat][$id] = ['text' => $text];
+        $message = ['message_id' => $id, 'text' => $text, 'from' => ['id' => $chat], 'chat' => ['id' => $chat, 'type' => 'private']];
+        if ($reply) $message['reply_to_message'] = ['message_id' => $reply];
+        $this->input(['message' => $message]);
+    }
+}
 $n=0;
 $check=static function($ok,$why) use (&$n) { $n++; if (!$ok) throw new RuntimeException($why); };
 $b = new NavigationBot($i); $t=$b->transport;
 $buttons=[[['text'=>'Назад','callback_data'=>'/menu']]];
 $t->messages[1][1]=['text'=>'Menu'];
 try {
+    $flow = new DeviceNavigationBot($i);
+    $wire = $flow->wire;
+    $flow->type(710, '/menu');
+    $anchor = array_key_first($wire->messages[710]);
+    $rootText = $wire->messages[710][$anchor]['text'];
+    $flow->click(710, $anchor, '/deviceAdmin');
+    $flow->click(710, $anchor, 'dev:self');
+    $prompt = array_key_last($wire->messages[710]);
+    $check($prompt !== $anchor && isset($wire->messages[710][$anchor]), 'Запрос имени оставляет меню на месте');
+    $flow->type(710, 'Телефон', $prompt);
+    $slot = array_key_first($flow->state['vpnbot_devices']);
+    $check(array_keys($wire->messages[710]) === [$anchor] && str_contains($wire->messages[710][$anchor]['text'], 'Телефон'), 'После ввода остаётся исходное меню с новым устройством');
+    $wire->calls = [];
+    foreach (['dev:list', 'dev:list:0', 'dev:help:0', 'dev:list:0', 'dev:list:0', "dev:p:$slot", "dev:place:$slot"] as $click) $flow->click(710, $anchor, $click);
+    $check(array_keys($wire->messages[710]) === [$anchor] && !array_intersect(['sendMessage','deleteMessage'], array_column($wire->calls, 0)), 'Обновление, справка и выбор Prizrak-Box редактируют одно сообщение');
+    $flow->type(710, "/deviceprizrak $slot ПУБЛИЧНЫЙ_КЛЮЧ");
+    $check(array_keys($wire->messages[710]) === [$anchor] && str_contains($wire->messages[710][$anchor]['text'], 'ПУБЛИЧНЫЙ_КЛЮЧ'), 'Ответ на введённую команду редактирует меню и убирает обработанную команду');
+    $flow->click(710, $anchor, 'dev:list');
+    $flow->click(710, $anchor, "dev:x:$slot:o0");
+    $confirm = json_decode($wire->messages[710][$anchor]['reply_markup'], true)['inline_keyboard'][0][0]['callback_data'];
+    $flow->click(710, $anchor, $confirm);
+    $flow->click(710, $anchor, $confirm);
+    $keys = array_column(array_merge(...json_decode($wire->messages[710][$anchor]['reply_markup'], true)['inline_keyboard']), 'callback_data');
+    $check(array_keys($wire->messages[710]) === [$anchor] && !$flow->state['vpnbot_devices'] && in_array('/menu', $keys, true), 'Повторное удаление оставляет переход в главное меню');
+    $flow->click(710, $anchor, '/menu');
+    $check(array_keys($wire->messages[710]) === [$anchor] && $wire->messages[710][$anchor]['text'] === $rootText, 'Главное меню возвращается в исходное сообщение без /start');
+    $flow->type(711, '/devices');
+    $userMenu = array_key_first($wire->messages[711]);
+    $flow->click(711, $userMenu, 'dev:help');
+    $flow->click(711, $userMenu, 'dev:list');
+    $keys = array_column(array_merge(...json_decode($wire->messages[711][$userMenu]['reply_markup'], true)['inline_keyboard']), 'callback_data');
+    $check(array_keys($wire->messages[711]) === [$userMenu] && !array_intersect(['/menu','/deviceAdmin'], $keys) && isset($wire->messages[710][$anchor]), 'У владельца свой экран с возвратом из справки без административных кнопок');
+    $flow->state['vpnbot_devices'][$slot] = ['name' => 'Phone', 'owner' => '711', 'relay' => '', 'state' => 'idle'];
+    $flow->click(711, $userMenu, "dev:h:$slot");
+    $check($flow->deviceDocument($flow->issuedPath, 'GET', 'fixture-phone')[0] === 403, 'Первый импорт ожидает подтверждения');
+    (new ReflectionMethod(Bot::class, 'notifyDevicePending'))->invoke($flow);
+    $notification = array_key_last($wire->messages[711]);
+    $check($notification !== $userMenu && isset($wire->messages[711][$userMenu]), 'Подписка и уведомление о запросе оставляют меню на месте');
+    $approve = json_decode($wire->messages[711][$notification]['reply_markup'], true)['inline_keyboard'][0][0]['callback_data'];
+    $wire->calls = [];
+    $flow->click(711, $notification, $approve);
+    $check(array_keys($wire->messages[711]) === [$userMenu] && str_contains($wire->messages[711][$userMenu]['text'], 'Устройство подтверждено')
+        && !in_array('sendMessage', array_column($wire->calls, 0), true), 'Подтверждение из отдельного уведомления возвращает владельца в его меню и убирает QR и обработанное уведомление');
+    $second = '0000000000000002';
+    $flow->state['vpnbot_devices'][$second] = ['name' => 'Tablet', 'owner' => '711', 'relay' => '', 'state' => 'idle'];
+    $flow->click(711, $userMenu, "dev:h:$second");
+    $flow->deviceDocument($flow->issuedPath, 'GET', 'fixture-tablet');
+    (new ReflectionMethod(Bot::class, 'notifyDevicePending'))->invoke($flow);
+    $noticeId = array_key_last($wire->messages[711]);
+    $flow->click(711, $userMenu, 'dev:list');
+    $actions = array_column(array_merge(...json_decode($wire->messages[711][$userMenu]['reply_markup'], true)['inline_keyboard']), 'callback_data');
+    $reject = array_values(preg_grep("~^dev:d:$second:~", $actions))[0];
+    $flow->click(711, $userMenu, $reject);
+    $check($noticeId !== $userMenu && array_keys($wire->messages[711]) === [$userMenu] && $flow->state['vpnbot_devices'][$second]['state'] === 'idle', 'Решение через список убирает отдельное уведомление о том же запросе');
+    $flow->state['vpnbot_devices'][$second] = ['name' => 'Tablet', 'owner' => '712', 'relay' => '', 'state' => 'pending', 'request' => '0123456789abcdef'];
+    $onlyNotice = $wire->call('sendMessage', ['chat_id' => 712, 'text' => 'Новый запрос устройства'])['result']['message_id'];
+    $flow->click(712, $onlyNotice, "dev:d:$second:0123456789abcdef");
+    $flow->delete(712, $onlyNotice); // A late send acknowledgement discovers the request is already resolved.
+    $check(count($wire->messages[712]) === 1 && !isset($wire->messages[712][$onlyNotice]), 'Запоздалое удаление уведомления сохраняет меню даже при первом входе владельца');
     for ($r=0;$r<5;$r++) {
         $b->begin();
         $b->update(1,1,str_repeat('Строка\n',1600),$buttons);
