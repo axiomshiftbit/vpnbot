@@ -9,6 +9,7 @@ class HwidLayoutBot extends Bot
     public array $rows = [];
     public string $alert = '';
     public bool $globalHwid = true;
+    public int $xrayMenus = 0;
     public array $devices = [];
     public array $xr = ['inbounds' => [['settings' => ['clients' => [
         ['id' => '11111111-1111-4111-8111-111111111111', 'email' => 'alice', 'hwid_limit' => 2],
@@ -19,6 +20,7 @@ class HwidLayoutBot extends Bot
         $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 2, 'callback_id' => ''];
     }
     public function getXray() { return $this->xr; }
+    public function xray($page = 0) { $this->xrayMenus++; }
     public function saveXray(array $c): void { $this->xr = $c; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->alert = $notify ? (string) $textNotify : ''; return []; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
@@ -87,6 +89,28 @@ $check(!isset($client['hwid_disabled']) && !isset($client['hwid_enabled']) && $c
     && !$offers('on') && $offers('off') && !$offers('default'), 'an inheriting client follows global on and can disable protection without changing its count');
 foreach (['ru', 'en'] as $language) {
     $display = new HwidLayoutBot($i, $language);
+    foreach ([false, true] as $global) {
+        $display->globalHwid = $global;
+        $display->toggleHwidLimit();
+        $check($display->globalHwid === $global &&
+            $display->rows[0][0]['callback_data'] === '/toggleHwidLimit ' . ($global ? 'off' : 'on'),
+            "$language: the old settings button opens the current global menu");
+        $menus = $display->xrayMenus;
+        $display->toggleHwidLimit('xray');
+        $check($display->globalHwid === $global && $display->xrayMenus === $menus + 1,
+            "$language: the old Xray button returns to Xray and keeps the current mode");
+        foreach (['default', 'on', 'off'] as $mode) {
+            $display->hwidUserToggle(0, $mode);
+            $before = $display->xr;
+            $display->hwidUserToggle(0);
+            $first = $display->xr;
+            $display->hwidUserToggle(0);
+            $expected = ($mode === 'default' ? $global : $mode === 'on') ? 'off' : 'on';
+            $buttons = array_column(array_merge(...$display->rows), 'callback_data');
+            $check($first === $before && $display->xr === $before && $display->alert !== '' && (bool) preg_grep("~^/hwidUserToggle 0 $expected !~", $buttons),
+                "$language: repeated old client buttons preserve $mode and reopen the current menu");
+        }
+    }
     foreach (['off', 'on'] as $mode) {
         $display->toggleHwidLimit(null, $mode);
         $display->toggleHwidLimit(null, $mode);

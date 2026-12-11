@@ -24709,18 +24709,28 @@ DNS-over-HTTPS with IP:
 
     public function toggleHwidLimit($context = null, ?string $mode = null)
     {
-        $this->pacConfUpdate(function (&$pac) use ($mode) {
-            $pac['hwid_limit_enabled'] = (int) ($mode === null ? empty($pac['hwid_limit_enabled']) : $mode === 'on');
-            if (!empty($pac['hwid_limit_enabled']) && empty($pac['hwid_device_count'])) {
-                $pac['hwid_device_count'] = 1;
-            }
-        });
-        $this->answer($this->input['callback_id'], $this->i18n('hwid notice'), true);
+        if ($mode === null) {
+            $this->answerOldHwidButton();
+        } else {
+            $this->pacConfUpdate(function (&$pac) use ($mode) {
+                $pac['hwid_limit_enabled'] = (int) ($mode === 'on');
+                if (!empty($pac['hwid_limit_enabled']) && empty($pac['hwid_device_count'])) {
+                    $pac['hwid_device_count'] = 1;
+                }
+            });
+            $this->answer($this->input['callback_id'], $this->i18n('hwid notice'), true);
+        }
         if ($context === 'xray') {
             $this->xray();
         } else {
             $this->hwidLimit();
         }
+    }
+
+    // Old keyboards carry no target state. Redraw before accepting an explicit choice.
+    private function answerOldHwidButton(): void
+    {
+        $this->answer($this->input['callback_id'], $this->t('Меню обновлено. Выберите настройку HWID ещё раз.', 'Menu refreshed. Select the HWID setting again.'), true);
     }
 
     public function setHwidDevices($context = null)
@@ -33731,8 +33741,10 @@ DNS-over-HTTPS with IP:
         $xray = $this->getXray();
         $client = &$xray['inbounds'][0]['settings']['clients'][$i];
         if (!empty($client['exit_relay'])) return $this->hwidUserLocked($i);
-        // Older keyboards offered an action based on hwid_disabled alone.
-        if ($mode === '') $mode = empty($client['hwid_disabled']) ? 'off' : 'on';
+        if ($mode === '') {
+            $this->answerOldHwidButton();
+            return $this->hwidUserLocked($i);
+        }
         unset($client['hwid_disabled'], $client['hwid_enabled']);
         if ($mode === 'on') {
             self::ensureClientSubToken($client);
