@@ -430,6 +430,9 @@ foreach ([["/devicegrant\n600 realme|edge-SPB", 'realme', 'edge-SPB'], ["/device
     $placed = $tg->telegram($text) ? end($tg->x['vpnbot_devices']) : [];
     dsCheck(count($tg->x['vpnbot_devices'] ?? []) === $count + 1 && $placed === ['owner'=>'600','name'=>$name,'relay'=>$relay,'state'=>'idle'], 'grant parsed: ' . json_encode($text));
     dsCheck($tg->sent[0]['chat'] === '500' && str_contains($tg->sent[0]['text'], '600') && ($tg->sent[1]['chat'] ?? '') === '600', 'admin confirmation and owner notice');
+    $tg->telegram($text);
+    dsCheck(count($tg->x['vpnbot_devices']) === $count + 1 && count($tg->sent) === 1 && $tg->sent[0]['chat'] === '500'
+        && str_contains($tg->sent[0]['text'], 'уже выделено'), 'a repeated grant does not send a duplicate owner notification');
 }
 $count = count($tg->x['vpnbot_devices']);
 foreach (['/devicegrant 600 phone|missing' => 'edge-SPB', '/devicegrant 600 phone|udp-only' => 'TCP', '/devicegrant 600 bad/name' => '48'] as $text => $hint) {

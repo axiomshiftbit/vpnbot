@@ -358,13 +358,14 @@ trait BotDeviceSubscriptions
     }
 
     /** Admin grants one independently revocable place. No VPN credential exists yet. */
-    public function allocateDevice(string $owner, string $name, string $relay = '', bool $self = false): string
+    public function allocateDevice(string $owner, string $name, string $relay = '', bool $self = false, ?bool &$created = null): string
     {
         if (!$this->admin || $this->deviceOwner() === '' || !preg_match('~^[1-9][0-9]{0,15}$~D', $owner)
             || !preg_match('~^[\p{L}\p{N} _.-]{1,48}$~uD', $name) || trim($name) === '') throw new InvalidArgumentException('Invalid device allocation');
         $available = $this->getPacConf()['relays'] ?? [];
         if (!$this->deviceRelayReady($relay, $available)) throw new InvalidArgumentException('VLESS relay unavailable');
-        return $this->deviceLock(function () use ($owner, $name, $relay, $self) {
+        $created = false;
+        return $this->deviceLock(function () use ($owner, $name, $relay, $self, &$created) {
             $x = $this->deviceState();
             foreach ($x['vpnbot_devices'] ?? [] as $slot => $record) {
                 if ($record['owner'] === $owner && $record['name'] === $name && $record['relay'] === $relay && !empty($record['self']) === $self) return $slot;
@@ -372,6 +373,7 @@ trait BotDeviceSubscriptions
             $slot = bin2hex(random_bytes(8));
             $x['vpnbot_devices'][$slot] = ['owner' => $owner, 'name' => $name, 'relay' => $relay, 'state' => 'idle'] + ($self ? ['self' => true] : []);
             $this->saveXray($x);
+            $created = true;
             return $slot;
         });
     }
@@ -725,12 +727,14 @@ trait BotDeviceSubscriptions
             return;
         }
         try {
-            $slot = $this->allocateDevice($owner, $name, $relay, true);
+            $slot = $this->allocateDevice($owner, $name, $relay, true, $created);
         } catch (Throwable $error) {
             $this->deviceView($owner, $this->t('Место не создано. Повторите через минуту.', 'The place was not created. Try again in a minute.'), [$this->deviceBack('/deviceAdmin')]);
             return;
         }
-        $this->deviceOwnerMenu(notice: $this->t('Место «', 'Place “') . self::esc($name) . $this->t('» готово. Выберите приложение, передайте ссылку или QR-код и подтвердите устройство после импорта.', '” is ready. Choose an app, hand over the link or QR code and approve the device after import.'), focus: $slot);
+        $notice = $created ? $this->t('Место готово. Выберите приложение, передайте ссылку или QR-код и подтвердите устройство после импорта.', 'The place is ready. Choose an app, hand over the link or QR code and approve the device after import.')
+            : $this->t('Место уже выделено.', 'Place already allocated.');
+        $this->deviceOwnerMenu(notice: self::esc($name) . ' · ' . $notice, focus: $slot);
     }
 
     private function deviceClientUsable(array $client, int $index): bool
@@ -1007,11 +1011,12 @@ trait BotDeviceSubscriptions
                         $this->deviceView($owner, $problem, [$this->deviceBack('/deviceAdmin')]);
                         return true;
                     }
-                    $this->allocateDevice($m[1], $name, $relay);
+                    $this->allocateDevice($m[1], $name, $relay, false, $created);
                     $route = $relay === '' ? $this->t('основной сервер', 'main server') : self::esc($relay);
-                    $this->deviceView($owner, $this->t('Место выделено: ', 'Place allocated: ') . self::esc($name) . ' · ' . $route . ' · ID <code>' . $m[1] . '</code>. '
+                    $status = $created ? $this->t('Место выделено', 'Place allocated') : $this->t('Место уже выделено', 'Place already allocated');
+                    $this->deviceView($owner, $status . ' · ' . self::esc($name) . ' · ' . $route . ' · ID <code>' . $m[1] . '</code>. '
                         . $this->t('Владелец открывает /devices в личном чате с ботом.', 'The owner opens /devices in a private chat with the bot.'), [$this->deviceBack('/deviceAdmin')]);
-                    if ($m[1] !== $owner) {
+                    if ($created && $m[1] !== $owner) {
                         // Telegram delivers this only after the owner has started the bot.
                         $this->send($m[1], $this->t('Администратор выделил место для устройства «', 'The administrator allocated a device place “') . self::esc($name)
                             . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'));
