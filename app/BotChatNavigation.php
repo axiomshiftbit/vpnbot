@@ -4,11 +4,16 @@ trait BotChatNavigation
 {
     protected bool $chatNavigationActive = false;
 
+    public function chatNavigationStart(): void
+    {
+        $this->prepareChatMenu((bool) $this->admin);
+    }
+
     // Удаляем только известные временные ответы текущего пользователя в этом
     // чате. Уведомления cron, документы/бэкапы и чужие сообщения сюда не входят.
-    public function chatNavigationStart(bool $privateDeviceDialog = false): void
+    private function prepareChatMenu(bool $allowed): void
     {
-        $this->chatNavigationActive = ($this->admin || $privateDeviceDialog) && !empty($this->input['from']) && !empty($this->input['chat']);
+        $this->chatNavigationActive = $allowed && !empty($this->input['from']) && !empty($this->input['chat']);
         if (!$this->chatNavigationActive) return;
         $chat = (string) $this->input['chat'];
         $current = (int) ($this->input['message_id'] ?? 0);

@@ -950,7 +950,7 @@ trait BotDeviceSubscriptions
             $this->session();
             session_write_close();
         }
-        $this->chatNavigationStart(true);
+        $this->prepareChatMenu(true);
         $this->deviceRememberOwner($owner);
         try {
             if (str_starts_with($cmd, '/agekey') || str_starts_with($cmd, 'dev:key:')) {
