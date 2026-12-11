@@ -1532,8 +1532,8 @@ class Bot
             case preg_match('~^/hwidUser (\d+)(?:_(\d+))?$~', $this->input['callback'], $m):
                 $this->hwidUser($m[1], $m[2] ?? 0);
                 break;
-            case preg_match('~^/hwidUserToggle (\d+)$~', $this->input['callback'], $m):
-                $this->hwidUserToggle($m[1]);
+            case preg_match('~^/hwidUserToggle (\d+)(?: (on|off|default))?$~', $this->input['callback'], $m):
+                $this->hwidUserToggle($m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/hwidUserDefault (\d+)$~', $this->input['callback'], $m):
                 $this->hwidUserDefault($m[1]);
@@ -12623,6 +12623,11 @@ NFT;
 
     public function qrXray($i, $s = false)
     {
+        $client = $this->getXray()['inbounds'][0]['settings']['clients'][$i] ?? null;
+        if ($client && $this->subscriptionDeviceLimit($client, $this->getPacConf())) {
+            $this->answer($this->input['callback_id'] ?? '', $this->t('Для клиента включён HWID. Откройте карточку, чтобы получить защищённую подписку.', 'HWID is enabled for this client. Open the client card to get a protected subscription.'), true);
+            return;
+        }
         $link = (string) $this->linkXray($i, $s);
         if ($link === '') {
             // Например, sing-box при включённом VLESS Encryption: ссылки нет.
@@ -25189,15 +25194,21 @@ DNS-over-HTTPS with IP:
         return is_string($decoded) && self::validSubscriptionHwid($decoded) ? $decoded : '';
     }
 
+    private static function subscriptionHwidEnabled(array $client, bool $globalEnabled): bool
+    {
+        return empty($client['exit_relay']) && empty($client['hwid_disabled'])
+            && ($globalEnabled || !empty($client['hwid_enabled']));
+    }
+
     private function subscriptionDeviceLimit(array $client, array $pac): int
     {
-        if (empty($pac['hwid_limit_enabled']) || !empty($client['hwid_disabled']) || !empty($client['exit_relay'])) return 0;
+        if (!self::subscriptionHwidEnabled($client, !empty($pac['hwid_limit_enabled']))) return 0;
         return max(1, (int) (($client['hwid_limit'] ?? 0) ?: ($pac['hwid_device_count'] ?? 1)));
     }
 
     private static function validSubscriptionHwid(string $hwid): bool
     {
-        return preg_match('~^[A-Za-z0-9_.:-]{1,128}$~D', $hwid) === 1;
+        return preg_match('~^[A-Za-z0-9_.:=-]{1,128}$~D', $hwid) === 1;
     }
 
     private function requestHwid(): string
@@ -28168,7 +28179,7 @@ DNS-over-HTTPS with IP:
         $clients = $xr['inbounds'][0]['settings']['clients'] ?? [];
         foreach ($clients as $k => $v) {
             if (isset($v['device_slot'])) continue;
-            if (($v['subtoken'] ?? '') === $sid && (!$strict || ($v['id'] ?? '') !== $sid)) {
+            if (($v['subtoken'] ?? '') === $sid && ($v['id'] ?? '') !== $sid) {
                 return $k;
             }
         }
@@ -28180,11 +28191,20 @@ DNS-over-HTTPS with IP:
             // ===, как и в ветке subtoken выше: нестрогое сравнение здесь
             // превратилось бы в juggling-обход, если id когда-нибудь станут
             // числовыми.
-            if (($v['id'] ?? '') === $sid) {
+            if (($v['id'] ?? '') === $sid && !self::subscriptionHwidEnabled($v, false)) {
                 return $k;
             }
         }
         return null;
+    }
+
+    private static function ensureClientSubToken(array &$client): bool
+    {
+        $token = $client['subtoken'] ?? '';
+        if (!empty($token) && $token !== ($client['id'] ?? '') && $token !== ($client['off'] ?? '')) return false;
+        $client['protocol_source'] = ManagedProtocol::xraySource($client);
+        $client['subtoken'] = bin2hex(random_bytes(16));
+        return true;
     }
 
     // Backfill a subtoken for any client minted before this feature. Returns true
@@ -28192,12 +28212,8 @@ DNS-over-HTTPS with IP:
     public function ensureSubTokens(array &$xr): bool
     {
         $changed = false;
-        foreach ($xr['inbounds'][0]['settings']['clients'] ?? [] as $k => $v) {
-            if (empty($v['subtoken'])) {
-                $xr['inbounds'][0]['settings']['clients'][$k]['protocol_source'] = ManagedProtocol::xraySource($v);
-                $xr['inbounds'][0]['settings']['clients'][$k]['subtoken'] = bin2hex(random_bytes(16));
-                $changed = true;
-            }
+        foreach (array_keys($xr['inbounds'][0]['settings']['clients'] ?? []) as $k) {
+            if (self::ensureClientSubToken($xr['inbounds'][0]['settings']['clients'][$k])) $changed = true;
         }
         return $changed;
     }
@@ -32732,19 +32748,14 @@ DNS-over-HTTPS with IP:
 
         // Backfill the subscription token for clients created before this feature,
         // so their sub links are addressed by the token (not the credential).
-        if (empty($c['subtoken'])) {
-            $c['protocol_source'] = ManagedProtocol::xraySource($c);
-            $c['subtoken'] = bin2hex(random_bytes(16));
-            $xray['inbounds'][0]['settings']['clients'][$i]['protocol_source'] = $c['protocol_source'];
-            $xray['inbounds'][0]['settings']['clients'][$i]['subtoken'] = $c['subtoken'];
+        if (self::ensureClientSubToken($c)) {
+            $xray['inbounds'][0]['settings']['clients'][$i] = $c;
             $this->saveXray($xray);
         }
         $stok = $this->sidOf($c); // subscription locator (not the credential)
 
         $devices      = $this->getHwidDevicesByUser(self::hwidUid($c));
-        $hwidEnabled  = !empty($pac['hwid_limit_enabled']) && empty($c['hwid_disabled']);
-        $defaultHwid  = max(1, (int) (($pac['hwid_device_count'] ?? 0) ?: 1));
-        $hwidLimit    = !empty($c['hwid_limit']) ? (int) $c['hwid_limit'] : $defaultHwid;
+        $hwidLimit    = $this->subscriptionDeviceLimit($c, $pac);
 
         $text[] = "Menu -> " . $this->i18n('xray') . " -> " . htmlspecialchars($this->xrayClientLabel($c), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\n";
         array_push($text, ...$this->subscriptionCardSummary($c, $i));
@@ -32753,43 +32764,47 @@ DNS-over-HTTPS with IP:
         }
         $text[] = $this->t('<b>Подключение</b>', '<b>Connection</b>');
         $text[] = "<a href='$scheme://{$domain}/pac$hash/sub?id={$stok}'>subscription</a>";
-        $linkIndex = count($text);
-        $text[] = '<pre><code>' . self::esc($this->linkXray($i)) . "</code></pre>\n";
+        if ($hwidLimit) {
+            array_push($text, ...$this->protectedSubscriptionLinks($c, "$scheme://{$domain}/pac$hash", $stok, (string) ($c['operator_route'] ?? '')));
+        } else {
+            $linkIndex = count($text);
+            $text[] = '<pre><code>' . self::esc($this->linkXray($i)) . "</code></pre>\n";
 
-        $text[] = $this->t('<b>Импорт в приложения</b>', '<b>Import into apps</b>');
-        array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $c['email']));
+            $text[] = $this->t('<b>Импорт в приложения</b>', '<b>Import into apps</b>');
+            array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $c['email']));
 
-        $si = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
-            'h' => $hash,
-            't' => 'si',
-            's' => $stok,
-        ]));
-        $xr = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
-            'h' => $hash,
-            't' => 's',
-            's' => $stok,
-        ]));
-        $cl = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
-            'h' => $hash,
-            't' => 'cl',
-            's' => $stok,
-        ]));
-        // base64 vless share-link list (subVless) — the aggregating subscription
-        // that also carries this client's external links / remote subscriptions.
-        $vl = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
-            'h' => $hash,
-            't' => 'vl',
-            's' => $stok,
-        ]));
+            $si = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
+                'h' => $hash,
+                't' => 'si',
+                's' => $stok,
+            ]));
+            $xr = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
+                'h' => $hash,
+                't' => 's',
+                's' => $stok,
+            ]));
+            $cl = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
+                'h' => $hash,
+                't' => 'cl',
+                's' => $stok,
+            ]));
+            // base64 vless share-link list (subVless) — the aggregating subscription
+            // that also carries this client's external links / remote subscriptions.
+            $vl = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
+                'h' => $hash,
+                't' => 'vl',
+                's' => $stok,
+            ]));
 
-        $text[] = $this->t('<b>Подписки и файлы</b>', '<b>Subscriptions and files</b>');
-        $text[] = "\nxray config: <pre><code>$xr</code></pre>";
-        $text[] = "sing-box config: <pre><code>$si</code></pre>";
-        $text[] = "mihomo config: <pre><code>$cl</code></pre>";
-        if (!empty($c['age_recipient'])) {
-            $text[] = "MiHomo · age: <code>" . self::esc("$scheme://$domain/pac$hash?t=cla&s=$stok") . '</code>';
+            $text[] = $this->t('<b>Подписки и файлы</b>', '<b>Subscriptions and files</b>');
+            $text[] = "\nxray config: <pre><code>$xr</code></pre>";
+            $text[] = "sing-box config: <pre><code>$si</code></pre>";
+            $text[] = "mihomo config: <pre><code>$cl</code></pre>";
+            if (!empty($c['age_recipient'])) {
+                $text[] = "MiHomo · age: <code>" . self::esc("$scheme://$domain/pac$hash?t=cla&s=$stok") . '</code>';
+            }
+            $text[] = "Happ / v2rayNG (base64): <pre><code>$vl</code></pre>";
         }
-        $text[] = "Happ / v2rayNG (base64): <pre><code>$vl</code></pre>";
 
         $text[]   = $this->t('Файлы из кнопок загрузки временные: сохраните их до следующего нажатия в этом меню.', 'Files from the download buttons are temporary: save them before the next tap in this menu.');
         $st = [];
@@ -32815,20 +32830,22 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/setTrafficXr $i",
             ],
         ];
-        $data[] = [
-            [
-                'text'    => $this->i18n('v2ray'),
-                'web_app' => ['url' => "https://{$domain}/pac$hash?t=s&s={$stok}"]
-            ],
-            [
-                'text'    => $this->i18n('singbox'),
-                'web_app' => ['url' => "https://{$domain}/pac$hash?t=si&s={$stok}"]
-            ],
-            [
-                'text'    => $this->i18n('mihomo'),
-                'web_app' => ['url' => "https://{$domain}/pac$hash?t=cl&s={$stok}"]
-            ],
-        ];
+        if (!$hwidLimit) {
+            $data[] = [
+                [
+                    'text'    => $this->i18n('v2ray'),
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=s&s={$stok}"]
+                ],
+                [
+                    'text'    => $this->i18n('singbox'),
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=si&s={$stok}"]
+                ],
+                [
+                    'text'    => $this->i18n('mihomo'),
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=cl&s={$stok}"]
+                ],
+            ];
+        }
         if (!empty(array_filter($pac['relays'] ?? [], fn($e) => $this->relayForSubscription($e)))) {
             $data[] = [
                 [
@@ -32847,10 +32864,10 @@ DNS-over-HTTPS with IP:
             $data[] = [['text' => $this->t('🌍 Узлы выхода', '🌍 Exit nodes') . ($exitOn ? " ($exitOn)" : ''), 'callback_data' => "/exitUser $i"]];
         }
         $data[] = [['text' => $this->t('Отдельные подключения · ссылки и файлы', 'Separate connections · links and files'), 'callback_data' => '/xc ' . ManagedProtocol::xraySource($c)]];
-        $data[] = [
-            ['text' => $this->t('Mihomo JSON · подписка', 'Mihomo JSON · subscription'), 'web_app' => ['url' => "https://{$domain}/pac$hash?t=clj&s={$stok}"]],
-            ['text' => $this->t('Mihomo JSON · файл', 'Mihomo JSON · file'), 'callback_data' => "/dw $i clj"],
-        ];
+        $mihomoButtons = [];
+        if (!$hwidLimit) $mihomoButtons[] = ['text' => $this->t('Mihomo JSON · подписка', 'Mihomo JSON · subscription'), 'web_app' => ['url' => "https://{$domain}/pac$hash?t=clj&s={$stok}"]];
+        $mihomoButtons[] = ['text' => $this->t('Mihomo JSON · файл', 'Mihomo JSON · file'), 'callback_data' => "/dw $i clj"];
+        $data[] = $mihomoButtons;
         $data[] = [[
             'text'          => '🧩 ' . $this->i18n('external links') . ($extOn ? " ($extOn)" : ''),
             'callback_data' => "/extUser $i",
@@ -32910,23 +32927,25 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/templateUser clash $i",
             ],
         ];
+        if (!$hwidLimit) {
+            $data[] = [
+                [
+                    'text'          => $this->i18n('qr short'),
+                    'callback_data' => "/qrXray $i",
+                ],
+                [
+                    'text'          => $this->i18n('qr v2ray'),
+                    'callback_data' => "/qrXray {$i}_1",
+                ],
+                [
+                    'text'          => $this->i18n('qr singbox'),
+                    'callback_data' => "/qrXray {$i}_2",
+                ],
+            ];
+        }
         $data[] = [
             [
-                'text'          => $this->i18n('qr short'),
-                'callback_data' => "/qrXray $i",
-            ],
-            [
-                'text'          => $this->i18n('qr v2ray'),
-                'callback_data' => "/qrXray {$i}_1",
-            ],
-            [
-                'text'          => $this->i18n('qr singbox'),
-                'callback_data' => "/qrXray {$i}_2",
-            ],
-        ];
-        $data[] = [
-            [
-                'text'          => $this->i18n('hwid limit') . ': ' . ($hwidEnabled ? $hwidLimit : $this->i18n('off')) . ' (' . count($devices) . ')',
+                'text'          => $this->i18n('hwid limit') . ': ' . ($hwidLimit ?: $this->i18n('off')) . ' (' . count($devices) . ')',
                 'callback_data' => "/hwidUser $i",
             ],
         ];
@@ -32947,7 +32966,7 @@ DNS-over-HTTPS with IP:
             ],
         ];
         if ($pac['transport'] == 'trojan-grpc') {
-            $text[] = "\npassword: <span class='tg-spoiler'>" . ($c['password'] ?? $c['id']) . "</span>";
+            if (!$hwidLimit) $text[] = "\npassword: <span class='tg-spoiler'>" . ($c['password'] ?? $c['id']) . "</span>";
             $data[] = [
                 [
                     'text'          => $this->i18n('change password'),
@@ -32969,7 +32988,7 @@ DNS-over-HTTPS with IP:
         // ML-DSA REALITY + ML-KEM Encryption могут сделать сам URI длиннее
         // сообщения Telegram. Выдаём его целиком файлом по отдельной кнопке;
         // подписки и управление остаются одной карточкой без хвостов в чате.
-        if ($this->messageTextLength(implode("\n", $text)) > 4096) {
+        if (isset($linkIndex) && $this->messageTextLength(implode("\n", $text)) > 4096) {
             $text[$linkIndex] = $this->i18n('xray link file hint') . "\n";
             array_unshift($data, [[
                 'text' => $this->i18n('xray link file'),
@@ -33523,28 +33542,32 @@ DNS-over-HTTPS with IP:
         }
         $text[] = '';
 
-        array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $email, (string) $name));
+        if ($this->subscriptionDeviceLimit($c, $pac)) {
+            array_push($text, ...$this->protectedSubscriptionLinks($c, "$scheme://{$domain}/pac$hash", $stok, (string) $name));
+        } else {
+            array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $email, (string) $name));
 
-        // Raw content URLs for clients where a subscription URL is pasted
-        // manually. 'vl' is the base64 vless:// share-link list for v2rayNG &
-        // other classic xray clients (paste into subscription settings) — the
-        // JSON 'xray' format below imports as a custom config (raw JSON), so
-        // v2rayNG users should use the v2rayNG line.
-        $text[] = '';
-        foreach ([
-            'vl' => 'Happ / v2rayNG (base64)',
-            's'  => 'xray (json)',
-            'si' => 'sing-box',
-            'cl' => 'Mihomo YAML',
-            'clj' => 'Mihomo JSON',
-        ] + (!empty($c['age_recipient']) ? ['cla' => 'MiHomo · age'] : []) as $t => $label) {
-            $url = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
-                'h'     => $hash,
-                't'     => $t,
-                's'     => $stok,
-                'relay' => (string) $name,
-            ]));
-            $text[] = "$label: <pre><code>$url</code></pre>";
+            // Raw content URLs for clients where a subscription URL is pasted
+            // manually. 'vl' is the base64 vless:// share-link list for v2rayNG &
+            // other classic xray clients (paste into subscription settings) — the
+            // JSON 'xray' format below imports as a custom config (raw JSON), so
+            // v2rayNG users should use the v2rayNG line.
+            $text[] = '';
+            foreach ([
+                'vl' => 'Happ / v2rayNG (base64)',
+                's'  => 'xray (json)',
+                'si' => 'sing-box',
+                'cl' => 'Mihomo YAML',
+                'clj' => 'Mihomo JSON',
+            ] + (!empty($c['age_recipient']) ? ['cla' => 'MiHomo · age'] : []) as $t => $label) {
+                $url = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
+                    'h'     => $hash,
+                    't'     => $t,
+                    's'     => $stok,
+                    'relay' => (string) $name,
+                ]));
+                $text[] = "$label: <pre><code>$url</code></pre>";
+            }
         }
 
         $data[] = $this->menuHelpButton('relay_user', (string) $i);
@@ -33560,6 +33583,20 @@ DNS-over-HTTPS with IP:
             implode("\n", $text),
             $data ?: false,
         );
+    }
+
+    private function protectedSubscriptionLinks(array $client, string $base, string $sid, string $relay = ''): array
+    {
+        $lines = [$this->i18n('hwid notice')];
+        if (empty($client['age_recipient'])) {
+            $lines[] = $this->t('Для защищённой подписки Prizrak-Box задайте публичный ключ в карточке клиента кнопкой «MiHomo · age».', 'For a protected Prizrak-Box subscription, set the public key using “MiHomo · age” in the client card.');
+        } else {
+            array_push($lines, ...$this->subscriptionImportLinks($base, $sid, $client['email'], $relay, true));
+            $query = ['t' => 'cla', 's' => $sid];
+            if ($relay !== '') $query['relay'] = $relay;
+            $lines[] = 'MiHomo · age: <code>' . self::esc($base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986)) . '</code>';
+        }
+        return $lines;
     }
 
     public function hwidUser($i, $page = 0)
@@ -33599,19 +33636,23 @@ DNS-over-HTTPS with IP:
         $pages = max(1, (int) ceil(count($devices) / $perPage));
         $page = min(max((int) $page, 0), $pages - 1);
         $text = ['Menu → ' . $this->i18n('xray') . ' → ' . self::esc($this->xrayClientLabel($client)) . ' → ' . $this->i18n('hwid devices')];
+        $ownMode = !empty($client['hwid_enabled']) || !empty($client['hwid_disabled']);
+        $text[] = $this->t('Проверка HWID', 'HWID check') . ' ' . $this->i18n($limit ? 'on' : 'off') . ' · '
+            . ($ownMode ? $this->t('настройка клиента', 'client setting') : $this->t('как в общем меню', 'global setting'));
         if ($limit) {
             $origin = empty($client['hwid_limit']) ? $this->t('общий', 'default') : $this->t('для клиента', 'per client');
             $text[] = $this->t('Занято мест', 'Slots in use') . ' <b>' . count($admitted) . ' / ' . $limit . "</b> ($origin)";
             $text[] = $this->t('Каждый импорт и обновление требуют X-HWID.', 'Every import and refresh requires X-HWID.');
             if (count($active) > $limit) $text[] = $this->t('После снижения лимита доступ сохраняют первые зарегистрированные устройства.', 'After lowering the limit, the earliest enrolled devices retain access.');
-        } else {
-            $text[] = empty($pac['hwid_limit_enabled']) ? $this->t('Общий лимит HWID выключен.', 'The global HWID limit is off.')
-                : $this->t('Проверка HWID выключена для клиента.', 'HWID enforcement is off for this client.');
         }
         if ($blocked) $text[] = $this->t('Заблокировано', 'Blocked') . ' · ' . $blocked;
         $data = [[['text' => '↻ ' . $this->t('Обновить', 'Refresh'), 'callback_data' => "/hwidUser {$i}_$page"]]];
         // One button per row: two long labels did not fit side by side.
-        $data[] = [['text' => empty($client['hwid_disabled']) ? $this->t('Выключить для клиента', 'Disable for client') : $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i"]];
+        if (empty($client['exit_relay'])) {
+            if (empty($client['hwid_enabled'])) $data[] = [['text' => $this->t('Включить для клиента', 'Enable for client'), 'callback_data' => "/hwidUserToggle $i on"]];
+            if (empty($client['hwid_disabled'])) $data[] = [['text' => $this->t('Выключить для клиента', 'Disable for client'), 'callback_data' => "/hwidUserToggle $i off"]];
+            if ($ownMode) $data[] = [['text' => $this->t('Проверка как в общем меню', 'Use global HWID setting'), 'callback_data' => "/hwidUserToggle $i default"]];
+        }
         $own = (int) ($client['hwid_limit'] ?? 0);
         $data[] = [['text' => $this->i18n('client hwid devices count') . ': ' . ($own ?: $this->t('по умолчанию', 'default')), 'callback_data' => "/setHwidUserLimit $i"]];
         if (!empty($client['hwid_limit'])) $data[] = [['text' => $this->i18n('use default hwid limit'), 'callback_data' => "/hwidUserDefault $i"]];
@@ -33671,26 +33712,31 @@ DNS-over-HTTPS with IP:
         );
     }
 
-    public function hwidUserToggle($i)
+    public function hwidUserToggle($i, string $mode = '')
     {
         $entered = false;
-        $result = $this->withLock('xray', function () use ($i, &$entered) {
+        $result = $this->withLock('xray', function () use ($i, $mode, &$entered) {
             $entered = true;
-            return $this->hwidUserToggleLocked($i);
+            return $this->hwidUserToggleLocked($i, $mode);
         });
         if (!$entered) throw new RuntimeException($this->t('Не удалось заблокировать Xray', 'Could not lock Xray'));
         return $result;
     }
 
-    private function hwidUserToggleLocked($i)
+    private function hwidUserToggleLocked($i, string $mode)
     {
         if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
         $xray = $this->getXray();
-        if (!empty($xray['inbounds'][0]['settings']['clients'][$i]['hwid_disabled'])) {
-            unset($xray['inbounds'][0]['settings']['clients'][$i]['hwid_disabled']);
-        } else {
-            $xray['inbounds'][0]['settings']['clients'][$i]['hwid_disabled'] = 1;
+        $client = &$xray['inbounds'][0]['settings']['clients'][$i];
+        if (!empty($client['exit_relay'])) return $this->hwidUserLocked($i);
+        // Older keyboards offered an action based on hwid_disabled alone.
+        if ($mode === '') $mode = empty($client['hwid_disabled']) ? 'off' : 'on';
+        unset($client['hwid_disabled'], $client['hwid_enabled']);
+        if ($mode === 'on') {
+            self::ensureClientSubToken($client);
+            $client['hwid_enabled'] = 1;
         }
+        if ($mode === 'off') $client['hwid_disabled'] = 1;
         $this->saveXray($xray);
         $this->answer($this->input['callback_id'], $this->i18n('hwid notice'), true);
         $this->hwidUserLocked($i);
@@ -33944,9 +33990,13 @@ DNS-over-HTTPS with IP:
         if ($fixedRoute || $linksOnly || !is_file($page)) {
             header('Content-Type: text/html; charset=utf-8');
             echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
-                self::esc($client['email']), '</title><h1>', self::esc($client['email']), '</h1>',
-                $linksOnly ? $this->t('Обязательный HWID. Для зашифрованной подписки откройте /devices в боте.', 'HWID is required. Open /devices in the bot for an encrypted subscription.') : '',
-                implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email'], $client['operator_route'] ?? '', $linksOnly));
+                self::esc($client['email']), '</title><h1>', self::esc($client['email']), '</h1>';
+            if ($linksOnly) {
+                echo $this->t('Обязательный HWID. Для зашифрованной подписки откройте /devices в боте.', 'HWID is required. Open /devices in the bot for an encrypted subscription.');
+                if (!DeviceProfileCrypto::recipient((string) ($client['age_recipient'] ?? ''))) return;
+                echo '<br>';
+            }
+            echo implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email'], $client['operator_route'] ?? '', $linksOnly));
             return;
         }
         try { $st = $this->getXrayStats(); }
@@ -35365,11 +35415,17 @@ DNS-over-HTTPS with IP:
         // а не устройство пользователя, и заголовок X-HWID оно не шлёт — иначе
         // лимитер отдавал бы 429 и правила молча оставались пустыми. Утечки нет:
         // rule-set содержит только домены/адреса правил, без credential'ов.
-        // Browser redirects carry only the existing subscription locator, never
-        // VPN credentials. Register/check HWID when the app fetches the content.
+        // Only the Prizrak redirect targets encrypted content for a protected
+        // account. Check its HWID when the app downloads the profile.
         if (!$return && !$ruleSetReq && ($_GET['r'] ?? '') === 'w') {
             $this->subSecurityHeaders();
             http_response_code(410);
+            return;
+        }
+        $encryptedHwid = $this->subscriptionDeviceLimit($client, $pac) > 0;
+        if ($isDeepLink && $encryptedHwid && $_GET['r'] !== 'pb' && !$return) {
+            $this->subSecurityHeaders();
+            http_response_code(403);
             return;
         }
         if (!$return && !$ruleSetReq && !$isDeepLink && !$this->allowSubscriptionFetch($client, $mihomoAge)) {
@@ -35423,7 +35479,7 @@ DNS-over-HTTPS with IP:
             $this->subSecurityHeaders();
             try {
                 $location = $this->subscriptionImportUrl($_GET['r'], "$scheme://{$domain}/pac$hash",
-                    ['h' => $hash, 's' => $stok] + $relayKey, $email, $this->subscriptionDeviceLimit($client, $pac) > 0);
+                    ['h' => $hash, 's' => $stok] + $relayKey, $email, $encryptedHwid);
             } catch (Throwable $error) {
                 http_response_code(503);
                 return;

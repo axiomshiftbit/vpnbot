@@ -7,6 +7,7 @@ require __DIR__ . '/../app/i18n.php';
 class HwidLayoutBot extends Bot
 {
     public array $rows = [];
+    public bool $globalHwid = true;
     public array $devices = [];
     public array $xr = ['inbounds' => [['settings' => ['clients' => [
         ['id' => '11111111-1111-4111-8111-111111111111', 'email' => 'alice', 'hwid_limit' => 2],
@@ -17,7 +18,10 @@ class HwidLayoutBot extends Bot
         $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 2, 'callback_id' => ''];
     }
     public function getXray() { return $this->xr; }
-    public function getPacConf() { return ['hwid_limit_enabled' => true, 'hwid_device_count' => 1]; }
+    public function saveXray(array $c): void { $this->xr = $c; }
+    public function answer($callback_id, $textNotify = false, $notify = false) { return []; }
+    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
+    public function getPacConf() { return ['hwid_limit_enabled' => $this->globalHwid, 'hwid_device_count' => 1]; }
     public function getHwidDevicesByUser($uid) { return $this->devices; }
     protected function sessionApply(callable $fn) { return null; }
     protected function getHwidTokenScope($index) { return 'scope'; }
@@ -52,6 +56,31 @@ foreach (['ru' => ['Устройств для клиента: 2', 'Устрой�
     $labels = array_merge(...array_map(static fn($row) => array_column($row, 'text'), $b->rows));
     $check(in_array($inherited, $labels, true), "$language: without its own limit the client button says default");
 }
+$b = new HwidLayoutBot($i, 'ru');
+$b->globalHwid = false;
+$legacyClient = &$b->xr['inbounds'][0]['settings']['clients'][0];
+$uuid = $legacyClient['subtoken'] = $legacyClient['id'];
+$source = ManagedProtocol::xraySource($legacyClient);
+unset($legacyClient);
+$b->hwidUser(0);
+$offers = static fn(string $action) => (bool) preg_grep("~^/hwidUserToggle 0 $action !~", array_column(array_merge(...$b->rows), 'callback_data'));
+$check($offers('on') && !$offers('default'), 'an inheriting client can enable HWID with global enforcement off');
+$b->hwidUserToggle(0, 'on');
+$issued = $b->xr['inbounds'][0]['settings']['clients'][0]['subtoken'];
+$b->hwidUserToggle(0, 'on');
+$client = $b->xr['inbounds'][0]['settings']['clients'][0];
+$check($client['id'] === $uuid && $issued !== $uuid && $issued === $client['subtoken']
+    && $b->findClientBySid($b->xr, $issued) === 0 && $b->findClientBySid($b->xr, $uuid) === null
+    && ManagedProtocol::xraySource($client) === $source, 'enabling HWID replaces a UUID locator once and preserves the protocol identity');
+$check(!empty($client['hwid_enabled']) && empty($client['hwid_disabled']) && $offers('off') && $offers('default'), 'the enable button is idempotent and overrides global off');
+$b->globalHwid = true;
+$b->hwidUserToggle(0, 'off');
+$client = $b->xr['inbounds'][0]['settings']['clients'][0];
+$check(!empty($client['hwid_disabled']) && empty($client['hwid_enabled']) && $offers('on'), 'individual disable overrides global on');
+$b->hwidUserToggle(0, 'default');
+$client = $b->xr['inbounds'][0]['settings']['clients'][0];
+$check(!isset($client['hwid_disabled']) && !isset($client['hwid_enabled']) && $client['hwid_limit'] === 2
+    && $offers('on') && $offers('off') && !$offers('default'), 'an inheriting client can choose either override without changing the individual count');
 $check($i['set hwid devices count']['ru'] === 'Устройств по умолчанию' && $i['client hwid devices count']['ru'] === 'Устройств для клиента', 'default and client labels differ');
 echo $failed ? "hwid_user_menu_layout_test FAILED ($failed of $count)\n" : "hwid_user_menu_layout_test OK ($count)\n";
 exit($failed ? 1 : 0);

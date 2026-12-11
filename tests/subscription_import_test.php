@@ -7,29 +7,37 @@ require_once __DIR__ . '/../app/bot.php';
 if (getenv('VPNBOT_IMPORT_TEST_SERVER') === '1') {
     class ImportHttpBot extends Bot
     {
-        public function getPacConf() { return ['subtoken_strict' => 1]; }
+        public string $hwidMode;
+        public function getPacConf() { return ['hwid_limit_enabled' => $this->hwidMode === 'global',
+            'subtoken_strict' => !isset($_GET['legacy']), 'transport' => 'Websocket', 'xray' => ''] + self::PAC_DEFAULTS; }
         public function getXray() {
             return ['inbounds' => [['settings' => ['clients' => [[
                 'id' => 'credential', 'subtoken' => 'subscription-token', 'email' => "Тест & # + ' <имя>\r\nX-Injected: yes",
                 'off' => !empty($_GET['disabled']),
+            ], [
+                'id' => 'personal-uuid', 'subtoken' => 'personal-token', 'email' => 'personal', 'hwid_enabled' => $this->hwidMode === 'personal',
+                'age_recipient' => getenv('VPNBOT_TEST_PUBLIC_RECIPIENT'),
             ]]]]]];
         }
         public function subDomain(array $pac): string { return 'example.test'; }
         public function nginxGetTypeCert() { return 'letsencrypt'; }
         public function getHashBot($notset = false) { return 'testhash'; }
-        public function subTemplate(string $template, string $type, array $pac) { return []; }
+        public function subTemplate(string $template, string $type, array $pac) {
+            return match ($type) {
+                'clash' => ['proxies' => [['name' => '~outbound~', 'type' => 'vless', 'port' => 443]]],
+                'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['vnext' => [['port' => 443]]]]]],
+                'sing' => ['outbounds' => [['tag' => '~outbound~', 'type' => 'vless', 'server_port' => 443]]],
+            };
+        }
         public function subRateLimit($sid, $scope = '') {}
         public function subscriptionCompatibilityError(array $xr, array $pac, string $type): string { return ''; }
         public function linkXray($i, $s = false) { return 'trojan://credential@example.test:443'; }
         public function expandClientExt(array $client): array { return []; }
-        public function processHwidRequest(array $client, bool $htmlPreview = false) {
-            if (($_SERVER['HTTP_X_HWID'] ?? '') === 'test-device') return true;
-            http_response_code(403);
-            echo 'HWID required';
-            return false;
-        }
+        public function recordSubClient(array $client): void {}
+        public function hwidRegister(string $uid, string $hwid, int $limit, array $info): bool { return $hwid === 'test-device'; }
     }
     $bot = (new ReflectionClass(ImportHttpBot::class))->newInstanceWithoutConstructor();
+    $bot->hwidMode = file_get_contents(getenv('VPNBOT_TEST_HWID_MODE'));
     if (($_GET['t'] ?? '') === 'vl') $bot->subVless();
     else $bot->subscription();
     exit;
@@ -111,8 +119,15 @@ $listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
 $address = stream_socket_get_name($listener, false);
 fclose($listener);
 $log = tempnam(sys_get_temp_dir(), 'vpnbot-import-');
+$identity = tempnam(sys_get_temp_dir(), 'vpnbot-import-key-');
+$ciphertext = tempnam(sys_get_temp_dir(), 'vpnbot-import-age-');
+$modeFile = tempnam(sys_get_temp_dir(), 'vpnbot-import-policy-');
+file_put_contents($modeFile, 'personal');
+exec('age-keygen > ' . escapeshellarg($identity) . ' 2>/dev/null', $unused, $keyStatus);
+$recipient = trim((string) shell_exec('age-keygen -y ' . escapeshellarg($identity)));
+importAssert($keyStatus === 0 && DeviceProfileCrypto::recipient($recipient), 'ephemeral recipient for the personal subscription');
 $proc = proc_open([PHP_BINARY, '-S', $address, __FILE__], [0 => ['pipe', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes,
-    null, array_merge(getenv(), ['VPNBOT_IMPORT_TEST_SERVER' => '1']));
+    null, array_merge(getenv(), ['VPNBOT_IMPORT_TEST_SERVER' => '1', 'VPNBOT_TEST_PUBLIC_RECIPIENT' => $recipient, 'VPNBOT_TEST_HWID_MODE' => $modeFile]));
 try {
     for ($attempt = 0; $attempt < 100; $attempt++) {
         $socket = @stream_socket_client("tcp://$address", $errno, $error, 0.05);
@@ -127,7 +142,7 @@ try {
         importAssert(str_contains((string) $response, 'Location: ' . $schemes[$code] . '://'), "$code: real HTTP Location");
         importAssert(!str_contains((string) $response, 'credential'), "$code: redirect does not expose VPN credentials");
     }
-    foreach ([['t=s&s=subscription-token', 403], ['t=s&s=subscription-token&r=w', 410],
+    foreach ([['t=s&s=subscription-token', 200], ['t=s&s=subscription-token&r=w', 410],
         ['t=s&s=credential&r=sr', 404], ['t=s&s=subscription-token&r=sr&disabled=1', 404],
         ['t=s&s=unknown&r=v', 404]] as [$query, $status]) {
         $ch = curl_init("http://$address/?$query");
@@ -135,6 +150,39 @@ try {
         curl_exec($ch);
         importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === $status, 'HWID and strict/disabled subscription gates remain enforced');
     }
+    foreach ([
+        ['t=vl&s=personal-uuid', 404], ['t=s&s=personal-uuid&r=sr', 404],
+        ['t=vl&s=personal-token', 403], ['t=s&s=personal-token', 403],
+        ['t=s&s=personal-token&r=sr', 403],
+        ['t=vl&s=credential', 200],
+    ] as [$query, $status]) {
+        $ch = curl_init("http://$address/?legacy=1&$query");
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => ['X-HWID: test-device'], CURLOPT_TIMEOUT => 5]);
+        curl_exec($ch);
+        importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === $status, "$query: individual HWID with global and strict modes off");
+    }
+    $ch = curl_init("http://$address/?legacy=1&t=s&s=personal-token&r=pb");
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5]);
+    curl_exec($ch);
+    $location = curl_getinfo($ch, CURLINFO_REDIRECT_URL);
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $import);
+    $token = basename($import['url'] ?? '');
+    $target = $token === '' ? null : unserialize(base64_decode(strtr($token, '-_', '+/')), ['allowed_classes' => false]);
+    importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 302 && parse_url($location, PHP_URL_SCHEME) === 'prizrak-box'
+        && ($target['t'] ?? '') === 'cla' && ($target['s'] ?? '') === 'personal-token', 'Prizrak import targets this client’s encrypted subscription');
+
+    $ch = curl_init("http://$address/?legacy=1&t=cla&s=personal-token");
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5]);
+    $body = curl_exec($ch);
+    importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 429 && $body === '', 'age subscription requires the personal device header');
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['X-HWID: test-device']);
+    $body = curl_exec($ch);
+    importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 200 && str_starts_with((string) $body, '-----BEGIN AGE ENCRYPTED FILE-----'),
+        'identified device receives an armored age subscription');
+    file_put_contents($ciphertext, (string) $body);
+    $yaml = shell_exec('age --decrypt -i ' . escapeshellarg($identity) . ' ' . escapeshellarg($ciphertext) . ' 2>/dev/null');
+    $profile = $yaml ? yaml_parse($yaml) : null;
+    importAssert(($profile['proxies'][0]['uuid'] ?? '') === 'personal-uuid', 'only the assigned account appears in the decrypted profile');
     $ch = curl_init("http://$address/?t=vl&s=subscription-token");
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true,
         CURLOPT_HTTPHEADER => ['X-HWID: test-device'], CURLOPT_TIMEOUT => 5]);
@@ -144,10 +192,51 @@ try {
     importAssert(base64_decode($header[1] ?? '', true) === "Тест & # + ' <имя>\r\nX-Injected: yes",
         'Hiddify receives the original Unicode title through the response header');
     importAssert(!str_contains((string) $response, "\r\nX-Injected:"), 'title cannot inject a response header');
+
+    // Replay the same, previously working URLs as policy changes. Each client keeps its original token.
+    foreach (['off', 'personal', 'global', 'off'] as $mode) {
+        file_put_contents($modeFile, $mode);
+        foreach (['personal-token', 'subscription-token'] as $sid) {
+            $protected = $mode === 'global' || ($mode === 'personal' && $sid === 'personal-token');
+            foreach (['s', 'si', 'cl', 'clj', 'hj', 'vl'] as $type) {
+                foreach ([[], ['X-HWID: test-device']] as $headers) {
+                    $ch = curl_init("http://$address/?t=$type&s=$sid");
+                    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_HTTPHEADER => $headers]);
+                    $body = curl_exec($ch);
+                    $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                    $description = "$mode / $sid / $type / " . ($headers ? 'registered HWID' : 'no HWID');
+                    if ($protected) {
+                        importAssert($status === ($headers ? 403 : 429) && $body === '' && !curl_getinfo($ch, CURLINFO_REDIRECT_URL),
+                            "$description: ordinary subscription denied without content or redirect (HTTP $status)");
+                    } else {
+                        $profile = match ($type) {
+                            'vl' => str_starts_with((string) base64_decode((string) $body, true), 'trojan://'),
+                            'cl', 'clj' => str_contains((string) $body, 'proxies'),
+                            default => str_contains((string) $body, 'outbounds'),
+                        };
+                        importAssert($status === 200 && $profile, "$description: ordinary subscription still downloads");
+                    }
+                }
+            }
+            foreach (array_diff(array_keys($formats), ['pb']) as $app) {
+                $ch = curl_init("http://$address/?t=s&s=$sid&r=$app");
+                curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_HTTPHEADER => ['X-HWID: test-device']]);
+                $body = curl_exec($ch);
+                $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $location = curl_getinfo($ch, CURLINFO_REDIRECT_URL);
+                importAssert($protected ? ($status === 403 && $body === '' && !$location)
+                    : ($status === 302 && parse_url((string) $location, PHP_URL_SCHEME) === $schemes[$app]),
+                    "$mode / $sid / $app: ordinary app import follows the same policy");
+            }
+        }
+    }
 } finally {
     proc_terminate($proc);
     proc_close($proc);
     unlink($log);
+    unlink($identity);
+    unlink($ciphertext);
+    unlink($modeFile);
 }
 
 if ($failed) { echo "subscription_import_test FAILED: $failed\n"; exit(1); }

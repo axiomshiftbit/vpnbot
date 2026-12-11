@@ -265,6 +265,14 @@ foreach (['prizrak', 'hwid'] as $kind) {
     }
     dsCheck($b->deviceDocument($path, 'GET', $h, $flags) === [403, '', ''] && !$flags['missing'] && !$flags['full'], 'first request awaits approval');
     $request = $b->x['vpnbot_devices'][$slot]['request'];
+    if ($kind === 'hwid') {
+        $b->strict = true;
+        $before = $b->x;
+        dsReject(fn() => $b->deviceDecision($slot, $request, 'approve'), 'a stale generic invitation cannot be approved after mandatory HWID starts');
+        dsReject(fn() => $b->deviceBindHwid($slot, $otherHwid), 'pre-binding also respects current policy');
+        dsCheck($b->x === $before, 'denied approval or pre-bind preserves the pending request and its identity');
+        $b->strict = false;
+    }
     dsCheck($b->deviceDecision($slot, $request, 'approve'), 'HWID approval');
     $valid = $b->deviceDocument($path, 'GET', $h, $flags);
     dsCheck($valid[0] === 200 && !$flags['full'], 'approved HWID');
@@ -289,6 +297,12 @@ foreach (['prizrak', 'hwid'] as $kind) {
     } else dsCheck(str_contains(base64_decode($valid[2]), 'relay.example.test'), 'generic relay endpoint');
     dsCheck($b->deviceDocument($path, 'GET', $otherHwid, $flags) === [403,'',''] && $flags['full'], 'second device is refused');
     dsCheck($b->deviceDocument($path, 'GET', '', $flags) === [403,'',''] && $flags['missing'], 'turning HWID off blocks refresh');
+    if ($kind === 'hwid') {
+        $b->strict = true;
+        $before = $b->x;
+        dsReject(fn() => $b->refreshDeviceLink($slot, $request), 'a restricted profile cannot replace its link');
+        dsCheck($b->x === $before && $b->deviceDocument($path, 'GET', $h)[0] === 403, 'active generic link is paused without changing its token');
+    }
     dsCheck($b->deviceDecision($slot, $request, 'revoke') && $b->deviceDocument($path, 'GET', $h, $flags) === [404,'',''] && $flags === null, 'revocation hides device status');
     $b->strict = false;
 }
@@ -383,6 +397,18 @@ $tg->person('500', true);
 dsCheck($tg->telegram("dev:x:$tablet", true) && !isset($tg->x['vpnbot_devices'][$tablet]), 'admin removes an unused place');
 $tg->person('600');
 $realme = array_keys($tg->x['vpnbot_devices'])[0];
+foreach (['ru' => 'ПУБЛИЧНЫЙ_КЛЮЧ', 'en' => 'PUBLIC_KEY'] as $language => $placeholder) {
+    $tg->language = $language;
+    foreach (['p' => 'deviceprizrak', 'm' => 'deviceage'] as $button => $command) {
+        $example = "/$command $realme $placeholder";
+        dsCheck($tg->telegram("dev:$button:$realme", true) && str_contains($tg->sent[0]['text'], $example),
+            "$language: $command prompt names the complete public key");
+        dsCheck($tg->telegram($example) && str_contains($tg->sent[0]['text'], $example)
+            && $tg->x['vpnbot_devices'][$realme]['state'] === 'idle',
+            "$language: pasting the example explains the public key and preserves the slot");
+    }
+}
+$tg->language = 'ru';
 dsCheck($tg->telegram("dev:h:$realme", true) && str_contains($tg->sent[0]['text'], 'happ://crypt4/') && str_contains($tg->sent[0]['text'], '15'), 'owner receives the Happ link');
 dsCheck($tg->x['vpnbot_devices'][$realme]['expires'] <= time() + 900, 'an ordinary owner keeps the 15-minute window');
 dsCheck($tg->telegram("dev:h:$realme", true) && count($tg->sent) === 1 && !str_contains($tg->sent[0]['text'], 'happ://'), 'repeated choice explains the pending invitation');
@@ -467,11 +493,12 @@ $tg->person('500', true);
 $selfPath = substr(parse_url($tg->url, PHP_URL_PATH), strlen('/pactest/device/'));
 $tg->deviceDocument($selfPath, 'GET', 'stranger-hwid');
 dsCheck($tg->x['vpnbot_devices'][$self]['state'] === 'pending', 'a stranger requested the place first');
-dsCheck($tg->telegram("/devicehwid@VPNBot\n$self   Device-1a:2b.3c_d") && $tg->x['vpnbot_devices'][$self]['state'] === 'active', 'pre-binding approves at once');
-dsCheck($tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d')[0] === 200, 'the pre-bound device loads the profile without waiting');
+dsCheck($tg->telegram("/devicehwid@VPNBot\n$self   Device-1a:2b.3c_d==") && $tg->x['vpnbot_devices'][$self]['state'] === 'active', 'pre-binding approves at once');
+dsCheck($tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d==')[0] === 200, 'the pre-bound device loads the profile without waiting');
+dsCheck($tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d', $flags)[0] === 403 && $flags['full'], 'HWID padding is part of the exact device identity');
 dsCheck($tg->deviceDocument($selfPath, 'GET', 'stranger-hwid', $flags)[0] === 403 && $flags['full'], 'the owner binding replaced the stranger');
 dsCheck($tg->telegram("/devicehwid $self other") && $tg->x['vpnbot_devices'][$self]['state'] === 'active'
-    && $tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d')[0] === 200, 'an approved binding is not replaced');
+    && $tg->deviceDocument($selfPath, 'GET', 'Device-1a:2b.3c_d==')[0] === 200, 'an approved binding is not replaced');
 // Help and the numeric ID for a person without places.
 $tg->person('700');
 dsCheck($tg->telegram('/devices') && str_contains($tg->sent[0]['text'], '<code>700</code>') && str_contains(json_encode($tg->sent[0]['button']), 'dev:help'), 'a person without places sees the ID to send');
@@ -563,9 +590,11 @@ try {
         $place = $tg->allocateDevice('500', "age $type");
         dsCheck($tg->telegram("/deviceage $place $recipient") && $tg->x['vpnbot_devices'][$place]['state'] === 'pending'
             && $tg->x['vpnbot_devices'][$place]['binding'] === $recipient, "/deviceage takes a $type recipient");
+        dsCheck(str_contains($tg->sent[0]['text'], 'age-secret-key') && str_contains($tg->sent[0]['text'], '/devices'), 'Mihomo reply explains approval and provider setup');
         $place = $tg->allocateDevice('500', "prizrak $type");
         dsCheck($tg->telegram("/deviceprizrak $place $recipient") && $tg->x['vpnbot_devices'][$place]['state'] === 'invited'
             && $tg->x['vpnbot_devices'][$place]['age_recipient'] === $recipient, "/deviceprizrak takes a $type recipient");
+        dsCheck(str_contains($tg->sent[0]['text'], 'HTTPS') && str_contains($tg->sent[0]['text'], '/devices') && str_contains($tg->sent[0]['text'], 'HWID'), 'Prizrak reply explains manual HTTPS import and approval');
         $account = array_values(array_filter($tg->x['inbounds'][0]['settings']['clients'], fn($c) => !isset($c['device_slot'])))[0];
         $exported = static fn() => array_column($tg->x['inbounds'][0]['settings']['clients'], 'age_recipient', 'id')[$account['id']] ?? null;
         $tg->telegram('/agekey ' . ManagedProtocol::xraySource($account) . " $recipient");

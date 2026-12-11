@@ -31,8 +31,8 @@ class SubscriptionPageFixture extends Bot
 $bot = (new ReflectionClass(SubscriptionPageFixture::class))->newInstanceWithoutConstructor();
 $failures = [];
 $check = static function (bool $ok, string $label) use (&$failures) { if (!$ok) $failures[] = $label; };
-$view = static function () use ($bot) {
-    $_GET = ['id' => 'page-locator'];
+$view = static function (string $locator = 'page-locator') use ($bot) {
+    $_GET = ['id' => $locator];
     ob_start();
     try { $bot->sub(); return ob_get_contents(); }
     catch (LogicException $e) { return $e->getMessage(); }
@@ -47,7 +47,12 @@ unset($bot->account['time']);
 $bot->settings['access_groups'] = ['groups' => ['aabbccddee'=>['name'=>'private-report-label','bytes'=>76543210]],'members'=>[]];
 $preview = $view();
 $check(!str_contains($preview, 'private-report-label') && !str_contains($preview, '76543210'), 'admin group labels and group usage stay out of the subscription page');
-$check(str_contains($preview, 'import://Prizrak-Box') && !str_contains($preview, 'import://Happ') && !str_contains($preview, 'page-credential'), 'browser without HWID receives import links without connection profiles');
+$check(str_contains($preview, '/devices') && !str_contains($preview, 'import://') && !str_contains($preview, 'page-credential'),
+    'protected account without an age recipient directs its owner to device setup');
+$bot->account['age_recipient'] = 'age1' . str_repeat('q', 58);
+$preview = $view();
+$check(substr_count($preview, 'import://') === 1 && str_contains($preview, 'import://Prizrak-Box') && !str_contains($preview, 'page-credential'),
+    'protected account with an age recipient offers only the Prizrak-Box import');
 $_SERVER['HTTP_X_HWID'] = 'device-one';
 $check($view() === $preview, 'identified browser still receives only imports for encrypted profiles');
 $_COOKIE['hwid'] = 'device-one';
@@ -55,7 +60,7 @@ foreach (['', 'device one', 'device-one,device-two', str_repeat('a', 129)] as $i
     $_SERVER['HTTP_X_HWID'] = $invalid;
     $check(!$bot->processHwidRequest($bot->account) && http_response_code() === 429, 'cookie and malformed HWID cannot authorize a profile');
 }
-unset($_COOKIE['hwid'], $_SERVER['HTTP_X_HWID']);
+unset($_COOKIE['hwid'], $_SERVER['HTTP_X_HWID'], $bot->account['age_recipient']);
 $bot->settings['hwid_device_count'] = 0;
 $check(!$bot->processHwidRequest($bot->account), 'enabled legacy setting with missing count enforces the displayed minimum');
 $bot->settings['hwid_device_count'] = 1;
@@ -84,6 +89,34 @@ foreach (['office'=>'profile', 'other'=>'rejected', ''=>'rejected'] as $route=>$
     }
 }
 unset($bot->account['operator_route']);
+
+// Compatibility mode permits ordinary users' old UUID links. One user's opt-in
+// must protect both the old locator and the current subscription token.
+$bot->settings['subtoken_strict'] = false;
+$bot->customPage = true;
+$bot->storageAvailable = true;
+$ordinary = $bot->account;
+$bot->account['hwid_enabled'] = 1;
+$check($view($bot->account['id']) === 'rejected', 'per-client HWID rejects the old UUID as a page locator');
+$check(str_contains($view(), '/devices'), 'per-client HWID token preview offers protected devices');
+
+$fetch = new ReflectionMethod(Bot::class, 'allowSubscriptionFetch');
+unset($_SERVER['HTTP_X_HWID']);
+$check(!$fetch->invoke($bot, $bot->account, true), 'per-client encrypted subscription requires a device header');
+$_SERVER['HTTP_X_HWID'] = 'device-one';
+$check(!$fetch->invoke($bot, $bot->account), 'per-client HWID rejects ordinary formats even for an identified device');
+$check($fetch->invoke($bot, $bot->account, true), 'per-client HWID permits an encrypted request by a registered device');
+$bot->storageAvailable = false;
+$check(!$fetch->invoke($bot, $bot->account, true), 'individual enforcement requires successful device registration');
+
+$bot->account = $ordinary;
+unset($_SERVER['HTTP_X_HWID']);
+$check($view($bot->account['id']) === 'profile' && $fetch->invoke($bot, $bot->account),
+    'unchanged clients inherit global off and retain UUID links and ordinary formats');
+$bot->settings['hwid_limit_enabled'] = true;
+$check(!$fetch->invoke($bot, $bot->account, true), 'unchanged clients inherit global HWID enforcement');
+$bot->account['hwid_disabled'] = 1;
+$check($fetch->invoke($bot, $bot->account), 'existing per-client off overrides global on');
 
 $legacy = new class extends Bot {
     public bool $failWrite = false;
