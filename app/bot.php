@@ -12624,7 +12624,7 @@ NFT;
     public function qrXray($i, $s = false)
     {
         $client = $this->getXray()['inbounds'][0]['settings']['clients'][$i] ?? null;
-        if ($client && $this->subscriptionDeviceLimit($client, $this->getPacConf())) {
+        if ($s && $client && $this->subscriptionDeviceLimit($client, $this->getPacConf())) {
             $this->answer($this->input['callback_id'] ?? '', $this->t('Для клиента включён HWID. Откройте карточку, чтобы получить защищённую подписку.', 'HWID is enabled for this client. Open the client card to get a protected subscription.'), true);
             return;
         }
@@ -27482,6 +27482,7 @@ DNS-over-HTTPS with IP:
     public function linkXray($i, $s = false)
     {
         $c      = $this->getXray();
+        if (!isset($c['inbounds'][0]['settings']['clients'][$i])) return '';
         $pac    = $this->getPacConf();
         if ($this->subscriptionCompatibilityError($c, $pac, $s == 2 ? 'si' : 's') !== '') {
             return '';
@@ -32800,7 +32801,7 @@ DNS-over-HTTPS with IP:
             $text[] = "\nxray config: <pre><code>$xr</code></pre>";
             $text[] = "sing-box config: <pre><code>$si</code></pre>";
             $text[] = "mihomo config: <pre><code>$cl</code></pre>";
-            if (!empty($c['age_recipient'])) {
+            if (DeviceProfileCrypto::recipient((string) ($c['age_recipient'] ?? ''))) {
                 $text[] = "MiHomo · age: <code>" . self::esc("$scheme://$domain/pac$hash?t=cla&s=$stok") . '</code>';
             }
             $text[] = "Happ / v2rayNG (base64): <pre><code>$vl</code></pre>";
@@ -32927,22 +32928,12 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/templateUser clash $i",
             ],
         ];
+        $qrButtons = [['text' => $this->i18n('qr short'), 'callback_data' => "/qrXray $i"]];
         if (!$hwidLimit) {
-            $data[] = [
-                [
-                    'text'          => $this->i18n('qr short'),
-                    'callback_data' => "/qrXray $i",
-                ],
-                [
-                    'text'          => $this->i18n('qr v2ray'),
-                    'callback_data' => "/qrXray {$i}_1",
-                ],
-                [
-                    'text'          => $this->i18n('qr singbox'),
-                    'callback_data' => "/qrXray {$i}_2",
-                ],
-            ];
+            $qrButtons[] = ['text' => $this->i18n('qr v2ray'), 'callback_data' => "/qrXray {$i}_1"];
+            $qrButtons[] = ['text' => $this->i18n('qr singbox'), 'callback_data' => "/qrXray {$i}_2"];
         }
+        $data[] = $qrButtons;
         $data[] = [
             [
                 'text'          => $this->i18n('hwid limit') . ': ' . ($hwidLimit ?: $this->i18n('off')) . ' (' . count($devices) . ')',
@@ -33559,7 +33550,7 @@ DNS-over-HTTPS with IP:
                 'si' => 'sing-box',
                 'cl' => 'Mihomo YAML',
                 'clj' => 'Mihomo JSON',
-            ] + (!empty($c['age_recipient']) ? ['cla' => 'MiHomo · age'] : []) as $t => $label) {
+            ] + (DeviceProfileCrypto::recipient((string) ($c['age_recipient'] ?? '')) ? ['cla' => 'MiHomo · age'] : []) as $t => $label) {
                 $url = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
                     'h'     => $hash,
                     't'     => $t,
@@ -33587,15 +33578,17 @@ DNS-over-HTTPS with IP:
 
     private function protectedSubscriptionLinks(array $client, string $base, string $sid, string $relay = ''): array
     {
-        $lines = [$this->i18n('hwid notice')];
-        if (empty($client['age_recipient'])) {
-            $lines[] = $this->t('Для защищённой подписки Prizrak-Box задайте публичный ключ в карточке клиента кнопкой «MiHomo · age».', 'For a protected Prizrak-Box subscription, set the public key using “MiHomo · age” in the client card.');
+        $lines = [$this->t('Для этой персональной подписки включите отправку HWID в Prizrak-Box. При первом импорте устройство автоматически занимает свободное место.', 'Enable HWID in Prizrak-Box for this personal subscription. On the first import, the device takes a free slot automatically.')];
+        if (!DeviceProfileCrypto::recipient((string) ($client['age_recipient'] ?? ''))) {
+            $lines[] = $this->t('Чтобы получить ссылку, передайте администратору публичный ключ age с устройства. Администратор добавляет его в карточке клиента кнопкой «MiHomo · age».', 'To get the link, give the administrator the public age key from your device. The administrator adds it using “MiHomo · age” in the client card.');
         } else {
+            $lines[] = $this->t('В Prizrak-Box откройте ссылку импорта или вставьте HTTPS-адрес вручную. В профиле укажите секретный ключ с устройства.', 'Open the import link in Prizrak-Box or paste the HTTPS address manually. Enter the secret key from your device in the profile.');
             array_push($lines, ...$this->subscriptionImportLinks($base, $sid, $client['email'], $relay, true));
             $query = ['t' => 'cla', 's' => $sid];
             if ($relay !== '') $query['relay'] = $relay;
             $lines[] = 'MiHomo · age: <code>' . self::esc($base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986)) . '</code>';
         }
+        $lines[] = $this->t('Если администратор выделил отдельное место с подтверждением, откройте /devices в боте.', 'If the administrator allocated a separate place with owner approval, open /devices in the bot.');
         return $lines;
     }
 
@@ -33738,7 +33731,12 @@ DNS-over-HTTPS with IP:
         }
         if ($mode === 'off') $client['hwid_disabled'] = 1;
         $this->saveXray($xray);
-        $this->answer($this->input['callback_id'], $this->i18n('hwid notice'), true);
+        $message = match ($mode) {
+            'on' => $this->t('Проверка HWID включена для этого клиента.', 'HWID checks are enabled for this client.'),
+            'off' => $this->t('Проверка HWID выключена для этого клиента.', 'HWID checks are disabled for this client.'),
+            default => $this->t('Клиент использует общую настройку HWID.', 'This client uses the global HWID setting.'),
+        };
+        $this->answer($this->input['callback_id'], $message, true);
         $this->hwidUserLocked($i);
     }
 
@@ -33991,12 +33989,11 @@ DNS-over-HTTPS with IP:
             header('Content-Type: text/html; charset=utf-8');
             echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
                 self::esc($client['email']), '</title><h1>', self::esc($client['email']), '</h1>';
-            if ($linksOnly) {
-                echo $this->t('Обязательный HWID. Для зашифрованной подписки откройте /devices в боте.', 'HWID is required. Open /devices in the bot for an encrypted subscription.');
-                if (!DeviceProfileCrypto::recipient((string) ($client['age_recipient'] ?? ''))) return;
-                echo '<br>';
-            }
-            echo implode('<br>', $this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, (string) $client['email'], $client['operator_route'] ?? '', $linksOnly));
+            $base = "$scheme://{$domain}/pac$hash";
+            $relay = (string) ($client['operator_route'] ?? '');
+            $links = $linksOnly ? $this->protectedSubscriptionLinks($client, $base, $stok, $relay)
+                : $this->subscriptionImportLinks($base, $stok, (string) $client['email'], $relay);
+            echo implode('<br>', $links);
             return;
         }
         try { $st = $this->getXrayStats(); }
@@ -35423,7 +35420,8 @@ DNS-over-HTTPS with IP:
             return;
         }
         $encryptedHwid = $this->subscriptionDeviceLimit($client, $pac) > 0;
-        if ($isDeepLink && $encryptedHwid && $_GET['r'] !== 'pb' && !$return) {
+        if ($isDeepLink && $encryptedHwid && !$return
+            && ($_GET['r'] !== 'pb' || !DeviceProfileCrypto::recipient((string) ($client['age_recipient'] ?? '')))) {
             $this->subSecurityHeaders();
             http_response_code(403);
             return;
@@ -36053,6 +36051,14 @@ DNS-over-HTTPS with IP:
                     }
                 }
                 break;
+        }
+        // A rule-set renderer ends the response when it finds the requested list.
+        // If the final template omitted that list, stop before serializing the profile.
+        if ($ruleSetReq) {
+            if ($return) return '';
+            $this->subSecurityHeaders();
+            http_response_code(404);
+            return;
         }
         // Relay variant: swap only the endpoint address+port to the chosen relay
         // (selected by name via $_GET['relay']); everything else stays as-is.

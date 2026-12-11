@@ -423,14 +423,13 @@ trait BotDeviceSubscriptions
         return in_array($kind, ['happ', 'happconfig', 'prizrak', 'hwid'], true);
     }
 
-    private function deviceKindAllowed(string $kind): bool
+    private function deviceKindAllowed(string $kind, ?array $pac = null): bool
     {
-        return in_array($kind, ['happ', 'happconfig', 'prizrak'], true) || empty($this->getPacConf()['hwid_limit_enabled']);
+        return in_array($kind, ['happ', 'happconfig', 'prizrak'], true) || empty(($pac ?? $this->getPacConf())['hwid_limit_enabled']);
     }
 
     private function issueDeviceLink(array &$record, string $slot): string
     {
-        if (!$this->deviceKindAllowed($record['kind'])) throw new RuntimeException('Encrypted HWID profile required');
         $token = bin2hex(random_bytes(32));
         $url = $this->deviceBaseUrl($slot, $token);
         $link = match ($record['kind']) {
@@ -447,6 +446,7 @@ trait BotDeviceSubscriptions
         return $this->deviceLock(function () use ($slot, $request) {
             $x = $this->deviceState(); $d = $this->ownedDevice($x, $slot);
             if ($d['state'] !== 'active' || !hash_equals($d['request'], $request)) throw new RuntimeException('Device unavailable');
+            if (!$this->deviceKindAllowed($d['kind'])) throw new RuntimeException('Encrypted HWID profile required');
             $link = $this->issueDeviceLink($d, $slot);
             $d['request'] = bin2hex(random_bytes(8));
             $x['vpnbot_devices'][$slot] = $d;
@@ -455,13 +455,19 @@ trait BotDeviceSubscriptions
         });
     }
 
+    private function checkDeviceInvite(array $d, string $kind): void
+    {
+        if (!$this->deviceKindAllowed($kind)) throw new RuntimeException('Encrypted HWID profile required');
+        if (in_array($d['state'], ['active','applying','revoking'], true)) throw new RuntimeException('Revoke the previous device first');
+        if (in_array($d['state'], ['invited','pending'], true) && $d['expires'] > time()) throw new RuntimeException('Invitation already pending');
+    }
+
     public function deviceInvite(string $slot, string $kind, string $recipient = ''): string
     {
         if ($kind !== 'age' && !self::deviceUsesHwid($kind)) throw new InvalidArgumentException('Invalid device type');
         return $this->deviceLock(function () use ($slot, $kind, $recipient) {
             $x = $this->deviceState(); $d = $this->ownedDevice($x, $slot);
-            if (in_array($d['state'], ['active','applying','revoking'], true)) throw new RuntimeException('Revoke the previous device first');
-            if (in_array($d['state'], ['invited','pending'], true) && $d['expires'] > time()) throw new RuntimeException('Invitation already pending');
+            $this->checkDeviceInvite($d, $kind);
             if (in_array($kind, ['age', 'prizrak'], true)) DeviceProfileCrypto::encrypt('', $recipient);
             $d = self::deviceIdle($d);
             $d['state'] = $kind === 'age' ? 'pending' : 'invited';
@@ -543,6 +549,13 @@ trait BotDeviceSubscriptions
         });
     }
 
+    private function checkDevicePrebind(array $d): void
+    {
+        if (!self::deviceUsesHwid((string) ($d['kind'] ?? '')) || !in_array($d['state'], ['invited', 'pending'], true)
+            || ($d['expires'] ?? 0) <= time() || !preg_match('~^[a-f0-9]{32}$~D', (string) ($d['binding_salt'] ?? ''))) throw new RuntimeException('Choose the app first');
+        if (!$this->deviceKindAllowed($d['kind'])) throw new RuntimeException('Encrypted HWID profile required');
+    }
+
     /**
      * Pre-binding: the owner enters the HWID the app shows. Only that device can then load the profile,
      * and it is approved at once instead of waiting for the first request and a second confirmation.
@@ -552,10 +565,8 @@ trait BotDeviceSubscriptions
         if (!self::validSubscriptionHwid($hwid)) throw new InvalidArgumentException('Invalid HWID');
         $request = $this->deviceLock(function () use ($slot, $hwid) {
             $x = $this->deviceState(); $d = $this->ownedDevice($x, $slot);
-            if (!self::deviceUsesHwid((string) ($d['kind'] ?? '')) || !in_array($d['state'], ['invited', 'pending'], true)
-                || ($d['expires'] ?? 0) <= time() || !preg_match('~^[a-f0-9]{32}$~D', (string) ($d['binding_salt'] ?? ''))) throw new RuntimeException('Choose the app first');
+            $this->checkDevicePrebind($d);
             // The owner's statement replaces a request from an unknown device.
-            if (!$this->deviceKindAllowed($d['kind'])) throw new RuntimeException('Encrypted HWID profile required');
             $d['binding'] = hash_hmac('sha256', $hwid, $d['binding_salt']);
             $d['fingerprint'] = substr(hash('sha256', $hwid), 0, 12);
             $d['request'] = bin2hex(random_bytes(8));
@@ -729,6 +740,7 @@ trait BotDeviceSubscriptions
     private function deviceOwnerMenu(): void
     {
         $x = $this->deviceState(); $owner = $this->deviceOwner();
+        $pac = $this->getPacConf();
         $lines = [$this->t('<b>Мои устройства</b>', '<b>My devices</b>')];
         $buttons = [];
         foreach ($x['vpnbot_devices'] ?? [] as $slot => $d) {
@@ -737,27 +749,35 @@ trait BotDeviceSubscriptions
             $route = $d['relay'] === '' ? $this->t('основной сервер', 'main server') : self::esc($d['relay']);
             $lines[] = "\n<b>$name</b> · $route";
             $expired = in_array($d['state'], ['invited','pending'], true) && $d['expires'] <= time();
+            $paused = !$expired && isset($d['kind']) && !$this->deviceKindAllowed($d['kind'], $pac);
+            if ($paused) $lines[] = $this->t('Выдача приостановлена. При обязательном HWID доступны Happ и Prizrak-Box.', 'Downloads are paused. Mandatory HWID supports Happ and Prizrak-Box.');
             if ($d['state'] === 'idle' || $expired) {
                 $lines[] = $this->t('Выберите приложение. Доступ появится после вашего подтверждения.', 'Choose the app. Access starts after your approval.');
                 $buttons[] = [['text' => 'Prizrak-Box · HWID + age', 'callback_data' => 'dev:p:' . $slot]];
                 $buttons[] = [['text' => 'Happ · crypt4', 'callback_data' => 'dev:h:' . $slot],
                     ['text' => 'Happ · Xray JSON', 'callback_data' => 'dev:j:' . $slot]];
                 // Mandatory HWID offers only encrypted profiles. A "continue" here skipped the size split below.
-                if (empty($this->getPacConf()['hwid_limit_enabled'])) $buttons[] = [['text' => 'MiHomo · age', 'callback_data' => 'dev:m:' . $slot],
+                if (empty($pac['hwid_limit_enabled'])) $buttons[] = [['text' => 'MiHomo · age', 'callback_data' => 'dev:m:' . $slot],
                     ['text' => $this->t('Другой клиент с HWID', 'Other HWID client'), 'callback_data' => 'dev:g:' . $slot]];
             } elseif ($d['state'] === 'invited') {
-                $lines[] = $this->t('Включите отправку HWID и импортируйте подписку. Затем откройте /devices.', 'Enable HWID in the app and import the subscription. Then open /devices.');
-                if (self::deviceUsesHwid($d['kind'])) $buttons[] = [['text' => $this->t('Привязать HWID заранее', 'Pre-bind HWID'), 'callback_data' => 'dev:w:' . $slot]];
+                if (!$paused) {
+                    $lines[] = $this->t('Включите отправку HWID и импортируйте подписку. Затем откройте /devices.', 'Enable HWID in the app and import the subscription. Then open /devices.');
+                    if (self::deviceUsesHwid($d['kind'])) $buttons[] = [['text' => $this->t('Привязать HWID заранее', 'Pre-bind HWID'), 'callback_data' => 'dev:w:' . $slot]];
+                }
                 $buttons[] = [['text' => $this->t('Отменить приглашение', 'Cancel invitation'), 'callback_data' => "dev:c:$slot:" . substr($d['token_hash'], 0, 16)]];
             } elseif ($d['state'] === 'pending' || $d['state'] === 'applying') {
-                $lines[] = $this->devicePendingText($d);
-                $lines[] = $this->t('Сверьте модель устройства и время импорта. Отпечаток — первые 12 символов SHA-256 публичного ключа или HWID (без перевода строки).', 'Check the device model and the import time. The fingerprint is the first 12 hexadecimal characters of the SHA-256 of the public key or HWID, without a newline.');
-                $buttons[] = [['text' => $this->t('Подтвердить', 'Approve') . ' · ' . $d['name'], 'callback_data' => "dev:a:$slot:" . $d['request']],
-                    ['text' => $this->t('Отклонить', 'Reject'), 'callback_data' => 'dev:' . ($d['state'] === 'pending' ? 'd' : 'r') . ':' . $slot . ':' . $d['request']]];
+                $actions = [];
+                if (!$paused) {
+                    $lines[] = $this->devicePendingText($d);
+                    $lines[] = $this->t('Сверьте модель устройства и время импорта. Отпечаток — первые 12 символов SHA-256 публичного ключа или HWID (без перевода строки).', 'Check the device model and the import time. The fingerprint is the first 12 hexadecimal characters of the SHA-256 of the public key or HWID, without a newline.');
+                    $actions[] = ['text' => $this->t('Подтвердить', 'Approve') . ' · ' . $d['name'], 'callback_data' => "dev:a:$slot:" . $d['request']];
+                }
+                $actions[] = ['text' => $this->t('Отклонить', 'Reject'), 'callback_data' => 'dev:' . ($d['state'] === 'pending' ? 'd' : 'r') . ':' . $slot . ':' . $d['request']];
+                $buttons[] = $actions;
             } else {
-                $lines[] = $d['state'] === 'active' ? $this->t('Подтверждено', 'Approved') : $this->t('Отзыв ожидает применения в Xray', 'Revocation awaits Xray');
+                if (!$paused || $d['state'] === 'revoking') $lines[] = $d['state'] === 'active' ? $this->t('Подтверждено', 'Approved') : $this->t('Отзыв ожидает применения в Xray', 'Revocation awaits Xray');
                 $buttons[] = [['text' => $this->t('Отозвать', 'Revoke') . ' · ' . $d['name'], 'callback_data' => "dev:r:$slot:" . $d['request']]];
-                if ($d['state'] === 'active') $buttons[] = [['text' => $this->t('Сменить ссылку', 'Replace link'), 'callback_data' => "dev:l:$slot:" . $d['request']]];
+                if (!$paused && $d['state'] === 'active') $buttons[] = [['text' => $this->t('Сменить ссылку', 'Replace link'), 'callback_data' => "dev:l:$slot:" . $d['request']]];
             }
             // Keep each Telegram message and keyboard under their size limits.
             if (count($lines) >= 18) {
@@ -778,7 +798,7 @@ trait BotDeviceSubscriptions
             . "3. В приложении включите отправку HWID и откройте ссылку или отсканируйте QR-код.\n"
             . "4. Придёт «Новый запрос устройства» с моделью и ОС. Если это ваше устройство, нажмите «Подтвердить».\n"
             . "5. Обновите подписку в приложении.\n\n"
-            . "Ссылка действует 15 минут (для мест администратора — 24 часа). Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места HWID</code>: устройство подтвердится сразу.\n\n"
+            . "Ссылка действует 15 минут (для мест администратора — 24 часа). Знаете HWID заранее — нажмите «Привязать HWID заранее» и отправьте <code>/devicehwid номер_места [HWID]</code>: устройство подтвердится сразу.\n\n"
             . "Prizrak-Box: отправьте <code>/deviceprizrak НОМЕР_МЕСТА ПУБЛИЧНЫЙ_КЛЮЧ</code> в этот чат. Номер подставит бот, а ПУБЛИЧНЫЙ_КЛЮЧ замените своим публичным ключом целиком, вместе с началом age1. Полученную HTTPS-ссылку вставьте в программу Prizrak-Box.\n\n"
             . "«Отозвать» закрывает доступ устройства, место остаётся. «Сменить ссылку» выдаёт новую ссылку, прежняя перестаёт работать.\n\n"
             . "Если Happ пишет «Ссылка привязана к другому устройству», её открыло другое устройство: отзовите место и выберите приложение заново.",
@@ -788,7 +808,7 @@ trait BotDeviceSubscriptions
             . "3. Enable sending HWID in the app and open the link or scan the QR code.\n"
             . "4. A “New device request” with the model and OS arrives. If it is your device, press “Approve”.\n"
             . "5. Refresh the subscription in the app.\n\n"
-            . "The link is valid for 15 minutes (24 hours for administrator places). If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number HWID</code>: the device is approved at once.\n\n"
+            . "The link is valid for 15 minutes (24 hours for administrator places). If you know the HWID, press “Pre-bind HWID” and send <code>/devicehwid place_number [HWID]</code>: the device is approved at once.\n\n"
             . "Prizrak-Box: send <code>/deviceprizrak PLACE_NUMBER PUBLIC_KEY</code> in this chat. The bot fills in the place number. Replace PUBLIC_KEY with your entire public key, including the age1 prefix. Paste the HTTPS link you receive into Prizrak-Box.\n\n"
             . "“Revoke” closes the device’s access; the place stays. “Replace link” issues a new link and the old one stops working.\n\n"
             . "If Happ says “This link is bound to another device”, another device opened it: revoke the place and choose the app again.");
@@ -890,10 +910,11 @@ trait BotDeviceSubscriptions
                 $this->send($owner, $this->deviceOwnerHelp());
                 return true;
             }
-            if (preg_match('~^dev:w:([a-f0-9]{16})$~D', $cmd, $m)) {
-                $this->ownedDevice($this->deviceState(), $m[1]);
-                $this->send($owner, $this->t('Скопируйте HWID из приложения на устройстве и отправьте:', 'Copy the HWID from the app on the device and send:')
-                    . "\n<code>/devicehwid {$m[1]} HWID</code>\n"
+            if (preg_match('~^dev:w:([a-f0-9]{16})$~D', $cmd, $m)
+                || preg_match('~^/devicehwid ([a-f0-9]{16}) (?:HWID|\[HWID\])$~D', $cmd, $m)) {
+                $this->checkDevicePrebind($this->ownedDevice($this->deviceState(), $m[1]));
+                $this->send($owner, $this->t('Замените [HWID] целиком на идентификатор из приложения на устройстве и отправьте команду.', 'Replace [HWID], including the brackets, with the identifier from the app and send the command.')
+                    . "\n<code>/devicehwid {$m[1]} [HWID]</code>\n"
                     . $this->t('Устройство будет подтверждено сразу. Профиль получит только приложение с этим HWID; остальные получат отказ.', 'The device is approved at once. Only the app with this HWID receives the profile; others are refused.'));
                 return true;
             }
@@ -904,7 +925,8 @@ trait BotDeviceSubscriptions
                 return true;
             }
             if (preg_match('~^dev:([hmpgj]):([a-f0-9]{16})$~D', $cmd, $m)) {
-                $this->ownedDevice($this->deviceState(), $m[2]);
+                $d = $this->ownedDevice($this->deviceState(), $m[2]);
+                if ($m[1] === 'p' || $m[1] === 'm') $this->checkDeviceInvite($d, $m[1] === 'p' ? 'prizrak' : 'age');
                 if ($m[1] === 'p') {
                     $this->send($owner, $this->t(
                         "Создайте пару ключей age на устройстве. В Prizrak-Box 2.0 для Windows откройте «Настройки → О программе» и нажмите 10 раз на строку «Версия». В «Настройки → Отладка → Генератор age» нажмите «Открыть». Пара уже показана. Сохраните её секретный ключ на устройстве.",
@@ -960,7 +982,13 @@ trait BotDeviceSubscriptions
             }
             $this->deviceOwnerMenu();
         } catch (Throwable $error) {
+            $ageError = $this->t('Не удалось подготовить профиль age. Скопируйте с устройства публичный ключ целиком и повторите команду. Секретный ключ оставьте на устройстве. Если ошибка повторится, попросите администратора проверить age на сервере.',
+                'The age profile could not be prepared. Copy the entire public key from your device and retry the command. Keep your secret key on your device. If this happens again, ask the administrator to check age on the server.');
             $known = [
+                'age encryption failed' => $ageError,
+                'age unavailable' => $ageError,
+                'Invalid age recipient' => $ageError,
+                'Cannot allocate age output' => $ageError,
                 'Invitation already pending' => $this->t('Ссылка уже выдана и ещё действует. Откройте её на устройстве или отмените приглашение в /devices.', 'A link is already issued and still valid. Open it on the device or cancel the invitation in /devices.'),
                 'Invalid HWID' => $this->t('HWID: от 1 до 128 латинских букв, цифр и символов _ . : - =', 'HWID: 1 to 128 Latin letters, digits and _ . : - = characters.'),
                 'Choose the app first' => $this->t('Сначала выберите приложение для этого места в /devices: HWID привязывается к выданной ссылке.', 'Choose the app for this place in /devices first: the HWID binds to the issued link.'),

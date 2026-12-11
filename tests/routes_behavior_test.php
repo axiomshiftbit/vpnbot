@@ -340,6 +340,25 @@ $routeSources->listPacChange('rulessetlist', 'change', $key);
 $check($routeSources->conf['rulessetlist'] === [$legacyUrl => false], 'HTTPS rule-set: старый HTTP-источник можно отключить');
 $check(is_array(json_decode($routeSources->subscription(true), true)), 'HTTPS rule-set: профиль выдаётся после отключения старого источника');
 $_GET = $previousQuery;
+
+// Имитируем итоговый шаблон, из которого при подготовке исчезли локальные списки.
+$missingList = new class extends RoutesBehaviorBot {
+    public function addRuleSet($route) { $route['rules'] = []; return $route; }
+    public function addClashRuleSet($config) { $config['rules'] = []; return $config; }
+};
+$missingList->conf['sub_rate_max_rs'] = 0;
+foreach (['si' => 'sing', 'cl' => 'clash'] as $format => $template) {
+    $missingList->templates[$template] = json_decode(file_get_contents(__DIR__ . "/../config/$template.json"), true);
+    $_GET = $missingList->subToken = ['s' => 'routes-test', 't' => $format, 'r' => 'block'];
+    http_response_code(200);
+    ob_start();
+    $missingList->subscription();
+    $body = ob_get_clean();
+    $check(http_response_code() === 404 && $body === '', "$template: запрос отсутствующего списка возвращает пустой ответ 404");
+}
+http_response_code(200);
+$_GET = $previousQuery;
+
 $routeSources->listPacChange('rulessetlist', 'change', $key);
 $check($routeSources->conf['rulessetlist'] === [$legacyUrl => false], 'HTTPS rule-set: старый HTTP-источник нельзя снова включить');
 $routeSources->listPacChange('rulessetlist', 'delete', $key);

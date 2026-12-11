@@ -306,6 +306,42 @@ foreach (['prizrak', 'hwid'] as $kind) {
     dsCheck($b->deviceDecision($slot, $request, 'revoke') && $b->deviceDocument($path, 'GET', $h, $flags) === [404,'',''] && $flags === null, 'revocation hides device status');
     $b->strict = false;
 }
+
+$paused = new DeviceTestBot;
+$paused->person('800', true);
+$pauseSlot = $paused->allocateDevice('800', 'Tablet');
+$paused->deviceInvite($pauseSlot, 'hwid');
+$pausedPath = substr(parse_url($paused->url, PHP_URL_PATH), strlen('/pactest/device/'));
+foreach (['invited'=>'c', 'pending'=>'d', 'applying'=>'r', 'active'=>'r', 'revoking'=>'r'] as $state=>$action) {
+    $paused->strict = true;
+    dsCheck($paused->telegram('/devices'), "paused $state menu opens");
+    dsCheck($paused->x['vpnbot_devices'][$pauseSlot]['state'] === $state, "paused $state is stored");
+    $menu = $paused->sent[0];
+    $actions = array_column(array_merge(...$menu['button']), 'callback_data');
+    $record = $paused->x['vpnbot_devices'][$pauseSlot];
+    $nonce = $state === 'invited' ? substr($record['token_hash'], 0, 16) : $record['request'];
+    dsCheck(str_contains($menu['text'], 'HWID') && in_array("dev:$action:$pauseSlot:$nonce", $actions, true)
+        && count($actions) === 3, "paused $state offers only the permitted cleanup and navigation");
+    foreach (['m','w'] as $button) {
+        dsCheck($paused->telegram("dev:$button:$pauseSlot", true) && !str_contains($paused->sent[0]['text'], '/deviceage')
+            && !str_contains($paused->sent[0]['text'], '/devicehwid'), 'old button cannot request input for a prohibited action');
+    }
+    $paused->strict = false;
+    if ($state === 'invited') $paused->deviceDocument($pausedPath, 'GET', 'HWID');
+    if ($state === 'pending' || $state === 'active') {
+        $paused->apply = false;
+        $decision = $state === 'pending' ? 'approve' : 'revoke';
+        dsReject(fn() => $paused->deviceDecision($pauseSlot, $nonce, $decision), "pause slot during $decision");
+        $paused->apply = true;
+    }
+    if ($state === 'applying') {
+        dsCheck($paused->deviceDecision($pauseSlot, $nonce, 'approve'), 'owner retries after normal policy resumes');
+        dsCheck($paused->deviceDocument($pausedPath, 'GET', 'HWID')[0] === 200, 'HTTP still permits an existing exact HWID string');
+    }
+}
+$paused->strict = true;
+dsCheck($paused->deviceDecision($pauseSlot, $nonce, 'revoke'), 'a paused revoked slot can finish cleanup');
+
 $b->person('100', true);
 $hj=$b->allocateDevice('200','Full profile');
 $b->person('200'); $invite=$b->deviceInvite($hj,'happconfig');
@@ -486,6 +522,11 @@ $tg->photos = [];
 (new ReflectionMethod(Bot::class, 'deviceSendQr'))->invoke($tg, '500', str_repeat('a', Bot::QR_MAX_BYTES + 1), 'long');
 dsCheck($tg->photos === [], 'an oversized link has no QR code');
 dsCheck($tg->telegram("dev:w:$self", true) && str_contains($tg->sent[0]['text'], "/devicehwid $self"), 'pre-binding explains the command');
+foreach (['HWID', '[HWID]'] as $placeholder) {
+    $before = $tg->x;
+    dsCheck($tg->telegram("/devicehwid $self $placeholder") && str_contains($tg->sent[0]['text'], "/devicehwid $self [HWID]")
+        && $tg->x === $before, 'copying either HWID prompt preserves the invitation');
+}
 dsCheck($tg->telegram("/devicehwid $self bad*hwid") && count($tg->sent) === 1 && $tg->x['vpnbot_devices'][$self]['state'] === 'invited', 'invalid HWID is refused');
 $tg->person('600');
 dsCheck($tg->telegram("/devicehwid $self 1a2b3c") && $tg->x['vpnbot_devices'][$self]['state'] === 'invited', 'another person cannot pre-bind');
@@ -592,6 +633,12 @@ try {
             && $tg->x['vpnbot_devices'][$place]['binding'] === $recipient, "/deviceage takes a $type recipient");
         dsCheck(str_contains($tg->sent[0]['text'], 'age-secret-key') && str_contains($tg->sent[0]['text'], '/devices'), 'Mihomo reply explains approval and provider setup');
         $place = $tg->allocateDevice('500', "prizrak $type");
+        $badChecksum = substr($recipient, 0, -1) . (str_ends_with($recipient, 'q') ? 'p' : 'q');
+        $before = $tg->x;
+        dsCheck(DeviceProfileCrypto::recipient($badChecksum) && $tg->telegram("/deviceprizrak $place $badChecksum"), 'a mistyped checksum reaches age');
+        $notice = $tg->sent[0]['text'];
+        dsCheck($tg->x === $before && str_contains($notice, 'age на сервере') && str_contains($notice, 'Секретный ключ')
+            && !str_contains($notice, $badChecksum) && !str_contains($notice, 'HTTPS'), 'age failure explains the key and server checks without echoing input or issuing a link');
         dsCheck($tg->telegram("/deviceprizrak $place $recipient") && $tg->x['vpnbot_devices'][$place]['state'] === 'invited'
             && $tg->x['vpnbot_devices'][$place]['age_recipient'] === $recipient, "/deviceprizrak takes a $type recipient");
         dsCheck(str_contains($tg->sent[0]['text'], 'HTTPS') && str_contains($tg->sent[0]['text'], '/devices') && str_contains($tg->sent[0]['text'], 'HWID'), 'Prizrak reply explains manual HTTPS import and approval');

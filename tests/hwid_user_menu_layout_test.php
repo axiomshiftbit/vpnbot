@@ -7,6 +7,7 @@ require __DIR__ . '/../app/i18n.php';
 class HwidLayoutBot extends Bot
 {
     public array $rows = [];
+    public string $alert = '';
     public bool $globalHwid = true;
     public array $devices = [];
     public array $xr = ['inbounds' => [['settings' => ['clients' => [
@@ -19,7 +20,7 @@ class HwidLayoutBot extends Bot
     }
     public function getXray() { return $this->xr; }
     public function saveXray(array $c): void { $this->xr = $c; }
-    public function answer($callback_id, $textNotify = false, $notify = false) { return []; }
+    public function answer($callback_id, $textNotify = false, $notify = false) { $this->alert = $notify ? (string) $textNotify : ''; return []; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function getPacConf() { return ['hwid_limit_enabled' => $this->globalHwid, 'hwid_device_count' => 1]; }
     public function getHwidDevicesByUser($uid) { return $this->devices; }
@@ -82,5 +83,13 @@ $client = $b->xr['inbounds'][0]['settings']['clients'][0];
 $check(!isset($client['hwid_disabled']) && !isset($client['hwid_enabled']) && $client['hwid_limit'] === 2
     && $offers('on') && $offers('off') && !$offers('default'), 'an inheriting client can choose either override without changing the individual count');
 $check($i['set hwid devices count']['ru'] === 'Устройств по умолчанию' && $i['client hwid devices count']['ru'] === 'Устройств для клиента', 'default and client labels differ');
+foreach (['ru' => ['on' => 'включена', 'off' => 'выключена', 'default' => 'общую настройку'],
+          'en' => ['on' => 'enabled', 'off' => 'disabled', 'default' => 'global HWID setting']] as $language => $states) {
+    $b = new HwidLayoutBot($i, $language);
+    foreach ($states as $action => $result) {
+        $b->hwidUserToggle(0, $action);
+        $check(str_contains($b->alert, $result) && mb_strlen($b->alert) <= 200, "$language: $action answers with the resulting HWID setting within the Telegram alert limit");
+    }
+}
 echo $failed ? "hwid_user_menu_layout_test FAILED ($failed of $count)\n" : "hwid_user_menu_layout_test OK ($count)\n";
 exit($failed ? 1 : 0);

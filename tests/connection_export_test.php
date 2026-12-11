@@ -100,6 +100,15 @@ try {
         connectionCheck($uri['scheme'] === $scheme && ($p === 'mieru' ? $query['profile'] : rawurldecode($uri['fragment'])) === $client['email'], "$p: схема и имя URI");
         connectionCheck(!str_contains($profiles[$p]['uri'], $client['subtoken']), 'URI не путает пароль с токеном подписки');
     }
+    foreach (['personal', 'global'] as $mode) {
+        $bot->conf['hwid_limit_enabled'] = $mode === 'global';
+        $bot->xr['inbounds'][0]['settings']['clients'][0]['hwid_enabled'] = $mode === 'personal';
+        foreach (['uri', 's', 'si', 'cl', 'clj'] as $format) {
+            connectionCheck($bot->connectionExport($source, 'vless', $format) === $profiles['vless'][$format],
+                "Администратор может вручную экспортировать $format при режиме HWID $mode");
+        }
+    }
+    unset($bot->conf['hwid_limit_enabled'], $bot->xr['inbounds'][0]['settings']['clients'][0]['hwid_enabled']);
     foreach (array_diff_key(ManagedProtocol::NAMES, ['snolc' => true, 'masque' => true]) as $p => $_) {
         $text = $profiles[$p]['sr']; $node = $profiles[$p]['cl']['proxies'][0];
         connectionCheck(str_contains($text, $node['password']) && str_contains($text, (string)$node['port']), 'Памятка Shadowrocket содержит действительные параметры');

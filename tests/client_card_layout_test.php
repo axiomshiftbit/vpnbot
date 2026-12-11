@@ -142,24 +142,34 @@ $bot->testXr['inbounds'][0]['settings']['clients'][0]['operator_route'] = $assig
 $bot->testXr['inbounds'][0]['settings']['clients'][0]['hwid_enabled'] = 1;
 $capture = new CardCaptureTransport();
 $bot->transport = $capture;
-foreach ([false, 1, 2] as $format) {
+foreach ([1, 2] as $format) {
     $capture->calls = [];
     $bot->qrXray(0, $format);
     cardAssert(count($capture->calls) === 1 && $capture->calls[0][0] === 'answerCallbackQuery'
         && str_contains($capture->calls[0][1]['text'], 'HWID'), 'кнопка QR в старой карточке учитывает текущий HWID');
 }
-foreach ([false, true] as $hasKey) {
-    if ($hasKey) $bot->testXr['inbounds'][0]['settings']['clients'][0]['age_recipient'] = 'age1' . str_repeat('q', 58);
+$capture->calls = [];
+$bot->dw(0, 'uri');
+cardAssert(count($capture->calls) === 1 && $capture->calls[0][0] === 'sendDocument'
+    && str_starts_with($capture->calls[0][1]['document']->data, 'vless://'), 'администратор может вручную выгрузить прямой URI при включённом HWID');
+cardAssert($bot->linkXray(777) === '', 'удалённый клиент не выдаёт прямую ссылку');
+foreach (['', 'incomplete', 'age1py' . str_repeat('q', 50) . 'q8r66x'] as $recipient) {
+    $hasKey = str_starts_with($recipient, 'age1');
+    $bot->testXr['inbounds'][0]['settings']['clients'][0]['age_recipient'] = $recipient;
     $capture->calls = [];
     $bot->userXr(0);
     $bot->relaySub(0, 'Реле & # 🇷🇺');
+    $mainButtons = array_merge(...json_decode($capture->calls[0][1]['reply_markup'], true)['inline_keyboard']);
+    cardAssert(in_array('/qrXray 0', array_column($mainButtons, 'callback_data'), true), 'администратору доступен QR прямого подключения');
     foreach ($capture->calls as [, $card]) {
         $text = html_entity_decode($card['text'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $buttons = array_merge(...json_decode($card['reply_markup'], true)['inline_keyboard']);
         cardAssert(!str_contains($text, 'vless://') && !str_contains($text, 'xray config:') && !str_contains($text, 'Happ / v2rayNG')
-            && !array_filter($buttons, static fn($b) => isset($b['web_app']) || str_starts_with($b['callback_data'] ?? '', '/qrXray')), 'защищённые карточки содержат только подходящие подписки');
+            && !array_filter($buttons, static fn($b) => isset($b['web_app']) || str_starts_with($b['callback_data'] ?? '', '/qrXray 0_')), 'защищённые карточки содержат только подходящие подписки');
         cardAssert(substr_count($text, 'import://') === (int) $hasKey && str_contains($text, 'import://Prizrak-Box') === $hasKey
             && str_contains($text, '?t=cla&') === $hasKey, 'защищённый импорт и ручная ссылка появляются после задания ключа');
+        cardAssert(str_contains($text, 'автоматически занимает свободное место') && str_contains($text, 'отдельное место с подтверждением')
+            && str_contains($text, 'передайте администратору публичный ключ') === !$hasKey, 'основная и relay-карточки объясняют персональную регистрацию и отдельное место');
         if ($hasKey) cardAssert(substr_count($text, 'relay=' . rawurlencode($assignedRelay)) === 2,
             'автоматический и ручной импорт в основной и relay-карточках сохраняют назначенный релей');
     }

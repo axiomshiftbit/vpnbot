@@ -218,15 +218,16 @@ try {
                     }
                 }
             }
-            foreach (array_diff(array_keys($formats), ['pb']) as $app) {
+            foreach (array_keys($formats) as $app) {
                 $ch = curl_init("http://$address/?t=s&s=$sid&r=$app");
                 curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_HTTPHEADER => ['X-HWID: test-device']]);
                 $body = curl_exec($ch);
                 $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
                 $location = curl_getinfo($ch, CURLINFO_REDIRECT_URL);
-                importAssert($protected ? ($status === 403 && $body === '' && !$location)
+                $encryptedImport = $app === 'pb' && $sid === 'personal-token';
+                importAssert($protected && !$encryptedImport ? ($status === 403 && $body === '' && !$location)
                     : ($status === 302 && parse_url((string) $location, PHP_URL_SCHEME) === $schemes[$app]),
-                    "$mode / $sid / $app: ordinary app import follows the same policy");
+                    "$mode / $sid / $app: protected accounts can import only a configured encrypted profile");
             }
         }
     }

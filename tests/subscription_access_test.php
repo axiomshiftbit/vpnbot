@@ -47,12 +47,19 @@ unset($bot->account['time']);
 $bot->settings['access_groups'] = ['groups' => ['aabbccddee'=>['name'=>'private-report-label','bytes'=>76543210]],'members'=>[]];
 $preview = $view();
 $check(!str_contains($preview, 'private-report-label') && !str_contains($preview, '76543210'), 'admin group labels and group usage stay out of the subscription page');
-$check(str_contains($preview, '/devices') && !str_contains($preview, 'import://') && !str_contains($preview, 'page-credential'),
-    'protected account without an age recipient directs its owner to device setup');
-$bot->account['age_recipient'] = 'age1' . str_repeat('q', 58);
+$check(str_contains($preview, 'передайте администратору публичный ключ') && str_contains($preview, 'отдельное место с подтверждением')
+    && !str_contains($preview, 'import://') && !str_contains($preview, '?t=cla') && !str_contains($preview, 'page-credential'),
+    'protected account without an age recipient explains personal key setup and separate owner-approved places');
+$bot->account['age_recipient'] = 'incomplete';
+$check($view() === $preview, 'an invalid saved recipient cannot expose an unusable encrypted import');
+$bot->account['age_recipient'] = 'age1py' . str_repeat('q', 50) . 'q8r66x';
 $preview = $view();
-$check(substr_count($preview, 'import://') === 1 && str_contains($preview, 'import://Prizrak-Box') && !str_contains($preview, 'page-credential'),
-    'protected account with an age recipient offers only the Prizrak-Box import');
+$check(substr_count($preview, 'import://') === 1 && str_contains($preview, 'import://Prizrak-Box') && str_contains($preview, '?t=cla&amp;s=page-locator')
+    && str_contains($preview, 'автоматически занимает свободное место') && !str_contains($preview, 'page-credential'),
+    'protected account with an age recipient offers the Prizrak-Box import and manual HTTPS, both guarded');
+$bot->language = 'en';
+$check(str_contains($view(), 'takes a free slot automatically') && str_contains($view(), 'a separate place with owner approval'), 'English preview distinguishes automatic and owner-approved registration');
+$bot->language = 'ru';
 $_SERVER['HTTP_X_HWID'] = 'device-one';
 $check($view() === $preview, 'identified browser still receives only imports for encrypted profiles');
 $_COOKIE['hwid'] = 'device-one';
