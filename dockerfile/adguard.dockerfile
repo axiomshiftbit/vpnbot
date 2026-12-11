@@ -1,5 +1,5 @@
 ARG ADGUARD_VERSION=v1.0.2
-ARG PROTOCOL_GO_VERSION=1.27.4
+ARG PROTOCOL_GO_VERSION=1.27.5
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS source
 ARG ADGUARD_VERSION
 RUN apk add --no-cache ca-certificates curl git

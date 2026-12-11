@@ -4,7 +4,7 @@ ARG image=alpine:3.25
 # Выпуски проекта — готовые бинарники без контрольных сумм, поэтому исходники
 # закреплены коммитом выпуска и SHA-256 архива (go-sources.sha256) и собираются здесь.
 ARG TURN_VERSION=v1.8.3
-ARG PROTOCOL_GO_VERSION=1.27.4
+ARG PROTOCOL_GO_VERSION=1.27.5
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS core
 ARG TURN_VERSION
 ENV GOWORK=off

@@ -200,16 +200,32 @@ def severity(cve):
 
 def nvd_findings(cpe, version):
     """CVE из NVD, применимые ровно к этой версии продукта."""
-    clean = '.'.join(map(str, numbers(version)[:3]))
-    query = urllib.parse.urlencode({'virtualMatchString': f'cpe:2.3:a:{cpe}:{clean}', 'resultsPerPage': 500})
+    clean = version.removeprefix('v')
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', clean):
+        raise ValueError('unsupported pinned NVD version')
+    # cpeName сравнивается с границами в записи CVE, isVulnerable исключает
+    # продукты, перечисленные в ней только как условия окружения.
+    name = f'cpe:2.3:a:{cpe}:{clean}:*:*:*:*:*:*:*'
     key = os.environ.get('NVD_API_KEY') or None
-    # Без ключа NVD принимает пять запросов за тридцать секунд.
-    time.sleep(0.7 if key else 6.5)
-    data = fetch('https://services.nvd.nist.gov/rest/json/cves/2.0?' + query, key)
-    if not isinstance(data.get('vulnerabilities'), list):
-        raise ValueError('unexpected NVD response')
-    return sorted((item['cve']['id'], severity(item['cve'])) for item in data['vulnerabilities']
-                  if item['cve'].get('vulnStatus') != 'Rejected')
+    findings, start, total = [], 0, None
+    while True:
+        query = urllib.parse.urlencode({'cpeName': name, 'resultsPerPage': 500, 'startIndex': start})
+        # Без ключа NVD принимает пять запросов за тридцать секунд.
+        time.sleep(0.7 if key else 6.5)
+        data = fetch('https://services.nvd.nist.gov/rest/json/cves/2.0?' + query + '&isVulnerable', key)
+        rows = data.get('vulnerabilities')
+        if total is None:
+            total = data.get('totalResults')
+        if (type(total) is not int or not isinstance(rows, list) or data.get('startIndex') != start
+                or data.get('totalResults') != total or start + len(rows) > total):
+            raise ValueError('unexpected NVD response')
+        findings.extend((item['cve']['id'], severity(item['cve'])) for item in rows
+                        if item['cve'].get('vulnStatus') != 'Rejected')
+        start += len(rows)
+        if start == total:
+            return sorted(findings)
+        if not rows:
+            raise ValueError('incomplete NVD response')
 
 
 def advisory_version(version):

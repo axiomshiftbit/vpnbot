@@ -70,8 +70,8 @@ class Api:
         if 'services.nvd.nist.gov' in url:
             for product, rows in self.nvd.items():
                 if product.replace(':', '%3A') in url:
-                    return {'vulnerabilities': rows}
-            return {'vulnerabilities': []}
+                    return {'startIndex': 0, 'totalResults': len(rows), 'vulnerabilities': rows}
+            return {'startIndex': 0, 'totalResults': 0, 'vulnerabilities': []}
         if url.startswith('https://go.dev/dl/'):
             return self.go
         if url == 'https://alpinelinux.org/releases.json':
@@ -169,10 +169,28 @@ class ComponentsTest(unittest.TestCase):
     def test_nvd_is_queried_for_the_exact_pinned_version(self):
         api = Api()
         self.run_check(api)
-        nginx = next(url for url, _ in api.calls if 'f5%3Anginx' in url)
-        self.assertIn('f5%3Anginx%3A' + components.pins()['nginx'], nginx)
-        adguard = next(url for url, _ in api.calls if 'adguard%3Aadguardhome' in url)
-        self.assertNotIn('%3Av0', adguard)
+        for name, product in [('nginx', 'f5:nginx'), ('AdGuard Home', 'adguard:adguardhome')]:
+            url = next(url for url, _ in api.calls if product.replace(':', '%3A') in url)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query, keep_blank_values=True)
+            version = components.pins()[name].removeprefix('v')
+            self.assertEqual(query['cpeName'], [f'cpe:2.3:a:{product}:{version}:*:*:*:*:*:*:*'])
+            self.assertEqual(query['isVulnerable'], [''])
+            self.assertNotIn('virtualMatchString', query)
+
+    def test_nvd_reads_later_findings_and_rejects_an_incomplete_page(self):
+        first = {'startIndex': 0, 'totalResults': 2, 'vulnerabilities': [cve('CVE-1', 'MEDIUM')]}
+        last = {'startIndex': 1, 'totalResults': 2, 'vulnerabilities': [cve('CVE-2', 'CRITICAL')]}
+        with patch.object(components, 'fetch', side_effect=[first, last]) as fetch, patch.object(ci_retry.time, 'sleep'):
+            self.assertEqual(components.nvd_findings('f5:nginx', '1.23.1'), [('CVE-1', 'MEDIUM'), ('CVE-2', 'CRITICAL')])
+            self.assertIn('startIndex=1', fetch.call_args.args[0])
+        with patch.object(components, 'fetch', return_value={**first, 'vulnerabilities': []}), patch.object(ci_retry.time, 'sleep'):
+            with self.assertRaises(ValueError):
+                components.nvd_findings('f5:nginx', '1.23.1')
+
+    def test_nvd_does_not_silently_scan_a_different_version(self):
+        with patch.object(components, 'fetch') as fetch, self.assertRaises(ValueError):
+            components.nvd_findings('f5:nginx', '1.23.1-rc.2')
+        fetch.assert_not_called()
 
     def test_repository_advisory_blocks_only_an_affected_version_with_a_fix(self):
         pinned = components.pins()['Hysteria'].lstrip('v')

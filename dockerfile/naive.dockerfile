@@ -1,6 +1,6 @@
 ARG image=alpine:3.25
 # Патчи forwardproxy проверены на закреплённой security-паре Caddy.
-ARG CADDY_GO_VERSION=1.27.4
+ARG CADDY_GO_VERSION=1.27.5
 ARG XCADDY_VERSION=v0.4.7
 ARG CADDY_VERSION=v2.11.9
 ARG FORWARDPROXY_VERSION=v2.11.7-naive2

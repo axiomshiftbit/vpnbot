@@ -6,7 +6,7 @@ ARG image=alpine:3.25
 # Только три платформы, у которых файл cookies лишь читается: DION, Bitrix и
 # Blink перезаписывают его на ходу, а каталог cookies монтируется только для чтения.
 ARG CALL_VERSION=v0.5.3
-ARG PROTOCOL_GO_VERSION=1.27.4
+ARG PROTOCOL_GO_VERSION=1.27.5
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS core
 ARG CALL_VERSION
 ENV GOWORK=off
