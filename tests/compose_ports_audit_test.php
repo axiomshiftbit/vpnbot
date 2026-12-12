@@ -54,6 +54,22 @@ $overrideOf = static function (string $yaml): array {
 };
 $throws = static function (callable $fn): bool { try { $fn(); return false; } catch (Throwable) { return true; } };
 
+// A new installation can have an explicitly empty Compose services mapping.
+foreach (["{}\n", "services: {}\n", "services: { } # defaults\r\nnetworks:\r\n  extra:\r\n    driver: bridge\r\n"] as $empty) {
+    $fresh = new ComposeAuditBot($root);
+    file_put_contents($f, $empty);
+    $defaults = $fresh->backupPorts();
+    $check(array_key_exists('wg', $defaults['services']) && !array_filter($defaults['services']) && !$defaults['override'],
+        'empty compose exports default ports');
+    $check($fresh->call('restoreBackupPorts', $defaults) === 'unchanged' && !$fresh->queued && file_get_contents($f) === $empty,
+        'restoring defaults leaves an empty compose intact');
+    $defaults['services']['wg'] = ['51999:51820/udp'];
+    $defaults['override'] = ['wg'];
+    $check($fresh->call('restoreBackupPorts', $defaults) === 'queued' && $fresh->queued === [['wg']] && $fresh->backupPorts() === $defaults,
+        'first port in an empty compose keeps the override and only queues its service');
+    if (str_contains($empty, 'networks:')) $check(yaml_parse_file($f)['networks']['extra']['driver'] === 'bridge', 'keep adjacent network');
+}
+
 // № 03: ports: !override не первым ключом сервиса.
 $tagged = "services:\n  tt:\n    restart: always\n    ports: !override\n    - 9555:8443/tcp\n";
 file_put_contents($f, $tagged);
@@ -127,7 +143,14 @@ $bot->queued = [];
 $check($throws(fn() => $bot->call('restoreBackupPorts', ['services' => [], 'override' => [], 'env' => ['CKPORT' => 7444]])) && !$bot->queued, 'audit 29: a failed .env write is an error, nothing is queued');
 $bot->backupEnvFile = "$root/.env";
 
-foreach (["services:\n  ad:\n    ports: !reset []\n", "networks:\n  isolated: {}\n", "services:\n  ad:\n    restart: always\n---\nvolumes:\n  cache: {}\n"] as $unsupported) {
+foreach ([
+    "services: {}\n---\nservices: {}\n",
+    "services: {}\nnetworks:\n  extra: {}\n",
+    "services:\n  wg:\n    restart: always\nservices: {}\n",
+    "services:\n  ad:\n    ports: !reset []\n",
+    "networks:\n  isolated: {}\n",
+    "services:\n  ad:\n    restart: always\n---\nvolumes:\n  cache: {}\n",
+] as $unsupported) {
     file_put_contents($f, $unsupported);
     $check($throws(fn() => $bot->turnEnsurePort()) && file_get_contents($f) === $unsupported, 'unsupported YAML left intact');
 }

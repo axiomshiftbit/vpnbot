@@ -38752,11 +38752,15 @@ DNS-over-HTTPS with IP:
      */
     protected static function composeOverrideParse(string $content): array
     {
-        if (trim($content) === '') return [[], []];
+        if (trim($content) === '' || preg_match('~\A\{[ \t]*\}\z~D', trim($content))) return [[], []];
         $mark = "\0override";
-        // libyaml loses empty mappings and custom tags when converting them to PHP arrays.
-        // Refuse edits that cannot be round-tripped instead of changing unrelated bindings.
-        if (preg_match('~(?:^|[\\s:,\\[])\\{\\s*\\}|(?:^|\\s)!(?!override(?:\\s|$))\\S+~m', $content)) {
+        // An empty top-level services mapping is equivalent to no overrides. Keep
+        // rejecting other empty mappings: libyaml would write them back as lists.
+        $guard = preg_replace('~^services:[ \t]+\{[ \t]*\}[ \t]*(?=#|\r?$)~m', 'services:', $content);
+        if ($guard !== $content && preg_match_all('~^(?:services|"services"|\'services\')[ \t]*:~m', $content) !== 1) {
+            throw new RuntimeException('compose override: duplicate services');
+        }
+        if (preg_match('~(?:^|[\\s:,\\[])\\{\\s*\\}|(?:^|\\s)!(?!override(?:\\s|$))\\S+~m', $guard)) {
             throw new RuntimeException('compose override: unsupported mapping or tag');
         }
         $documents = @yaml_parse($content, -1, $docs, ['!override' => static fn($value) => [$mark => $value]]);
@@ -38766,6 +38770,7 @@ DNS-over-HTTPS with IP:
         if (!is_array($c) || (isset($c['services']) && !is_array($c['services']))) {
             throw new RuntimeException('compose override unreadable');
         }
+        if (($c['services'] ?? null) === []) unset($c['services']);
         $overrides = [];
         foreach ($c['services'] ?? [] as $name => $service) {
             if (is_array($service) && is_array($service['ports'] ?? null) && array_key_exists($mark, $service['ports'])) {
