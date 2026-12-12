@@ -244,6 +244,18 @@ foreach (['10.10.0.2','10.10.1.2'] as $ip) {
 }
 dsReject(fn() => $b->subscriptionImportUrl('happ','http://vpn.example.test',[],'test'),'no HTTP in deep link');
 dsReject(fn() => $b->subscriptionImportLinks('http://vpn.example.test','id','test'),'no HTTP in HTML');
+foreach (['https://', 'https://bad host', 'https://vpn.example.test\\path', "https://vpn.example.test/\n", 'https://user@vpn.example.test'] as $url) {
+    dsReject(fn() => $b->subscriptionImportUrl('pb',$url,[],'test'),'invalid import origin');
+    dsReject(fn() => $b->subscriptionImportLinks($url,'id','test'),'invalid HTML origin');
+}
+dsCheck(!Bot::subscriptionDownloadsUseTls(['geox-url'=>['geosite'=>'http://vpn.example.test/site']]),'no HTTP geodata');
+dsCheck(Bot::subscriptionDownloadsUseTls(['geox-url'=>['geoip'=>'https://vpn.example.test/list']]),'TLS geodata');
+foreach (['https://vpn.example.test/files'=>true, 'http://vpn.example.test/files'=>false] as $url=>$ok) {
+    foreach ([['external-ui-url'=>$url], ['experimental'=>['clash_api'=>['external_ui_download_url'=>$url]]],
+        ['route'=>['geosite'=>['download_url'=>$url]]], ['route'=>['geoip'=>['download_url'=>$url]]]] as $profile) {
+        dsCheck(Bot::subscriptionDownloadsUseTls($profile)===$ok,'auxiliary downloads require HTTPS');
+    }
+}
 foreach (['rule-providers','proxy-providers','route'] as $key) {
     foreach (['https://vpn.example.test/list'=>true,'http://vpn.example.test/list'=>false,'//vpn.example.test/list'=>false] as $url=>$ok) {
         $entries=[['type'=>$key==='route'?'remote':'http','url'=>$url]];

@@ -23,7 +23,9 @@ trait BotConnLogView
         $private = '~[a-z][a-z0-9+.-]*://|(?:^|[\s(;])/(?:pac|dns-query)|\b(?:basic|bearer)\s+'
             . '|\b(?:token|subtoken|access_token|password|authorization|cookie|secret)\s*[:=]'
             . '|[0-9a-f]{32,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}~i';
-        if (preg_match($private, $value)) {
+        // A device header can include a URL-encoded subscription inside an encoded app link.
+        // Inspect the decoded form, but keep the original spelling for ordinary device labels.
+        if (preg_match($private, $value) || (str_contains($value, '%') && preg_match($private, rawurldecode(rawurldecode($value))))) {
             return preg_match('~^([A-Za-z][A-Za-z0-9._-]{0,30}/v?[0-9][0-9a-z.+_-]{0,20})(?=[\s(/;]|$)~i', $value, $m) ? $m[1] : '';
         }
         return mb_strcut($value, 0, 200, 'UTF-8');

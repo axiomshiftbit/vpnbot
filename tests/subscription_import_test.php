@@ -9,20 +9,25 @@ if (getenv('VPNBOT_IMPORT_TEST_SERVER') === '1') {
     {
         public string $hwidMode;
         public function getPacConf() { return ['hwid_limit_enabled' => $this->hwidMode === 'global',
-            'subtoken_strict' => !isset($_GET['legacy']), 'transport' => 'Websocket', 'xray' => ''] + self::PAC_DEFAULTS; }
+            'subtoken_strict' => !isset($_GET['legacy']), 'transport' => 'Websocket', 'xray' => '',
+            'clashtemplates' => ['mine' => self::bundledTemplate('clash', 'mihomo_cust_warp')],
+            'singtemplates' => ['mine' => self::bundledTemplate('sing', '15_direct')],
+            'relays' => ['north' => ['address' => 'relay.example.test', 'portmap' => [443 => 8443]]]] + self::PAC_DEFAULTS; }
         public function getXray() {
             return ['inbounds' => [['settings' => ['clients' => [[
                 'id' => 'credential', 'subtoken' => 'subscription-token', 'email' => "Тест & # + ' <имя>\r\nX-Injected: yes",
                 'off' => !empty($_GET['disabled']),
+                'clashtemplate' => base64_encode('mine'), 'singtemplate' => base64_encode('mine'),
             ], [
                 'id' => 'personal-uuid', 'subtoken' => 'personal-token', 'email' => 'personal', 'hwid_enabled' => $this->hwidMode === 'personal',
-                'age_recipient' => getenv('VPNBOT_TEST_PUBLIC_RECIPIENT'),
+                'age_recipient' => getenv('VPNBOT_TEST_PUBLIC_RECIPIENT'), 'clashtemplate' => base64_encode('mine'),
             ]]]]]];
         }
         public function subDomain(array $pac): string { return 'example.test'; }
         public function nginxGetTypeCert() { return 'letsencrypt'; }
         public function getHashBot($notset = false) { return 'testhash'; }
         public function subTemplate(string $template, string $type, array $pac) {
+            if ($template === 'mine') return parent::subTemplate($template, $type, $pac);
             return match ($type) {
                 'clash' => ['proxies' => [['name' => '~outbound~', 'type' => 'vless', 'port' => 443]]],
                 'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['vnext' => [['port' => 443]]]]]],
@@ -34,6 +39,7 @@ if (getenv('VPNBOT_IMPORT_TEST_SERVER') === '1') {
         public function linkXray($i, $s = false) { return 'trojan://credential@example.test:443'; }
         public function expandClientExt(array $client): array { return []; }
         public function recordSubClient(array $client): void {}
+        public function getHwidDevicesByUser($uid) { return ['blocked' => ['blocked' => true]]; }
         public function hwidRegister(string $uid, string $hwid, int $limit, array $info): bool { return $hwid === 'test-device'; }
     }
     $bot = (new ReflectionClass(ImportHttpBot::class))->newInstanceWithoutConstructor();
@@ -50,11 +56,23 @@ function importAssert(bool $ok, string $message): void
     if (!$ok) { $failed++; echo "FAIL: $message\n"; }
 }
 
+function importTarget(CurlHandle $ch, string $base, string $scheme): array
+{
+    $location = (string) curl_getinfo($ch, CURLINFO_REDIRECT_URL);
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $args);
+    $url = $scheme === 'rabbithole' ? substr($location, strlen('rabbithole://add/')) : ($args['url'] ?? '');
+    importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 302 && parse_url($location, PHP_URL_SCHEME) === $scheme
+        && str_starts_with($url, "$base/"), "$scheme: redirect to an HTTPS subscription");
+    $target = unserialize(base64_decode(strtr(basename($url), '-_', '+/'), true), ['allowed_classes' => false]);
+    importAssert(is_array($target), "$scheme: valid locator");
+    return is_array($target) ? $target : [];
+}
+
 $bot = (new ReflectionClass(Bot::class))->newInstanceWithoutConstructor();
 $name = "🇷🇺 Тест & # + ' \" <имя>\r\n";
 $relay = "Москва / 🇷🇺 & # + '";
 $base = 'https://example.test/pactesthash';
-$formats = ['v' => 's', 'sr' => 'vl', 'si' => 'si', 'st' => 'vl', 'h' => 'vl', 'happ' => 'vl', 'happcrypt' => 'vl', 'pb' => 'vl', 'happjson' => 'hj', 'k' => 'si', 'c' => 'cl', 'rh' => 'cl', 'incy' => 's'];
+$formats = ['v' => 's', 'sr' => 'vl', 'si' => 'si', 'st' => 'vl', 'h' => 'vl', 'happ' => 'vl', 'happcrypt' => 'vl', 'pb' => 'cl', 'happjson' => 'hj', 'k' => 'si', 'c' => 'cl', 'rh' => 'cl', 'incy' => 's'];
 $schemes = ['v' => 'v2rayng', 'sr' => 'shadowrocket', 'si' => 'sing-box', 'st' => 'streisand',
     'h' => 'hiddify', 'happ' => 'happ', 'happcrypt' => 'happ', 'pb' => 'prizrak-box', 'happjson' => 'happ', 'k' => 'karing', 'c' => 'clash', 'rh' => 'rabbithole', 'incy' => 'incy'];
 foreach (['', $relay] as $via) {
@@ -142,6 +160,27 @@ try {
         importAssert(str_contains((string) $response, 'Location: ' . $schemes[$code] . '://'), "$code: real HTTP Location");
         importAssert(!str_contains((string) $response, 'credential'), "$code: redirect does not expose VPN credentials");
     }
+    // Follow the actual redirect and download the same profile a manual link would return.
+    foreach (['', 'north'] as $via) {
+        $relayQuery = $via ? "&relay=$via" : '';
+        foreach (['cl' => ['pb', 'c', 'rh'], 'si' => ['si', 'k']] as $type => $apps) {
+            $ch = curl_init("http://$address/?t=$type&s=subscription-token$relayQuery");
+            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5]);
+            $manual = curl_exec($ch);
+            $node = $type === 'cl' ? yaml_parse($manual)['proxies'][0] : json_decode($manual, true)['outbounds'][0];
+            importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 200 && str_contains($manual, 'warpSOCKS5')
+                && $node['server'] === ($via ? 'relay.example.test' : 'example.test')
+                && ($node['port'] ?? $node['server_port']) === ($via ? 8443 : 443), "$type / $via: selected template and endpoint");
+            foreach ($apps as $app) {
+                curl_setopt($ch, CURLOPT_URL, "http://$address/?t=s&s=subscription-token&r=$app$relayQuery");
+                curl_exec($ch);
+                $target = importTarget($ch, $base, $schemes[$app]);
+                curl_setopt($ch, CURLOPT_URL, "http://$address/?" . http_build_query($target));
+                $body = curl_exec($ch);
+                importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 200 && $body === $manual, "$app / $via: full profile matches manual download");
+            }
+        }
+    }
     foreach ([['t=s&s=subscription-token', 200], ['t=s&s=subscription-token&r=w', 410],
         ['t=s&s=credential&r=sr', 404], ['t=s&s=subscription-token&r=sr&disabled=1', 404],
         ['t=s&s=unknown&r=v', 404]] as [$query, $status]) {
@@ -164,12 +203,8 @@ try {
     $ch = curl_init("http://$address/?legacy=1&t=s&s=personal-token&r=pb");
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5]);
     curl_exec($ch);
-    $location = curl_getinfo($ch, CURLINFO_REDIRECT_URL);
-    parse_str((string) parse_url($location, PHP_URL_QUERY), $import);
-    $token = basename($import['url'] ?? '');
-    $target = $token === '' ? null : unserialize(base64_decode(strtr($token, '-_', '+/')), ['allowed_classes' => false]);
-    importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 302 && parse_url($location, PHP_URL_SCHEME) === 'prizrak-box'
-        && ($target['t'] ?? '') === 'cla' && ($target['s'] ?? '') === 'personal-token', 'Prizrak import targets this client’s encrypted subscription');
+    $target = importTarget($ch, $base, 'prizrak-box');
+    importAssert(($target['t'] ?? '') === 'cla' && ($target['s'] ?? '') === 'personal-token', 'Prizrak import targets this client’s encrypted subscription');
 
     $ch = curl_init("http://$address/?legacy=1&t=cla&s=personal-token");
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5]);
@@ -183,6 +218,37 @@ try {
     $yaml = shell_exec('age --decrypt -i ' . escapeshellarg($identity) . ' ' . escapeshellarg($ciphertext) . ' 2>/dev/null');
     $profile = $yaml ? yaml_parse($yaml) : null;
     importAssert(($profile['proxies'][0]['uuid'] ?? '') === 'personal-uuid', 'only the assigned account appears in the decrypted profile');
+    foreach (['personal', 'global'] as $mode) {
+        file_put_contents($modeFile, $mode);
+        $ch = curl_init("http://$address/?t=s&s=personal-token&r=pb&relay=north");
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5]);
+        curl_exec($ch);
+        $target = importTarget($ch, $base, 'prizrak-box');
+        importAssert(($target['t'] ?? '') === 'cla' && ($target['relay'] ?? '') === 'north', "$mode: encrypted relay import");
+        foreach (['cla', 'cl', 'clj', 'si', 'vl', 's', 'hj'] as $type) {
+            $target['t'] = $type;
+            curl_setopt($ch, CURLOPT_URL, "http://$address/?" . http_build_query($target));
+            foreach ([[], ['X-HWID: unknown'], ['X-HWID: blocked'], ['X-HWID: test-device']] as $headers) {
+                curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+                $body = curl_exec($ch);
+                $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                if ($type === 'cla' && $headers === ['X-HWID: test-device']) {
+                    importAssert($status === 200 && str_starts_with((string) $body, '-----BEGIN AGE ENCRYPTED FILE-----'),
+                        "$mode: registered device gets only age");
+                    file_put_contents($ciphertext, $body);
+                    $yaml = shell_exec('age --decrypt -i ' . escapeshellarg($identity) . ' ' . escapeshellarg($ciphertext) . ' 2>/dev/null');
+                    $node = yaml_parse($yaml)['proxies'][0];
+                    importAssert($node['server'] === 'relay.example.test' && $node['port'] === 8443 && $node['uuid'] === 'personal-uuid'
+                        && str_contains($yaml, 'warpSOCKS5'), "$mode: encrypted template retains relay and user");
+                } else {
+                    $expected = !$headers || ($type === 'cla' && $headers === ['X-HWID: unknown']) ? 429 : 403;
+                    importAssert($status === $expected && $body === '' && !curl_getinfo($ch, CURLINFO_REDIRECT_URL),
+                        "$mode: no protected relay content via $type");
+                }
+            }
+        }
+    }
+    file_put_contents($modeFile, 'personal');
     $ch = curl_init("http://$address/?t=vl&s=subscription-token");
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true,
         CURLOPT_HTTPHEADER => ['X-HWID: test-device'], CURLOPT_TIMEOUT => 5]);

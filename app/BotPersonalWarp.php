@@ -209,6 +209,26 @@ trait BotPersonalWarp
             [$index, $client] = $this->uniqueGroupXrayClients($clients)[$source] ?? [null, null];
             return $index === $i && !isset($client['device_slot']) && (!empty($client['id']) || !empty($client['off'])) ? $client : null;
         };
+        if ($action === 'help') {
+            if (!$get()) { $this->staleXrayAction(); return; }
+            $this->warpOwnerScreen($this->t(
+                "<b>Зачем нужен персональный WARP</b>\n\n"
+                . "Клиент получает свой профиль Cloudflare WARP. В шаблоне <code>mihomo-warp.json</code> только сайты из правил WARP выходят в интернет через Cloudflare. Соединение с VPN идёт как обычно, напрямую или через выбранный Relay. Остальные маршруты сохраняются.\n\n"
+                . "<b>Как включить</b>\n1. Загрузите <code>templates/mihomo-warp.json</code> из проекта в шаблоны Mihomo и назначьте его клиенту.\n"
+                . "2. Нажмите «Создать и включить». В режиме «по запросу» бот сам создаст профиль при первом скачивании совместимой подписки.\n"
+                . "3. Импортируйте подписку в Prizrak-Box или Mihomo. При защите HWID используйте Prizrak-Box с ключом age. После замены профиля обновите подписку на устройстве.\n\n"
+                . "<code>mihomo_cust_warp</code> использует серверный <code>warpSOCKS5</code>. Для него персональный профиль не нужен.\n\n"
+                . "Профиль общий для устройств этого клиента. Не передавайте подписку другим людям. После отключения бот удалит локальный профиль, а регистрация в Cloudflare останется. В <code>mihomo-warp.json</code> сайты из правил WARP будут заблокированы после обновления.",
+                "<b>Why use personal WARP?</b>\n\n"
+                . "This client gets a separate Cloudflare WARP profile. In <code>mihomo-warp.json</code> only sites selected by WARP rules exit through Cloudflare. The VPN connection still goes directly to the server or via the selected relay. Other routes stay unchanged.\n\n"
+                . "<b>Setup</b>\n1. Upload <code>templates/mihomo-warp.json</code> from the project as a Mihomo template and assign it to this client.\n"
+                . "2. Tap “Create and enable”. In on-demand mode the first compatible subscription download creates the profile automatically.\n"
+                . "3. Import the subscription in Prizrak-Box or Mihomo. For HWID protection, use Prizrak-Box with an age key. Refresh the subscription after replacing the profile.\n\n"
+                . "<code>mihomo_cust_warp</code> uses the server's <code>warpSOCKS5</code> and needs no personal profile.\n\n"
+                . "The client's devices share one profile. Keep the subscription private. Disabling removes the local profile and leaves the Cloudflare registration in place. After a refresh, <code>mihomo-warp.json</code> blocks sites selected by WARP rules."
+            ), [], "/warpXr $i");
+            return;
+        }
         $result = $this->withLock('xray', function () use ($get, $dir, $i, $action, $nonce) {
             if (!$get()) return 'stale';
             if ($action === '') return 'status';
@@ -259,11 +279,12 @@ trait BotPersonalWarp
         $status = $disabled ? $this->t('отключён', 'disabled') : ($ready ? $this->t('готов', 'ready') : $this->t('по запросу', 'on demand'));
         $text = self::esc($client['email']) . " · WARP · $status\n"
             . $this->t('Используется только в шаблонах с персональным WARP. Основной маршрут сохраняется.', 'Used only in personal WARP templates. The primary route is preserved.');
-        if (!$ready) $text .= "\n" . $this->t('Без профиля в стандартном шаблоне Mihomo блокируются только правила WARP.', 'Without a profile, the bundled Mihomo template blocks WARP-only rules.');
+        if (!$ready) $text .= "\n" . $this->t('Без профиля в mihomo-warp.json блокируются только сайты из правил WARP.', 'Without a profile, mihomo-warp.json blocks only the sites selected by WARP rules.');
         if (!$result) $text .= "\n" . $this->t('Операция не завершена. Проверьте хранилище и повторите позже.', 'Operation incomplete. Check storage and retry later.');
         $rows = [[['text'=>$ready ? $this->t('Заменить', 'Replace') : $this->t('Создать и включить', 'Create and enable'),
             'callback_data'=>"/warpXr $i " . ($ready ? 'replace' : 'create')]]];
         if (!$disabled || file_exists("$dir.purge")) $rows[] = [['text'=>$this->t('Отключить и удалить', 'Disable and delete'), 'callback_data'=>"/warpXr $i delete"]];
+        $rows[] = [['text'=>$this->i18n('menu help'), 'callback_data'=>"/warpXr $i help"]];
         $this->warpOwnerScreen($text, $rows, "/userXr $i");
     }
 

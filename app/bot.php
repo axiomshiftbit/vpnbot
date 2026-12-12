@@ -879,7 +879,7 @@ class Bot
         }
 
         $callback = (string) ($this->input['callback'] ?? '');
-        if (preg_match('~^/warpXr ([0-9]{1,7})(?: (create|replace|delete)(?: ([a-f0-9]{16}))?)?$~D', $callback, $m)) {
+        if (preg_match('~^/warpXr ([0-9]{1,7})(?: (create|replace|delete|help)(?: ([a-f0-9]{16}))?)?$~D', $callback, $m)) {
             if ($this->admin && $this->adminRole === 'owner' && $this->administrativeOwner()) {
                 $this->warpXr((int) $m[1], $m[2] ?? '', $m[3] ?? '');
             }
@@ -35215,7 +35215,7 @@ DNS-over-HTTPS with IP:
 
     public function subscriptionImportLinks(string $base, string $sid, string $name, string $relay = '', bool $encryptedHwid = false): array
     {
-        if (!str_starts_with($base, 'https://')) throw new InvalidArgumentException('HTTPS subscription URL required');
+        if (!self::subscriptionDownloadUrlUsesTls($base)) throw new InvalidArgumentException('HTTPS subscription URL required');
         $links = [];
         foreach (['v' => 'v2rayNG', 'sr' => 'Shadowrocket', 'si' => 'sing-box', 'st' => 'Streisand',
             'h' => 'Hiddify', 'happ' => 'Happ · crypt4', 'happjson' => 'Happ · Xray JSON', 'pb' => 'Prizrak-Box', 'k' => 'Karing', 'c' => 'mihomo', 'rh' => 'Rabbit Hole', 'incy' => 'INCY'] as $code => $label) {
@@ -35230,11 +35230,11 @@ DNS-over-HTTPS with IP:
 
     public function subscriptionImportUrl(string $code, string $base, array $token, string $name, bool $encryptedHwid = false): string
     {
-        if (!str_starts_with($base, 'https://')) throw new InvalidArgumentException('HTTPS subscription URL required');
+        if (!self::subscriptionDownloadUrlUsesTls($base)) throw new InvalidArgumentException('HTTPS subscription URL required');
         $token['t'] = match ($code) {
             'si', 'k' => 'si',
             'happjson' => 'hj',
-            'pb' => $encryptedHwid ? 'cla' : 'vl',
+            'pb' => $encryptedHwid ? 'cla' : 'cl',
             'c', 'rh' => 'cl',
             // Hiddify converts nodes into its own config; full sing-box exports
             // may reference DNS resolvers that its converter does not preserve.
@@ -35454,8 +35454,8 @@ DNS-over-HTTPS with IP:
         $targetFormat = $ruleSetReq ? $_GET['t'] : match ($_GET['r'] ?? '') {
             // Hiddify imports a share list but still uses a sing-box-based core.
             'si', 'k', 'h' => 'si',
-            'c', 'rh' => 'cl',
-            'sr', 'st', 'v', 'happ', 'happcrypt', 'happjson', 'pb' => 's',
+            'c', 'rh', 'pb' => 'cl',
+            'sr', 'st', 'v', 'happ', 'happcrypt', 'happjson' => 's',
             default => $_GET['t'],
         };
         $compatibilityError = $ruleSetReq ? '' : $this->subscriptionCompatibilityError($xr, $pac, $targetFormat);
@@ -36173,13 +36173,23 @@ DNS-over-HTTPS with IP:
                 if (!self::subscriptionDownloadUrlUsesTls($source['url'] ?? null)) return false;
             }
         }
+        $geodata = $profile['geox-url'] ?? [];
+        if (!is_array($geodata)) return false;
+        foreach ($geodata as $url) {
+            if (!self::subscriptionDownloadUrlUsesTls($url)) return false;
+        }
+        foreach ([$profile['external-ui-url'] ?? '', $profile['experimental']['clash_api']['external_ui_download_url'] ?? '',
+                  $profile['route']['geoip']['download_url'] ?? '', $profile['route']['geosite']['download_url'] ?? ''] as $url) {
+            if ($url !== '' && !self::subscriptionDownloadUrlUsesTls($url)) return false;
+        }
         return true;
     }
 
     private static function subscriptionDownloadUrlUsesTls(mixed $url): bool
     {
-        return is_string($url) && strpbrk($url, "\r\n\t\\") === false
-            && strtolower((string) parse_url($url, PHP_URL_SCHEME)) === 'https' && (bool) parse_url($url, PHP_URL_HOST);
+        if (!is_string($url) || preg_match('/[\x00-\x20\x7f\\\\]/', $url)) return false;
+        $parts = parse_url($url);
+        return strtolower($parts['scheme'] ?? '') === 'https' && !empty($parts['host']) && !isset($parts['user']);
     }
 
     // Response headers for any subscription body (contains client secrets): no

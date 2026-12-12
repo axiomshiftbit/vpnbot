@@ -96,6 +96,16 @@ try {
     $record = $b->storeSubClients('opaque-test')[0];
     clCheck($record['ua'] === 'Happ/4.8.3' && $record['os'] === '', 'bare subscription tokens and profile UUIDs are excluded from metadata');
 
+    $saved = $_SERVER;
+    $private = rawurlencode('https://vpn.example.test/pacfixture/private-fixture');
+    $_SERVER = ['HTTP_USER_AGENT' => 'Prizrak-Box/2.0 (' . $private . ')',
+        'HTTP_X_DEVICE_MODEL' => rawurlencode($private), 'HTTP_X_DEVICE_OS' => 'Android 15'];
+    $b->recordSubClient(['email' => 'encoded-test']);
+    $_SERVER = $saved;
+    $record = $b->storeSubClients('encoded-test')[0];
+    clCheck($record['ua'] === 'Prizrak-Box/2.0' && $record['model'] === '' && $record['os'] === 'Android 15',
+        'encoded subscription links are removed without losing device information');
+
     // Device parsing.
     foreach ([[['ua' => 'Happ/2.6.1/ios CFNetwork/1568 Darwin/24.0.0', 'os' => 'iOS', 'osver' => '18.1', 'model' => 'iPhone15,2'], ['📱', 'Happ 2.6.1', 'iOS 18.1', 'iPhone15,2', '']],
               [['ua' => 'v2rayNG/1.9.30'], ['❔', 'v2rayNG 1.9.30', '', '', '']],

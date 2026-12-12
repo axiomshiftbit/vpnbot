@@ -102,6 +102,12 @@ try {
     $bot->press($button);
     $check(count($bot->buttons) >= 3 && !str_contains($bot->notice,$key) && $bot->calls === 1, 'status');
     $rotate = $bot->buttons[0]; $delete = $bot->buttons[1];
+    $help = $bot->buttons[2];
+    $bot->press($help);
+    $check(str_contains($bot->notice, 'mihomo-warp.json') && str_contains($bot->notice, 'mihomo_cust_warp')
+        && !str_contains($bot->notice, $key) && $bot->calls === 1 && count($bot->buttons) === 1, 'read-only help');
+    $bot->press($bot->buttons[0]);
+    $check($bot->buttons[0] === $rotate && $bot->calls === 1, 'help returns to the same client');
     $bot->press($rotate); $confirm = $bot->buttons[0];
     $check($bot->calls === 1 && $rotate !== $confirm, 'confirm');
     $bot->xr['inbounds'][0]['settings']['clients'][0] = ['id'=>Bot::xrayUuid(), 'subtoken'=>bin2hex(random_bytes(16)), 'email'=>'first'];
