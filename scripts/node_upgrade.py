@@ -160,10 +160,10 @@ def matching_bundle(store, images, generation=None):
     return match
 
 
-def images_source(store):
+def images_source(store, images=None):
     """Commit of the bundle whose images the current generation runs, if known."""
     try:
-        bundle = matching_bundle(store, store.load()['images'])
+        bundle = matching_bundle(store, store.load()['images'] if images is None else images)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return bundle['source'] if bundle else None

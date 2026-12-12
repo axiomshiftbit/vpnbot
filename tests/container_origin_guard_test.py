@@ -2,6 +2,8 @@ import importlib.util
 import ipaddress
 import json
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -111,6 +113,27 @@ class OriginTest(unittest.TestCase):
                 _,endpoints=origin.inventory({'bot_dir':'/root/bot','bridges':list(origin.BRIDGES)},pending)
                 self.assertEqual(pending_count,len(pending))
                 self.assertEqual(endpoint_count,len(endpoints))
+
+    def test_live_rules_match_snapshot_except_for_counters_and_handles(self):
+        bridges, prefixes = origin.BRIDGES, origin.PREFIXES
+        transaction = origin.render(bridges, [], prefixes)
+        comment = transaction.split('comment "', 1)[1].split('"', 1)[0]
+        rule = {'expr': [{'counter': {'packets': 3, 'bytes': 42}}, {'drop': None}]}
+        doc = {'nftables': [{'table': {'comment': comment}}, {'rule': rule}]}
+        with tempfile.TemporaryDirectory() as work, patch.object(origin, 'RUNTIME', Path(work)), \
+                patch.object(origin, 'BASE', Path(work)/'base'), \
+                patch.object(origin.subprocess, 'run', side_effect=lambda *a, **kw:
+                    subprocess.CompletedProcess([], 0, json.dumps(doc))):
+            origin.BASE.write_text(origin.baseline(bridges, prefixes))
+            (Path(work)/'active.nft').write_text(transaction)
+            (Path(work)/'active.json').write_text(json.dumps(origin.shape(doc)))
+            rule['handle'] = 77
+            rule['expr'][0]['counter']['bytes'] += 10
+            self.assertTrue(origin.applied(transaction, bridges, prefixes))
+            rule['expr'].reverse()
+            self.assertFalse(origin.applied(transaction, bridges, prefixes))
+            rule['expr'] = [{'counter': {}}, {'accept': None}]
+            self.assertFalse(origin.applied(transaction, bridges, prefixes))
 
     def test_events_ignore_healthcheck_exec(self):
         args=origin.EVENTS

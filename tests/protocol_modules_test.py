@@ -14,6 +14,61 @@ modules = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(modules)
 
 
+class InventoryTests(unittest.TestCase):
+    php = 'php-fixture\trunning\tlab\tphp\tFalse'
+    telemt = 'telemt-fixture\trunning\tlab\ttelemt\tFalse'
+
+    def probe(self, lines, fallback, **env):
+        values = {'VER': 'fixture', 'COMPOSE_PROJECT_NAME': 'lab'} | env
+        with patch.dict(modules.os.environ, values, clear=True), \
+             patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '\n'.join(lines))) as ps, \
+             patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0, '[]')) as full:
+            result = modules.container_states(modules.FRESH, allow_fast=True)
+            self.assertEqual(fallback, full.called)
+            if fallback:
+                self.assertEqual({}, result)
+            else:
+                self.assertEqual('running', result['telemt'])
+                self.assertIn('label=com.docker.compose.project.working_dir=' + str(Path.cwd()), ps.call_args.args[0])
+
+    def test_running_project_uses_only_labels(self):
+        self.probe([self.php, self.telemt], False)
+        default = Path.cwd().name.lower()
+        self.probe([line.replace('\tlab\t', '\t' + default + '\t') for line in (self.php, self.telemt)],
+                   False, COMPOSE_PROJECT_NAME='')
+
+    def test_ambiguous_or_drifted_state_uses_compose(self):
+        for rows in ([], [self.php], [self.telemt], ['broken'], [self.php, self.telemt, self.telemt],
+                     [self.php, self.telemt.replace('running', 'exited')],
+                     [self.php, self.telemt.replace('fixture', 'older')],
+                     [self.php, self.telemt.replace('lab', 'other')],
+                     [self.php, self.telemt.replace('False', 'True')],
+                     [self.php, self.telemt, 'tuic-fixture\trunning\tlab\ttuic\tFalse']):
+            with self.subTest(rows=rows):
+                self.probe(rows, True)
+        self.probe([self.php, self.telemt], True, COMPOSE_PROJECT_NAME='other')
+        self.probe([self.php, self.telemt], True, VER='different')
+        self.probe([self.php, self.telemt], True, VER='')
+
+    def test_healthy_inventory_rejects_damaged_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'bundle.json'
+            path.write_text('{')
+            values = {'VER': 'fixture', 'COMPOSE_PROJECT_NAME': 'lab', 'VPNBOT_BUNDLE_FILE': str(path)}
+            with patch.dict(modules.os.environ, values, clear=True), \
+                    patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, self.php + '\n' + self.telemt)):
+                with self.assertRaises(ValueError):
+                    modules.container_states(modules.FRESH, allow_fast=True)
+
+    def test_inventory_command_failure_falls_back(self):
+        for problem in (OSError(), subprocess.TimeoutExpired('docker', 5), subprocess.CalledProcessError(1, 'docker')):
+            with patch.dict(modules.os.environ, {'VER': 'fixture'}, clear=True), \
+                 patch.object(subprocess, 'run', side_effect=problem), \
+                 patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0, '[]')) as full:
+                self.assertEqual({}, modules.container_states(modules.FRESH, allow_fast=True))
+                full.assert_called_once()
+
+
 class ProtocolModulesTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -28,7 +83,7 @@ class ProtocolModulesTests(unittest.TestCase):
                               ('check_port', {}), ('prepare_upstream', {})]:
             stub = patch.object(modules, name, **options)
             stub.start(); self.addCleanup(stub.stop)
-        stub = patch.object(modules, 'container_states', side_effect=lambda current: {
+        stub = patch.object(modules, 'container_states', side_effect=lambda current, **kwargs: {
             service: 'running' for service in modules.SERVICES if modules.enabled(current, service)})
         stub.start(); self.addCleanup(stub.stop)
 
@@ -52,6 +107,28 @@ class ProtocolModulesTests(unittest.TestCase):
         with patch.object(modules, 'container_states') as snapshot:
             modules.apply(self.root)
             snapshot.assert_not_called()
+
+    def test_first_pass_changed_inputs_and_periodic_refresh_use_full_compose(self):
+        self.state(modules.FRESH)
+        now = 3000
+        def check(fast):
+            nonlocal now
+            with patch.object(modules.time, 'time', return_value=now), \
+                    patch.object(modules, 'container_states', return_value={'telemt': 'running'}) as snapshot:
+                modules.apply_modules(self.root)
+                self.assertEqual(snapshot.call_args.kwargs.get('allow_fast', False), fast)
+            now += 35
+
+        check(False)
+        check(True)
+        override = self.root / 'docker-compose.override.yml'
+        override.write_text('services: {}')
+        check(False)
+        check(True)
+        override.unlink()
+        check(False)
+        now += 300
+        check(False)
 
     def test_disabled_but_externally_started_container_is_removed(self):
         current = dict.fromkeys(modules.DEFAULTS, False)

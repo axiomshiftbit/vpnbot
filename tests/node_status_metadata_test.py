@@ -43,6 +43,27 @@ class MetadataTest(unittest.TestCase):
             self.assertNotIn('identity', status)
             self.assertNotIn('tls', status)
 
+    def test_status_rpc_validates_policy_once_without_exposing_snapshot(self):
+        import node_manager, node_state
+        from node_state_test import VALUE
+        with tempfile.TemporaryDirectory() as tmp:
+            store = node_state.Store(Path(tmp)/'state')
+            value = copy.deepcopy(VALUE)
+            value['options']['policy'] = {'routes': {'block': {'domain': ['domain:example.test']}}}
+            store.activate(store.create(value))
+            runtime = node_runtime.Runtime(store, HOST)
+            with patch.object(runtime, 'container', return_value={'State': {'Running': True}}), \
+                    patch.object(runtime, 'core_versions', return_value={}), \
+                    patch.object(runtime, 'certificate_summary', return_value={}), \
+                    patch('node_counters.sample', return_value={}) as counters, \
+                    patch.object(store, 'load', wraps=store.load) as load:
+                status = node_manager.Manager(store, runtime).rpc({'action': 'status'})
+            self.assertEqual(status['options']['policy']['counts']['block'], {'domain': 1})
+            self.assertNotIn('routes', status['options']['policy'])
+            self.assertFalse({'identity', 'tls', 'images'} & status.keys())
+            counters.assert_called_once()
+            self.assertEqual(load.call_count, 1)
+
     def test_cover_nginx_logs_to_stderr_before_reading_config(self):
         from unittest.mock import Mock
         store = Mock()
@@ -92,7 +113,7 @@ class MetadataTest(unittest.TestCase):
                     patch.object(node_runtime.config.node_awg, 'settings', return_value={}):
                 self.assertEqual(running, runtime.status()['running'], (cover, awg, states))
         source = (Path(__file__).resolve().parents[1]/'scripts/node_manager.py').read_text()
-        self.assertIn('elif not self.runtime.running():', source)
+        self.assertIn('self.runtime.running(value)', source)
         self.assertNotIn("runtime.status()['running']", source)
 
     def test_core_versions_are_reused_only_for_the_same_container_start(self):

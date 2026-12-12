@@ -183,7 +183,7 @@ class ManagerUpgrade(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.store = state.Store(Path(temp.name)/'state')
         self.store.activate(self.store.create(VALUE))
-        self.runtime = SimpleNamespace(status=lambda: {'running': True}, pull=lambda image: None,
+        self.runtime = SimpleNamespace(status=lambda value: {'running': True}, pull=lambda image: None,
                                        validate=lambda g: None, apply=lambda g: None, host={})
         self.manager = manager.Manager(self.store, self.runtime)
 

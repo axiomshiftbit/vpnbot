@@ -16,13 +16,22 @@ if [ "$ACTION" != supervise ] && [ "${3:-}" != --bounded ]; then
 fi
 [ ! -L "$BASE" ] && mkdir -p "$BASE" && chmod 700 "$BASE" || fail
 
-identity() {
+read_identity() {
     case "$1" in ''|*[!0-9]*) return 1;; esac
     [ -r "/proc/$1/stat" ] || return 1
     read -r state < "/proc/$1/stat" || return 1
     state=${state##*) }
-    [ "${state%% *}" != Z ] || return 1
-    printf '%s\n' "$state" | awk '{print $20}'
+    # После последней закрывающей скобки идут состояние и числовые поля.
+    # Поля 6 (session) и 22 (starttime) читаем без запуска awk на каждый PID.
+    IFS=' ' read -r status _ _ proc_session _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ proc_start _ <<EOF
+$state
+EOF
+    [ "$status" != Z ] || return 1
+    case "$proc_start" in ''|*[!0-9]*) return 1;; esac
+}
+
+identity() {
+    read_identity "$1" && printf '%s\n' "$proc_start"
 }
 
 select_service() {
@@ -43,19 +52,17 @@ lock_service() {
 
 alive() {
     [ -r "$DIR/pid" ] && read -r PID START < "$DIR/pid" || return 1
-    [ -n "$START" ] && [ "$(identity "$PID")" = "$START" ]
+    [ -n "$START" ] && read_identity "$PID" && [ "$proc_start" = "$START" ]
 }
 
 plugin_children() {
     [ -s "$DIR/plugin-executable" ] || return 0
     read -r plugin_executable < "$DIR/plugin-executable" || return 1
     for directory in /proc/[0-9]*; do
-        [ -r "$directory/stat" ] || continue
-        read -r child_state < "$directory/stat" || continue
-        child_state=${child_state##*) }
-        child_session=$(printf '%s\n' "$child_state" | awk '{print $4}')
-        child_start=$(printf '%s\n' "$child_state" | awk '{print $20}')
         child_pid=${directory##*/}
+        read_identity "$child_pid" || continue
+        child_session=$proc_session
+        child_start=$proc_start
         # setsid создал отдельную сессию только для этого сервиса. После
         # SIGKILL родителя plugin может стать orphan, сохранив session ID.
         [ "$child_session" = "$PID" ] && [ "$child_pid" != "$PID" ] && [ "$child_start" -ge "$START" ] || continue
@@ -67,6 +74,8 @@ plugin_children() {
 
 append_sockets() {
     for fd in /proc/"$1"/fd/*; do
+        # Обычные файлы, каналы и журналы не могут владеть портом.
+        [ -S "$fd" ] || continue
         target=$(readlink "$fd" 2>/dev/null) || continue
         case "$target" in socket:\[*\]) inode=${target#socket:[}; inode=${inode%]}; inodes="$inodes$inode ";; esac
     done
@@ -197,7 +206,7 @@ start_daemon() {
 
 guardian_alive() {
     [ -r "$BASE/guardian" ] && read -r guardian_pid guardian_start < "$BASE/guardian" || return 1
-    [ -n "$guardian_start" ] && [ "$(identity "$guardian_pid")" = "$guardian_start" ]
+    [ -n "$guardian_start" ] && read_identity "$guardian_pid" && [ "$proc_start" = "$guardian_start" ]
 }
 
 if [ "$ACTION" = supervise ]; then
@@ -239,6 +248,15 @@ if [ "$ACTION" = supervise ]; then
     while :; do
         tick=$((tick + 1))
         for member in $members; do
+            # Без lock разрешено только пропустить лишнюю работу. Перед
+            # действием повторно читаем состояние под тем же lock, что у бота.
+            DIR=$BASE/$member
+            if [ $((tick % READY_EVERY)) -ne 0 ] && [ ! -L "$DIR" ] \
+                && [ -f "$DIR/desired" ] && [ ! -L "$DIR/desired" ] \
+                && read -r desired < "$DIR/desired" && [ "$desired" = on ] \
+                && [ -f "$DIR/pid" ] && [ ! -L "$DIR/pid" ] && alive; then
+                continue
+            fi
             if select_service "$member" && lock_service; then
                 read -r desired < "$DIR/desired" || desired=off
                 if [ "$desired" = on ]; then

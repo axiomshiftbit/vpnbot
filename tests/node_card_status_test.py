@@ -210,7 +210,7 @@ class Status(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         store = state.Store(Path(temp.name)/'state')
         store.activate(store.create(VALUE))
-        runtime = SimpleNamespace(status=lambda: {'running': True, 'sources': ['198.51.100.7'], 'options': {'vpn_sources': ['198.51.100.8']}},
+        runtime = SimpleNamespace(status=lambda value: {'running': True, 'sources': ['198.51.100.7'], 'options': {'vpn_sources': ['198.51.100.8']}},
                                   host={'interface': 'eth0'})
         status = manager.Manager(store, runtime).rpc({'action': 'status'})
         self.assertEqual([s['address'] for s in status['host']['servers']], ['198.51.100.7', '198.51.100.8'])

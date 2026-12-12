@@ -88,8 +88,9 @@ release_check() {
 rm -f "$pwd/update/release-ready"
 while true
 do
-    cmd=$(cat "$pwd/update/pipe")
-    branch=$(cat "$pwd/update/branch" 2>/dev/null)
+    cmd=$(<"$pwd/update/pipe")
+    branch=
+    if [[ -f "$pwd/update/branch" ]]; then branch=$(<"$pwd/update/branch"); fi
     expected=()
     if [[ -z "$cmd" && -f "$pwd/update/release-check" ]]; then
         release_check
@@ -303,29 +304,29 @@ do
     # protocol-services.json не обязателен: apply применяет и смену портов
     # (config/port-apply.request.json), а модули без файла настроек пропускает.
     if [[ -f "$pwd/scripts/protocol_modules.py" ]]; then
-        # VER — тот, с которым make start создал контейнеры: окружение цикла
-        # унаследовано от процесса, запущенного до обновления, а git describe
-        # удлиняет хеш, если после git fetch префикс стал неоднозначным, — и
-        # apply пересоздал бы модуль под другим именем. Порядок: VER из
-        # override.env (так называет контейнеры стенд), VER работающего php
-        # этой установки (запоминается до перезапуска цикла), git describe.
-        apply_ver=$(grep -m1 '^VER=' "$pwd/override.env" 2>/dev/null | cut -d'=' -f2-)
-        if [[ -z "$apply_ver" && -z "${running_ver:-}" ]] && command -v docker >/dev/null 2>&1; then
-            php_id=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$pwd" \
-                --filter label=com.docker.compose.service=php 2>/dev/null | head -n1)
-            [[ -n "$php_id" ]] && running_ver=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$php_id" 2>/dev/null \
-                | sed -n 's/^VER=//p' | head -n1)
-        fi
-        apply_ver=${apply_ver:-${running_ver:-}}
         # Python раз в секунду стоил ~4 с CPU в минуту. apply запускается, когда
         # меняются его входы (выключатели, desired.json, nginx/upstream), и не
         # реже раз в 10 с: там сверка контейнеров (~30 с) и копия продлённых
         # сертификатов. Неуспешный запуск (lock занят, ошибка) — через секунду.
         modules_inputs=$(stat -c '%n %y %s %i' "$pwd/config/protocol-services.json" "$pwd"/config/protocols/*/desired.json \
             "$pwd/config/nginx.conf" "$pwd/config/nginx_default.conf" "$pwd/config/upstream.conf" \
-            "$pwd/config/port-apply.request.json" 2>/dev/null)
+            "$pwd/config/port-apply.request.json" "$pwd/override.env" 2>/dev/null)
         printf -v modules_now '%(%s)T' -1
         if [[ "$modules_inputs" != "${modules_seen-}" ]] || (( modules_now - ${modules_at:-0} >= 10 )); then
+            # VER — тот, с которым make start создал контейнеры: окружение цикла
+            # унаследовано от процесса, запущенного до обновления, а git describe
+            # удлиняет хеш, если после git fetch префикс стал неоднозначным, — и
+            # apply пересоздал бы модуль под другим именем. Порядок: VER из
+            # override.env (так называет контейнеры стенд), VER работающего php
+            # этой установки (запоминается до перезапуска цикла), git describe.
+            apply_ver=$(grep -m1 '^VER=' "$pwd/override.env" 2>/dev/null | cut -d'=' -f2-)
+            if [[ -z "$apply_ver" && -z "${running_ver:-}" ]] && command -v docker >/dev/null 2>&1; then
+                php_id=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$pwd" \
+                    --filter label=com.docker.compose.service=php 2>/dev/null | head -n1)
+                [[ -n "$php_id" ]] && running_ver=$(docker inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "VER"}}{{println .}}{{end}}{{end}}' "$php_id" 2>/dev/null \
+                    | sed -n 's/^VER=//p' | head -n1)
+            fi
+            apply_ver=${apply_ver:-${running_ver:-}}
             if VER="${apply_ver:-$(git -C "$pwd" describe --tags --always 2>/dev/null || echo local)}" \
                 python3 "$pwd/scripts/protocol_modules.py" apply >/dev/null 2>&1; then
                 modules_seen=$modules_inputs

@@ -26,7 +26,7 @@ class Backend:
         self.applied, self.reloaded, self.restored = [], 0, 0
         self.rebuild, self.apply_fails = rebuild, apply_fails
 
-    def running(self):
+    def running(self, value):
         return self.is_running
 
     def firewall_intact(self):
@@ -60,6 +60,45 @@ class WatchGuard(unittest.TestCase):
     def watch(self, backend):
         manager.Manager(self.store, backend).watch()
         return backend
+
+    def test_watch_validates_current_generation_once_per_pass(self):
+        runtime = Runtime(self.store, HOST)
+        healthy = {'State': {'Running': True}}
+        with patch.object(runtime, 'container', return_value=healthy), \
+                patch.object(runtime, 'firewall_intact', return_value=True) as guard, \
+                patch.object(self.store, 'load', wraps=self.store.load) as load, \
+                patch('node_counters.sample', return_value={}) as sample:
+            self.watch(runtime)
+            self.watch(runtime)
+            self.assertEqual((load.call_count, guard.call_count, sample.call_count), (2, 2, 2))
+
+    def test_changed_generation_is_revalidated_before_accounting(self):
+        runtime = Runtime(self.store, HOST)
+        other = self.store.create(VALUE)
+        def change():
+            self.store.activate(other)
+            load.reset_mock()  # activate проверяет снимок самостоятельно.
+            return True
+
+        with patch.object(runtime, 'container', return_value={'State': {'Running': True}}), \
+                patch.object(runtime, 'firewall_intact', side_effect=change), \
+                patch.object(self.store, 'load', wraps=self.store.load) as load, \
+                patch('node_counters.sample', return_value={}) as sample:
+            self.watch(runtime)
+            self.assertEqual((load.call_count, sample.call_count), (1, 1))
+
+    def test_broken_snapshot_does_not_skip_firewall_or_reuse_previous_peers(self):
+        runtime = Runtime(self.store, HOST)
+        with patch.object(runtime, 'container', return_value={'State': {'Running': True}}), \
+                patch.object(runtime, 'firewall_intact', side_effect=[True, False]), \
+                patch.object(runtime, 'load_firewall') as reload_guard, \
+                patch('node_counters.sample', return_value={}) as sample:
+            self.watch(runtime)
+            (self.store.path(self.first)/'snapshot.json').write_text('{')
+            with self.assertRaises(ValueError):
+                self.watch(runtime)
+            reload_guard.assert_called_once()
+            sample.assert_called_once()
 
     def test_job_recovery_failure_still_repairs_the_guard(self):
         backend = Backend(running=True, loaded=False)

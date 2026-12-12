@@ -354,9 +354,12 @@ class Runtime:
             raise RuntimeError('container name belongs to another installation')
         return info
 
-    def peer_counters(self, target=None, sequence=0):
+    def peer_counters(self, target=None, sequence=0, *, snapshot=None):
         import node_counters
-        value = self.store.load()
+        if snapshot is not None and snapshot[0] == self.store.current():
+            value = snapshot[1]
+        else:
+            value = self.store.load()
         def read():
             # The container ID binds both the process epoch and the exec. A replaced
             # container cannot supply bytes for the previous instance.
@@ -736,9 +739,9 @@ class Runtime:
             running = running and bool(helper and helper.get('State', {}).get('Running'))
         return running
 
-    def status(self):
+    def status(self, value=None):
         info = self.container()
-        value = self.store.load()
+        value = self.store.load() if value is None else value
         running = self.running(value, info or {})
         options = dict(value['options'])
         options['xray'] = node_xray.settings(options.get('xray', {}), options['core'], options['transport'])

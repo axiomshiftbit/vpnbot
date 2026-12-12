@@ -121,7 +121,13 @@ class ServiceSupervisorTest(unittest.TestCase):
         # The full check spawns dozens of processes; once a second it cost 5–9% CPU per container.
         count = lambda: self.calls.read_text().count('\n') if self.calls.exists() else 0
         before = count()
-        time.sleep(6)
+        # Проверка живого процесса не должна менять права каталога каждый тик.
+        directory = self.state / 'sslocal'
+        stamps = [directory.stat().st_ctime_ns]
+        for _ in range(4):
+            time.sleep(1.5)
+            stamps.append(directory.stat().st_ctime_ns)
+        self.assertLessEqual(len(set(stamps)), 2)
         self.assertLessEqual(count() - before, 1)
         self.assertEqual(self.control('status').returncode, 0)
 
@@ -240,6 +246,21 @@ class ServiceSupervisorTest(unittest.TestCase):
         self.daemon.write_text(previous)
         self.assertEqual(self.control('start').returncode, 0)
         self.wait_ready()
+
+    def test_health_skips_non_socket_descriptors(self):
+        self.assertEqual(self.control('stop').returncode, 0)
+        self.daemon.write_text(self.daemon.read_text().replace('s=socket.socket()',
+            'files=[open("/dev/null") for _ in range(32)];s=socket.socket()'))
+        self.assertEqual(self.control('start').returncode, 0)
+        calls = self.root / 'readlink.calls'
+        readlink = self.root / 'readlink'
+        readlink.write_text('#!/bin/sh\necho x >> ' + shlex.quote(str(calls)) + '\nexec '
+                            + shlex.quote(shutil.which('readlink')) + ' "$@"\n')
+        readlink.chmod(0o700)
+        result = subprocess.run(['sh', str(self.helper), 'health'], capture_output=True, timeout=15,
+                                env={**os.environ, 'PATH': str(self.root) + ':' + os.environ['PATH']})
+        self.assertEqual(result.returncode, 0)
+        self.assertLess(len(calls.read_text().splitlines()), 10)
 
     def test_foreign_socket_cannot_make_tracked_process_ready(self):
         self.assertEqual(self.control('stop').returncode, 0)

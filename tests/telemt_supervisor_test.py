@@ -30,6 +30,7 @@ class TelemtSupervisorTest(unittest.TestCase):
                              ('/ssh/key.pub', root / 'public'), ('ssh-keygen -A', 'true'),
                              ('/usr/sbin/sshd', 'true'), ('/telemt/', str(root / 'telemt') + '/'),
                              ('/logs', root / 'logs'), ('pgrep -x telemt', 'pgrep -x ' + name),
+                             ('= telemt ]', '= ' + name + ' ]'),
                              ('pkill -TERM -x telemt', 'pkill -TERM -x ' + name),
                              ('telemt run', str(core) + ' run')]:
                 script = script.replace(old, str(new))
@@ -90,7 +91,14 @@ class TelemtSupervisorTest(unittest.TestCase):
                     wait_for(lambda: not pids())
                     time.sleep(1.2)
                     self.assertEqual([], pids(), 'Отключённый сервис остаётся выключенным')
-                    state.write_text('1\n')
+                    state.write_text('1\n0\n')
+                    time.sleep(1.2)
+                    self.assertEqual([], pids(), 'Повреждённый флаг не включает службу')
+                    state.write_text('1')
+                    wait_for(lambda: len(pids()) == 1)  # Флаг без завершающего перевода строки.
+                    state.write_text('')
+                    wait_for(lambda: not pids())
+                    state.write_text('1\n\n')
                     wait_for(lambda: len(pids()) == 1)
                     state.write_text('invalid\n')
                     wait_for(lambda: not pids())

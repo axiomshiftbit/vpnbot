@@ -300,7 +300,8 @@ def applied(transaction, bridges, prefixes):
     if not (RUNTIME / 'active.nft').exists():
         return False
     generation = re.search(r'comment "(origin:[a-f0-9]+)"', transaction).group(1)
-    tables = [o['table'] for o in json.loads(current.stdout)['nftables'] if 'table' in o]
+    document = json.loads(current.stdout)
+    tables = [o['table'] for o in document['nftables'] if 'table' in o]
     if not (any(t.get('comment') == generation for t in tables) and
             (RUNTIME / 'active.nft').read_text() == transaction and
             BASE.is_file() and BASE.read_text() == baseline(bridges, prefixes)):
@@ -311,7 +312,8 @@ def applied(transaction, bridges, prefixes):
         expected = json.loads((RUNTIME / 'active.json').read_text())
     except (OSError, ValueError):
         return False
-    return json.loads(json.dumps(shape(json.loads(current.stdout)), sort_keys=True)) == expected
+    # Оба документа уже из JSON. Порядок ключей словаря не важен, порядок правил важен.
+    return shape(document) == expected
 
 
 def sync(cfg, locked=False, report=None):

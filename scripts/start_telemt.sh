@@ -55,6 +55,36 @@ shutdown() {
 }
 trap shutdown TERM INT
 
+core_running() {
+    # В отдельном PID namespace достаточно проверить имена процессов.
+    # Если процесс только появился, перепроверяем перед повторным запуском.
+    for entry in /proc/[0-9]*/comm; do
+        if IFS= read -r name 2>/dev/null < "$entry" && [ "$name" = telemt ]; then
+            return 0
+        fi
+    done
+    pgrep -x telemt >/dev/null
+}
+
+core_requested() {
+    [ -s /telemt/telemt.toml ] || return 1
+    # Старые установки без флага включены. Как у $(cat ...), допускаются
+    # завершающие переводы строки, но не вторая команда или пустой флаг.
+    if [ -e /telemt/service-enabled ]; then
+        {
+            IFS= read -r flag || [ -n "$flag" ] || return 1
+            [ "$flag" = 1 ] || return 1
+            while IFS= read -r flag || [ -n "$flag" ]; do
+                [ -z "$flag" ] || return 1
+            done
+        } < /telemt/service-enabled || return 1
+    fi
+    # Для решения о запуске достаточно первого пользователя.
+    awk '/^\[/ { users = ($0 == "[access.users]"); next }
+         users && /^[^#[:space:]][^=]*=/ { found = 1; exit }
+         END { exit !found }' /telemt/telemt.toml
+}
+
 # Общая с restartTelemt блокировка исключает запуск старого TOML во время
 # ротации доступа или пересоздания контейнера. Дочернее ядро не наследует lock.
 # Отсутствующий service-enabled совместим с установками до выключателя.
@@ -62,15 +92,8 @@ while :; do
     watch_state
     (
         flock -x 9 || exit 1
-        enabled=1
-        if [ -e /telemt/service-enabled ]; then
-            enabled=$(cat /telemt/service-enabled 2>/dev/null) || enabled=0
-        fi
-        # Ядро нужно, когда в [access.users] есть хотя бы один пользователь.
-        # Раньше признаком служил непустой show_link, который теперь пуст.
-        if [ "$enabled" = 1 ] && [ -s /telemt/telemt.toml ] \
-            && awk '/^\[/ { users = ($0 == "[access.users]"); next } users && /^[^#[:space:]][^=]*=/ { found = 1 } END { exit !found }' /telemt/telemt.toml; then
-            if ! pgrep -x telemt >/dev/null; then
+        if core_requested; then
+            if ! core_running; then
                 # Конфигурация прежней версии бота: show_link печатал ссылки с
                 # секретами при каждом старте, пока бот не перепишет файл.
                 if grep -q '^show_link = \[' /telemt/telemt.toml; then
@@ -87,7 +110,7 @@ while :; do
                 RUST_LOG=info,telemt::links=off telemt run --data-path /telemt/data /telemt/telemt.toml </dev/null >>/logs/telemt 2>&1 9>&- &
             fi
         else
-            if pgrep -x telemt >/dev/null; then stop_core; fi
+            if core_running; then stop_core; fi
         fi
     ) 9>/logs/.lock.telemt
     sleep 1 &

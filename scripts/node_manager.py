@@ -421,25 +421,32 @@ class Manager:
         state.atomic(self.store.root/'job.json', state.encode(job))
         (self.store.root/'request.json').unlink(missing_ok=True)
 
-    def checkpoint_peer_usage(self):
+    def checkpoint_peer_usage(self, snapshot=None):
         # The node keeps accounting while the controller is offline. An
         # unavailable counter must not interfere with guard or core recovery.
         if hasattr(self.runtime, 'peer_counters'):
             try:
-                self.runtime.peer_counters()
+                self.runtime.peer_counters(snapshot=snapshot)
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
                 pass
 
     def watch(self):
         """15-second pass: dead worker, expired confirmation, stopped containers, lost guard."""
         failure = None
+        snapshot = None
         try:
             self.recover_job()
             pending = self.store.pending()
             if pending and time.time() >= pending['deadline']:
                 self.recover()
-            elif not self.runtime.running():
-                self.runtime.apply(self.store.current())
+            else:
+                generation = self.store.current()
+                value = self.store.load(generation)
+                if self.runtime.running(value):
+                    # Reuse the validated immutable generation only inside this locked pass.
+                    snapshot = (generation, value)
+                else:
+                    self.runtime.apply(generation)
         except Exception as error:
             # The guard is checked even when the containers cannot be restarted now.
             failure = error
@@ -455,7 +462,7 @@ class Manager:
                 raise
         if failure is not None:
             raise failure
-        self.checkpoint_peer_usage()
+        self.checkpoint_peer_usage(snapshot)
 
     def rpc(self, request):
         if not isinstance(request, dict) or not isinstance(request.get('action'), str):
@@ -469,9 +476,12 @@ class Manager:
             return {'schema': 1}
         if action == 'status':
             import node_upgrade
-            status = self.runtime.status()
+            # One validated snapshot for the card, image provenance and counters.
+            generation = self.store.current()
+            value = self.store.load(generation)
+            status = self.runtime.status(value)
             # 'upgrade': this node accepts the full code and image update.
-            code = node_upgrade.code_status(self.store) | {'images': node_upgrade.images_source(self.store)}
+            code = node_upgrade.code_status(self.store) | {'images': node_upgrade.images_source(self.store, value['images'])}
             try:
                 options = status.get('options') if isinstance(status.get('options'), dict) else {}
                 host = host_metrics((getattr(self.runtime, 'host', None) or {}).get('interface'))
@@ -481,7 +491,7 @@ class Manager:
             if hasattr(self.runtime, 'peer_counters'):
                 status['peer_counter_support'] = True
                 try:
-                    status['peer_counters'] = self.runtime.peer_counters()
+                    status['peer_counters'] = self.runtime.peer_counters(snapshot=(generation, value))
                 except (ValueError, RuntimeError, OSError, TimeoutError, subprocess.SubprocessError):
                     pass  # Old core configuration, unavailable counters or a pending generation.
             return status | {'code': code, 'host': host, 'warp_egress': True, 'shared_routes': True, 'controller_ip_guard': True,

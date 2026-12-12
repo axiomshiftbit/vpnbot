@@ -55,7 +55,7 @@ class UpdateLoopApplyRateTest(unittest.TestCase):
         time.sleep(3.5)
         self.assertEqual(1, self.count(), 'вхолостую apply не повторяется каждую секунду')
         # Изменение входа применяется на ближайшем проходе цикла (sleep 1).
-        for path in ('config/protocol-services.json', 'config/protocols/tuic/desired.json', 'config/nginx.conf'):
+        for path in ('config/protocol-services.json', 'config/protocols/tuic/desired.json', 'config/nginx.conf', 'override.env'):
             before = self.count()
             (self.repo / path).write_text((self.repo / path).read_text() + ' ')
             with self.subTest(path=path):

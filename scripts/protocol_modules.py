@@ -398,16 +398,20 @@ def sync_certificates(root, current):
             finally: temporary.unlink(missing_ok=True)
 
 
-def compose(s, arguments, capture=False, input_data=None, port_overrides=None, extra_files=()):
-    env = environment(s)
-    for service, port in (port_overrides or {}).items(): env[service.upper() + '_PORT'] = str(port)
+def compose_files(env):
     # Import by path as tests and host workers can load this module from outside
     # scripts/. The overlay is also used by the off/on supervisor.
     import importlib.util
     spec = importlib.util.spec_from_file_location('image_bundle', Path(__file__).with_name('image_bundle.py'))
     bundle = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bundle)
-    files = bundle.compose_files(Path.cwd(), env)
+    return bundle.compose_files(Path.cwd(), env)
+
+
+def compose(s, arguments, capture=False, input_data=None, port_overrides=None, extra_files=()):
+    env = environment(s)
+    for service, port in (port_overrides or {}).items(): env[service.upper() + '_PORT'] = str(port)
+    files = compose_files(env)
     if extra_files:
         # Явный -f отключает поиск файлов по умолчанию: перечисляем их сами.
         if not files:
@@ -432,7 +436,61 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None, e
     return result
 
 
-def container_states(current):
+def running_inventory(current):
+    """Быстрая сверка только для полностью работающей установки.
+
+    Любое расхождение перепроверяет Compose до принятия решения об изменениях.
+    """
+    version = os.environ.get("VER")
+    if not version:
+        return None
+    fmt = ('{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}\t'
+           '{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}')
+    try:
+        result = subprocess.run(
+            ['docker', 'ps', '--all', '--filter', 'label=com.docker.compose.project.working_dir=' + str(Path.cwd()),
+             '--format', fmt], capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    project = os.environ.get('COMPOSE_PROJECT_NAME') or Path.cwd().name.lower()
+    states = {}
+    for line in result.stdout.splitlines():
+        row = line.split('\t')
+        if len(row) != 5:
+            return None
+        name, state, owner, service, oneoff = row
+        if not service or not project or owner != project or oneoff.lower() != 'false':
+            return None
+        if service in states or state != 'running' or not name.endswith('-' + version):
+            return None
+        if service == 'php' and name != 'php-' + version:
+            return None
+        states[service] = state
+    if 'php' not in states or any(enabled(current, name) != (name in states) for name in SERVICES):
+        return None
+    return states
+
+
+def compose_inputs(root):
+    # После изменения входов и в каждом пятиминутном окне снова разбираем
+    # весь проект через Compose. Содержимое env в статус не записываем.
+    stamp = [int(time.time() // 300)]
+    for name in ('docker-compose.yml', 'docker-compose.override.yml', 'docker-compose.ipv6.yml',
+                 '.env', 'override.env', 'config/ipv6-egress.json', 'update/image-bundle.json'):
+        try:
+            stamp.append((root / name).stat().st_ctime_ns)
+        except FileNotFoundError:
+            stamp.append(None)
+    return stamp
+
+
+def container_states(current, *, allow_fast=False):
+    if allow_fast and not os.environ.get('COMPOSE_FILE'):
+        states = running_inventory(current)
+        if states is not None:
+            # Проверка комплекта и его соответствия коду обязательна даже без пересоздания.
+            compose_files(environment(current))
+            return states
     result = compose(current, ['ps', '--all', '--format', 'json'], capture=True)
     result.check_returncode()
     raw = result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout
@@ -492,13 +550,14 @@ def apply_modules(root):
     if unchanged:
         if 0 <= time.time() - checked_at < 30:
             return
-        actual = container_states(current)
+        inputs = compose_inputs(root)
+        actual = container_states(current, allow_fast=previous.get('compose_inputs') == inputs)
         missing = {service for service in SERVICES
                    if (enabled(current, service) and actual.get(service) != 'running')
                    or (not enabled(current, service) and service in actual)}
         checked_at = time.time()
         if not missing:
-            write_status(status, previous | {'checked_at': checked_at})
+            write_status(status, previous | {'checked_at': checked_at, 'compose_inputs': inputs})
             return
     old = previous.get("settings", {})
     applied = old.copy()
