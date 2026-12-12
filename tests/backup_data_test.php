@@ -74,11 +74,16 @@ try {
         'telemt/decoy/index.html'=>base64_encode('<!doctype html>Test'), 'telemt/decoy/loading.css'=>base64_encode('body{color:#333}'),
         'panel/password-display.key'=>base64_encode(random_bytes(32)), 'panel/password-display.json'=>base64_encode('{}'),
         'warp/wgcf-profile.conf'=>base64_encode('synthetic-profile'), 'warp/clients/test-01234567/wgcf-account.toml'=>base64_encode('synthetic-account')];
+    $active='warp/clients/v2-'.str_repeat('a',32).'/wgcf-account.toml';
+    $files[$active]=base64_encode('active');
     $source->restoreBackupExtraFiles($files); $export=$source->backupExtraFiles(); $dest->restoreBackupExtraFiles($export);
+    dataCheck(($export[$active]??'')===$files[$active] && !isset($export['warp/clients/test-01234567/wgcf-account.toml'])
+        && is_file("$root/source/warp/clients/test-01234567/wgcf-account.toml"),'Активный профиль переносится отдельно от изолированного');
+    dataCheck((fileperms(dirname("$root/dest/$active"))&0777)===0700,'Каталог профиля закрыт');
     dataCheck($dest->backupExtraFiles()===$export,'Все дополнительные файлы восстановлены побайтно');
     dataCheck((fileperms("$root/dest/panel/password-display.key")&0777)===0600,'Секретные файлы закрыты');
     dataCheck((fileperms("$root/dest/telemt/decoy/index.html")&0777)===0644,'Страница доступна веб-серверу');
-    foreach (['../outside','/etc/passwd','warp/clients/../wgcf-profile.conf','unknown','nginx.conf','protocol-services.json'] as $name) {
+    foreach (['../outside','/etc/passwd','warp/clients/../wgcf-profile.conf','warp/clients/v2-'.str_repeat('a',32).'.new/wgcf-profile.conf','unknown','nginx.conf','protocol-services.json'] as $name) {
         try {$dest->restoreBackupExtraFiles([$name=>base64_encode('bad')]);throw new LogicException('Принят посторонний путь');} catch(RuntimeException $e) {}
     }
     foreach ([['sing.json'=>'%%%'],['sing.json'=>base64_encode('broken')],['panel/password-display.key'=>base64_encode(str_repeat('x',32))]] as $bad) {

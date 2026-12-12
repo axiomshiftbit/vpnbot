@@ -87,7 +87,7 @@ else:raise SystemExit(2)
             time.sleep(.05)
         self.fail('updater fixture timed out')
 
-    def run_update(self, command='1'):
+    def run_update(self, command='1', probe=False, after_ready=None):
         with (self.base / 'worker.log').open('wb') as output:
             process = subprocess.Popen(['bash', 'update/update.sh'], cwd=self.root, env=self.env,
                                        stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
@@ -96,8 +96,17 @@ else:raise SystemExit(2)
                 (self.root / 'update/key').write_text('synthetic-test-token')
                 (self.root / 'update/curl').write_text('{"chat_id":1,"message_id":1}')
                 (self.root / 'update/branch').write_text('dev')
+                if probe:
+                    (self.root / 'update/release-check').write_text('dev:' + self.after)
+                    self.wait_for(lambda: (self.root / 'update/release-ready').is_file())
+                    self.assertEqual((self.root / 'update/release-ready').read_text().strip(), 'dev:' + self.after)
+                    self.assertFalse(any('down' in json.loads(line) for line in self.events.read_text().splitlines()))
+                    (self.root / 'update/json.auto').write_text('{}')
+                    if after_ready:
+                        after_ready()
                 (self.root / 'update/pipe').write_text(command)
-                self.wait_for(lambda: self.events.stat().st_size > 0)
+                if not command.startswith('auto:'):
+                    self.wait_for(lambda: self.events.stat().st_size > 0)
                 self.wait_for(lambda: not (self.root / 'update/pipe').read_text().strip())
                 time.sleep(.1)
             finally:
@@ -105,6 +114,27 @@ else:raise SystemExit(2)
                 except ProcessLookupError: pass
                 process.wait(timeout=10)
         return [json.loads(line) for line in self.events.read_text().splitlines()]
+
+    def test_automatic_update_requires_readiness_for_exact_commit(self):
+        events = self.run_update('auto:dev:' + self.after)
+        self.assertFalse(any('down' in args for args in events))
+        self.assertEqual(self.before, self.git('rev-parse', 'HEAD'))
+
+    def test_auto_revalidates_the_channel_before_stopping(self):
+        def move_channel():
+            (self.base / 'candidate.json').write_text(json.dumps(dict(self.value, source=self.before)))
+        events = self.run_update('auto:dev:' + self.after, probe=True, after_ready=move_channel)
+        self.assertFalse(any('down' in args for args in events))
+        self.assertEqual(self.before, self.git('rev-parse', 'HEAD'))
+        self.assertFalse((self.root / 'update/json').exists())
+
+    def test_auto_applies_the_verified_commit_and_preserves_runtime(self):
+        events = self.run_update('auto:dev:' + self.after, probe=True)
+        self.assertEqual(self.after, self.git('rev-parse', 'HEAD'))
+        self.assertTrue(any('down' in args for args in events))
+        self.assertEqual(self.value, bundle.read(self.root / 'update/image-bundle.json'))
+        self.assertEqual(self.runtime, (self.root / 'config/custom.json').read_text())
+        self.assertTrue((self.root / 'update/json').is_file())
 
     def test_full_update_preserves_runtime_and_selects_exact_code_and_images(self):
         events = self.run_update()

@@ -26,6 +26,8 @@ require_once __DIR__ . '/BotManagedNodeCard.php';
 require_once __DIR__ . '/BotConnLogView.php';
 require_once __DIR__ . '/BotOvpn.php';
 require_once __DIR__ . '/BotWarpMasque.php';
+require_once __DIR__ . '/BotPersonalWarp.php';
+require_once __DIR__ . '/BotReleaseUpdates.php';
 require_once __DIR__ . '/BotAcme.php';
 require_once __DIR__ . '/BotChatNavigation.php';
 require_once __DIR__ . '/BotStore.php';
@@ -61,6 +63,8 @@ class Bot
     use BotConnLogView;
     use BotOvpn;
     use BotWarpMasque;
+    use BotPersonalWarp;
+    use BotReleaseUpdates;
     use BotAcme;
     use BotChatNavigation;
     use BotStore;
@@ -244,7 +248,6 @@ class Bot
     public $i18n;
     public $language;
     public $selfupdate;
-    public $last;
     public $dontshowcron;
     public $input_raw;
     public $wg;
@@ -252,7 +255,6 @@ class Bot
     // Telegram подтвердил удаление ответа на запрос (reply()): обработчик
     // не должен обещать удаление, которого не было (cookies Call).
     public bool $replyMessageDeleted = false;
-    public $time;
     public $time2;
     public $time3;
     public $time_xray_stats;
@@ -289,8 +291,6 @@ class Bot
     public $admin;
     public $ports;
     public $warpprofile;
-    // email клиента => персональный WARP-профиль (или false)
-    public $warpclients = [];
     // Мемо версий wg/awg на инстанс в пределах одного запроса (см. wgVersions).
     public $wgVerCache = [];
     // Ответ на callback уже отправлен (выставляет answer()). Объявлено явно:
@@ -780,7 +780,7 @@ class Bot
     private static function xrayCallbackIndex(string $command): ?int
     {
         $command = preg_replace('~^wg[01]:~', '', $command);
-        if (preg_match('~^/(?:userXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
+        if (preg_match('~^/(?:userXr|warpXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/templateUser \w+ ([0-9]+)$~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/choiceTemplate [a-z]+_([0-9]+)(?:_|$)~D', $command, $m)) return (int) $m[1];
         return null;
@@ -876,6 +876,20 @@ class Bot
         } elseif (self::xrayCallbackIndex($command) !== null) {
             // Pre-upgrade numeric buttons have no stable target and cannot mutate a replacement user.
             return $this->staleXrayAction();
+        }
+
+        $callback = (string) ($this->input['callback'] ?? '');
+        if (preg_match('~^/warpXr ([0-9]{1,7})(?: (create|replace|delete)(?: ([a-f0-9]{16}))?)?$~D', $callback, $m)) {
+            if ($this->admin && $this->adminRole === 'owner' && $this->administrativeOwner()) {
+                $this->warpXr((int) $m[1], $m[2] ?? '', $m[3] ?? '');
+            }
+            return;
+        }
+        if (preg_match('~^/warpOld(?: ([0-9]{1,7})(?: ([a-f0-9]{20})(?: ([a-f0-9]{16}))?)?)?$~D', $callback, $m)) {
+            if ($this->admin && $this->adminRole === 'owner' && $this->administrativeOwner()) {
+                $this->warpOld((int) ($m[1] ?? 0), $m[2] ?? '', $m[3] ?? '');
+            }
+            return;
         }
 
         $this->chatNavigationStart();
@@ -8042,6 +8056,7 @@ NFT;
             'trackTelemtOnline',
             'trackOvpnTraffic',
             'retryIkev2Users',
+            'retryWarpCleanup',
             'retryTelemtApply',
             'rotateAmneziaCron',
             'refreshExtSubCache',
@@ -8560,77 +8575,6 @@ NFT;
             $this->pinAdmin($previous, 1);
         }
         return true;
-    }
-
-    public function checkVersion()
-    {
-        try {
-            require __DIR__ . '/config.php';
-            if (!empty($c['admin']) && (empty($this->time) || ((time() - $this->time) > 3600))) {
-                $this->time = time();
-                $current    = file_get_contents('/version');
-                $b          = exec('git -C / rev-parse --abbrev-ref HEAD');
-                // Сверяемся со СВОИМ репозиторием, а не с upstream: version
-                // удалённой ветки читаем через git (fetch из /.git).
-                exec('git -C / fetch -q 2>/dev/null');
-                $last       = shell_exec('git -C / show ' . escapeshellarg("origin/$b:version") . ' 2>/dev/null');
-                if (!empty($last) && $last != $this->last && $last != $current) {
-                    $this->last = $last;
-                    // По СОДЕРЖИМОМУ, а не по разнице числа строк. Прежняя
-                    // формула считала «что нового» как
-                    // count($last) - count($current) и предполагала, что записи
-                    // только дописываются сверху. Отсюда два отказа:
-                    //  - удалённая ветка короче локальной (переключились на
-                    //    ветку с более коротким changelog, файл подрезали в
-                    //    веб-редакторе — с этим репозиторием так и работают) →
-                    //    третий аргумент array_slice отрицательный, а это
-                    //    «убрать N с конца», то есть в $diff попадал почти весь
-                    //    удалённый changelog: всем админам уходило «обновление»,
-                    //    а при autoupdate бот откатывал сам себя;
-                    //  - число строк совпало, содержимое разное → разница 0,
-                    //    $diff пуст, и о реальном обновлении никто не узнавал,
-                    //    причём $this->last уже перезаписан.
-                    $diff = array_values(array_diff(
-                        array_filter(array_map('trim', explode("\n", $last)), 'strlen'),
-                        explode("\n", $current)
-                    ));
-                    $diff       = array_slice($diff, 0, 10);
-                    if (!empty($diff)) {
-                        $hash   = $this->getHashBot();
-                        $domain = $this->getPacConf()['domain'] ?: $this->ip;
-                        foreach (AdminAccess::owners($c) as $k => $v) {
-                            $this->send($v, implode("\n", $diff), 0, [
-                                [
-                                    [
-                                        'text'    => 'changelog',
-                                        'web_app' => ['url' => $this->changelogUrl()],
-                                    ],
-                                    [
-                                        'text'          => $this->i18n('update bot'),
-                                        'callback_data' => "/applyupdatebot",
-                                    ],
-                                ]
-                            ]);
-                        }
-                        // Автообновление — только если удалённая ветка
-                        // РЕАЛЬНО впереди. Отличие текста version от локального
-                        // этого не доказывает: он отличается и при откате.
-                        $ahead = (int) trim((string) shell_exec(
-                            'git -C / rev-list --count HEAD..' . escapeshellarg("origin/$b") . ' 2>/dev/null'
-                        ));
-                        if ($ahead > 0 && $this->getPacConf()['autoupdate']) {
-                            $this->input['chat'] = $this->input['from'] = $c['admin'][0];
-                            $this->applyupdatebot();
-                        }
-                    }
-                }
-            }
-        } catch (\Throwable $e) {
-            // Раньше здесь стоял пустой catch (Exception): в PHP 8 TypeError и
-            // прочие Error — это не Exception, то есть падение checkVersion
-            // роняло весь шаг cron молча.
-            error_log('checkVersion: ' . $e->getMessage());
-        }
     }
 
     // Корень домена закрыт `auth_basic` и работает приманкой для активного
@@ -9205,7 +9149,7 @@ NFT;
     {
         $path = preg_match('~^nodes/(?:[a-f0-9]{8}/(?:key|key\.pub|endpoint\.json|snapshot\.json)|retired/[a-f0-9]{32}/(?:key|key\.pub))$~D', $name)
             ? $this->managedNodeRoot . '/' . substr($name, 6) : ($this->backupExtraPaths(false)[$name] ?? null);
-        if ($path === null && preg_match('~^warp/(?:(?:clients/[a-zA-Z0-9_.-]{1,48}/)?wgcf-(?:account\.toml|profile\.conf)|masque/(?:device\.json|key\.pem|license\.sha256))$~D', $name)) {
+        if ($path === null && preg_match('~^warp/(?:(?:clients/(?:v2-[a-f0-9]{32}|[a-zA-Z0-9_.-]{0,32}-[a-f0-9]{8})/)?wgcf-(?:account\.toml|profile\.conf)|masque/(?:device\.json|key\.pem|license\.sha256))$~D', $name)) {
             $path = $this->backupWarpRoot . '/' . substr($name, 5);
         }
         if ($path === null || str_contains($name, '..')) throw new RuntimeException($this->t('Посторонний файл в бэкапе', 'A foreign file in the backup'));
@@ -9243,6 +9187,11 @@ NFT;
         unset($paths['stlsserver.json']);
         foreach (['wgcf-account.toml', 'wgcf-profile.conf', 'clients/*/wgcf-account.toml', 'clients/*/wgcf-profile.conf'] as $pattern) {
             foreach (glob($this->backupWarpRoot . '/' . $pattern) ?: [] as $path) {
+                // Legacy, unfinished and retired profiles are never exported as active accounts.
+                if (str_starts_with($pattern, 'clients/')) {
+                    $dir = dirname($path);
+                    if (!preg_match('~^v2-[a-f0-9]{32}$~D', basename($dir)) || file_exists("$dir.purge")) continue;
+                }
                 $paths['warp/' . substr($path, strlen($this->backupWarpRoot) + 1)] = $path;
             }
         }
@@ -9363,7 +9312,7 @@ NFT;
             if ($hadPending && !@unlink($pending)) throw new RuntimeException($this->t('Не удалось восстановить дополнительный файл', 'Could not restore an additional file'));
             foreach ($decoded as $name => $body) {
                 $path = $this->backupExtraPath($name);
-                $mode = str_starts_with($name, 'warp/masque/') || str_starts_with($name, 'nodes/') ? 0700 : 0755;
+                $mode = str_starts_with($name, 'warp/') || str_starts_with($name, 'nodes/') ? 0700 : 0755;
                 if (!is_dir(dirname($path)) && !@mkdir(dirname($path), $mode, true)) throw new RuntimeException($this->t('Не удалось создать каталог восстановления', 'Could not create the restore directory'));
                 // Запись может отказать уже после rename (например, на fsync).
                 $written[] = $path;
@@ -22166,11 +22115,6 @@ DNS-over-HTTPS with IP:
         $this->menu();
     }
 
-    protected function fetchUpdates(): void
-    {
-        exec('timeout 10 git -C / fetch -q 2>/dev/null');
-    }
-
     public function menu($type = false, $arg = false, $return = false)
     {
         if (is_string($type) && !$this->protocolModuleEnabled($type)) {
@@ -22182,8 +22126,9 @@ DNS-over-HTTPS with IP:
         $hash   = $this->getHashBot();
         $managedProtocolButtons = [];
         if ($type == false) {
-            $update = exec('git -C / rev-list --count HEAD..@{u}');
-            $branch = exec('git -C / rev-parse --abbrev-ref HEAD');
+            $range = $this->updateFetchSucceeded === false ? null : self::releaseRange($this->updateRepository());
+            $update = $range['count'] ?? 0;
+            $branch = $range['branch'] ?? self::esc(self::releaseGit($this->updateRepository(), 'rev-parse --abbrev-ref HEAD')[0] ?? '');
             // array_values + array_pad: array_filter СОХРАНЯЕТ ключи, поэтому
             // «/1 month» давало [1 => …] без нулевого индекса, а строка без
             // слэша — [0 => …] без первого. И то и другое — Undefined array key
@@ -22216,7 +22161,8 @@ DNS-over-HTTPS with IP:
                 // Ключи 'have updates' и 'no updates' в словаре есть с самого
                 // начала (у en они ещё и с индикатором 🟢/⚪), но подставить их
                 // забыли: русскому пользователю показывалась английская строка.
-                . ' ' . $this->i18n($update ? 'have updates' : 'no updates');
+                . ' ' . ($range === null ? $this->t('обновления не проверены', 'updates not checked')
+                    : $this->i18n($update ? 'have updates' : 'no updates'));
 
             // Версии сервисов — сразу под версией самого бота: обе строки про
             // «что здесь стоит», логично держать их вместе. В ДВЕ колонки, а не
@@ -29568,7 +29514,8 @@ DNS-over-HTTPS with IP:
     public function delxr($i, $menu = true, ?string $expectedSource = null)
     {
         $removedPlace = null;
-        $apply = function () use ($i, $expectedSource, &$removedPlace) {
+        $warpRemoved = true;
+        $apply = function () use ($i, $expectedSource, &$removedPlace, &$warpRemoved) {
             if (!$this->xrayClientMatches((int) $i)) return false;
             $r = $this->getXray();
             $client = $r['inbounds'][0]['settings']['clients'][$i] ?? null;
@@ -29604,7 +29551,8 @@ DNS-over-HTTPS with IP:
             }
             $this->deleteHwidUser(self::hwidUid($client));
             // Персональный WARP-профиль удаляем только после принятия конфига.
-            $this->deleteWarpClient($client['email'] ?? '');
+            $warpRemoved = $this->deleteWarpClient(ManagedProtocol::xraySource($client)) !== false;
+            if (!$warpRemoved) error_log('WARP profile cleanup incomplete');
             $this->adguardXrayClients();
             return true;
         };
@@ -29612,6 +29560,7 @@ DNS-over-HTTPS with IP:
         $ok = isset($this->heldLocks['xray']) ? $remove() : $this->withLock('xray', $remove);
         if ($menu) {
             if ($ok) $this->dismissDeviceNotice($removedPlace);
+            if (!$warpRemoved) $this->send($this->input['chat'], $this->t('Клиент удалён. Очистка WARP не завершена.', 'Client deleted. WARP cleanup incomplete.'));
             if (!$ok) $this->send($this->input['chat'], $this->t('Удаление пользователя Xray не подтверждено. Проверьте состояние пользователя.', 'Xray user deletion is unconfirmed. Check the user state.'));
             $this->xray();
         }
@@ -32666,6 +32615,9 @@ DNS-over-HTTPS with IP:
         }
         $data[] = [['text' => $this->t('🔌 Порт', '🔌 Port'), 'callback_data' => '/warpPorts'],
             ['text' => $this->t('🔄 Новый аккаунт', '🔄 New account'), 'callback_data' => '/warpReg']];
+        if ($this->admin && $this->adminRole === 'owner') {
+            $data[] = [['text'=>$this->t('Изолированные профили', 'Isolated profiles'), 'callback_data'=>'/warpOld']];
+        }
         $data[] = $this->menuHelpButton('warp');
         $data[] = [
             [
@@ -32956,6 +32908,9 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/switchXr $i",
             ],
         ];
+        if ($this->admin && $this->adminRole === 'owner') {
+            $data[] = [['text'=>$this->t('Персональный WARP', 'Personal WARP'), 'callback_data'=>"/warpXr $i"]];
+        }
         // clientID (UUID) is the credential for vless transports; for trojan-grpc
         // auth is by password, so the clientID button is pointless there — hide it.
         if ($pac['transport'] != 'trojan-grpc') {
@@ -35980,15 +35935,27 @@ DNS-over-HTTPS with IP:
         // выбивают друг друга (в WireGuard у пира ровно один endpoint, и
         // handshake с нового источника переписывает предыдущий).
         //
-        // Регистрация ленивая и делается только если шаблон реально просит
-        // ключ — иначе каждая подписка любого клиента ходила бы в API
-        // Cloudflare заводить лишний аккаунт. Если персональный завести не
-        // удалось (сеть/лимит), теги останутся пустыми: пусть warp-прокси в
-        // конфиге будет нерабочим, чем рабочим, но конфликтующим с сервером.
+        // Rule downloads and single-connection exports never register a device.
         $json = json_encode($c);
-        $warp = str_contains($json, '~warp_private_key~')
-            ? ($this->warpClientProfile($client['email'] ?? '') ?: [])
-            : [];
+        $warp = [];
+        if (!$ruleSetReq && str_contains($json, '~warp_private_key~')) {
+            if (empty($client['warp_disabled'])) $warp = $this->warpClientProfile($client) ?: [];
+            // Re-check after a potentially slow registration. A revoked or
+            // re-indexed subscription must not receive the old credentials.
+            if (!$this->currentWarpClient($client)) {
+                if ($return) return '';
+                $this->subNotFound();
+            }
+            if (!$warp) {
+                if ($_GET['t'] !== 'cl' || !self::omitPersonalWarp($c)) {
+                    if ($return) return '';
+                    $this->subSecurityHeaders();
+                    http_response_code(503);
+                    return;
+                }
+                $json = json_encode($c);
+            }
+        }
         if ($_GET['t'] === 's' && isset($c['routing']['rules'])) {
             $c['routing']['rules'] = $this->xrayRouteLists($c['routing']['rules'], $pac);
             $json = json_encode($c);
@@ -36729,78 +36696,6 @@ DNS-over-HTTPS with IP:
         ];
     }
 
-    // Каталог персонального WARP-аккаунта клиента внутри тома warp (он же
-    // смонтирован в php, поэтому профиль читается напрямую, без ssh).
-    // Имя = санитизированный email + хвост sha1: email приходит из Telegram и
-    // попадает в shell-команды, а хеш убирает коллизии после санитайза.
-    public function warpClientDir($email)
-    {
-        $email = (string) $email;
-        $safe  = substr(preg_replace('~[^a-zA-Z0-9_.\-]~', '_', $email), 0, 32);
-        return '/etc/warp/clients/' . $safe . '-' . substr(sha1($email), 0, 8);
-    }
-
-    // Персональный WARP-аккаунт клиента: у каждого свой ключ, а не общий
-    // серверный. Один и тот же WireGuard-ключ на сервере и у клиентов означал
-    // бы, что их сессии выбивают друг друга — у пира в WireGuard ровно один
-    // endpoint, и handshake с нового источника переписывает предыдущий.
-    //
-    // Генерация ленивая (wgcf register — сетевой вызов к API Cloudflare) и
-    // выполняется только когда шаблон реально просит warp-теги. Готовый
-    // профиль дальше просто читается с тома.
-    public const WARP_CLIENT_RETRY = 300;
-
-    public function warpClientProfile($email)
-    {
-        $email = (string) $email;
-        if ($email === '') {
-            return false;
-        }
-        return $this->withLock('warp-client-' . sha1($email), function () use ($email) {
-            if (array_key_exists($email, $this->warpclients)) return $this->warpclients[$email];
-            $dir = $this->warpClientDir($email);
-            $prof = $this->parseWarpProfile(@file_get_contents("$dir/wgcf-profile.conf"));
-            if ($prof !== false) return $this->warpclients[$email] = $prof;
-            // Неудачная регистрация не повторяется на каждой выдаче подписки:
-            // иначе каждое обновление — SSH в wp и запрос к Cloudflare, который
-            // ограничивает регистрации с одного адреса.
-            $retry = "$dir.retry";
-            if ((int) @file_get_contents($retry) > time()) return $this->warpclients[$email] = false;
-            $d = escapeshellarg($dir);
-            $key = (string) ($this->getPacConf()['warp'] ?? '');
-            $lic = preg_match('~^[A-Za-z0-9-]+$~', $key)
-                ? "sed -i 's/^license_key.*/license_key = \"$key\"/' wgcf-account.toml && "
-                    . 'wgcf update --config wgcf-account.toml >/dev/null 2>&1 && '
-                : '';
-            $name = escapeshellarg('vpnbot-' . substr(preg_replace('~[^a-zA-Z0-9_.\-]~', '_', $email), 0, 32));
-            $this->ssh(
-                "umask 077; mkdir -p $d && cd $d && "
-                    . "{ [ -s wgcf-account.toml ] || wgcf register --accept-tos --config wgcf-account.toml --name $name >/dev/null 2>&1; } && "
-                    . 'chmod 600 wgcf-account.toml && ' . $lic
-                    . 'rm -f wgcf-profile.conf && wgcf generate --config wgcf-account.toml --profile wgcf-profile.conf >/dev/null 2>&1 && '
-                    . "chmod 600 wgcf-profile.conf && WGCF_CONF=$d/wgcf-profile.conf sh /warp_fixup.sh",
-                'wp'
-            );
-            // Сохраняем аккаунт при сетевой ошибке: повтор генерирует профиль
-            // из тех же credentials, не регистрируя ещё одно устройство.
-            $prof = $this->parseWarpProfile(@file_get_contents("$dir/wgcf-profile.conf"));
-            if ($prof === false) @file_put_contents($retry, (string) (time() + self::WARP_CLIENT_RETRY));
-            else @unlink($retry);
-            return $this->warpclients[$email] = $prof;
-        });
-    }
-
-    // Удаляем локальный профиль. Это не удаление устройства из Cloudflare API.
-    public function deleteWarpClient($email)
-    {
-        if ((string) $email === '') return;
-        $this->withLock('warp-client-' . sha1((string) $email), function () use ($email) {
-            unset($this->warpclients[(string) $email]);
-            $this->ssh('rm -rf ' . escapeshellarg($this->warpClientDir($email)), 'wp');
-            @unlink($this->warpClientDir($email) . '.retry');
-        });
-    }
-
     public function getWarpProfile()
     {
         // Cache per request: this runs on every config download (all types), and
@@ -37333,13 +37228,12 @@ DNS-over-HTTPS with IP:
     // исходный проект, изменений этой сборки в нём нет — он идёт в конце.
     public function changelogBuild(string $repo = '/'): string
     {
-        $git = 'git -C ' . escapeshellarg($repo) . ' ';
-        $branch = trim((string) shell_exec($git . 'rev-parse --abbrev-ref HEAD 2>/dev/null'));
+        $branch = self::releaseGit($repo, 'rev-parse --abbrev-ref HEAD')[0] ?? '';
         $legacy = trim((string) @file_get_contents(rtrim($repo, '/') . '/version'));
         if ($branch === '' || !preg_match('~^[\w./-]+$~', $branch)) {
             return $legacy;
         }
-        shell_exec($git . 'fetch -q 2>/dev/null');
+        $range = self::releaseGit($repo, 'fetch -q --prune origin') === null ? null : self::releaseRange($repo);
         $format = '--no-merges --date=short ' . escapeshellarg('--format=%h%x09%ad%x09%s');
         $rows = static function (string $out): array {
             $rows = [];
@@ -37351,13 +37245,12 @@ DNS-over-HTTPS with IP:
             }
             return $rows;
         };
-        $remote  = escapeshellarg("origin/$branch");
-        $pending = $rows((string) shell_exec($git . "log -n 100 $format HEAD..$remote 2>/dev/null"));
-        $done    = $rows((string) shell_exec($git . "log -n 60 $format HEAD 2>/dev/null"));
+        $pending = empty($range['count']) ? [] : $rows(implode("\n", self::releaseGit($repo, "log -n 100 $format " . $range['head'] . '..' . $range['target']) ?? []));
+        $done = $rows(implode("\n", self::releaseGit($repo, "log -n 60 $format HEAD") ?? []));
         if (!$done) {
             return $legacy;
         }
-        $line = static fn(array $row) => "$row[1]  $row[2]";
+        $line = static fn(array $row) => "$row[1]  " . self::releaseText($row[2]);
         $text = ['vpnbot · ' . $this->i18n('changelog branch') . ' ' . $branch,
             $this->i18n('changelog installed') . ': ' . $done[0][0] . ' · ' . $done[0][1]];
         if ($pending) {
@@ -37367,7 +37260,7 @@ DNS-over-HTTPS with IP:
             $text[] = $this->i18n('changelog pending note');
             $text = array_merge($text, array_map($line, $pending));
         } else {
-            $text[] = $this->i18n('changelog up to date');
+            $text[] = $range === null ? $this->t('Обновления не проверены', 'Updates not checked') : $this->i18n('changelog up to date');
         }
         $text[] = '';
         $text[] = mb_strtoupper($this->i18n('changelog history'));
@@ -38422,34 +38315,24 @@ DNS-over-HTTPS with IP:
 
     public function applyupdatebot()
     {
-        if (!$this->updateWorkerReady()) {
-            $this->send($this->input['from'], $this->i18n('update worker busy'));
-            return;
-        }
-        if (!$this->pinBackup($this->update)) {
-            $this->send($this->input['from'], $this->i18n('update backup failed'));
-            return;
-        }
-        $r = (array) $this->sendDraft($this->input['from'], 1, 'update...');
-        if (!$this->queueUpdateCommand('1', $r)) {
-            $this->send($this->input['from'], $this->i18n('update write failed'));
-            return;
-        }
-        $this->delete($this->input['from'], $this->input['message_id']);
+        $this->manualUpdateCommand('1');
     }
 
     public function restart()
     {
-        if (!$this->updateWorkerReady()) {
-            $this->send($this->input['from'], $this->i18n('update worker busy'));
-            return;
-        }
-        $r = (array) $this->sendDraft($this->input['from'], 1, 'restart...');
-        if (!$this->queueUpdateCommand('2', $r)) {
-            $this->send($this->input['from'], $this->i18n('update write failed'));
-            return;
-        }
-        $this->delete($this->input['from'], $this->input['message_id']);
+        $this->manualUpdateCommand('2');
+    }
+
+    private function manualUpdateCommand(string $command): void
+    {
+        $result = $this->withLock('update-command', function () use ($command) {
+            if (!$this->updateWorkerReady()) return 'update worker busy';
+            if ($command === '1' && !$this->pinBackup($this->update)) return 'update backup failed';
+            $r = (array) $this->sendDraft($this->input['from'], 1, $command === '1' ? 'update...' : 'restart...');
+            return $this->queueUpdateCommand($command, $r) ? true : 'update write failed';
+        }, 1, 'update worker busy');
+        if ($result !== true) $this->send($this->input['from'], $this->i18n($result));
+        else $this->delete($this->input['from'], $this->input['message_id']);
     }
 
     public function queueUpdateCommand(string $command, array $draft): bool

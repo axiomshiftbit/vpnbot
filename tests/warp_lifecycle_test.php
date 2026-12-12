@@ -80,7 +80,8 @@ case "$name:$1" in
       update) test -s wgcf-account.toml || exit 1;;
       generate)
         test -s wgcf-account.toml || exit 1
-        printf '[Interface]\nPrivateKey = NEW\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = PEER\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0\n' > wgcf-profile.conf;;
+        printf '[Interface]\nPrivateKey = %s\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = %s\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0\n' \
+            "$(printf '%032d' 1 | base64)" "$(printf '%032d' 2 | base64)" > wgcf-profile.conf;;
     esac;;
 esac
 SH;

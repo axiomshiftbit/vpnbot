@@ -90,7 +90,7 @@ check(preg_match('~^[0-9a-f]{32}$~D', $key) === 1 && $key === (new ChangelogBot(
 $other = new ChangelogBot(); $other->key = '654321:OTHER';
 check($other->changelogKey() !== $key && !str_contains($key, 'TEST') && $key !== substr(hash('sha256', $bot->key), 0, 32), 'the key differs per bot and is not the bot token or the public hash');
 check($bot->changelogUrl() === "https://vpn.example.org/pacabcd1234?t=changelog&k=$key", 'admin buttons carry the key');
-$source = file_get_contents(__DIR__ . '/../app/bot.php');
+$source = file_get_contents(__DIR__ . '/../app/bot.php') . file_get_contents(__DIR__ . '/../app/BotReleaseUpdates.php');
 check(substr_count($source, "'web_app' => ['url' => \$this->changelogUrl()]") === 3 && !str_contains($source, '?t=changelog"'), 'all three changelog buttons use the keyed link');
 
 // --- страница: история только с ключом

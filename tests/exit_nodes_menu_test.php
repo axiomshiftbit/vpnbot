@@ -421,7 +421,7 @@ $check(isset($bot->confXray['inbounds'][0]['settings']['clients'][$relayIndex]) 
     && !str_contains($bot->last()[0], 'Профиль удалён'), 'отказ ядра не удаляет HWID/WARP и не сообщает об успехе');
 $bot->restartOk = true;
 $bot->exitRelayDelete($relayIndex, $mark);
-$check(!in_array('node-example', array_column($bot->confXray['inbounds'][0]['settings']['clients'], 'email'), true) && in_array(['warp', 'node-example'], $bot->removed, true)
+$check(!in_array('node-example', array_column($bot->confXray['inbounds'][0]['settings']['clients'], 'email'), true) && in_array(['warp', ManagedProtocol::xraySource($relay)], $bot->removed, true)
     && str_contains($bot->last()[0], 'Профиль удалён') && !isset($bot->callbacks()["/exitRelayLink $relayIndex"]), 'профиль удалён, меню профилей без него');
 $bot->language = 'en';
 $bot->saveExitRelay('example');

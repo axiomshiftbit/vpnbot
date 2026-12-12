@@ -209,7 +209,6 @@ $wbox = new class ($wdir) extends Bot {
     public function __construct($root)
     {
         $this->root       = $root;
-        $this->warpclients = [];
     }
     public function warpClientDir($email)
     {
@@ -227,26 +226,26 @@ $wbox = new class ($wdir) extends Bot {
             && preg_match('~mkdir -p \x27([^\x27]+)\x27~', $cmd, $m)) {
             @mkdir($m[1], 0755, true);
             file_put_contents($m[1] . '/wgcf-profile.conf',
-                "[Interface]\nPrivateKey = CLIENTKEY\nAddress = 172.16.0.7/32\nMTU = 1280\n"
-                . "[Peer]\nPublicKey = PEERKEY\nAllowedIPs = 0.0.0.0/0\nEndpoint = engage.cloudflareclient.com:2408\n");
+                "[Interface]\nPrivateKey = " . base64_encode(str_repeat("c",32)) . "\nAddress = 172.16.0.7/32\nMTU = 1280\n"
+                . "[Peer]\nPublicKey = " . base64_encode(str_repeat("p",32)) . "\nAllowedIPs = 0.0.0.0/0\nEndpoint = engage.cloudflareclient.com:2408\n");
         }
         return '';
     }
 };
 $p1 = $wbox->warpClientProfile('alice@example.com');
-warpAssert(is_array($p1) && ($p1['private-key'] ?? '') === 'CLIENTKEY', 'клиенту заводится персональный профиль');
+warpAssert(is_array($p1) && ($p1['private-key'] ?? '') === base64_encode(str_repeat('c',32)), 'клиенту заводится персональный профиль');
 $cmd = implode("\n", $wbox->cmds);
 warpAssert(strpos($cmd, '--config wgcf-account.toml') !== false, 'wgcf работает в отдельном каталоге клиента (--config)');
 warpAssert(strpos($cmd, '--profile wgcf-profile.conf') !== false, 'профиль пишется туда же (--profile)');
 warpAssert(strpos($cmd, 'sh /warp_fixup.sh') !== false, 'к клиентскому профилю применяются те же фиксапы');
 warpAssert(strpos($cmd, 'chmod 600') !== false, 'ключи клиента лежат с правами 0600');
 warpAssert(strpos($cmd, 'license_key = "AAAA-BBBB-CCCC"') !== false, 'лицензионный ключ применяется и к клиентскому аккаунту');
-warpAssert(strpos($cmd, '--name') !== false, 'устройство подписывается именем клиента (видно в панели 1.1.1.1)');
+warpAssert(strpos($cmd, '--name') !== false, 'устройство подписывается без передачи имени клиента');
 
 // Второй вызов не должен снова ходить в API.
 $n = count($wbox->cmds);
 $wbox->warpClientProfile('alice@example.com');
-warpAssert(count($wbox->cmds) === $n, 'повторный вызов берёт готовый профиль из кэша');
+warpAssert(count($wbox->cmds) === $n, 'повторный вызов берёт готовый профиль с тома');
 
 // Разные клиенты — разные каталоги и, значит, разные ключи.
 warpAssert(
@@ -267,20 +266,18 @@ warpAssert(
     'разные email не схлопываются в один каталог после санитайза'
 );
 
-// Пустой email не должен приводить к общему каталогу на всех.
-warpAssert($bot2->warpClientProfile('') === false, 'без email персональный профиль не выдаётся');
+// Пустой идентификатор не должен приводить к общему каталогу на всех.
+warpAssert($bot2->warpClientProfile('') === false, 'без идентификатора персональный профиль не выдаётся');
 
 // Профиль генерируется ЛЕНИВО: только когда шаблон реально просит ключ.
 warpAssert(
     strpos($botSrc, "str_contains(\$json, '~warp_private_key~')") !== false,
     'регистрация только при наличии warp-тега в шаблоне'
 );
-// Удаление клиента убирает и его аккаунт.
-warpAssert(
-    (bool) preg_match('~function delxr\(.*?deleteWarpClient\(\$client\[.email.\]~s', $botSrc),
-    'delxr() удаляет персональный WARP-аккаунт клиента'
-);
-warpAssert(strpos($botSrc, "rm -rf ' . escapeshellarg(\$this->warpClientDir(\$email))") !== false, 'каталог клиента удаляется через escapeshellarg');
+// Удаление привязано к источнику клиента, без shell-команд.
+warpAssert(str_contains($botSrc, 'deleteWarpClient(ManagedProtocol::xraySource($client))'), 'delxr() использует идентичность клиента');
+warpAssert($wbox->deleteWarpClient('alice@example.com') && !is_dir($wbox->warpClientDir('alice@example.com'))
+    && count($wbox->cmds) === $n, 'локальный профиль удалён с общего тома');
 
 foreach (glob($wdir . '/clients/*/*') ?: [] as $f) {
     @unlink($f);

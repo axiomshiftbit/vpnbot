@@ -69,10 +69,48 @@ tg_draft() {
     tg_api sendMessageDraft "{\"chat_id\":$_chat_id,\"draft_id\":1,\"text\":\"$escaped\"}"
 }
 
+# A probe may fetch metadata and images, but cannot stop a service. Only the
+# host worker has Docker access. Never interpret an unrecognised opcode as restart.
+release_check() {
+    local wanted channel revision tmp
+    wanted=$(head -c 64 "$pwd/update/release-check" 2>/dev/null)
+    rm -f "$pwd/update/release-check" "$pwd/update/release-ready"
+    [[ "$wanted" =~ ^(dev|master):([a-f0-9]{40})$ ]] || return 1
+    channel=${BASH_REMATCH[1]}
+    revision=${BASH_REMATCH[2]}
+    [[ -z "$branch" || "$branch" == "$channel" ]] || return 1
+    timeout 300 python3 "$pwd/scripts/image_bundle.py" prepare "$channel" "$pwd/update/image-bundle.probe.json" \
+        --root "$pwd" --expected "$revision" >/dev/null 2>&1 || return 1
+    tmp=$(mktemp "$pwd/update/.ready.XXXXXXXX") || return 1
+    printf '%s' "$wanted" > "$tmp" && mv -fT "$tmp" "$pwd/update/release-ready"
+}
+
+rm -f "$pwd/update/release-ready"
 while true
 do
     cmd=$(cat "$pwd/update/pipe")
     branch=$(cat "$pwd/update/branch" 2>/dev/null)
+    expected=()
+    if [[ -z "$cmd" && -f "$pwd/update/release-check" ]]; then
+        release_check
+        continue
+    fi
+    if [[ "$cmd" =~ ^auto:(dev|master):([a-f0-9]{40})$ ]]; then
+        expected=(--expected "${BASH_REMATCH[2]}")
+        channel=${BASH_REMATCH[1]}
+        if [[ ! -f "$pwd/scripts/image_bundle.py" || ! -s "$pwd/update/json.auto" || -e "$pwd/update/json" ||
+              ( -n "$branch" && "$branch" != "$channel" ) ||
+              "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$channel" ||
+              "$(head -c 64 "$pwd/update/release-ready" 2>/dev/null)" != "${cmd#auto:}" ]]; then
+            : > "$pwd/update/pipe"
+            continue
+        fi
+        rm -f "$pwd/update/release-ready"
+        cmd=1
+    elif [[ -n "$cmd" && "$cmd" != 1 && "$cmd" != 2 ]]; then
+        : > "$pwd/update/pipe"
+        continue
+    fi
     if [[ -n "$cmd" ]]
     then
         _key=$(cat "$pwd/update/key")
@@ -85,7 +123,7 @@ do
         if [[ "$cmd" == "1" && -f "$pwd/scripts/image_bundle.py" ]]; then
             release_branch=${branch:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null)}
             tg_draft "checking the tested image set"
-            if ! released_source=$(python3 "$pwd/scripts/image_bundle.py" prepare "$release_branch" "$pwd/update/image-bundle.pending.json" --root "$pwd"); then
+            if ! released_source=$(python3 "$pwd/scripts/image_bundle.py" prepare "$release_branch" "$pwd/update/image-bundle.pending.json" --root "$pwd" "${expected[@]}"); then
                 tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled before stopping services: no compatible tested image set is available, images could not be downloaded, or a manual pin/local commit prevents the update. Current services are unchanged.\"}"
                 : > "$pwd/update/pipe"
                 continue
@@ -111,6 +149,14 @@ do
         tg_draft "stopping the bot"
         if ! docker compose --profile '*' down --remove-orphans; then
             tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled: could not stop services safely.\"}"
+            : > "$pwd/update/pipe"
+            continue
+        fi
+
+        # A rejected probe or a cancelled update must never leave an import
+        # request for an unrelated service restart.
+        if (( ${#expected[@]} )) && ! mv -fT "$pwd/update/json.auto" "$pwd/update/json"; then
+            make start
             : > "$pwd/update/pipe"
             continue
         fi

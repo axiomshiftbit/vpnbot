@@ -53,17 +53,14 @@ $newWay2 = array_values(array_diff(
 cqAssert($oldWay2 === [], 'контроль: старая формула теряла обновление при равном числе строк');
 cqAssert($newWay2 === ['NEW1', 'NEW2'], 'новые строки замечены независимо от длины файла');
 
-$check = substr($src, strpos($src, 'public function checkVersion('), 4800);
-cqAssert(str_contains($check, 'array_diff('), 'checkVersion() сравнивает содержимое, а не длины');
-cqAssert(!preg_match('~count\(explode\("\\\\n", \$last\)\) - count\(explode~', $check),
-    'старая формула по числу строк удалена');
-cqAssert(str_contains($check, 'rev-list --count HEAD..'),
-    'autoupdate срабатывает, только когда удалённая ветка реально впереди');
-cqAssert(strpos($check, 'rev-list --count HEAD..') < strpos($check, 'applyupdatebot()'),
-    'проверка «впереди ли» стоит до самообновления');
-cqAssert(str_contains($check, 'catch (\Throwable $e)'),
-    'ловится Throwable: TypeError в PHP 8 — не Exception, и шаг cron падал молча');
-cqAssert(substr_count($check, "exec('git -C / fetch") === 1, 'fetch не выполняется дважды');
+// Git ancestry, unchanged version files, partial delivery and the real
+// automatic update gate are exercised in release_updates_test.php.
+$release = file_get_contents(__DIR__ . '/../app/BotReleaseUpdates.php');
+cqAssert(str_contains($release, 'merge-base --is-ancestor') && str_contains($release, 'rev-list --count'),
+    'Проверяется и направление истории, и число изменений');
+cqAssert(!str_contains($release, '/version') && substr_count($release, '$this->fetchUpdates();') === 1,
+    'Один fetch и отсутствие зависимости от version');
+cqAssert(str_contains($release, 'catch (Throwable $error)'), 'Сбой проверки не прерывает cron');
 
 // ── 2. Дефолты pac.json ─────────────────────────────────────────────────────
 $bot = (new ReflectionClass(Bot::class))->newInstanceWithoutConstructor();

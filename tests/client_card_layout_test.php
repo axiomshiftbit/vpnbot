@@ -83,6 +83,8 @@ register_shutdown_function(function () use ($tmp) {
 
 foreach ([['off', false], ['x25519', false], ['mlkem768', false], ['off', true], ['mlkem768', true]] as $n => [$auth, $mldsa]) {
     $bot = new CardLayoutBot($i, $auth, $mldsa);
+    $bot->admin = $n !== 0;
+    $bot->adminRole = $bot->admin ? 'owner' : 'none';
     $capture = new CardCaptureTransport();
     $bot->transport = $capture;
     $bot->userXr(0);
@@ -107,6 +109,9 @@ foreach ([['off', false], ['x25519', false], ['mlkem768', false], ['off', true],
     cardAssert(substr_count($card['text'], 'import://') === 12 && str_contains($card['text'], 'import://INCY') && str_contains($card['text'], 'import://Happ · crypt4') && str_contains($card['text'], 'import://Prizrak-Box'), 'все ссылки импорта сохранены, включая INCY');
     $buttons = json_decode($card['reply_markup'], true)['inline_keyboard'];
     cardAssert(end($buttons)[0]['callback_data'] === '/xray', 'кнопка возврата сохранена');
+    $personal = array_filter(array_column(array_merge(...$buttons), 'callback_data'),
+        fn($cb) => preg_match('~^/warpXr 0 ![a-zA-Z0-9_-]{22}$~D', $cb));
+    cardAssert(count($personal) === (int) $bot->admin, 'Кнопка WARP доступна только владельцу и адресует конкретного клиента');
     $plainLink = $bot->linkXray(0);
     $fileButton = array_filter(array_merge(...$buttons), fn($b) => ($b['callback_data'] ?? '') === '/dw 0 uri');
     if ($fileButton) {

@@ -219,7 +219,7 @@ def activate(root, bundle):
         atomic(current, canonical(bundle))
 
 
-def prepare(root, branch, destination):
+def prepare(root, branch, destination, expected=None):
     root = Path(root).resolve()
     if branch not in ('dev', 'master'):
         raise ValueError('automatic updates require a released branch')
@@ -229,6 +229,12 @@ def prepare(root, branch, destination):
     check_image_overrides(root)
     bundle = fetch('latest' if branch == 'master' else 'dev', destination)
     command('git', '-C', str(root), 'fetch', '-q', 'origin')
+    if expected is not None:
+        def git(*args):
+            return command('git', '-C', str(root), *args)
+        if (expected != bundle['source'] or git('rev-parse', '--abbrev-ref', 'HEAD') != branch
+                or git('rev-parse', 'origin/' + branch) != expected or git('rev-parse', 'HEAD') == expected):
+            raise ValueError('automatic update no longer matches the released branch')
     command('git', '-C', str(root), 'merge-base', '--is-ancestor', bundle['source'], 'origin/' + branch)
     # Preserve local commits, and never rewind a branch to an older release.
     exists = subprocess.run(['git', '-C', str(root), 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch])
@@ -339,6 +345,7 @@ def main():
     p.add_argument('--run', required=True, type=int); p.add_argument('--attempt', required=True, type=int)
     p = sub.add_parser('fetch'); p.add_argument('channel'); p.add_argument('output')
     p = sub.add_parser('prepare'); p.add_argument('branch'); p.add_argument('output'); p.add_argument('--root', default='.')
+    p.add_argument('--expected')
     p = sub.add_parser('ensure'); p.add_argument('--root', default='.')
     p = sub.add_parser('archive-source'); p.add_argument('archive'); p.add_argument('--root', default='.')
     p = sub.add_parser('activate'); p.add_argument('manifest'); p.add_argument('--root', default='.')
@@ -367,7 +374,7 @@ def main():
     elif args.action == 'fetch':
         bundle = fetch(args.channel, args.output)
     elif args.action == 'prepare':
-        bundle = prepare(args.root, args.branch, args.output)
+        bundle = prepare(args.root, args.branch, args.output, args.expected)
         print(bundle['source'])
         return
     elif args.action == 'archive-source':
