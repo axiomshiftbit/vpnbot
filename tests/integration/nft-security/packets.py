@@ -380,7 +380,7 @@ try:
     outgoing.terminate();outgoing.wait(timeout=3);echo_wan.terminate();echo_wan.wait(timeout=3)
     hostflow.terminate();hostflow.wait(timeout=3);echo_host.terminate();echo_host.wait(timeout=3)
     # Verify the actual address seen by a TCP listener after OUTPUT/DNAT and POSTROUTING.
-    def tcp_round_trip(name, listener, client, dst, port, src, seen, sport, revoke=None, internal_port=None):
+    def tcp_round_trip(name, listener, client, dst, port, src, seen, sport, revoke=None, internal_port=None, check_pmtu=False):
         def command(endpoint):
             return (['nsenter','-t',str(endpoint['pid']),'-n'] if endpoint else [])+['python3','-B','/probes/packets.py']
         server=subprocess.Popen(command(listener)+['echo',str(internal_port or port),seen],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -395,6 +395,9 @@ try:
             return client_proc.stdout.readline().strip()=='ok'
         ready=ready and probe()
         rows.append(dict(case=name,passed=ready))
+        if check_pmtu:
+            check(name+'-related-private-router',wan,'192.168.77.1',src,proto='icmp',type=3,code=4,expected=True,
+                  inner=dict(src=src,dst=dst,sport=sport,dport=port))
         if revoke:
             nft(revoke)
             rows.append(dict(case=name+'-revoked',passed=ready and not probe()))
@@ -489,6 +492,17 @@ try:
     check('main-second-stage-rkn-membership-forward',wan,'11.77.0.8','11.77.0.10',443)
     text=source('noda'); run(['nft','-c','-f','-'],input=text); nft(text); witness()
     rows.append(dict(case='node-full-profile-load',passed=True))
+    for label,mac in [('broadcast','ff:ff:ff:ff:ff:ff'),('multicast','01:00:5e:00:00:01'),('other','02:01:02:03:04:05')]:
+        check('node-l2-'+label,wan,'11.77.0.3','11.77.0.10',dmac=mac)
+    for label,src,dst,allow in [('gateway','10.0.0.1','11.77.0.10',True),('vpn','11.77.0.2','10.10.0.1',False),
+                                ('internal','10.10.0.7','11.77.0.10',False),('loopback','11.77.0.2','127.0.0.1',False)]:
+        check('node-arp-'+label,wan,src,dst,proto='arp',expected=allow,dmac='ff:ff:ff:ff:ff:ff')
+    nft('add element ip filter node4_admins { 192.168.77.2 }\nadd element ip filter node4_ssh { 192.168.77.4/32 }')
+    for tag,src,allow in [('admin','192.168.77.2',True),('network','192.168.77.4',True),('outside','192.168.77.3',False)]:
+        check('node-private-ssh-'+tag,wan,src,'11.77.0.10',expected=allow)
+    check('node-v6-mdns',wan,'fe80::2','ff02::fb',5353,'udp',dmac='33:33:00:00:00:fb')
+    check('node-v6-ndp-multicast',wan,'fe80::2','ff02::1:ff00:10',proto='icmp6',type=135,hop=255,
+          nd_target='2606:4700:77::10',dmac='33:33:ff:00:00:10',expected=True)
     for tag,src,allow in [('asn','11.77.0.2',True),('own','11.77.0.3',True),('alien','11.77.0.200',False)]:
         check('node-before-install-'+tag+'-ssh',wan,src,'11.77.0.10',expected=allow)
         for port,proto in [(443,'tcp'),(80,'tcp'),(8443,'tcp'),(51820,'udp')]:
@@ -506,6 +520,11 @@ try:
             for udp_port in (51820,51821):
                 check(f'node-guard-v{version}-{tag}-udp-{udp_port}',wan,src,public,udp_port,'udp',allow)
             for port in (80,8080,8443,8090,2375): check('node-guard-v'+str(version)+'-'+tag+'-closed-'+str(port),wan,src,public,port)
+    tcp_round_trip('node-outgoing',wan,None,'11.77.0.2',18443,'11.77.0.10','11.77.0.10',41017,check_pmtu=True)
+    check('node-mld-query',wan,'fe80::1','ff02::1',proto='icmp6',type=130,hop=1,dmac='33:33:00:00:00:01',expected=True)
+    check('node-mld-offlink',wan,'fe80::1','ff02::1',proto='icmp6',type=130,hop=16,dmac='33:33:00:00:00:01')
+    for tag,mac in [('broadcast','ff:ff:ff:ff:ff:ff'), ('multicast','33:33:00:00:00:01')]:
+        check('node-ipv6-unicast-in-'+tag,wan,'2606:4700:77::3','2606:4700:77::10',443,dmac=mac)
     # Node host profile: unsolicited ICMP errors dropped, NDP on-link and rate-limited.
     check('node-ipv4-unsolicited-icmp-error',wan,'11.77.0.3','11.77.0.10',proto='icmp',type=3,code=4)
     check('node-ipv6-unsolicited-packet-too-big',wan,'2606:4700:77::3','2606:4700:77::10',proto='icmp6',type=2)
@@ -513,6 +532,12 @@ try:
     check('node-ipv6-neighbor-solicit-offlink',wan,'2606:4700:77::3','2606:4700:77::10',proto='icmp6',type=135,hop=64,nd_target='2606:4700:77::10')
     check('node-ipv6-neighbor-solicit-flood-limited',wan,'2606:4700:77::3','2606:4700:77::10',proto='icmp6',type=135,hop=255,nd_target='2606:4700:77::10',expected=True,count=1000,maximum=400)
     nft('add element inet vpnbot_node acme_http { 80 timeout 30s }')
+    for label,src in [('private10','10.77.0.2'), ('private172','172.20.0.2'), ('private192','192.168.77.3'), ('ssh-only','192.168.77.2')]:
+        check('node-acme-'+label,wan,src,'11.77.0.10',80)
+    for label,src in [('shared','100.64.0.5'),('link-local','169.254.0.5'),('reserved','240.0.0.5'),('multicast','224.0.0.5')]:
+        check('node-acme-'+label,wan,src,'11.77.0.10',80)
+    check('node-acme-v6-local',wan,'fe80::2','2606:4700:77::10',80)
+    check('node-acme-v6-public',wan,'2606:4700:77::200','2606:4700:77::10',80,expected=True)
     tcp_round_trip('node-acme-active',None,wan,'11.77.0.10',80,'11.77.0.2','11.77.0.2',41016,
                    'delete element inet vpnbot_node acme_http { 80 }',internal_port=8080)
     nft('add element inet vpnbot_node acme_http { 80 timeout 2s }')

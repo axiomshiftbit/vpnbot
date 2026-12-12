@@ -59,6 +59,18 @@ class Base(unittest.TestCase):
 
 
 class Templates(unittest.TestCase):
+    def test_node_neighbor_filter_upgrade_keeps_acl(self):
+        text = (ROOT / 'nftables/noda.conf').read_text()
+        host = HOST | dict(sources=['11.77.0.3'], admins=['11.77.0.2'], ssh_ports=[2222], ssh_networks=['192.168.77.4/32'])
+        old = ''.join(line for line in text.splitlines(True) if '# node-wan-' not in line)
+        updated = installer.nft.render(old, host, 'node')
+        self.assertIn('192.168.77.4/32', updated)
+        self.assertIn('define SERVER_SSH_PORTS = { 2222 }', updated)
+        for name in ('private4', 'frame6', 'group6', 'link6'):
+            self.assertEqual(1, updated.count('# node-wan-'+name))
+        self.assertEqual(updated, installer.nft.render(updated, host, 'node'))
+        self.assertEqual(updated, installer.nft.render(text, host, 'node'))
+
     ALLOWED = {'8.8.8.8', '8.8.4.4', '1.1.1.1', '1.0.0.1'}
     NETS = [ipaddress.ip_network(n) for n in ('91.105.192.0/23', '91.108.0.0/16', '95.161.64.0/20', '149.154.160.0/20',
                                                 '185.76.151.0/24', '192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24',

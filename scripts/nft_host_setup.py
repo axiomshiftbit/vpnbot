@@ -122,6 +122,20 @@ def node_fields(text):
             if not re.search(r'(?m)^\s*'+re.escape(rule)+r'\s*$', body[c:d]): additions.append('        '+rule+'\n')
         pos = c+match.start()
         if additions: body = body[:pos]+'\n'+''.join(additions)+body[pos:]
+        # Bring the installed managed profile up to date without replacing its ACLs.
+        # Match the node-specific hooks only. Older custom profiles may lack them.
+        anchor = '        iifname $WAN ct status dnat ct original proto-dst 80 tcp dport 8080 counter accept'
+        rule = ('        iifname $WAN ip saddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } jump drop_preroute_l2 # node-wan-private4'
+                if version == 4 else '        iifname $WAN ip6 saddr fe80::/10 jump drop6_preroute_l2 # node-wan-link6')
+        chain = 'drop_preroute_l2' if version == 4 else 'drop6_preroute_l2'
+        if anchor in body and 'chain '+chain+' {' in body and rule not in body:
+            body = body.replace(anchor, rule+'\n'+anchor, 1)
+        if version == 6:
+            anchor = '        iifname $WAN meta pkttype other jump drop6_preroute_l2'
+            for rule in ('        iifname $WAN ip6 daddr ff00::/8 meta l4proto != ipv6-icmp jump drop6_preroute_l2 # node-wan-group6',
+                         '        iifname $WAN meta pkttype { broadcast, multicast } ip6 daddr != ff00::/8 jump drop6_preroute_l2 # node-wan-frame6'):
+                if anchor in body and rule not in body:
+                    body = body.replace(anchor, anchor+'\n'+rule, 1)
         text = text[:a]+body+text[b:]
     return text
 
