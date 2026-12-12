@@ -157,6 +157,10 @@ switch (true) {
         $bot->happGeoHttp(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen("/pac$hash/happ-geo/")));
         exit;
 
+    case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash/sr/"):
+        $bot->shadowHttp(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen("/pac$hash/sr/")));
+        exit;
+
     case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash/device/"):
         $bot->deviceHttp(substr((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), strlen("/pac$hash/device/")));
         exit;

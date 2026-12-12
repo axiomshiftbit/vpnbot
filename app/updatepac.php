@@ -30,47 +30,117 @@ function update($text)
 }
 
 /**
- * Разбирает запись pac-списка с учётом префиксов маршрутизации.
- *
- * Записи includelist пишутся в тех же формах, что и для ядер:
- * «vk.com», «domain:vk.com», «full:vk.com», «keyword:reddit»,
- * «regexp:.*\.ru$», «1.2.3.4/24», «ext:dlc.dat:tag», «geosite:cn».
- * Генератор PAC брал ключ СЫРЫМ: в mpac уезжал preg_quote("domain:vk.com"),
- * а в pac — $t["com"][9][] = "domain:vk", то есть любая запись с префиксом
- * молча не работала ни в одном из двух форматов.
- *
- * @return array{host: ?string, pattern: ?string} host — для доменного дерева
- *         pac (только то, что представимо суффиксом), pattern — регулярка для
- *         списка shadowsocks-android (mpac). null означает «не представимо».
+ * Одна запись для браузерного PAC и списка Shadowsocks Android.
+ * В ACL IP/подсети записываются буквально, домены — как регулярные выражения.
  */
-function pacEntry($bot, string $e): array
+function pacAddRule($bot, array &$rules, string $entry, ?string $exclude = null): ?string
 {
-    $c = $bot->classifyRouteEntry($e);
-    if (!$bot->routeEntryUsable($c)) {
-        return ['host' => null, 'pattern' => null];
-    }
-    $v = (string) $c['value'];
+    $c = $bot->classifyRouteEntry($entry);
+    if (!$bot->routeEntryUsable($c)) return null;
+    $value = (string) $c['value'];
     switch ($c['kind']) {
         case 'suffix':
         case 'domain':
         case 'full':
-            // full: формально означает точное совпадение, а дерево pac умеет
-            // только суффикс — берём как суффикс (шире, но работает), в mpac
-            // же уходит обычной подстрокой, как и раньше.
-            return ['host' => $bot->hostCanon($v), 'pattern' => preg_quote($bot->hostCanon($v), '~')];
+            $host = $bot->hostCanon($value);
+            if ($exclude !== null && preg_match($exclude, $host)) return null;
+            $full = $c['kind'] === 'full';
+            $rules[$full ? 'full' : 'suffix'][':' . $host] = true;
+            return ($full ? '^' : '(^|\.)') . preg_quote($host) . '\.?$';
         case 'keyword':
-            // Дерево pac строится по TLD и длине метки — подстроке там места
-            // нет. В mpac запись естественна: файл и так список регулярок.
-            return ['host' => null, 'pattern' => preg_quote($v, '~')];
+            $value = mb_strtolower($value);
+            $rules['keywords'][] = $value;
+            return preg_quote($value);
         case 'regexp':
-            return ['host' => null, 'pattern' => $v];
+            $rules['patterns'][] = $value;
+            return $value;
         case 'ip':
-            // Литерал адреса в URL. Маску отбрасываем: подсеть в PAC этого
-            // формата не выразить.
-            return ['host' => null, 'pattern' => preg_quote(explode('/', $v)[0], '~')];
-        default: // ext, extip, geosite, geoip — это ссылки на .dat ядра
-            return ['host' => null, 'pattern' => null];
+            [$address, $bits] = array_pad(explode('/', $value, 2), 2, null);
+            $packed = inet_pton($address);
+            $prefix = '';
+            foreach (unpack('C*', $packed) as $byte) $prefix .= sprintf('%08b', $byte);
+            // Раздельные пространства для /0 и одинаковых префиксов IPv4 и IPv6.
+            $rules['ip'][strlen($prefix) . ':' . substr($prefix, 0, (int) ($bits ?? strlen($prefix)))] = true;
+            return $value;
+        default:
+            return null; // Ссылки на базы Xray в PAC не исполняются.
     }
+}
+
+function pacScript(array $rules, bool $reverse): string
+{
+    // Данные подставляются один раз как JSON. Сохраняем пробелы и обратные
+    // слеши в regexp, защищаем литеральные ~address~ и ~port~ от подстановки.
+    $data = json_encode($rules, JSON_THROW_ON_ERROR | JSON_HEX_TAG | JSON_HEX_QUOT | JSON_HEX_APOS | JSON_HEX_AMP);
+    $script = <<<'PAC'
+var rules = %RULES%;
+function ipBits(host) {
+    function bits(n, size) { return ('0000000000000000' + n.toString(2)).slice(-size); }
+    if (host.indexOf('.') !== -1) {
+        var pos = host.lastIndexOf(':') + 1, octets = host.slice(pos).split('.'), v4 = '';
+        if (octets.length !== 4) return '';
+        for (var i = 0; i < 4; i++) {
+            if (!/^(0|[1-9][0-9]{0,2})$/.test(octets[i]) || Number(octets[i]) > 255) return '';
+            v4 += bits(Number(octets[i]), 8);
+        }
+        if (!pos) return v4;
+        host = host.slice(0, pos) + parseInt(v4.slice(0,16), 2).toString(16) + ':' + parseInt(v4.slice(16), 2).toString(16);
+    }
+    var halves = host.split('::'), left = halves[0] ? halves[0].split(':') : [];
+    var right = halves[1] ? halves[1].split(':') : [], missing = 8 - left.length - right.length;
+    if (halves.length > 2 || (halves.length === 1 ? missing !== 0 : missing < 1)) return '';
+    while (missing-- > 0) left.push('0');
+    var words = left.concat(right), result = '';
+    for (var j = 0; j < words.length; j++) {
+        if (!/^[0-9a-f]{1,4}$/.test(words[j])) return '';
+        result += bits(parseInt(words[j], 16), 16);
+    }
+    return result;
+}
+function matches(host) {
+    host = host.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+    if (!host || host.length > 253) return false;
+    if (host.indexOf(':') !== -1 || /^[0-9.]+$/.test(host)) {
+        var binary = ipBits(host);
+        if (binary) {
+            if (rules.ip) for (var n = binary.length; n >= 0; n--) {
+                if (rules.ip[binary.length + ':' + binary.slice(0, n)]) return true;
+            }
+            return false;
+        }
+    }
+    if (rules.full && rules.full[':' + host]) return true;
+    if (rules.suffix) {
+        var name = host;
+        while (name) {
+            if (rules.suffix[':' + name]) return true;
+            var dot = name.indexOf('.');
+            if (dot < 0) break;
+            name = name.slice(dot + 1);
+        }
+    }
+    var k;
+    for (k = 0; rules.keywords && k < rules.keywords.length; k++) {
+        if (host.indexOf(rules.keywords[k]) !== -1) return true;
+    }
+    for (k = 0; rules.patterns && k < rules.patterns.length; k++) {
+        var p = rules.patterns[k];
+        try {
+            var re = p.slice(0, 4) === '(?i)' ? new RegExp(p.slice(4), 'i') : new RegExp(p);
+            if (re.test(host)) return true;
+        } catch (unsupported) {}
+    }
+    return false;
+}
+function FindProxyForURL(url, host) {
+    return matches(host) ? %YES% : %NO%;
+}
+PAC;
+    return strtr($script, [
+        '%RULES%' => str_replace('~', '\u007e', $data),
+        '%YES%' => $reverse ? '"DIRECT"' : '"SOCKS5 ~address~:~port~; DIRECT"',
+        '%NO%' => $reverse ? '"SOCKS5 ~address~:~port~"' : '"DIRECT"',
+    ]);
 }
 
 function start()
@@ -84,13 +154,8 @@ function start()
 
     $conf = $bot->getPacConf();
 
-    // Список subzone'ов для исключения из PAC (используется ниже как $exclude).
-    // Раньше присваивался в неиспользуемую $subzones, а $exclude был не определён,
-    // из-за чего исключение не работало вовсе.
-    $exclude = [];
-    if (!empty($conf['subzoneslist'])) {
-        $exclude = array_keys(array_filter($conf['subzoneslist'], fn($x) => $x == true));
-    }
+    $zones = array_keys(array_filter($conf['subzoneslist'] ?? []));
+    $exclude = $zones ? excludePattern($zones) : null;
 
     // check && exclude
     if (!empty($conf['includelist'])) {
@@ -111,8 +176,8 @@ function start()
         $size = count($domains);
         $curr = $j = 0;
         $time = microtime(true);
-        $f = fopen(__DIR__ . '/zapretlists/mpac', 'w');
-        $t = [];
+        $acl = '';
+        $rules = [];
         foreach ($domains as $v) {
             $curr ++;
             $percent = (int) ceil($curr * 100 / $size);
@@ -125,60 +190,16 @@ function start()
                 $time = microtime(true);
                 $j++;
             }
-            if ($exclude && preg_match(excludePattern($exclude), $v)) {
-                continue;
-            }
-            // Префиксы маршрутизации (domain:/full:/keyword:/regexp:/IP)
-            // разбираем, а не пишем сырыми — см. pacEntry().
-            ['host' => $host, 'pattern' => $pattern] = pacEntry($bot, $v);
-            if ($pattern !== null) {
-                fwrite($f, $pattern . "\n");
-            }
-            if ($host === null) {
-                continue;
-            }
-
-            // Без точки в имени совпадения нет: $m остаётся пустым, и в PAC
-            // уезжал мусор вида {"":[[null]]}, а strlen(null) в PHP 9 станет
-            // TypeError. Такую строку просто пропускаем.
-            if (!preg_match('~(.+)\.([^.]+)$~', $host, $m)) {
-                continue;
-            }
-            $t[$m[2]][strlen($m[1])][] = $m[1];
+            $pattern = pacAddRule($bot, $rules, $v, $exclude);
+            if ($pattern !== null) $acl .= $pattern . "\n";
         }
-        fclose($f);
-        $text .= $tail ? "$tail\n" : '';
-
-        // create pac
-        $domains = json_encode($t);
-        $pac     = <<<PAC
-                    function FindProxyForURL(t, e) {
-                        var n = JSON.parse('$domains'),
-                        r = e.match(/(.+)\.([^.]+)$/);
-                        if (r && n.hasOwnProperty(r[2])) {
-                            var suffix = r[1], group = n[r[2]];
-                            while (suffix) {
-                                if (group.hasOwnProperty(suffix.length) && group[suffix.length].indexOf(suffix) !== -1) {
-                                    return "SOCKS5 ~address~:~port~; DIRECT";
-                                }
-                                var dot = suffix.indexOf('.');
-                                if (dot === -1) break;
-                                suffix = suffix.slice(dot + 1);
-                            }
-                        }
-                        return "DIRECT";
-                    }
-                    PAC;
-        $pac = preg_replace("~\s{2,}~", '', $pac);
-        $pac = preg_replace("~\n~", '', $pac);
+        $pac = pacScript($rules, false);
+        file_put_contents(__DIR__ . '/zapretlists/mpac', $acl);
         file_put_contents(__DIR__ . '/zapretlists/pac', $pac);
-        $text .= "Create minified pac 100%\n";
+        $text .= $tail ? "$tail\n" : '';
+        $text .= "Create pac 100%\n";
     }
-    // create reverse PAC
-    //
-    // rmpac больше не генерируется: цикл, который его писал, закомментирован
-    // ниже. Снимаем его в ОБЕИХ ветках, а не только когда reverselist пуст —
-    // иначе оставшийся от прежней версии файл продолжал раздаваться как есть.
+    // Удаляем устаревший rmpac даже при непустом reverselist.
     if (is_file($stale = __DIR__ . '/zapretlists/rmpac')) {
         unlink($stale);
     }
@@ -197,68 +218,10 @@ function start()
     } else {
         $domains = array_keys($domains);
 
-        // reverse-PAC строится из СВОИХ доменов: цикл ниже закомментирован,
-        // поэтому $t перестраиваем здесь, иначе в json ушёл бы $t от прямого PAC.
-        $t = [];
-        foreach ($domains as $v) {
-            // Тот же разбор префиксов и тот же guard, что на прямой ветке:
-            // здесь проверки результата не было вовсе, и домен без точки давал
-            // «Undefined array key», strlen(null) и мусор в rpac.
-            ['host' => $host] = pacEntry($bot, $v);
-            if ($host === null || !preg_match('~(.+)\.([^.]+)$~', $host, $m)) {
-                continue;
-            }
-            $t[$m[2]][strlen($m[1])][] = $m[1];
-        }
-
-        // $size = count($domains);
-        // $curr = $j = 0;
-        // $time = microtime(true);
-        // $f = fopen(__DIR__ . '/zapretlists/rmpac', 'w');
-        // $t = [];
-        // foreach ($domains as $v) {
-        //     $curr ++;
-        //     $percent = (int) ceil($curr * 100 / $size);
-        //     $rotate = $curr != $size ? $load[$j % count($load)] : '';
-        //     $tail = <<<text
-        //             Create reverse pac for shadowsocks-android $percent% $rotate
-        //             text;
-        //     if (microtime(true) - $time > 0.1) {
-        //         update($text . $tail);
-        //         $time = microtime(true);
-        //         $j++;
-        //     }
-        //     fwrite($f, '!(' . preg_quote($v) . ')' . "\n");
-
-        //     preg_match('~(.+)\.([^.]+)$~', $v, $m);
-        //     $t[$m[2]][strlen($m[1])][] = $m[1];
-        // }
-        // fclose($f);
-        $text .= $tail ? "$tail\n" : '';
-
-        $domains = json_encode($t);
-        $pac     = <<<PAC
-                    function FindProxyForURL(t, e) {
-                        var n = JSON.parse('$domains'),
-                        r = e.match(/(.+)\.([^.]+)$/);
-                        if (r && n.hasOwnProperty(r[2])) {
-                            var suffix = r[1], group = n[r[2]];
-                            while (suffix) {
-                                if (group.hasOwnProperty(suffix.length) && group[suffix.length].indexOf(suffix) !== -1) {
-                                    return "DIRECT";
-                                }
-                                var dot = suffix.indexOf('.');
-                                if (dot === -1) break;
-                                suffix = suffix.slice(dot + 1);
-                            }
-                        }
-                        return "SOCKS5 ~address~:~port~";
-                    }
-                    PAC;
-        $pac = preg_replace("~\s{2,}+~", '', $pac);
-        $pac = preg_replace("~\n~", '', $pac);
-        file_put_contents(__DIR__ . '/zapretlists/rpac', $pac);
-        $text .= 'Create minified reverse pac 100%';
+        $rules = [];
+        foreach ($domains as $v) pacAddRule($bot, $rules, $v);
+        file_put_contents(__DIR__ . '/zapretlists/rpac', pacScript($rules, true));
+        $text .= 'Create reverse pac 100%';
     }
 
     endScript($text);
@@ -286,6 +249,9 @@ function download($index)
     }
     file_put_contents($source[$index]['dest'], $data);
 }
+
+// При подключении генератора из тестов не запускаем CLI и не читаем настройки бота.
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) return;
 
 ini_set('memory_limit', '256M');
 require __DIR__ . '/timezone.php';

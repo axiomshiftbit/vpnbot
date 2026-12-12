@@ -12,5 +12,6 @@
  */
 function excludePattern(array $exclude): string
 {
-    return '~' . implode('|', array_map(fn ($e) => preg_quote((string) $e, '~'), $exclude)) . '~';
+    $names = array_map(fn ($e) => preg_quote(rtrim((string) $e, '.'), '~'), $exclude);
+    return '~(?:^|\.)(?:' . implode('|', $names) . ')\.?$~iD';
 }

@@ -24,6 +24,7 @@
 /config/wg_msg.json
 /config/hwid.json
 /config/vpnbot.sqlite*
+/config/shadowrocket/
 /config/xray-core-probe.json
 /config/ipv6-egress.json
 /config/backup_sha256.json

@@ -27,6 +27,7 @@ require_once __DIR__ . '/BotConnLogView.php';
 require_once __DIR__ . '/BotOvpn.php';
 require_once __DIR__ . '/BotWarpMasque.php';
 require_once __DIR__ . '/BotPersonalWarp.php';
+require_once __DIR__ . '/BotShadowrocket.php';
 require_once __DIR__ . '/BotReleaseUpdates.php';
 require_once __DIR__ . '/BotAcme.php';
 require_once __DIR__ . '/BotChatNavigation.php';
@@ -64,6 +65,7 @@ class Bot
     use BotOvpn;
     use BotWarpMasque;
     use BotPersonalWarp;
+    use BotShadowrocket;
     use BotReleaseUpdates;
     use BotAcme;
     use BotChatNavigation;
@@ -780,7 +782,7 @@ class Bot
     private static function xrayCallbackIndex(string $command): ?int
     {
         $command = preg_replace('~^wg[01]:~', '', $command);
-        if (preg_match('~^/(?:userXr|warpXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
+        if (preg_match('~^/(?:userXr|warpXr|srXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/templateUser \w+ ([0-9]+)$~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/choiceTemplate [a-z]+_([0-9]+)(?:_|$)~D', $command, $m)) return (int) $m[1];
         return null;
@@ -879,6 +881,10 @@ class Bot
         }
 
         $callback = (string) ($this->input['callback'] ?? '');
+        if (preg_match('~^/sr(?:Xr [0-9]{1,7})?(?: |$)~D', $callback)) {
+            $this->shadowAction($callback);
+            return;
+        }
         if (preg_match('~^/warpXr ([0-9]{1,7})(?: (create|replace|delete|help)(?: ([a-f0-9]{16}))?)?$~D', $callback, $m)) {
             if ($this->admin && $this->adminRole === 'owner' && $this->administrativeOwner()) {
                 $this->warpXr((int) $m[1], $m[2] ?? '', $m[3] ?? '');
@@ -5129,26 +5135,33 @@ class Bot
         ]);
     }
 
+    public function pacUrlMatches(string $url, iterable $entries): bool
+    {
+        $url = trim($url);
+        $host = trim($url, '[]');
+        if (!filter_var($host, FILTER_VALIDATE_IP)) {
+            $host = trim((string) parse_url(str_contains($url, '://') ? $url : '//' . $url, PHP_URL_HOST), '[]');
+            if (!filter_var($host, FILTER_VALIDATE_IP)) $host = $this->hostCanon($host);
+        }
+        if ($host === '' || strlen($host) > 253) return false;
+        $ip = filter_var($host, FILTER_VALIDATE_IP) !== false;
+        foreach ($entries as $line) {
+            $entry = trim($line);
+            if ($entry === '') continue;
+            if (self::ipOrCidr($entry)) {
+                if ($ip && self::exitIpInCidr($host, $entry)) return true;
+            } elseif (!$ip && !str_contains($entry, "\x01") && @preg_match("\x01$entry\x01", $host) === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public function urlcheck($url)
     {
-        if (file_exists(__DIR__ . '/zapretlists/mpac')) {
-            $domains = explode("\n", file_get_contents(__DIR__ . '/zapretlists/mpac'));
-            // Проверка отвечала «match» ВСЕГДА: файл заканчивается переводом
-            // строки, поэтому последним элементом идёт '', а preg_match('~~',…)
-            // истинно для любой строки. Пустые строки отбрасываем, а $flag
-            // инициализируем — иначе warning на каждом «not match».
-            $flag = 0;
-            foreach (array_filter($domains, fn($e) => trim($e) !== '') as $k => $v) {
-                if (preg_match("~$v~", $url)) {
-                    $flag = 1;
-                    break;
-                }
-            }
-            if ($flag) {
-                $text = "$url\nmatch";
-            } else {
-                $text = "$url\nnot match";
-            }
+        $file = __DIR__ . '/zapretlists/mpac';
+        if (is_file($file) && ($entries = @file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES)) !== false) {
+            $text = self::esc($url) . ($this->pacUrlMatches($url, $entries) ? "\nmatch" : "\nnot match");
         } else {
             $text = 'no file, update pac';
         }
@@ -7900,50 +7913,63 @@ NFT;
     // аргументами ($message, $type), так что дефолт был декоративным.
     public function importListFile($message, $type)
     {
-        $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-        $f = isset($r['result']['file_path']) ? @file_get_contents($this->file . $r['result']['file_path']) : false;
-        if ($f === false || trim($f) === '') {
+        $r = $this->telegramGetFile((string) $this->input['file_id']);
+        $size = $r['result']['file_size'] ?? null;
+        $path = $r['result']['file_path'] ?? null;
+        $f = is_string($path) && ($size === null || (is_int($size) && $size <= self::BACKUP_MAX_BYTES))
+            ? $this->telegramFile($path, self::BACKUP_MAX_BYTES) : false;
+        if ($f === false || strlen($f) > self::BACKUP_MAX_BYTES || (is_int($size) && $size !== strlen($f))
+            || !mb_check_encoding($f, 'UTF-8') || str_contains($f, "\0") || trim($f) === '') {
             $this->send($this->input['from'], $this->t('Файл пуст или недоступен. Существующий список сохранён.', 'The file is empty or unavailable. The existing list is kept.'));
             $this->backXtlsList($type);
             return;
         }
-        if (!empty($f)) {
-            // Инициализация обязательна: без неё файл, в котором не нашлось ни
-            // одной валидной строки, оставлял $list неопределённым, и присвоение
-            // ниже стирало весь список пользователя.
-            $list   = [];
-            $merged = 0; $invalid = 0;
-            foreach (explode("\n", $f) as $v) {
-                if (!empty($s = trim($v))) {
-                    // Последняя колонка — состояние; внутри regexp/URL тоже
-                    // встречается ';'. Старый export писал false пустой строкой.
-                    $t = preg_match('~^(.*);([01]?)$~s', $s, $columns)
-                        ? [$columns[1], $columns[2]] : [$s];
-                    // Формат экспорта — «запись;1», но импортируют и простые
-                    // списки доменов без второй колонки. Раньше отсутствующий
-                    // $t[1] давал false, и весь импорт приезжал выключенным.
-                    $on = (bool) ($t[1] ?? 1);
-                    $key = $this->isRouteEntryList($type) ? $this->normalizeRouteEntry($t[0]) : trim($t[0]);
-                    if (!$this->routeListEntryValid($type, $key)) { $invalid++; continue; }
-                    if (in_array($type, ['white', 'deny'], true)) {
-                        if ($on) $list[] = $key;
-                    } else $list[$key] = $on;
+        if (str_starts_with($f, "\xEF\xBB\xBF")) $f = substr($f, 3);
+        $list = [];
+        $merged = 0; $invalid = 0;
+        $routes = $this->isRouteEntryList($type);
+        foreach (preg_split('~\r\n|\r|\n~', $f) as $line) {
+            $line = trim($line);
+            if ($line === '') continue;
+            // У экспорта последняя колонка — состояние, в старых файлах false
+            // писался пустой строкой. Прочие «;» в URL и regexp сохраняются.
+            if (preg_match('~^(.*);([01]?)$~s', $line, $columns)) {
+                $entries = [trim($columns[1])];
+                $on = (bool) $columns[2];
+            } else {
+                $entries = $routes ? $this->splitRouteInput($line) : [$line];
+                $on = true;
+            }
+            foreach ($entries as $entry) {
+                $key = $routes ? $this->normalizeRouteEntry($entry) : $entry;
+                if (!$this->routeListEntryValid($type, $key)) { $invalid++; continue; }
+                if ($type === 'datlist') {
+                    [$name, $url] = explode(':', $key, 2);
+                    $key = strtolower($name) . ':' . $url;
                 }
+                if (in_array($type, ['white', 'deny'], true)) {
+                    if ($on) $list[] = $key;
+                } elseif ($routes && array_key_exists($key, $list)) {
+                    // То же правило, что при слиянии разных написаний в dedupeRouteList.
+                    $list[$key] = $on || $list[$key];
+                    $merged++;
+                } else $list[$key] = $on;
             }
-            if ($this->isRouteEntryList($type)) {
-                ['list' => $list, 'removed' => $merged] = $this->dedupeRouteList($list);
-                ksort($list);
-            }
-            if (!$list) {
-                $this->send($this->input['from'], $this->t('В файле нет корректных правил. Существующий список сохранён.', 'The file has no valid rules. The existing list is kept.'));
-                $this->backXtlsList($type);
-                return;
-            }
-            $this->changeRouteList($type, function (&$current) use ($list) { $current = $list; });
-            if ($invalid) $this->send($this->input['from'], $this->t("Неверных записей пропущено: $invalid.", "Invalid entries skipped: $invalid."));
-            if ($merged > 0) {
-                $this->send($this->input['from'], $this->i18n('duplicates merged') . ": $merged");
-            }
+        }
+        if ($routes) {
+            ['list' => $list, 'removed' => $removed] = $this->dedupeRouteList($list);
+            $merged += $removed;
+            ksort($list);
+        }
+        if (!$list) {
+            $this->send($this->input['from'], $this->t('В файле нет корректных правил. Существующий список сохранён.', 'The file has no valid rules. The existing list is kept.'));
+            $this->backXtlsList($type);
+            return;
+        }
+        $this->changeRouteList($type, function (&$current) use ($list) { $current = $list; });
+        if ($invalid) $this->send($this->input['from'], $this->t("Неверных записей пропущено: $invalid.", "Invalid entries skipped: $invalid."));
+        if ($merged > 0) {
+            $this->send($this->input['from'], $this->i18n('duplicates merged') . ": $merged");
         }
         $this->backXtlsList($type);
     }
@@ -9014,6 +9040,7 @@ NFT;
         foreach (['ad', 'hy', 'oc', 'ocu', 'tt'] as $key) {
             if ($conf[$key] === false) throw new RuntimeException($this->t('Не удалось прочитать раздел бэкапа: ', 'Could not read the backup section: ') . $key);
         }
+        if ($sr = $this->shadowStore(false)) $conf['shadowrocket'] = $sr->files();
         $this->validateBackup($conf);
         return json_encode($conf, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
@@ -9804,6 +9831,8 @@ NFT;
                     $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
                     if ($this->datSync(true)) $failed('DAT');
                 }
+                // Never let a restored Xray identity inherit a live rules link, even from a legacy backup.
+                $this->shadowStore(false)?->revokeAll();
                 if (!$this->restoreBackupXraySnapshot($json['xray'], $json['xraystats'] ?? null)) {
                     $xrayApplied = false;
                     $ok = false;
@@ -9815,6 +9844,9 @@ NFT;
                 $this->adguardXrayClients();
                 $pac = $json['pac'] ?? $this->getPacConf();
                 if ($this->setUpstreamDomain(($pac['transport'] ?? '') !== 'Reality' ? 't' : ($pac['reality']['domain'] ?? $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '')) === false) $failed('NGINX Xray');
+            }
+            if ($xrayApplied && isset($json['shadowrocket'])) {
+                $this->shadowStore()->restore($json['shadowrocket']);
             }
             // xraystats
             // Индексы счётчиков относятся к пользователям снимка. При отказе
@@ -15505,8 +15537,13 @@ DNS-over-HTTPS with IP:
      */
     public function extRefValid(string $value): bool
     {
-        [$file, $tag] = array_pad(explode(':', $value, 2), 2, null);
-        return trim((string) $file) !== '' && trim((string) $tag) !== '';
+        [$file, $tag] = array_pad(explode(':', $value, 2), 2, '');
+        return self::datNameValid($file) && (bool) preg_match('~^!?[\w.+-][\w.!+-]*(?:@!?[\w.+-]+)*$~D', $tag);
+    }
+
+    private static function datNameValid(string $name): bool
+    {
+        return !str_contains($name, '..') && preg_match('~^[\w-][\w.-]{0,210}\.dat$~iD', $name) === 1;
     }
 
     /**
@@ -15523,11 +15560,14 @@ DNS-over-HTTPS with IP:
     {
         if (in_array($c['kind'], ['suffix', 'domain', 'full'], true)) {
             $host = $this->hostCanon($c['value']);
-            return strlen($host) <= 253 && (bool) preg_match('~^[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?$~i', $host)
-                && !str_contains($host, '..');
+            return !str_ends_with($c['value'], '..') && strlen($host) <= 253
+                && !filter_var($host, FILTER_VALIDATE_IP)
+                && preg_match('~^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$~iD', $host) === 1;
         }
         if (in_array($c['kind'], ['ext', 'extip'], true)) {
-            return $this->extRefValid($c['value']);
+            if (!$this->extRefValid($c['value'])) return false;
+            $tag = explode(':', $c['value'], 2)[1];
+            return $c['kind'] === 'extip' ? !str_contains($tag, '@') : !str_starts_with($tag, '!');
         }
         return trim((string) $c['value']) !== '';
     }
@@ -15536,8 +15576,12 @@ DNS-over-HTTPS with IP:
     {
         if ($type === 'subnetlist') return self::ipOrCidr($entry);
         if (in_array($type, ['white', 'deny'], true)) return self::ipOrCidr($entry);
-        if ($type === 'datlist') return preg_match('~^[\w.\-]+\.dat:(https://[^\s]+)$~i', $entry, $m)
-            && filter_var($m[1], FILTER_VALIDATE_URL) !== false;
+        if ($type === 'datlist') {
+            [$name, $url] = array_pad(explode(':', $entry, 2), 2, '');
+            return self::datNameValid($name) && preg_match('~^https://[^\s]+$~iD', $url)
+                && filter_var($url, FILTER_VALIDATE_URL) !== false && parse_url($url, PHP_URL_USER) === null
+                && parse_url($url, PHP_URL_FRAGMENT) === null;
+        }
         if ($type === 'rulessetlist') {
             $parsed = self::parseRuleSetKey($entry);
             if ($parsed === null || !self::subscriptionDownloadUrlUsesTls($parsed['url'])) return false;
@@ -15545,7 +15589,11 @@ DNS-over-HTTPS with IP:
             return in_array($format, ['srs', 'json', 'yaml', 'yml', 'txt', 'mrs'], true)
                 && ($format !== 'mrs' || $parsed['behavior'] !== 'classical');
         }
-        if ($this->isRouteEntryList($type)) return $this->routeEntryUsable($this->classifyRouteEntry($entry));
+        if ($this->isRouteEntryList($type)) {
+            $c = $this->classifyRouteEntry($entry);
+            if ($type === 'includelist' && in_array($c['kind'], ['ext', 'extip'], true)) return false;
+            return $this->routeEntryUsable($c);
+        }
         return trim($entry) !== '' && !preg_match('~[\x00-\x1f]~', $entry);
     }
 
@@ -15577,6 +15625,17 @@ DNS-over-HTTPS with IP:
                 $list = $before[$type] ?? [];
                 $edit($list);
                 if ($list === ($before[$type] ?? null)) return true;
+                // Повторная проверка при включении старых записей и импорте.
+                if ($type === 'datlist' || $this->isRouteEntryList($type)) {
+                    foreach ($list as $entry => $on) {
+                        if (!$on || !empty($before[$type][$entry])) continue;
+                        if (!$this->routeListEntryValid($type, (string) $entry)) {
+                            $this->send($this->input['from'], $this->t('Неверная запись. Проверьте формат в справке по маршрутам.',
+                                'Invalid entry. Check the format in the routing help.'));
+                            return false;
+                        }
+                    }
+                }
                 $patterns = [];
                 if ($this->isRouteEntryList($type)) {
                     foreach ($list as $entry => $on) {
@@ -15597,42 +15656,40 @@ DNS-over-HTTPS with IP:
                 if ($server) {
                     // datSync удаляет выключенные assets. Сохраняем их inode,
                     // чтобы отказ Xray не оставил прежний конфиг без файлов.
-                    $backups = []; $errors = [];
-                    if ($type === 'datlist') foreach (glob($this->datDir() . '/*') ?: [] as $file) {
-                        if (!is_file($file) || preg_match('~\.\d+\.[0-9a-f]+$~', $file)) continue;
-                        $copy = $file . '.' . getmypid() . '.' . uniqid();
-                        if (!@link($file, $copy)) { $errors[] = 'asset backup failed'; break; }
-                        $backups[$file] = $copy;
+                    $snapshot = $this->datSnapshot();
+                    $errors = $snapshot === null ? ['asset backup failed'] : [];
+                    try {
+                        if (!$errors && $type === 'datlist') $errors = $this->removeDisabledCoreDat($before, $conf);
+                        if (!$errors) $errors = $this->datSync();
+                        if ($type === 'datlist') {
+                            // После выключения файла его правила исчезли из Xray.
+                            // При возврате проверяем также ещё не загруженные в ядро
+                            // ссылки: Xray иногда принимает чужой тип как пустой набор.
+                            $added = array_diff_key(array_filter($list), array_filter($before[$type] ?? []));
+                            $names = array_map('strtolower', $this->datEnabledNames(['datlist' => $added]));
+                            foreach ($this->datReferences($conf) as $name => $c) {
+                                if (in_array($name, $names, true) && ($error = $this->datCategoryError($c)) !== null) {
+                                    $errors[] = $error;
+                                }
+                            }
+                        } else {
+                            foreach (array_keys(array_filter($list)) as $entry) {
+                                if (!empty($before[$type][$entry])) continue;
+                                $c = $this->classifyRouteEntry((string) $entry);
+                                if (in_array($c['kind'], ['ext', 'extip'], true) && !$this->datFileReady($c['value'])) {
+                                    $errors[] = $this->t('нет файла ', 'no file ') . $this->datResolve(explode(':', (string) $c['value'], 2)[0])
+                                        . $this->t(' — сначала добавьте его в routes → dat', ': add it in routes → dat first');
+                                } elseif (($missing = $this->datCategoryError($c)) !== null) {
+                                    $errors[] = $missing;
+                                }
+                            }
+                        }
+                        $applied = !$errors && $this->xrayUpdateRulesLocked($before) !== false;
+                    } catch (Throwable $e) {
+                        $applied = false;
                     }
-                    $snapshot = $type === 'datlist' && !$errors;
-                    if (!$errors) $errors = $this->datSync();
-                    foreach (array_keys(array_filter($list)) as $entry) {
-                        if ($type === 'datlist' || !empty($before[$type][$entry])) continue;
-                        $c = $this->classifyRouteEntry((string) $entry);
-                        if (in_array($c['kind'], ['ext', 'extip'], true) && !$this->datFileReady($c['value'])) {
-                            $errors[] = $this->t('нет файла ', 'no file ') . $this->datResolve(explode(':', (string) $c['value'], 2)[0])
-                                . $this->t(' — сначала добавьте его в routes → dat', ': add it in routes → dat first');
-                        } elseif (($missing = $this->datCategoryError($c)) !== null) {
-                            $errors[] = $missing;
-                        }
-                    }
-                    if ($errors || $this->xrayUpdateRulesLocked($before) === false) {
-                        $restored = true;
-                        foreach ($backups as $file => $copy) {
-                            if (!@rename($copy, $file)) $restored = false;
-                            // Файл не менялся — копия и он один и тот же inode, и
-                            // rename() тогда ничего не делает: копия оставалась в
-                            // каталоге навсегда, по одной на каждый отказ.
-                            clearstatcache(true, $copy);
-                            if (is_file($file) && file_exists($copy)) @unlink($copy);
-                        }
-                        // Файлы, появившиеся за неудачную попытку (скачанный .dat
-                        // отвергнутого источника, его отметка об отказе), в
-                        // прежнем списке не значатся — убираем их сразу, а не при
-                        // следующей удачной синхронизации.
-                        if ($snapshot) foreach (glob($this->datDir() . '/*') ?: [] as $file) {
-                            if (is_file($file) && !isset($backups[$file]) && !preg_match('~\.\d+\.[0-9a-f]+$~', $file)) @unlink($file);
-                        }
+                    if (!$applied) {
+                        $restored = $snapshot === null || $this->datFinishSnapshot($snapshot, true);
                         $restored = $this->setPacConf($before) && $restored;
                         // Причина по каждому файлу: раньше http 404, занятое имя и
                         // отсутствующая категория сводились к одной общей фразе.
@@ -15642,7 +15699,7 @@ DNS-over-HTTPS with IP:
                             : $this->t('Xray не принял правила; не удалось полностью восстановить список и .dat. Проверьте доступность файлов.', 'Xray did not accept the rules; the list and .dat could not be fully restored. Check that the files are available.')) . $why);
                         return false;
                     }
-                    foreach ($backups as $copy) @unlink($copy);
+                    $this->datFinishSnapshot($snapshot, false);
                     // Источник выключен или удалён, а правила на него остались:
                     // без файла они в конфиг не попадают — говорим об этом.
                     if ($type === 'datlist') {
@@ -16012,43 +16069,22 @@ DNS-over-HTTPS with IP:
         $out = [];
         foreach (preg_split('~\r\n|\r|\n~', $input) as $line) {
             $line = trim($line);
-            if ($line === '') {
+            if ($line === '') continue;
+            if (!$spaces) {
+                foreach (explode(',', $line) as $name) if (trim($name) !== '') $out[] = trim($name);
                 continue;
             }
-            if (preg_match('~^regexp:~i', $line)) {
-                $out[] = $line;
-                continue;
+            // Сохраняем хвост с regexp: побайтно, включая пробелы и запятые в самом шаблоне.
+            $regex = null;
+            if (preg_match('~(?:^|[,\s])\Kregexp:~iu', $line, $m, PREG_OFFSET_CAPTURE)) {
+                $regex = substr($line, $m[0][1]);
+                $line = substr($line, 0, $m[0][1]);
             }
-            $parts = explode(',', $line);
-            foreach ($parts as $i => $part) {
-                // regexp: поглощает остаток строки — regex может содержать запятые.
-                if (preg_match('~^\s*regexp:~i', $part)) {
-                    $rest = trim(implode(',', array_slice($parts, $i)));
-                    if ($rest !== '') {
-                        $out[] = $rest;
-                    }
-                    break;
-                }
-                $part = trim($part);
-                if ($part === '') {
-                    continue;
-                }
-                if (!$spaces) {
-                    $out[] = $part;
-                    continue;
-                }
-                $words = preg_split('~\s+~u', $part);
-                foreach ($words as $j => $word) {
-                    // regexp: после пробела тоже забирает остаток — вместе с
-                    // хвостом строки за следующими запятыми.
-                    if (preg_match('~^regexp:~i', $word)) {
-                        $rest = trim(implode(' ', array_slice($words, $j)) . (isset($parts[$i + 1]) ? ',' . implode(',', array_slice($parts, $i + 1)) : ''));
-                        $out[] = $rest;
-                        break 2;
-                    }
-                    $out[] = $word;
-                }
-            }
+            // «full: example.org» не должно превращаться в правило для всех поддоменов.
+            $line = preg_replace('~(^|[,\s])((?:full|domain|keyword|geosite|geoip):)\s+(?=[\pL\pN_!-][^\s,:]*(?:[,\s]|$))~iu', '$1$2', $line);
+            $line = preg_replace('~(^|[,\s])(ext(?:ip)?:)\s+(?=[\w.-]+\.dat:)~i', '$1$2', $line ?? '');
+            foreach (preg_split('~[,\s]+~u', $line ?? '', -1, PREG_SPLIT_NO_EMPTY) as $part) $out[] = $part;
+            if ($regex !== null) $out[] = $regex;
         }
         return $out;
     }
@@ -16469,11 +16505,15 @@ DNS-over-HTTPS with IP:
         $exists  = is_file($dest);
         // Валидаторы шлём только когда файл на месте: иначе 304 оставил бы нас
         // без файла. Нет файла → полная загрузка.
-        $meta = $exists ? $this->datReadMeta($name) : [];
+        $meta = $this->datReadMeta($name);
+        // Утеря локального файла или повреждение кэша сбрасывает валидаторы,
+        // но не требование сверить новую версию известного источника.
+        $requireSum = ($meta['url'] ?? '') === $url && !empty($meta['verified']) && preg_match('~\.dat$~iD', $url);
         // ...и только если он скачан с ЭТОГО же URL. Иначе ETag от прежнего
         // источника ушёл бы новому: совпадение (или слабый валидатор вроде
         // W/"0") дало бы 304, и мы бы вечно держали файл от старой ссылки.
-        if (($meta['url'] ?? $url) !== $url) {
+        $oldSha = $exists ? (string) @hash_file('sha256', $dest) : '';
+        if (($meta['url'] ?? '') !== $url || $oldSha === '' || ($meta['sha'] ?? '') !== $oldSha) {
             $meta = [];
         }
         $r = $this->datFetchRaw($url, $meta);
@@ -16481,7 +16521,11 @@ DNS-over-HTTPS with IP:
             return $r['err'] ?? 'fetch failed';
         }
         if (!empty($r['not_modified'])) {
-            return ''; // сервер подтвердил 304 — файл актуален, тело не качали
+            if (!$exists || (empty($meta['etag']) && empty($meta['last_modified']))
+                || empty($meta['sha']) || !hash_equals($meta['sha'], (string) @hash_file('sha256', $dest))) {
+                return $this->t('ответ 304 без подтверждённого локального файла', '304 without a valid local file');
+            }
+            return '';
         }
         $tmp = null;
         try {
@@ -16489,19 +16533,14 @@ DNS-over-HTTPS with IP:
                 return 'write failed';
             }
             $newSha = (string) hash_file('sha256', $tmp);
-            $oldSha = '';
-            if ($exists) {
-                $oldSha = (string) ($meta['sha'] ?? '');
-                if ($oldSha === '') {
-                    $h = @hash_file('sha256', $dest);
-                    $oldSha = is_string($h) ? $h : '';
-                }
-            }
-            $same = $oldSha !== '' && hash_equals($oldSha, $newSha);
+            $same = $meta && $oldSha !== '' && hash_equals($oldSha, $newSha);
             // Байты те же — сумма уже сверена при прошлой загрузке этого файла.
             $verified = $same && !empty($meta['verified']);
             if (!$same) {
                 $sum = $this->datFetchSum($url);
+                if ($sum === null && $requireSum) {
+                    return $this->t('sha256 недоступна, прежний файл сохранён', 'sha256 unavailable, previous file kept');
+                }
                 if ($sum !== null && !hash_equals($sum, $newSha)) {
                     // Выпуск мог смениться между запросом файла и запросом суммы:
                     // один повтор обоих, и только потом отказ.
@@ -16516,7 +16555,7 @@ DNS-over-HTTPS with IP:
                     }
                     $newSha = (string) hash_file('sha256', $tmp);
                     $sum    = $this->datFetchSum($url);
-                    if ($sum !== null && !hash_equals($sum, $newSha)) {
+                    if ($sum === null || !hash_equals($sum, $newSha)) {
                         return $this->t('sha256 не совпала с опубликованной; прежний файл сохранён', 'sha256 does not match the published one; the previous file is kept');
                     }
                 }
@@ -16740,20 +16779,25 @@ DNS-over-HTTPS with IP:
     }
 
     // Включённые ссылки ext:/extip: в основных списках и маршрутах узлов.
-    public function datRefCount(array $conf, string $name): int
+    private function datReferences(array $conf): Generator
     {
-        $count = 0;
         $lists = array_map(static fn($list) => $conf[$list] ?? [], self::ROUTE_ENTRY_LISTS);
         foreach ($this->exitNodes($conf) as $node) $lists[] = $node['routes'];
         foreach ($lists as $entries) {
             foreach (array_keys(array_filter($entries)) as $e) {
                 $c = $this->classifyRouteEntry((string) $e);
-                if (in_array($c['kind'], ['ext', 'extip'], true) && $this->routeEntryUsable($c)
-                    && strcasecmp(basename(explode(':', (string) $c['value'], 2)[0]), $name) === 0
-                ) {
-                    $count++;
+                if (in_array($c['kind'], ['ext', 'extip'], true) && $this->routeEntryUsable($c)) {
+                    yield strtolower(explode(':', $c['value'], 2)[0]) => $c;
                 }
             }
+        }
+    }
+
+    public function datRefCount(array $conf, string $name): int
+    {
+        $count = 0;
+        foreach ($this->datReferences($conf) as $file => $c) {
+            if (strcasecmp($name, $file) === 0) $count++;
         }
         return $count;
     }
@@ -16854,7 +16898,7 @@ DNS-over-HTTPS with IP:
             // этого URL. Прежде проверялось лишь наличие файла, поэтому смена
             // ссылки в реестре (при сохранённом имени) не подхватывалась никогда.
             if (!$force && is_file($this->datPath($name))
-                && ($this->datReadMeta($name)['url'] ?? $m[2]) === $m[2]
+                && ($this->datReadMeta($name)['url'] ?? (isset($declared[$name]) ? '' : $m[2])) === $m[2]
             ) {
                 continue; // уже скачан — не дёргаем сеть на каждый toggle/delete
             }
@@ -16978,15 +17022,86 @@ DNS-over-HTTPS with IP:
         return $lines;
     }
 
-    // Кнопка «обновить»: перекачать все .dat, пересобрать серверные правила, отчёт.
+    // Встроенные имена переживают обычную очистку datSync. При отключении
+    // источника убираем только его файлы, если другие правила их не используют.
+    private function removeDisabledCoreDat(array $before, array $conf): array
+    {
+        $errors = [];
+        $gone = array_diff($this->datEnabledNames($before), $this->datEnabledNames($conf), $this->coreDatNeeded($conf));
+        foreach (array_intersect($gone, self::CORE_DAT) as $name) {
+            $meta = $this->datReadMeta($name);
+            $url = $meta['url'] ?? '';
+            if (empty($before['datlist']["$name:$url"])) continue;
+            $path = $this->datPath($name);
+            if (is_file($path) && ($meta['sha'] ?? '') !== @hash_file('sha256', $path)) continue;
+            foreach ([$path, $this->datMetaPath($name)] as $file) {
+                if (is_file($file) && !@unlink($file)) $errors[$name] = 'remove failed';
+            }
+        }
+        return $errors;
+    }
+
+    // Под блокировкой xray. Загрузчик меняет .dat и .meta через rename,
+    // так что жёсткая ссылка сохраняет прежнюю версию без копирования больших баз.
+    private function datSnapshot(): ?array
+    {
+        $copies = [];
+        foreach (glob($this->datDir() . '/*') ?: [] as $file) {
+            if (!is_file($file) || preg_match('~\.\d+\.[0-9a-f]+$~', $file)) continue;
+            $copy = $file . '.' . getmypid() . '.' . uniqid();
+            if (!@link($file, $copy)) {
+                $this->datFinishSnapshot($copies, false);
+                return null;
+            }
+            $copies[$file] = $copy;
+        }
+        return $copies;
+    }
+
+    private function datFinishSnapshot(array $copies, bool $restore): bool
+    {
+        $ok = true;
+        foreach ($copies as $file => $copy) {
+            if ($restore && !@rename($copy, $file)) {
+                $ok = false;
+                continue;
+            }
+            // При совпадении inode rename оставляет обе ссылки.
+            clearstatcache(true, $copy);
+            if (file_exists($copy) && !@unlink($copy)) $ok = false;
+        }
+        if ($restore) foreach (glob($this->datDir() . '/*') ?: [] as $file) {
+            if (is_file($file) && !isset($copies[$file]) && preg_match('~\.dat(?:\.meta)?$~iD', $file) && !@unlink($file)) $ok = false;
+        }
+        return $ok;
+    }
+
+    // Восстанавливаем также HTTP-валидаторы. Иначе после сбоя применения
+    // следующий запрос может получить 304, оставив в памяти Xray старые правила.
+    private function refreshDatLocked(): array
+    {
+        $copies = $this->datSnapshot();
+        if ($copies === null) return ['dat' => $this->t('не удалось сохранить прежние файлы', 'cannot preserve current files')];
+        $errors = [];
+        try {
+            $errors = $this->datSync(true, $changed);
+            $applied = !$changed || $this->xrayUpdateRulesLocked() !== false;
+        } catch (Throwable $e) {
+            $applied = false;
+        }
+        if (!$applied) $errors['xray'] = $this->t('правила не применены', 'rules not applied');
+        if (!$this->datFinishSnapshot($copies, !$applied)) {
+            $errors['dat'] = $this->t('проверьте состояние файлов после обновления', 'check files after update');
+        }
+        return $errors;
+    }
+
     public function datRefresh()
     {
         $this->withLock('xray', function () {
             $runAt = time();
             $this->datRecordUpdate($runAt);
-            $changed = false;
-            $errors = $this->datSync(true, $changed);
-            if ($changed && $this->xrayUpdateRulesLocked() === false) $errors['xray'] = $this->t('правила не применены', 'rules not applied');
+            $errors = $this->refreshDatLocked();
             if (!$errors) {
                 $this->datRecordUpdate($runAt, true);
             }
@@ -17041,11 +17156,7 @@ DNS-over-HTTPS with IP:
             }
 
             $this->datRecordUpdate($now);
-            $changed = false;
-            $errors  = $this->datSync(true, $changed);
-            if ($changed) {
-                if ($this->xrayUpdateRulesLocked() === false) $errors['xray'] = $this->t('правила не применены', 'rules not applied');
-            }
+            $errors = $this->refreshDatLocked();
             $wasFailing = !empty($conf['dat_update_failed']);
             if (!$errors) {
                 $this->datRecordUpdate($now, true);
@@ -22389,6 +22500,8 @@ DNS-over-HTTPS with IP:
                             ],
                         ],
                     ],
+                    $this->admin && $this->adminRole === 'owner' && !$this->transport
+                        ? [[['text'=>'Shadowrocket', 'callback_data'=>'/sr']]] : [],
                     array_chunk($managedProtocolButtons, 2),
                     [[
                         ['text' => '🛰 TURN · VK', 'callback_data' => '/turn'],
@@ -26234,6 +26347,7 @@ DNS-over-HTTPS with IP:
         }
         $cache  = $this->getGeoCache();
         $before = $cache;
+        $this->shadowMaintain($cache);
         foreach (array_unique($hosts) as $h) {
             $this->hostFlag((string) $h, $cache, false); // live resolve + fill
         }
@@ -29551,6 +29665,7 @@ DNS-over-HTTPS with IP:
             }
             $this->deleteHwidUser(self::hwidUid($client));
             // Персональный WARP-профиль удаляем только после принятия конфига.
+            $this->shadowForget(ManagedProtocol::xraySource($client));
             $warpRemoved = $this->deleteWarpClient(ManagedProtocol::xraySource($client)) !== false;
             if (!$warpRemoved) error_log('WARP profile cleanup incomplete');
             $this->adguardXrayClients();
@@ -32910,6 +33025,7 @@ DNS-over-HTTPS with IP:
         ];
         if ($this->admin && $this->adminRole === 'owner') {
             $data[] = [['text'=>$this->t('Персональный WARP', 'Personal WARP'), 'callback_data'=>"/warpXr $i"]];
+            if (!$this->transport) $data[] = [['text'=>'Shadowrocket', 'callback_data'=>"/srXr $i"]];
         }
         // clientID (UUID) is the credential for vless transports; for trojan-grpc
         // auth is by password, so the clientID button is pointless there — hide it.
@@ -36239,11 +36355,11 @@ DNS-over-HTTPS with IP:
     {
         $pac    = $this->getPacConf();
         $max    = match ($scope) {
-            'rs'    => (int) ($pac['sub_rate_max_rs'] ?? 240),
+            'rs', 'sr-list' => (int) ($pac['sub_rate_max_rs'] ?? 240),
             // Ведро промахов: столько НЕудачных резолвов sid с одного адреса
             // за окно. Легитимный клиент промахивается разве что по устаревшей
             // ссылке — единицы запросов, перебор упирается сразу.
-            'miss'  => (int) ($pac['sub_rate_max_miss'] ?? 20),
+            'miss', 'sr-miss' => (int) ($pac['sub_rate_max_miss'] ?? 20),
             default => (int) ($pac['sub_rate_max'] ?? 30),
         };
         $window = (int) ($pac['sub_rate_window'] ?? 300);
@@ -36267,6 +36383,7 @@ DNS-over-HTTPS with IP:
         // никогда) и оставлял запись в файле на всё окно — файл целиком
         // читается и переписывается под LOCK_EX на КАЖДЫЙ запрос подписки,
         // так что поток случайных sid ещё и сериализовал легитимные выдачи.
+        if (str_starts_with($scope, 'sr-')) $ip = self::shadowIp($_SERVER);
         $key = substr(hash('sha256', ($scope === 'miss' ? '' : $sid) . "|$ip|$scope"), 0, 16);
         $f   = $this->subRateFile();
         $h   = @fopen($f, 'c+');

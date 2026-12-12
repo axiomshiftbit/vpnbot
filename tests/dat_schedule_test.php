@@ -94,6 +94,20 @@ class DatRollbackTestBot extends DatDownloadTestBot
     }
 }
 
+class DatRefreshRollbackBot extends DatRollbackTestBot
+{
+    public int $applies = 0;
+    public array $sums = [];
+    public function datFetchSum(string $url): ?string { return array_shift($this->sums); }
+    public function xtlsdat($page = 0) {}
+    public function datNotifyAdmins(string $text): void { $this->sent[] = $text; }
+    public function xrayUpdateRules(?array $previousPac = null)
+    {
+        $this->applies++;
+        return parent::xrayUpdateRules($previousPac);
+    }
+}
+
 class DatScheduleTestBot extends Bot
 {
     public int $syncCount = 0;
@@ -356,6 +370,76 @@ try {
     $roll->sent = [];
     datTestAssert($roll->changeRouteList('datlist', function (&$list) { $list['a.dat:https://example.test/a'] = false; }) === true
         && $files() === [] && str_contains(implode("\n", $roll->sent), 'a.dat — 1'), 'disabling a referenced source gave no warning: ' . json_encode($roll->sent));
+    // После отказа применения старый .dat и его валидаторы обязаны пережить
+    // как ручное обновление, так и cron. Следующий запуск применяет новые байты.
+    $retry = (new ReflectionClass(DatRefreshRollbackBot::class))->newInstanceWithoutConstructor();
+    $retry->testDir = $rollDir;
+    $retry->pac = $roll->pac;
+    $retry->input = $roll->input;
+    $url = 'https://example.test/a.dat';
+    $old = datBlob(['ADS']);
+    $new = datBlob(['ADS', 'RU']);
+    foreach (['datRefresh', 'checkDatUpdates'] as $method) {
+        file_put_contents($retry->pac, json_encode(['datlist' => ["a.dat:$url" => true], 'dat_update_interval' => 3600]));
+        $retry->body = $old;
+        $retry->sums = [hash('sha256', $old)];
+        datTestAssert($retry->datDownload('a.dat', $url) === '', 'initial download');
+        $previous = $retry->datReadMeta('a.dat');
+        $retry->rulesOk = false;
+        $retry->body = $new;
+        $retry->sums = [hash('sha256', $new), hash('sha256', $new)];
+        $before = $retry->applies;
+        $retry->$method();
+        datTestAssert($retry->applies === $before + 1 && file_get_contents("$rollDir/a.dat") === $old
+            && $retry->datReadMeta('a.dat') === $previous, "$method failed to restore file and metadata");
+        $retry->rulesOk = true;
+        $retry->pacConfUpdate(function (&$c) { $c['dat_update_next'] = 1; });
+        $retry->$method();
+        datTestAssert($retry->applies === $before + 2 && file_get_contents("$rollDir/a.dat") === $new
+            && $files() === ['a.dat', 'a.dat.meta'], "$method retry did not apply the new file");
+        unlink("$rollDir/a.dat");
+        unlink("$rollDir/a.dat.meta");
+    }
+    $retry->notModified = true;
+    datTestAssert($retry->datDownload('a.dat', $url) !== '', 'accepted 304 without a file');
+    $retry->notModified = false;
+    $retry->body = $old;
+    $retry->sums = [hash('sha256', $old)];
+    datTestAssert($retry->datDownload('a.dat', $url) === '', 'verified download');
+    $retry->body = $new;
+    foreach ([[hash('sha256', $old), null], [null]] as $sums) {
+        $retry->sums = $sums;
+        datTestAssert($retry->datDownload('a.dat', $url) !== '' && file_get_contents("$rollDir/a.dat") === $old,
+            'a previously verified source lost checksum protection');
+    }
+    file_put_contents("$rollDir/a.dat", 'corrupted');
+    datTestAssert($retry->datDownload('a.dat', $url) !== '' && !$retry->lastValidators, 'bad cache lost checksum protection');
+    unlink("$rollDir/a.dat");
+    unlink("$rollDir/a.dat.meta");
+    file_put_contents($roll->pac, json_encode(['datlist' => []]));
+    datTestAssert($edit("geosite.dat:$url") && $roll->changeRouteList('datlist', function (&$list) {
+        $list[array_key_first($list)] = false;
+    }) && $files() === [], 'disabled custom geosite.dat remained available');
+    // Проверяем активные ссылки даже после удаления исходного файла. Ядро
+    // может принять список доменов за пустую IP-категорию с таким же именем.
+    file_put_contents($roll->pac, json_encode(['datlist' => [], 'warplist' => ['extip:zkeenip.dat:akamai' => true]]));
+    $row = "\x0a\x06AKAMAI\x12\x09\x08\x02\x12\x05a.com";
+    $roll->body = "\x0a" . chr(strlen($row)) . $row;
+    datTestAssert(!$edit("zkeenip.dat:$url") && $files() === [], 'domain category reactivated as an IP rule');
+    $row = "\x0a\x06AKAMAI\x12\x08\x0a\x04" . inet_pton('192.0.2.0') . "\x10\x18";
+    $roll->body = "\x0a" . chr(strlen($row)) . $row;
+    datTestAssert($edit("zkeenip.dat:$url") && $files() === ['zkeenip.dat', 'zkeenip.dat.meta'], 'correct IP source did not reactivate');
+    datTestAssert($roll->changeRouteList('datlist', function (&$list) { $list = []; }), 'remove IP source');
+    $default = Bot::CORE_DAT_URL['geoip.dat'];
+    datTestAssert($edit("geoip.dat:$default") && $roll->changeRouteList('datlist', function (&$list) {
+        $list = [];
+    }) && $files() === [], 'removed explicit default URL kept the file');
+    datTestAssert($edit("geoip.dat:$default"), 'second default download');
+    file_put_contents("$rollDir/geoip.dat", datBlob(['MANUAL']));
+    datTestAssert($roll->changeRouteList('datlist', function (&$list) { $list = []; })
+        && file_get_contents("$rollDir/geoip.dat") === datBlob(['MANUAL']), 'manual replacement was deleted');
+    unlink("$rollDir/geoip.dat");
+    unlink("$rollDir/geoip.dat.meta");
     @unlink($roll->pac);
     @rmdir($rollDir);
 
