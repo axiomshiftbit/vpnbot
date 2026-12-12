@@ -18736,7 +18736,7 @@ DNS-over-HTTPS with IP:
             "isThirdPartyConfig" => true
         ];
         $json = json_encode($c);
-        $proc = proc_open('python amnezia.py', [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+        $proc = proc_open(['python3', __DIR__ . '/amnezia.py'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
         fwrite($pipes[0], $json);
         fclose($pipes[0]);
         $result = trim(stream_get_contents($pipes[1]));

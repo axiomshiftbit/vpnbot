@@ -1,14 +1,8 @@
+import base64
 import sys
-from PyQt5.QtCore import *
+import zlib
 
-
-def enc(s):
-    ba = qCompress(QByteArray(s.encode()))
-    ba = ba.toBase64(QByteArray.Base64Option.Base64UrlEncoding | QByteArray.Base64Option.OmitTrailingEquals)
-    print('vpn://' + str(ba, 'utf-8'))
-
-s = ''
-for line in sys.stdin:
-    s += line
-s = s.strip()
-enc(s)
+data = sys.stdin.read().strip().encode()
+# Формат qCompress содержит длину в байтах перед потоком zlib.
+packed = len(data).to_bytes(4, 'big') + (zlib.compress(data) if data else b'')
+print('vpn://' + base64.urlsafe_b64encode(packed).rstrip(b'=').decode('ascii'))

@@ -63,7 +63,7 @@ RUN --mount=type=bind,from=freeunit_apk,source=/out,target=/backport \
     openssl \
     curl \
     git \
-    py3-qt5 \
+    python3 \
     # Бот шифрует для публичного ключа клиента. Ключ создаётся на устройстве.
     && rm -f /usr/bin/age-keygen \
     && age --version \
