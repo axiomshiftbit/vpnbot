@@ -31,7 +31,7 @@ PUBLIC_ADDRESSES = frozenset('''
 11.77.78.0 11.77.78.2 11.77.78.10 11.77.78.53
 11.77.0.1 11.77.0.10 11.77.0.11
 11.77.0.0 11.77.0.2 11.77.0.3 11.77.0.4 11.77.0.5 11.77.0.6 11.77.0.7 11.77.0.8 11.77.0.9 11.77.0.128 11.77.0.200 11.77.0.201 11.77.0.202 11.77.1.0 2.5.4.3 2.5.4.11 93.184.216.34 104.16.132.229 142.250.80.46
-100.63.255.255 100.128.0.0 172.32.0.1 192.88.99.0 192.169.0.1 198.51.101.8 224.0.0.0 224.0.0.1
+100.63.255.255 100.128.0.0 172.32.0.1 192.88.99.0 192.169.0.1 198.51.101.8 224.0.0.0 224.0.0.1 224.0.0.5
 162.159.198.1 162.159.198.2
 91.105.192.0 91.108.0.0 91.108.4.0 91.108.8.0 91.108.16.0 91.108.56.0 91.108.58.0 95.161.64.0 149.154.160.0 185.76.151.0
 8.8.4.4 149.112.112.112 208.67.222.222 208.67.220.220 94.140.15.15 77.88.8.8
@@ -495,6 +495,10 @@ class RepositoryTest(unittest.TestCase):
             self.assertEqual([row[:2] for row in layers.scan_tree(directory, set())], [('GitHub token', 'sub/notes.md')])
 
     def test_public_addresses_are_recognised(self):
+        # Only the exact multicast fixture used by the node packet test is approved.
+        neighbour = '224.0.0.' + '6'
+        self.assertEqual(layers.public_addresses(f'224.0.0.5 {neighbour} {SERVER}'.encode())
+                         - PUBLIC_ADDRESSES, {neighbour, SERVER})
         text = f'8.8.8.8 10.0.0.1 172.16.5.4 192.168.0.1 127.0.0.1 169.254.1.1 100.64.0.1 999.1.1.1 v1.2.3.4-rc {SERVER}:443 [{OTHER_SERVER}]'.encode()
         self.assertEqual(layers.public_addresses(text), {'8.8.8.8', SERVER, OTHER_SERVER})
         self.assertEqual(layers.public_addresses(b'\0binary ' + SERVER.encode()), set())
