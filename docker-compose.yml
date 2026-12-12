@@ -470,10 +470,8 @@ services:
         build:
             dockerfile: dockerfile/adguard.dockerfile
             args:
+                image: ${IMAGE:-alpine:3.25}
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                # Форма :-default обязательна: голое ${ADGUARD_VERSION} при
-                # отсутствии переменной передаёт пустую строку, она перекрывает
-                # дефолт ARG, и FROM adguard/adguardhome: роняет сборку.
                 ADGUARD_VERSION: ${ADGUARD_VERSION:-v1.0.2}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
@@ -1128,9 +1126,8 @@ services:
         build:
             dockerfile: dockerfile/hysteria.dockerfile
             args:
+                image: ${IMAGE:-alpine:3.25}
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                # :-default обязателен: пустая подстановка перекрыла бы дефолт
-                # ARG, и FROM с пустым тегом уронил бы сборку.
                 HYSTERIA_VERSION: ${HYSTERIA_VERSION:-v2.14.0}
         volumes:
             - ./config/.profile:/root/.ashrc:ro

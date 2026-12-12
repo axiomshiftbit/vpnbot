@@ -506,8 +506,6 @@ class RepositoryTest(unittest.TestCase):
 
 class DockerfileTest(unittest.TestCase):
     DOCKERFILES = sorted((ROOT / 'dockerfile').glob('*.dockerfile'))
-    # Готовые образы авторов программ; остальное собирается на Alpine.
-    UPSTREAM = ('adguard/adguardhome:', 'tobyxdd/hysteria:')
     # Клиент snolc выдаётся для Linux с glibc: эта стадия только собирает файлы
     # ZIP клиента, сам образ остаётся на Alpine.
     GLIBC_CLIENT = ('snolc.dockerfile', 'rust:${RUST_VERSION}-slim-trixie', 'client')
@@ -562,7 +560,7 @@ class DockerfileTest(unittest.TestCase):
                 image, _, stage = arguments.partition(' AS ')
                 with self.subTest(path.name, image=image):
                     self.assertTrue(image in stages or image == '$image' or image.startswith('alpine:') or image.endswith('-alpine')
-                                    or image.startswith(self.UPSTREAM) or (path.name, image, stage.strip()) == self.GLIBC_CLIENT,
+                                    or (path.name, image, stage.strip()) == self.GLIBC_CLIENT,
                                     'образ не на Alpine')
                 stages.add(stage.strip())
             defaults = re.findall(r'^ARG image=(\S+)$', path.read_text(), re.M)

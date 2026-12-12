@@ -1,3 +1,4 @@
+ARG image=alpine:3.25
 ARG ADGUARD_VERSION=v1.0.2
 ARG PROTOCOL_GO_VERSION=1.27.5
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS source
@@ -36,11 +37,21 @@ RUN apk add --no-cache patch && patch --fuzz=0 -p1 < /tmp/session-rotation.patch
     && CGO_ENABLED=0 sh /build-tools/go-retry.sh go build -trimpath \
        -ldflags "-s -w -X github.com/AdguardTeam/AdGuardHome/internal/version.version=$ADGUARD_VERSION -X github.com/AdguardTeam/AdGuardHome/internal/version.channel=release" -o /AdGuardHome .
 
-FROM adguard/adguardhome:${ADGUARD_VERSION}
+# Используем только собственную сборку ядра и встроенной панели.
+FROM $image
+ARG ADGUARD_VERSION
+LABEL org.opencontainers.image.version=$ADGUARD_VERSION org.opencontainers.image.licenses=GPL-3.0
+COPY --from=source /source/LICENSE* /usr/share/licenses/adguardhome/
 COPY --from=core /AdGuardHome /opt/adguardhome/AdGuardHome
 # SBOM и lock, по которым собран встроенный интерфейс: Trivy проверяет его зависимости.
 COPY --from=frontend /adguard-frontend.cdx.json /source/client_v2/package-lock.json /usr/local/share/vpnbot/adguard-frontend/
 RUN apk upgrade --no-cache \
-    && apk add --no-cache --update openssh \
+    && apk add --no-cache ca-certificates libcap openssh tzdata \
+    && mkdir -p /opt/adguardhome/conf /opt/adguardhome/work \
+    && chown nobody:nobody /opt/adguardhome /opt/adguardhome/conf /opt/adguardhome/work \
     && mkdir /root/.ssh
 ENV ENV="/root/.ashrc"
+WORKDIR /opt/adguardhome/work
+EXPOSE 53/tcp 53/udp 67/udp 68/udp 80/tcp 443/tcp 443/udp 853/tcp 853/udp 3000/tcp 3000/udp 5443/tcp 5443/udp 6060/tcp
+ENTRYPOINT ["/opt/adguardhome/AdGuardHome"]
+CMD ["--no-check-update", "-c", "/opt/adguardhome/conf/AdGuardHome.yaml", "-w", "/opt/adguardhome/work"]
