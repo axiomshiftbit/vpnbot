@@ -120,7 +120,7 @@ foreach ($modes as $mode) {
     $bot->call('regenAllXrLocked');
     $check(!$bot->fetch('bob', 'DEV-X') && $bot->fetch('bob', 'DEV-Y') && $bot->fetch('bob', 'DEV-Z') && !$bot->fetch('bob', 'DEV-W'), "$mode: full rotation keeps blocks and slots");
 
-    // A registry that cannot be written after Xray applied the new UUID does not turn the change into a failure.
+    // Without a durable intent, refuse the rotation before changing Xray.
     if ($mode === 'json' && function_exists('posix_getuid') && posix_getuid() !== 0) {
         $bot = $make('readonly');
         $bot->fetch('alice', 'DEV-A');
@@ -129,7 +129,7 @@ foreach ($modes as $mode) {
         $log = ini_set('error_log', '/dev/null');
         try { $bot->call('regenIdXrLocked', $bot->index('alice')); $ok = true; } catch (Throwable $e) { $ok = false; }
         ini_set('error_log', (string) $log); chmod(dirname($bot->hwid), 0700);
-        $check($ok && $bot->x['inbounds'][0]['settings']['clients'][$bot->index('alice')]['id'] !== $before, "$mode: unwritable registry does not fail an applied new UUID");
+        $check(!$ok && $bot->x['inbounds'][0]['settings']['clients'][$bot->index('alice')]['id'] === $before, "$mode: refuse rotation without a journal");
     }
     // A new UUID for a client without devices writes nothing.
     $bot = $make('nodevices');
@@ -158,6 +158,57 @@ foreach ($modes as $mode) {
     $bot->failRegistry = false;
     $check(!$bot->fetch('alice', 'DEV-A') && $bot->fetch('alice', 'DEV-B') && !isset($bot->getHwidStorage()[$old]), "$mode: a move that failed is retried before the next subscription check");
     $check(!file_exists(dirname($bot->hwid) . '/hwid_moves.json') || json_decode(file_get_contents(dirname($bot->hwid) . '/hwid_moves.json'), true) === [], "$mode: the retry queue is empty after the retry");
+
+    foreach (['damaged', 'delete', 'chain', 'partial'] as $case) {
+        $bot = $make($case . '-pending');
+        $old = $bot->x['inbounds'][0]['settings']['clients'][0]['id'];
+        $bot->fetch('alice', 'A'); $bot->block('alice', 'A');
+        $bot->failRegistry = true;
+        $log = ini_set('error_log', '/dev/null');
+        $bot->call('regenIdXrLocked', 0);
+        if ($case === 'chain') $bot->call('regenIdXrLocked', 0);
+        $bot->failRegistry = false;
+        $uid = $bot->x['inbounds'][0]['settings']['clients'][0]['id'];
+        $file = dirname($bot->hwid) . '/hwid_moves.json';
+        $pending = glob(dirname($bot->hwid) . '/hwid_move_*.json');
+        if ($pending) $file = $pending[0];
+        if ($case === 'damaged') file_put_contents($file, '[["broken');
+        if ($case === 'delete') {
+            $bot->delxr(0, false);
+            $bot->call('retryHwidMoves');
+            $check(!$bot->getHwidStorage(), "$mode: deletion clears pending moves");
+        } else {
+            if ($case === 'partial' && $mode === 'sqlite') $bot->store()->exec("CREATE TRIGGER deny_update BEFORE UPDATE OF uid ON hwid BEGIN SELECT RAISE(ABORT,'test'); END;");
+            $check(!$bot->fetch('alice','A'), "$mode: pending move cannot unblock a device " . $case);
+            $check($bot->fetch('bob','B'), "$mode: unrelated client still works " . $case);
+            if ($case === 'partial' && $mode === 'sqlite') $bot->store()->exec('DROP TRIGGER deny_update');
+            if ($case !== 'damaged') $check(!$bot->fetch('alice','A') && $bot->fetch('alice','C') && !$bot->getHwidDevicesByUser($old), "$mode: pending move recovers " . $case);
+        }
+        ini_set('error_log', (string) $log);
+    }
+
+    // A reload can fail after saving the config. A subscription during a rollback
+    // must not move the policy away from the UUID we are about to restore.
+    foreach (['persisted', 'rollback'] as $case) {
+        $bot = $make($case);
+        $bot->fetch('alice', 'A'); $bot->block('alice', 'A');
+        $old = $bot->x['inbounds'][0]['settings']['clients'][0]['id'];
+        $new = $bot->guidv4();
+        $log = ini_set('error_log', '/dev/null');
+        try {
+            $bot->call('applyHwidMoves', [[$old, $new]], function () use ($bot, $old, $new, $case) {
+                $bot->x['inbounds'][0]['settings']['clients'][0]['id'] = $new;
+                if ($case === 'rollback') {
+                    $bot->fetch('alice', 'A');
+                    $bot->x['inbounds'][0]['settings']['clients'][0]['id'] = $old;
+                }
+                throw new RuntimeException('apply unconfirmed');
+            });
+        } catch (RuntimeException $e) {}
+        ini_set('error_log', (string) $log);
+        $check(!$bot->fetch('alice','A') && $bot->fetch('bob','B') && !glob(dirname($bot->hwid) . '/hwid_move_*.json'),
+            "$mode: an unconfirmed apply preserves the current block and cleans up the move ($case)");
+    }
 
     // Deleting a client removes its devices, also while it is disabled.
     $bot = $make('delete');

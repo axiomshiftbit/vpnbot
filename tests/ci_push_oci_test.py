@@ -119,8 +119,49 @@ class PushTest(unittest.TestCase):
         with patch.object(pusher, 'request', registry):
             return pusher.push(self.path, self.REF)
 
+    def scan(self, expected):
+        receipt = {}
+        self.assertFalse(layers.scan_archive(self.path, set(), receipt=receipt)[0])
+        os.environ.update(OCI_SCAN_RECEIPT=json.dumps(receipt), OCI_BUILD_DIGEST=expected)
+
+    def test_push_rejects_replaced_file_and_unverified_build_before_any_request(self):
+        sink = Registry()
+        top, _ = oci_archive(self.path, [{'sample': b'first'}])
+        with patch.dict(os.environ, OCI_SCAN_RECEIPT=''), self.assertRaises(ValueError):
+            self.push(sink)
+        self.scan(digest(b'different build'))
+        with self.assertRaises(ValueError):
+            self.push(sink)
+        self.scan(top)
+        with open(self.path, 'ab') as f:
+            f.write(b'changed padding')
+        with self.assertRaises(ValueError):
+            self.push(sink)
+        oci_archive(self.path, [{'sample': b'second'}])
+        with self.assertRaises(ValueError):
+            self.push(sink)
+        self.assertEqual(sink.calls, [])
+
+    def test_foreign_upload_host_or_port_never_receives_registry_authorization(self):
+        top, _ = oci_archive(self.path, [{'sample': b'first'}])
+        self.scan(top)
+        for host in ('storage.example.invalid', 'ghcr.io:444', 'ghcr.io:443'):
+            received = []
+            class Storage(Registry):
+                def __call__(self, url, method='GET', headers=None, data=None):
+                    if method == 'POST':
+                        return Response(202, headers={'Location': 'https://' + host + '/upload'})
+                    if method == 'PUT' and '/upload?' in url:
+                        received.append('Authorization' in headers)
+                        data.read()
+                        return Response(201)
+                    return super().__call__(url, method, headers, data)
+            self.assertEqual(self.push(Storage()), top)
+            self.assertEqual(received, [host == 'ghcr.io:443'] * 2)
+
     def test_the_scanned_bytes_are_published_under_the_same_digest(self):
         top, image = oci_archive(self.path, [{'/bin/sh': b'\x7fELF'}, {'/etc/motd': b'hi'}])
+        self.scan(top)
         registry = Registry(present=[image['layers'][0]['digest']])
         self.assertEqual(self.push(registry), top)
         self.assertEqual(set(registry.blobs), {image['config']['digest'], image['layers'][1]['digest']}, 'an existing blob is not uploaded again')
@@ -129,7 +170,8 @@ class PushTest(unittest.TestCase):
         self.assertEqual([kind for method, url, kind in registry.calls if '/token' in url], ['Basic'])
 
     def test_a_registry_digest_mismatch_or_a_damaged_archive_fails(self):
-        oci_archive(self.path, [{'/bin/sh': b'x'}])
+        top, _ = oci_archive(self.path, [{'/bin/sh': b'x'}])
+        self.scan(top)
         with self.assertRaisesRegex(ValueError, 'registry digest'):
             self.push(Registry(wrong_digest=True))
         oci_archive(self.path, [{'/bin/sh': b'x'}], tamper=True)
@@ -137,7 +179,7 @@ class PushTest(unittest.TestCase):
             self.push(Registry())
         oci_archive(self.path, [{'/bin/sh': b'x'}], manifests=2)
         with self.assertRaisesRegex(ValueError, 'exactly one manifest'):
-            self.push(Registry())
+            self.scan(top)
 
     def test_credentials_and_reference_are_required(self):
         oci_archive(self.path, [{'/bin/sh': b'x'}])

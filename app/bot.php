@@ -7002,12 +7002,12 @@ NFT;
 
     private function chStlsPortLocked($port)
     {
-        $port = (int) $port;
+        $port = self::manualPortNumber($port);
         if ($port < 1 || $port > 65535) {
             $this->menu('ss');
             return;
         }
-        $this->setEnvVar('STLSPORT', (string) $port);
+        if (!$this->saveManualPort('STLSPORT', $port)) return $this->menu('ss');
         $this->queuePortApply(['ss']);
         $this->menu('ss');
     }
@@ -7501,7 +7501,7 @@ NFT;
 
     private function chCloakPortLocked($port)
     {
-        $port = (int) $port;
+        $port = self::manualPortNumber($port);
         if ($port < 1 || $port > 65535) {
             $this->menu('ss');
             return;
@@ -7510,7 +7510,7 @@ NFT;
         // на сервисе ss, так что одного setEnvVar достаточно — после `make r`
         // докер подхватит новое значение. Флаг restart в pac заставит бот
         // напомнить пользователю про пересоздание контейнера.
-        $this->setEnvVar('CKPORT', (string) $port);
+        if (!$this->saveManualPort('CKPORT', $port)) return $this->menu('ss');
         $c = $this->getCloakConfig();
         if (!empty($c)) {
             $c['BindAddr'] = [":$port"];
@@ -9672,6 +9672,13 @@ NFT;
 
     private function restoreBackup($file): bool
     {
+        $undoPorts = null;
+        try { return $this->applyBackup($file, $undoPorts); }
+        finally { if ($undoPorts) $undoPorts(); }
+    }
+
+    private function applyBackup($file, ?callable &$undoPorts): bool
+    {
         if (!empty($file)) {
             $raw = $this->backupReadFile($file);
         } else {
@@ -9744,6 +9751,8 @@ NFT;
                 catch (Throwable $e) { return $this->backupImportError('hysteria', !empty($file), $e); }
             }
             $this->preflightBackupWireguard($json);
+            $ports = $this->backupPortsToRestore($json);
+            $applyPorts = $ports === null ? null : $this->stageBackupPorts($ports, $undoPorts);
             $modulesBefore = $this->protocolModulesSnapshot();
             if (array_key_exists('managed_protocols', $json)) {
                 try { $this->importManagedProtocols($json['managed_protocols'], false); }
@@ -9994,10 +10003,10 @@ NFT;
                 try { $this->syncManagedUpstreams(); }
                 catch (Throwable $error) { $failed('NGINX AnyTLS'); }
             }
-            $ports = $this->backupPortsToRestore($json);
-            if ($ports !== null) {
+            if ($applyPorts && $ok) {
                 try {
-                    $portsResult = $this->restoreBackupPorts($ports);
+                    $portsResult = $applyPorts();
+                    $undoPorts = null;
                     if ($portsResult === 'queued') $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
                     elseif ($portsResult === 'manual') $out[] = '⚠️ ' . $this->t('Порты записаны, но запрос на применение не записан: нажмите «Перезапуск» в меню портов.', 'The ports are written, but the apply request was not: press Restart in the ports menu.');
                 } catch (Throwable $error) { $failed('Ports'); }
@@ -24750,10 +24759,8 @@ DNS-over-HTTPS with IP:
 
     public function saveHwidDevices($count, $context = null)
     {
-        $count = (int) $count;
-        if ($count <= 0) {
-            $count = 1;
-        }
+        $count = self::hwidCount($count);
+        if ($count === null || !$count) return $context === 'xray' ? $this->xray() : $this->hwidLimit();
         $this->pacConfUpdate(function (&$pac) use ($count) {
             $pac['hwid_device_count'] = $count;
         });
@@ -25056,24 +25063,7 @@ DNS-over-HTTPS with IP:
         return (string) (!empty($client['off']) ? $client['off'] : ($client['id'] ?? ''));
     }
 
-    /** A new UUID keeps the subscription link, so its devices, blocks and enrollment order move with it.
-     *  A registry failure after Xray applied the UUID queues the move: it is retried before the next one
-     *  and before every subscription check, so the policy of the reissued profile is not lost. */
     private function moveHwidUser(string $from, string $to): void
-    {
-        if ($from === '' || $to === '' || $from === $to) return;
-        // Порядок важен (A→B, затем B→C): пока очередь не пуста, новый перенос встаёт за ней.
-        if (!$this->retryHwidMoves()) { $this->queueHwidMove($from, $to); return; }
-        try {
-            $this->moveHwidUserNow($from, $to);
-        } catch (Throwable $error) {
-            // Xray already serves the new UUID: a registry failure must not report the applied change as failed.
-            error_log('moveHwidUser: HWID registry was not moved, queued: ' . $error->getMessage());
-            $this->queueHwidMove($from, $to);
-        }
-    }
-
-    private function moveHwidUserNow(string $from, string $to): void
     {
         if ($this->store()) {
             $this->storeTransaction(function (PDO $pdo) use ($from, $to) {
@@ -25084,64 +25074,111 @@ DNS-over-HTTPS with IP:
         }
         // A client without devices must not rewrite hwid.json.
         if (empty($this->getHwidStorage()[$from])) return;
-        $this->hwidUpdate(function (array &$storage) use ($from, $to) {
-            if (empty($storage[$from])) return;
-            $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
-            unset($storage[$from]);
-        });
-    }
-
-    private function hwidMovesFile(): string
-    {
-        return dirname($this->hwid) . '/hwid_moves.json';
-    }
-
-    private function queueHwidMove(string $from, string $to): void
-    {
-        $file = $this->hwidMovesFile();
-        $h = @fopen($file, 'c+');
-        if ($h === false || !flock($h, LOCK_EX)) { error_log('moveHwidUser: retry queue unavailable'); return; }
-        try {
-            $moves = json_decode((string) stream_get_contents($h), true);
-            $moves = is_array($moves) ? $moves : [];
-            $moves[] = [$from, $to];
-            $json = json_encode($moves);
-            if (!ftruncate($h, 0) || !rewind($h) || fwrite($h, $json) !== strlen($json) || !fflush($h)) error_log('moveHwidUser: retry queue not written');
-        } finally {
-            flock($h, LOCK_UN);
-            fclose($h);
-        }
-    }
-
-    /** Applies queued moves in order; true when the queue is empty afterwards. */
-    private function retryHwidMoves(): bool
-    {
-        $file = $this->hwidMovesFile();
-        // Обычно очереди нет или она пуста («[]»): запрос подписки не берёт замок.
-        clearstatcache(true, $file);
-        if (!is_file($file) || filesize($file) <= 2) return true;
-        $h = @fopen($file, 'c+');
-        if ($h === false || !flock($h, LOCK_EX)) return false;
-        try {
-            $moves = json_decode((string) stream_get_contents($h), true);
-            $moves = is_array($moves) ? array_values($moves) : [];
-            while ($moves) {
-                [$from, $to] = array_map('strval', array_values((array) $moves[0]) + ['', '']);
-                try {
-                    if ($from !== '' && $to !== '' && $from !== $to) $this->moveHwidUserNow($from, $to);
-                } catch (Throwable $error) {
-                    break;
-                }
-                array_shift($moves);
+        $moved = $this->hwidUpdate(function (array &$storage) use ($from, $to) {
+            if (!empty($storage[$from])) {
+                $storage[$to] = $storage[$from] + ($storage[$to] ?? []);
+                unset($storage[$from]);
             }
-            $json = json_encode($moves);
-            if (ftruncate($h, 0) && rewind($h)) fwrite($h, $json);
-            fflush($h);
-            return $moves === [];
-        } finally {
-            flock($h, LOCK_UN);
-            fclose($h);
+            return true;
+        });
+        if (!$moved) throw new RuntimeException('HWID storage lock unavailable');
+    }
+
+    private function hwidMoveFile(string $uid): string
+    {
+        return dirname($this->hwid) . '/hwid_move_' . hash('sha256', $uid) . '.json';
+    }
+
+    /** Persist the dependency before the new UUID can be served. Only that UUID waits for recovery. */
+    private function applyHwidMoves(array $moves, callable $apply): void
+    {
+        if (!$this->retryHwidMoves()) throw new RuntimeException('HWID queue unavailable');
+        $pending = [];
+        foreach ($moves as [$from, $to]) {
+            if ($from === '' || $to === '' || $from === $to) continue;
+            if (!is_file($this->hwidMoveFile($from))) {
+                if (!file_exists($this->hwid) && !file_exists($this->storeFile())) continue;
+                if (!$this->getHwidDevicesByUser($from)) continue;
+            }
+            $pending[$to] = $from;
         }
+        if (!$pending) { $apply(); return; }
+        // A new config can be visible to subscription workers before Xray has
+        // confirmed it. Keep recovery out of that window, including rollback.
+        $ok = $this->withLock('hwid-moves', function () use ($pending, $apply) {
+            $written = [];
+            try {
+                foreach ($pending as $to => $from) {
+                    $file = $this->hwidMoveFile($to);
+                    if (!$this->writePrivateKey($file, json_encode([$from, $to], JSON_THROW_ON_ERROR))) {
+                        throw new RuntimeException('HWID move could not be recorded');
+                    }
+                    $written[$to] = $file;
+                }
+                $apply();
+            } catch (Throwable $error) {
+                // Only discard the journal when the old UUID is confirmed on disk.
+                $clients = $this->getXray()['inbounds'][0]['settings']['clients'] ?? [];
+                $active = array_map(self::hwidUid(...), $clients);
+                foreach ($written as $to => $file) {
+                    if (in_array($pending[$to], $active, true) && !in_array($to, $active, true)) @unlink($file);
+                }
+                throw $error;
+            }
+            return true;
+        }, 5, false);
+        if (!$ok) throw new RuntimeException('HWID queue busy');
+        foreach (array_keys($pending) as $uid) {
+            if (!$this->retryHwidMoves($uid)) error_log('HWID move pending');
+        }
+    }
+
+    /** Drain old shared queues on upgrade. New moves form a per-client chain A → B → C. */
+    private function retryHwidMoves(string $uid = ''): bool
+    {
+        $legacy = dirname($this->hwid) . '/hwid_moves.json';
+        clearstatcache();
+        $pending = $uid !== '' && file_exists($this->hwidMoveFile($uid));
+        if (!file_exists($legacy) && !$pending) return true;
+        try {
+            return $this->withLock('hwid-moves', function () use ($legacy, $uid, $pending) {
+                clearstatcache();
+                // The writer may have rolled back while we waited for the lock.
+                if ($pending && !file_exists($this->hwidMoveFile($uid))) {
+                    $clients = $this->getXray()['inbounds'][0]['settings']['clients'] ?? [];
+                    if (!in_array($uid, array_map(self::hwidUid(...), $clients), true)) return false;
+                }
+                if (file_exists($legacy)) {
+                    $moves = json_decode((string) @file_get_contents($legacy), true, flags: JSON_THROW_ON_ERROR);
+                    if (!is_array($moves) || !array_is_list($moves)) return false;
+                    foreach ($moves as $pair) {
+                        if (!self::validHwidMove($pair)) return false;
+                        $this->moveHwidUser(...$pair);
+                    }
+                    if (!@unlink($legacy)) return false;
+                }
+                $chain = [];
+                while ($uid !== '' && file_exists($file = $this->hwidMoveFile($uid))) {
+                    $pair = json_decode((string) @file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+                    if (!self::validHwidMove($pair) || $pair[1] !== $uid || isset($chain[$file])) return false;
+                    $chain[$file] = $pair;
+                    $uid = $pair[0];
+                }
+                foreach (array_reverse($chain, true) as $file => $pair) {
+                    $this->moveHwidUser(...$pair);
+                    if (!@unlink($file)) return false;
+                }
+                return true;
+            }, 1, false);
+        } catch (Throwable $error) {
+            return false;
+        }
+    }
+
+    private static function validHwidMove(mixed $pair): bool
+    {
+        return is_array($pair) && array_is_list($pair) && count($pair) === 2
+            && is_string($pair[0]) && is_string($pair[1]) && $pair[0] !== '' && $pair[1] !== '' && $pair[0] !== $pair[1];
     }
 
     public function deleteHwidUser($uid)
@@ -25256,8 +25293,6 @@ DNS-over-HTTPS with IP:
     public function processHwidRequest(array $client, bool $htmlPreview = false)
     {
         $this->recordSubClient($client);
-        // Перенос реестра, не удавшийся при перевыпуске UUID, — до решения о доступе.
-        $this->retryHwidMoves();
         $limit = $this->subscriptionDeviceLimit($client, $this->getPacConf());
         if ($limit === 0) {
             self::subscriptionHwidHeaders(false);
@@ -25291,6 +25326,7 @@ DNS-over-HTTPS with IP:
         // воркеры, оба видели свободное место и оба записывались.
         $uid = $client['id'];
         try {
+            if (!$this->retryHwidMoves((string) $uid)) throw new RuntimeException('HWID move pending');
             $allowed = $this->hwidRegister((string) $uid, $hwid, $limit, $info);
             $blocked = !$allowed && !empty($this->getHwidDevicesByUser($uid)[$hwid]['blocked']);
         } catch (Throwable $e) {
@@ -29537,6 +29573,7 @@ DNS-over-HTTPS with IP:
             $r = $this->getXray();
             $client = $r['inbounds'][0]['settings']['clients'][$i] ?? null;
             if ($client === null || ($expectedSource !== null && !hash_equals($expectedSource, ManagedProtocol::xraySource($client)))) return false;
+            if (!$this->retryHwidMoves(self::hwidUid($client))) return false;
             $this->captureAccessGroupUsage();
             $beforeClients = $r['inbounds'][0]['settings']['clients'];
             try { $before = $this->getXrayStats(); }
@@ -30073,8 +30110,9 @@ DNS-over-HTTPS with IP:
         }
         $x['inbounds'][0]['settings']['clients'][$i]['id'] = $this->guidv4();
         $hwidTo = self::hwidUid($x['inbounds'][0]['settings']['clients'][$i]);
-        if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
-        $this->moveHwidUser($hwidFrom, $hwidTo);
+        $this->applyHwidMoves([[$hwidFrom, $hwidTo]], function () use ($x) {
+            if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        });
         $this->userXrLocked($i);
     }
 
@@ -30113,8 +30151,7 @@ DNS-over-HTTPS with IP:
             $x['inbounds'][0]['settings']['clients'][$key]['id'] = $this->guidv4();
             $hwidMoves[] = [self::hwidUid($v), self::hwidUid($x['inbounds'][0]['settings']['clients'][$key])];
         }
-        $this->commitPacXray($p, ['reality', 'xray'], fn() => $this->restartXray($x));
-        foreach ($hwidMoves as [$from, $to]) $this->moveHwidUser($from, $to);
+        $this->applyHwidMoves($hwidMoves, fn() => $this->commitPacXray($p, ['reality', 'xray'], fn() => $this->restartXray($x)));
         $this->xray();
     }
 
@@ -33796,6 +33833,13 @@ DNS-over-HTTPS with IP:
         ]);
     }
 
+    private static function hwidCount($input): ?int
+    {
+        $text = trim((string) $input);
+        if (!preg_match('~^(0|[1-9][0-9]*)$~D', $text) || (string) (int) $text !== $text) return null;
+        return (int) $text;
+    }
+
     public function saveHwidUserLimit($count, $i)
     {
         $entered = false;
@@ -33811,7 +33855,8 @@ DNS-over-HTTPS with IP:
     {
         if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
         $xray = $this->getXray();
-        $count = (int) $count;
+        $count = self::hwidCount($count);
+        if ($count === null) return $this->hwidUserLocked($i);
         if ($count > 0) {
             $xray['inbounds'][0]['settings']['clients'][$i]['hwid_limit'] = $count;
         } else {
@@ -38826,7 +38871,14 @@ DNS-over-HTTPS with IP:
     {
         if (trim($content) === '') return [[], []];
         $mark = "\0override";
-        $c = @yaml_parse($content, 0, $docs, ['!override' => static fn($value) => [$mark => $value]]);
+        // libyaml loses empty mappings and custom tags when converting them to PHP arrays.
+        // Refuse edits that cannot be round-tripped instead of changing unrelated bindings.
+        if (preg_match('~(?:^|[\\s:,\\[])\\{\\s*\\}|(?:^|\\s)!(?!override(?:\\s|$))\\S+~m', $content)) {
+            throw new RuntimeException('compose override: unsupported mapping or tag');
+        }
+        $documents = @yaml_parse($content, -1, $docs, ['!override' => static fn($value) => [$mark => $value]]);
+        if (!is_array($documents) || count($documents) !== 1) throw new RuntimeException('compose override unreadable');
+        $c = $documents[0];
         if ($c === null) return [[], []];
         if (!is_array($c) || (isset($c['services']) && !is_array($c['services']))) {
             throw new RuntimeException('compose override unreadable');
@@ -38869,18 +38921,39 @@ DNS-over-HTTPS with IP:
      * поверх него невозможен, поэтому запись на месте под замком и с
      * проверкой полного объёма.
      */
-    protected function composeOverrideWrite(string $file, array $c, array $overrides): void
+    private static function replaceLockedFile($handle, string $body): bool
     {
-        if (array_key_exists('services', $c) && empty($c['services'])) unset($c['services']);
-        $overrides = array_filter($overrides, static fn($v, $service) => is_array($c['services'][$service]['ports'] ?? null), ARRAY_FILTER_USE_BOTH);
-        $body = $c ? $this->emitComposeWithOverrides($c, $overrides) : '';
-        [$again, $tags] = self::composeOverrideParse($body);
-        if ($again != $c || $tags != $overrides) throw new RuntimeException('compose override: the written form differs');
-        $h = @fopen($file, 'c');
+        return rewind($handle) && ftruncate($handle, 0) && fwrite($handle, $body) === strlen($body) && fflush($handle);
+    }
+
+    protected function composeOverrideWrite(string $file, array $c, array $overrides, array $snapshot): void
+    {
+        $h = @fopen($file, 'c+');
         if ($h === false) throw new RuntimeException('compose override not written');
         try {
-            if (!flock($h, LOCK_EX) || !ftruncate($h, 0) || fwrite($h, $body) !== strlen($body) || !fflush($h)) {
-                throw new RuntimeException('compose override not written');
+            if (!flock($h, LOCK_EX) || ($raw = stream_get_contents($h)) === false) throw new RuntimeException('compose override unreadable');
+            [$live, $tags] = self::composeOverrideParse($raw);
+            [$before, $oldTags] = $snapshot;
+            // Rebase changes to independent services under the write lock. Refuse a conflict.
+            $names = array_unique(array_merge(array_keys($before['services'] ?? []), array_keys($c['services'] ?? [])));
+            foreach ($names as $name) {
+                $old = [$before['services'][$name] ?? null, isset($oldTags[$name])];
+                $new = [$c['services'][$name] ?? null, isset($overrides[$name])];
+                if ($new === $old) continue;
+                $now = [$live['services'][$name] ?? null, isset($tags[$name])];
+                if ($now !== $old && $now !== $new) throw new RuntimeException('compose service changed');
+                if ($new[0] === null) unset($live['services'][$name]);
+                else $live['services'][$name] = $new[0];
+                if ($new[1]) $tags[$name] = true;
+                else unset($tags[$name]);
+            }
+            if (empty($live['services'])) unset($live['services']);
+            $body = $live ? $this->emitComposeWithOverrides($live, $tags) : '';
+            [$again, $againTags] = self::composeOverrideParse($body);
+            if ($again !== $live || $againTags != $tags) throw new RuntimeException('compose override: the written form differs');
+            if (!self::replaceLockedFile($h, $body)) {
+                $restored = self::replaceLockedFile($h, $raw);
+                throw new RuntimeException('compose override not written', $restored ? 0 : self::BACKUP_PARTIAL);
             }
         } finally {
             flock($h, LOCK_UN);
@@ -38914,7 +38987,7 @@ DNS-over-HTTPS with IP:
         ];
         if (!isset($ports[$container])) return;
         $f = $this->composeOverridePath();
-        [$c, $overrides] = $this->composeOverrideRead($f);
+        [$c, $overrides] = $snapshot = $this->composeOverrideRead($f);
 
         // Переключается только своя публикация: ограничения ресурсов,
         // restart и прочие ключи сервиса остаются. Состояние — по наличию
@@ -38935,7 +39008,7 @@ DNS-over-HTTPS with IP:
             unset($c['services'][$container]['ports'], $overrides[$container]);
             if (empty($c['services'][$container])) unset($c['services'][$container]);
         }
-        $this->composeOverrideWrite($f, $c, $overrides);
+        $this->composeOverrideWrite($f, $c, $overrides, $snapshot);
 
         $this->applyPortsNow([$container]);
     }
@@ -38979,7 +39052,7 @@ DNS-over-HTTPS with IP:
 
         $f = $this->composeOverridePath();
         try {
-            [$c, $overrides] = $this->composeOverrideRead($f);
+            [$c, $overrides] = $snapshot = $this->composeOverrideRead($f);
         } catch (RuntimeException $error) {
             return $this->ports('⚠️ ' . $this->t('Порт не сохранён: файл docker-compose.override.yml не разбирается. Исправьте его вручную.',
                 'The port was not saved: docker-compose.override.yml cannot be parsed. Fix it by hand.'));
@@ -39008,33 +39081,16 @@ DNS-over-HTTPS with IP:
             if (empty($c['services'][$container])) unset($c['services'][$container]);
         }
 
+        $env = [];
+        if ($container === 'tt') $env['TTPORT'] = $port ?: (int) (getenv('TTPORT') ?: 2443);
+        if ($container === 'ovpn') $env['OVPNPORT'] = $port ?: (int) (getenv('OVPNPORT') ?: 1194);
         try {
-            $this->composeOverrideWrite($f, $c, $overrides);
+            $this->withPortEnvironment($env, fn() => $this->composeOverrideWrite($f, $c, $overrides, $snapshot));
         } catch (RuntimeException $error) {
-            return $this->ports('⚠️ ' . $this->t('Порт не сохранён: не удалось записать docker-compose.override.yml.',
-                'The port was not saved: docker-compose.override.yml could not be written.'));
+            return $this->ports('⚠️ ' . $this->t('Не удалось сохранить настройки порта.', 'Could not save the port settings.'));
         }
-
-        // TT идёт через nginx в upstream-контейнере: client → host:PORT
-        // → DNAT (Docker iptables ИЛИ ручной nftables) → upstream:PORT
-        // → proxy_pass trusttunnel (tt:8443). Меняем listen-порт в
-        // upstream.conf и перезагружаем nginx, чтобы новый порт начал
-        // приниматься без полного recreate. Заодно синхронизируем
-        // TTPORT в .env, чтобы fallback-значение для бота совпадало.
-        if ($container === 'tt') {
-            $listen = ($port > 0 && $port != ($disable['tt'] ?? 0)) ? $port : (int)(getenv('TTPORT') ?: 2443);
-            $this->setUpstreamPortTt($listen);
-            $this->setEnvVar('TTPORT', (string) $listen);
-        }
-
-        // Same architecture as TT: client → host:PORT → DNAT → upstream:PORT
-        // → proxy_pass openvpn (ovpn:1194/udp). Sync upstream listen + .env
-        // fallback. Протоколы — по server.conf (udp, tcp или оба).
-        if ($container === 'ovpn') {
-            $listen = ($port > 0 && $port != ($disable['ovpn'] ?? 0)) ? $port : (int)(getenv('OVPNPORT') ?: 1194);
-            $this->setUpstreamPortOvpn($listen);
-            $this->setEnvVar('OVPNPORT', (string) $listen);
-        }
+        if (isset($env['TTPORT'])) $this->setUpstreamPortTt($env['TTPORT']);
+        if (isset($env['OVPNPORT'])) $this->setUpstreamPortOvpn($env['OVPNPORT']);
 
         $this->applyPortsNow([$container]);
     }
@@ -39215,6 +39271,23 @@ DNS-over-HTTPS with IP:
         return $value >= 1 && $value <= 65535 ? $value : $default;
     }
 
+    private static function manualPortNumber($port): int
+    {
+        $raw = trim((string) $port);
+        return preg_match('~^[0-9]{1,5}$~D', $raw) ? (int) $raw : 0;
+    }
+
+    private function saveManualPort(string $key, int $port): bool
+    {
+        try {
+            $this->withPortEnvironment([$key => $port], static fn() => null);
+            return true;
+        } catch (RuntimeException $error) {
+            $this->send($this->input['chat'], $this->t('Не удалось сохранить порт.', 'Could not save the port.'));
+            return false;
+        }
+    }
+
     public function setEnvVar($key, $value)
     {
         // Контейнер php монтирует корневой .env как /mirror/.env (backupEnvFile).
@@ -39222,7 +39295,8 @@ DNS-over-HTTPS with IP:
         if (!file_exists($f) || !preg_match('~^[A-Z_][A-Z0-9_]*$~', $key)) {
             return false;
         }
-        $content = file_get_contents($f);
+        $content = @file_get_contents($f);
+        if ($content === false) return false;
         $line    = "$key=$value";
         if (preg_match('~^' . preg_quote($key, '~') . '=.*$~m', $content)) {
             $content = preg_replace('~^' . preg_quote($key, '~') . '=.*$~m', $line, $content);
@@ -42971,7 +43045,8 @@ DNS-over-HTTPS with IP:
         $new  = $dual || $this->isOvpnDual() ? 'udp4' : 'tcp4';
         // Строка `proto XXX` генерируется start_ovpn.sh при первом запуске;
         // дальше бот переписывает только её, остальной конфиг не трогаем.
-        if (!preg_match('~^\s*proto\s+\S+~m', (string) file_get_contents($p['srv']))) {
+        $previous = (string) file_get_contents($p['srv']);
+        if (!preg_match('~^\s*proto\s+\S+~m', $previous)) {
             return $this->menu('ovpn');
         }
         if (!$this->ovpnSetBlock('ovpn-dual', $dual ? "local * 1194 udp4\nlocal * 1194 tcp4" : '')) {
@@ -42987,15 +43062,22 @@ DNS-over-HTTPS with IP:
         } elseif (!preg_match('~^\s*explicit-exit-notify\s+~m', $cfg)) {
             $cfg = rtrim($cfg, "\n") . "\nexplicit-exit-notify 1\n";
         }
-        file_put_contents($p['srv'], $cfg);
-        $this->setEnvVar('OVPNPROTO', $new);
+        try {
+            if (@file_put_contents($p['srv'], $cfg) !== strlen($cfg)) throw new RuntimeException('OpenVPN config not written');
+            $this->withPortEnvironment(['OVPNPROTO' => $new], fn() => $this->syncOvpnOverridePort());
+        } catch (Throwable $error) {
+            $restored = @file_put_contents($p['srv'], $previous) === strlen($previous) && $error->getCode() !== self::BACKUP_PARTIAL;
+            $this->send($this->input['chat'], $restored
+                ? $this->t('Не удалось сохранить протокол.', 'Could not save the protocol.')
+                : $this->t('Проверьте настройки OpenVPN. Откат не завершён.', 'Check OpenVPN settings. Rollback incomplete.'));
+            return $this->menu('ovpn');
+        }
         // Перестраиваем #ovpn-port блок upstream.conf с правильным listen —
         // tcp без ключевого слова udp, udp — с ним. Также синхронизируем
         // docker-compose override (ports: ["PORT:1194/proto"]), если задано
         // прямое пробрасывание, иначе клиенты получат не тот транспорт.
         $port = $this->getOvpnPort();
         $this->setUpstreamPortOvpn($port);
-        $this->syncOvpnOverridePort();
         $this->restartOvpn();
         $this->menu('ovpn');
     }
@@ -43010,14 +43092,12 @@ DNS-over-HTTPS with IP:
         }
         // Теги !override сохраняет общая пара чтения и записи: без них
         // docker-compose сольёт ports (tt получит и старый TTPORT, и новый).
-        try { [$c, $overrides] = $this->composeOverrideRead($f); }
-        catch (RuntimeException $error) { error_log('ovpn ports: ' . $error->getMessage()); return; }
+        [$c, $overrides] = $snapshot = $this->composeOverrideRead($f);
         if (!isset($c['services']['ovpn']['ports'][0])) {
             return;
         }
         $c['services']['ovpn']['ports'] = ComposePorts::update($c['services']['ovpn']['ports'], 1194, $this->ovpnListenProtos(), null);
-        try { $this->composeOverrideWrite($f, $c, $overrides); }
-        catch (RuntimeException $error) { error_log('ovpn ports: ' . $error->getMessage()); }
+        $this->composeOverrideWrite($f, $c, $overrides, $snapshot);
     }
 
     public function toggleOvpnIsolation()
@@ -43527,7 +43607,7 @@ DNS-over-HTTPS with IP:
 
     public function setIpsecPort($port, $which, $menu)
     {
-        $port  = (int) $port;
+        $port = self::manualPortNumber($port);
         $ports = $this->ipsecPorts();
         $other = $which === 'ike' ? $ports['natt'] : $ports['ike'];
         if ($port < 1 || $port > 65535 || $port === $other) {
@@ -43536,7 +43616,7 @@ DNS-over-HTTPS with IP:
             return $this->menu($menu);
         }
         $var = $which === 'ike' ? 'IPSECIKEPORT' : 'IPSECNATTPORT';
-        $this->setEnvVar($var, (string) $port);
+        if (!$this->saveManualPort($var, $port)) return $this->menu($menu);
         // setEnvVar меняет только .env: без putenv getenv() до рестарта php
         // отдавал бы старый порт в меню и в сообщении ниже.
         putenv("$var=$port");

@@ -365,13 +365,13 @@ trait BotTurnCall
     {
         $f = $this->composeOverridePath();
         // Неразборчивый файл — отказ до записи (исключение): иначе пропали бы соседние разделы.
-        [$c, $overrides] = $this->composeOverrideRead($f);
+        [$c, $overrides] = $snapshot = $this->composeOverrideRead($f);
         // Решает ключ ports, а не наличие раздела: раздел с одним restart
         // публикации не даёт. Явный пустой список — решение администратора.
         if (is_array($c['services']['turn'] ?? null) && array_key_exists('ports', $c['services']['turn'])) return;
         $c['services']['turn']['ports'] = ['56000:56000/udp'];
         // Порт не записан — модуль не включаем: TURN без публикации бесполезен.
-        try { $this->composeOverrideWrite($f, $c, $overrides); }
+        try { $this->composeOverrideWrite($f, $c, $overrides, $snapshot); }
         catch (RuntimeException $error) { throw new RuntimeException('turn port', 0, $error); }
     }
 
@@ -472,6 +472,7 @@ trait BotTurnCall
     {
         if (!preg_match('~\A[0-9a-f]{8}\z~', $id)) return 'creating';
         $tail = '';
+        $size = 0;
         $file = $this->callDir() . "/state/$id.out";
         if (is_file($file) && ($h = @fopen($file, 'rb'))) {
             $size = (int) @filesize($file);
@@ -489,7 +490,8 @@ trait BotTurnCall
         if ($auth !== false && ($created === false || $auth > $created)) {
             return str_starts_with(substr($run, $auth + 18, 19), 'INVALID_CREDENTIALS') ? 'auth_invalid' : 'auth_expired';
         }
-        if ($start !== false && ($created === false || $exit !== false)) return 'creating';
+        if ($exit !== false || ($start === false && $size > 131072) || ($start !== false && $created === false)) return 'creating';
+        if (str_starts_with($run, "== start\n== supervised\n") && (int) @filemtime($file) < time() - 30) return 'creating';
         // Без отметок (вывод прежней версии) — как раньше, по ссылке.
         return $this->callLink($id) !== '' ? 'ready' : 'creating';
     }

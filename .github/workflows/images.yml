@@ -244,10 +244,13 @@ jobs:
       # действует и закрытый словарь. Задание security повторяет проверку
       # уже опубликованного образа так, как его видит посторонний.
       - name: Секреты в слоях до публикации кандидата
+        id: scan_oci
         run: python3 scripts/ci_scan_layers.py --oci-archive "$RUNNER_TEMP/image.tar"
       - name: Опубликовать проверенный кандидат того же digest
         id: publish
         env:
+          OCI_SCAN_RECEIPT: ${{ steps.scan_oci.outputs.receipt }}
+          OCI_BUILD_DIGEST: ${{ fromJSON(steps.image.outcome == 'success' && steps.image.outputs.metadata || steps.image_retry.outputs.metadata)[matrix.service]['containerimage.digest'] }}
           IMAGE_NAME: ${{ matrix.image }}
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}

@@ -32,6 +32,23 @@ class BackupPreflightBot extends Bot {
 }
 $oldLog=ini_set('error_log',"$root/errors.log"); $failed=[];
 try {
+    foreach (['partial','bad-yaml','bad-write','bad-long'] as $case) {
+        $b = new class($root,$i) extends BackupPreflightBot {
+            public function setEnvVar($key,$value) { return false; }
+            public function verifyBackupServices(array $json): array { return []; }
+            public function requestPortApply(array $services): bool { throw new RuntimeException('unexpected queue'); }
+        };
+        $b->backupEnvFile="$root/ports";
+        $b->backupComposeFile="$root/compose";
+        file_put_contents($b->backupEnvFile,"IPSECNATTPORT=4500\n");
+        $before=$case==='bad-yaml'?"services: [\n":"services:\n  wg:\n    ports: ['51820:51820/udp']\n";
+        file_put_contents($b->backupComposeFile,$before);
+        $entry=$case==='bad-long'?['target'=>'5300-5310','published'=>'6300-6310']:'51821:51820/udp';
+        $env=match($case){'partial'=>['IPSECIKEPORT'=>4500],'bad-write'=>['IPSECIKEPORT'=>5500],default=>[]};
+        file_put_contents($b->update,json_encode(['pac'=>['domain'=>'after.example','language'=>'ru','limitpage'=>5],
+            'ports'=>['services'=>['wg'=>[$entry]],'env'=>$env]]));
+        if ($b->importFile($b->update) || $b->writes || file_get_contents($b->backupComposeFile)!==$before) $failed[]=$case;
+    }
     $pair=backupPkiFixture();
     $pki=['pki/ca.crt'=>$pair['ca'],'pki/issued/server.crt'=>$pair['server'],'pki/private/server.key'=>$pair['key'],'server.conf'=>'fixture'];
     $cases=[

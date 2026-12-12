@@ -187,6 +187,18 @@ class ComponentsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 components.nvd_findings('f5:nginx', '1.23.1')
 
+    def test_duplicate_nvd_pages_and_incomplete_release_notes_fail(self):
+        first = {'startIndex': 0, 'totalResults': 2, 'vulnerabilities': [cve('CVE-1', 'MEDIUM')]}
+        with patch.object(components, 'fetch', side_effect=[first, dict(first, startIndex=1)]), patch.object(ci_retry.time, 'sleep'):
+            with self.assertRaises(ValueError):
+                components.nvd_findings('f5:nginx', '1.23.1')
+        for item in ({}, None, {'tag_name': 'v2.0.0'}, {'tag_name': 'v2.0.0', 'body': []}):
+            with self.subTest(item=item), patch.object(components, 'fetch', return_value=[item]), self.assertRaises(ValueError):
+                components.release_notes_findings('example/demo', 'v1.0.0', '', None)
+        for body in (None, ''):
+            with patch.object(components, 'fetch', return_value=[{'tag_name': 'v2.0.0', 'body': body}]):
+                self.assertEqual(components.release_notes_findings('example/demo', 'v1.0.0', '', None), [])
+
     def test_nvd_does_not_silently_scan_a_different_version(self):
         with patch.object(components, 'fetch') as fetch, self.assertRaises(ValueError):
             components.nvd_findings('f5:nginx', '1.23.1-rc.2')

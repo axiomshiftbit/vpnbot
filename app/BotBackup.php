@@ -589,7 +589,7 @@ trait BotBackup
             || !is_array($ports['services'] ?? null) || array_diff(array_keys($ports['services']), self::BACKUP_PORT_SERVICES)) throw $invalid();
         // Номер или диапазон «a-b»: 1–65535, a ≤ b; число портов в диапазоне — для сверки сторон.
         $range = static function ($v): ?int {
-            if (!is_scalar($v) || !preg_match('~\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z~D', (string) $v, $m)) return null;
+            if ((!is_int($v) && !is_string($v)) || !preg_match('~\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z~D', (string) $v, $m)) return null;
             $a = (int) $m[1]; $b = (int) ($m[2] ?? $m[1]);
             return $a >= 1 && $b <= 65535 && $a <= $b ? $b - $a + 1 : null;
         };
@@ -604,14 +604,14 @@ trait BotBackup
                     // [HOST:][PUBLISHED:]TARGET[/PROTO], HOST — IPv4 или [IPv6] (короткая запись Compose).
                     if (!preg_match('~\A(?:(\[[0-9A-Fa-f:.]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):)?(?:([0-9-]+):)?([0-9-]+)(?:/(?:tcp|udp))?\z~D', $entry, $m)) throw $invalid();
                     $host = $m[1] ?? '';
-                    if ($host !== '' && !filter_var(trim($host, '[]'), FILTER_VALIDATE_IP, $host[0] === '[' ? FILTER_FLAG_IPV6 : FILTER_FLAG_IPV4)) throw $invalid();
+                    if ($host !== '' && (($m[2] ?? '') === '' || !filter_var(trim($host, '[]'), FILTER_VALIDATE_IP, $host[0] === '[' ? FILTER_FLAG_IPV6 : FILTER_FLAG_IPV4))) throw $invalid();
                     $published = ($m[2] ?? '') !== '' ? $range($m[2]) : null;
                     if ((($m[2] ?? '') !== '' && $published === null) || !$pair($published, $range($m[3]))) throw $invalid();
-                } elseif (!is_array($entry) || !isset($entry['target']) || array_diff(array_keys($entry), ['target', 'published', 'protocol', 'host_ip', 'mode'])
-                    || !$port($entry['target']) || (isset($entry['published']) && !$pair($range($entry['published']), $range($entry['target'])))
+                } elseif (!is_array($entry) || !isset($entry['target']) || in_array(null, $entry, true) || array_diff(array_keys($entry), ['target', 'published', 'protocol', 'host_ip', 'mode'])
+                    || $range($entry['target']) !== 1 || str_contains((string) $entry['target'], '-') || (isset($entry['published']) && !$pair($range($entry['published']), $range($entry['target'])))
                     || (isset($entry['published']) && !$port($entry['published']))
                     || (isset($entry['protocol']) && !in_array($entry['protocol'], ['tcp', 'udp'], true))
-                    || (isset($entry['host_ip']) && !filter_var($entry['host_ip'], FILTER_VALIDATE_IP))
+                    || (isset($entry['host_ip']) && (!is_string($entry['host_ip']) || !filter_var($entry['host_ip'], FILTER_VALIDATE_IP)))
                     || (isset($entry['mode']) && !in_array($entry['mode'], ['host', 'ingress'], true))) throw $invalid();
             }
         }
@@ -638,11 +638,34 @@ trait BotBackup
         return $ports;
     }
 
-    /** Writes the saved port bindings; like the port menu, the host recreates only the affected containers.
-     *  A service missing from the section keeps this server's binding; null removes the custom one.
-     *  Returns unchanged, queued (the host applies the request) or manual (written, but the apply
-     *  request was refused: the owner presses Restart). Any failed write is an exception. */
-    private function restoreBackupPorts(array $ports): string
+    /** Keep the mounted files in place. Roll back earlier variable writes if any step fails. */
+    private function withPortEnvironment(array $values, callable $apply, ?string $expected = null): ?string
+    {
+        if (!$values) { $apply(); return null; }
+        $h = @fopen($this->backupEnvFile, 'r+');
+        if (!$h) throw new RuntimeException('Port file unavailable');
+        try {
+            if (!flock($h, LOCK_EX) || ($before = stream_get_contents($h)) === false
+                || ($expected !== null && $expected !== $before)) throw new RuntimeException('Port file changed');
+            try {
+                foreach ($values as $key => $value) {
+                    if ($this->setEnvVar($key, (string) $value) !== true) throw new RuntimeException('Port not written');
+                }
+                if (!rewind($h) || ($saved = stream_get_contents($h)) === false) throw new RuntimeException('Port file unreadable');
+                $apply();
+                return $saved;
+            } catch (Throwable $error) {
+                if ((!rewind($h) || stream_get_contents($h) !== $before) && !self::replaceLockedFile($h, $before)) {
+                    throw new RuntimeException('Port rollback failed', self::BACKUP_PARTIAL);
+                }
+                throw $error;
+            }
+        } finally { fclose($h); }
+    }
+
+    /** Validate and persist the port section before changing any other backup section.
+     *  The host must only see the apply request after the other services are ready. */
+    private function stageBackupPorts(array $ports, ?callable &$undo): callable
     {
         $this->validateBackupPorts($ports);
         // Неразборчивый файл — исключение до любой записи.
@@ -674,25 +697,40 @@ trait BotBackup
             if (($compose['services'][$service]['ports'] ?? null) != ($now['services'][$service]['ports'] ?? null)
                 || isset($overrides[$service]) !== isset($nowOverrides[$service])) $services[] = $service;
         }
-        $changed = false;
-        if ($compose != $now || $overrides != $nowOverrides) {
-            $this->composeOverrideWrite($this->backupComposeFile, $compose, $overrides);
-            $changed = true;
-        }
+        $values = [];
         foreach ($ports['env'] ?? [] as $key => $value) {
             if (preg_match('~^' . $key . '=' . $value . '\s*$~m', $env)) continue;
-            // Окружение процесса, upstream и очередь — только после подтверждённой записи.
-            if ($this->setEnvVar($key, (string) $value) !== true) throw new RuntimeException("$key not written");
-            // Меню и ссылки читают порт через getenv() до перезапуска php.
-            putenv("$key=$value");
-            if ($key === 'TTPORT') $this->setUpstreamPortTt($value);
-            elseif ($key === 'OVPNPORT') $this->setUpstreamPortOvpn($value);
+            $values[$key] = $value;
             $services[] = self::BACKUP_PORT_ENV_SERVICE[$key];
-            $changed = true;
         }
-        if (!$changed) return 'unchanged';
-        // Изменились только разделы вне перечисленных сервисов — пересоздаём всё.
-        if (!$services) $services = self::BACKUP_PORT_SERVICES;
-        return $this->queuePortApply(array_values(array_unique($services))) ? 'queued' : 'manual';
+        $write = $compose !== $now || $overrides != $nowOverrides;
+        if (!$write && !$values) return static fn() => 'unchanged';
+        $file = $this->backupComposeFile;
+        $saved = $this->withPortEnvironment($values, function () use ($write, $file, $compose, $overrides, $now, $nowOverrides) {
+            if ($write) $this->composeOverrideWrite($file, $compose, $overrides, [$now, $nowOverrides]);
+        }, $env);
+        $undo = function () use ($write, $file, $compose, $overrides, $now, $nowOverrides, $saved, $env) {
+            if ($write) $this->composeOverrideWrite($file, $now, $nowOverrides, [$compose, $overrides]);
+            if ($saved === null) return;
+            $h = @fopen($this->backupEnvFile, 'r+');
+            try {
+                if (!$h || !flock($h, LOCK_EX) || stream_get_contents($h) !== $saved || !self::replaceLockedFile($h, $env)) {
+                    throw new RuntimeException('Port rollback failed', self::BACKUP_PARTIAL);
+                }
+            } finally { if ($h) fclose($h); }
+        };
+        return function () use ($values, $services) {
+            foreach ($values as $key => $value) {
+                putenv("$key=$value");
+                if ($key === 'TTPORT') $this->setUpstreamPortTt($value);
+                elseif ($key === 'OVPNPORT') $this->setUpstreamPortOvpn($value);
+            }
+            return $this->queuePortApply(array_values(array_unique($services ?: self::BACKUP_PORT_SERVICES))) ? 'queued' : 'manual';
+        };
+    }
+
+    private function restoreBackupPorts(array $ports): string
+    {
+        return $this->stageBackupPorts($ports, $undo)();
     }
 }

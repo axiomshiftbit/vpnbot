@@ -51,6 +51,11 @@ class SecretScanOrderTest(unittest.TestCase):
         pulls = [i for i, run in enumerate(runs) if 'docker pull' in run]
         self.assertLess(steps.index(bakes[1]), scan)
         self.assertLess(scan, push)
+        self.assertEqual(steps[scan]['id'], 'scan_oci')
+        self.assertIn('steps.scan_oci.outputs.receipt', steps[push]['env']['OCI_SCAN_RECEIPT'])
+        build = steps[push]['env']['OCI_BUILD_DIGEST']
+        for field in ('steps.image.outputs.metadata', 'steps.image_retry.outputs.metadata', 'matrix.service', 'containerimage.digest'):
+            self.assertIn(field, build)
         self.assertTrue(pulls and min(pulls) > push, 'candidate is pulled before it is published')
         self.assertNotIn('if', steps[scan])
         self.assertNotIn('continue-on-error', steps[scan])

@@ -31,6 +31,8 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
+from contextlib import contextmanager
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -378,16 +380,33 @@ def scan_image(ref, allowed, private=None):
     return scan_descriptors([{'digest': digest}], open_blob, allowed, private, retry=(OSError, http.client.HTTPException))
 
 
-def scan_archive(path, allowed, private=None):
+@contextmanager
+def archive_snapshot(path):
+    """Read the same private copy that was hashed even if the input is replaced."""
+    digest = hashlib.sha256()
+    with tempfile.TemporaryFile(dir=os.environ.get('RUNNER_TEMP')) as copy:
+        with open(path, 'rb') as source:
+            while block := source.read(1024 * 1024):
+                digest.update(block)
+                copy.write(block)
+        copy.seek(0)
+        with tarfile.open(fileobj=copy, mode='r:') as archive:
+            yield archive, digest.hexdigest()
+
+
+def scan_archive(path, allowed, private=None, receipt=None):
     """Образ из локального OCI-архива (buildx output type=oci) — до публикации в реестре."""
-    with tarfile.open(path, 'r:') as archive:
+    if receipt is not None:
+        receipt.clear()
+    with archive_snapshot(path) as (archive, checksum):
         def member(name):
             item = archive.getmember(name)
             if not item.isfile():
                 raise ValueError('unexpected archive entry')
             return archive.extractfile(item)
 
-        index = json.loads(member('index.json').read())
+        with member('index.json') as stream:
+            index = json.load(stream)
         if index.get('schemaVersion') != 2 or not index.get('manifests'):
             raise ValueError('not an OCI image archive')
 
@@ -396,7 +415,12 @@ def scan_archive(path, allowed, private=None):
             if algorithm != 'sha256' or not re.fullmatch('[0-9a-f]{64}', value):
                 raise ValueError('unsupported digest')
             return member(f'blobs/sha256/{value}')
-        return scan_descriptors(index['manifests'], open_blob, allowed, private)
+        if receipt is not None and len(index['manifests']) != 1:
+            raise ValueError('expected exactly one manifest')
+        found, count = scan_descriptors(index['manifests'], open_blob, allowed, private)
+        if receipt is not None and not found:
+            receipt.update(sha256=checksum, digest=index['manifests'][0]['digest'])
+        return found, count
 
 
 def shown(path, private):
@@ -417,7 +441,15 @@ def main(arguments):
         return 1 if found else 0
     if arguments[:1] == ['--oci-archive']:
         # Проверка до публикации: архив сборки, а не тег в реестре.
-        found, layers = scan_archive(arguments[1], allowed, private)
+        receipt = {}
+        found, layers = scan_archive(arguments[1], allowed, private, receipt)
+        if not found:
+            line = 'receipt=' + json.dumps(receipt, separators=(',', ':'))
+            if os.environ.get('GITHUB_OUTPUT'):
+                with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                    print(line, file=output)
+            else:
+                print(line)
         for kind, path, where in found:
             print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
         print(f'Layer gate: {len(found)} findings in {layers} layers of the local archive')

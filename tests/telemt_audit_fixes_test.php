@@ -359,6 +359,8 @@ try {
     $c = yaml_parse(file_get_contents("$root/compose"));
     $check(!isset($c['services']['telemt']['ports']) && $c['services']['telemt']['restart'] === 'always', 'T13: 0 снимает только публикацию');
     file_put_contents("$root/compose", "services:\n  tt:\n    restart: always\n");
+    $b->backupEnvFile = "$root/port-vars";
+    file_put_contents($b->backupEnvFile, "TTPORT=2443\n");
     $b->setPort('9443', 'tt');
     $check(str_contains(file_get_contents("$root/compose"), "ports: !override"), 'T13: !override ставится и после соседнего ключа');
     file_put_contents("$root/compose", "services:\n  hy:\n    ports:\n      - 5443:443/udp\n");

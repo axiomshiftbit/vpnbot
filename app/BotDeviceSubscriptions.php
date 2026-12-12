@@ -150,23 +150,26 @@ trait BotDeviceSubscriptions
     }
 
     /** Commands, buttons and ForceReply answers share one navigable message in this private chat. */
-    private function deviceView(string $chat, string $text, ?array $buttons = null): void
+    private function deviceView(string $chat, string $text, ?array $buttons = null): ?bool
     {
         $buttons ??= [$this->deviceBack('dev:list')];
         $source = (int) ($this->input['message_id'] ?? 0);
         $fromButton = !empty($this->input['callback']);
         $anchor = $this->chatMenuAnchor($chat);
-        // An explicit /devices can reopen an ordinary owner's chat after they cleared its history.
-        if (!$this->admin && !$fromButton && !$this->replyMenuEdit && self::deviceCommandText((string) ($this->input['message'] ?? '')) === '/devices') $anchor = 0;
+        // A successful edit may be invisible after the user cleared their history.
+        if (!$fromButton && !$this->replyMenuEdit && in_array(self::deviceCommandText((string) ($this->input['message'] ?? '')), ['/device', '/devices'], true)) $anchor = 0;
         // A decision can arrive before the HTTP worker has saved the notice ID. Give a chat
         // without an anchor its own menu so late cleanup can safely delete the notice.
         $decision = preg_match('~^dev:[ad]:~', (string) ($this->input['callback'] ?? ''));
         $target = $anchor ?: ((($fromButton && !$decision) || $this->replyMenuEdit) ? $source : 0);
         $result = $target ? $this->update($chat, $target, $text, $buttons) : $this->send($chat, $text, button: $buttons);
         // Only discard the triggering command or old notification after the menu is known to be visible.
-        if ($source && $source !== $target && !$this->replyMenuEdit && (!empty($result['ok']) || stripos((string) ($result['description'] ?? ''), 'not modified') !== false)) {
-            $this->delete($chat, $source);
-        }
+        $visible = !empty($result['ok']) || stripos((string) ($result['description'] ?? ''), 'not modified') !== false;
+        if ($visible && $source && $source !== $target && !$this->replyMenuEdit) $this->delete($chat, $source);
+        if ($visible) return true;
+        // 4xx is a confirmed rejection. An ambiguous transport failure may have delivered the link.
+        $code = (int) ($result['error_code'] ?? 0);
+        return $code >= 400 && $code < 500 ? false : null;
     }
 
     private function devicePage(array $devices, int $page, int $size, string $command): array
@@ -378,6 +381,27 @@ trait BotDeviceSubscriptions
         });
     }
 
+    private function notifyDeviceGrant(string $slot, string $owner, string $name, bool $created): void
+    {
+        // Claim a due retry under the same lock as allocation. Legacy places have no retry.
+        if (!$created && !$this->deviceLock(function () use ($slot) {
+            $x = $this->deviceState();
+            if (($x['vpnbot_devices'][$slot]['grant_retry'] ?? PHP_INT_MAX) > time()) return false;
+            unset($x['vpnbot_devices'][$slot]['grant_retry']);
+            $this->saveXray($x);
+            return true;
+        })) return;
+        $result = $this->send($owner, $this->t('Администратор выделил место для устройства «', 'The administrator allocated a device place “') . self::esc($name)
+            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'));
+        if (($result['ok'] ?? null) !== false) return;
+        $this->deviceLock(function () use ($slot, $owner, $result) {
+            $x = $this->deviceState();
+            if (($x['vpnbot_devices'][$slot]['owner'] ?? null) !== $owner) return;
+            $x['vpnbot_devices'][$slot]['grant_retry'] = time() + max(0, (int) ($result['parameters']['retry_after'] ?? 0));
+            $this->saveXray($x);
+        });
+    }
+
     private function ownedDevice(array $x, string $slot): array
     {
         $d = $x['vpnbot_devices'][$slot] ?? [];
@@ -572,11 +596,11 @@ trait BotDeviceSubscriptions
         if (in_array($d['state'], ['invited','pending'], true) && $d['expires'] > time()) throw new RuntimeException('Invitation already pending');
     }
 
-    public function deviceInvite(string $slot, string $kind, string $recipient = ''): string
+    public function deviceInvite(string $slot, string $kind, string $recipient = '', ?string &$issuedHash = null): string
     {
         if ($kind !== 'age' && !self::deviceUsesHwid($kind)) throw new InvalidArgumentException('Invalid device type');
         $expired = null;
-        $link = $this->deviceLock(function () use ($slot, $kind, $recipient, &$expired) {
+        $link = $this->deviceLock(function () use ($slot, $kind, $recipient, &$expired, &$issuedHash) {
             $x = $this->deviceState(); $d = $this->ownedDevice($x, $slot);
             $this->checkDeviceInvite($d, $kind);
             if (in_array($kind, ['age', 'prizrak'], true)) DeviceProfileCrypto::encrypt('', $recipient);
@@ -586,6 +610,7 @@ trait BotDeviceSubscriptions
             $d['kind'] = $kind;
             if ($kind === 'prizrak') $d['age_recipient'] = $recipient;
             $import = $this->issueDeviceLink($d, $slot);
+            $issuedHash = $d['token_hash'];
             $d['expires'] = time() + ($this->admin ? self::DEVICE_ADMIN_INVITE_TTL : self::DEVICE_INVITE_TTL);
             if ($kind === 'age') {
                 $d['binding'] = $recipient;
@@ -599,6 +624,22 @@ trait BotDeviceSubscriptions
         });
         $this->dismissDeviceNotice($expired);
         return $link;
+    }
+
+    private function deliverDeviceInvite(string $owner, string $slot, string $hash, string $link, string $text): void
+    {
+        if ($this->deviceView($owner, $text, [$this->deviceBack('dev:place:' . $slot)]) !== false) {
+            $this->deviceSendQr($owner, $link, (string) ($this->deviceState()['vpnbot_devices'][$slot]['name'] ?? ''));
+            return;
+        }
+        $this->deviceLock(function () use ($slot, $hash) {
+            $x = $this->deviceState();
+            $d = $this->ownedDevice($x, $slot);
+            // A newer invitation or a claim made while Telegram replied must survive.
+            if (($d['token_hash'] ?? '') !== $hash || $d['state'] !== ($d['kind'] === 'age' ? 'pending' : 'invited')) return;
+            $x['vpnbot_devices'][$slot] = self::deviceIdle($d);
+            $this->saveXray($x);
+        });
     }
 
     /** Retry an interrupted apply with a fresh credential, keeping HTTP closed until Xray confirms. */
@@ -1011,16 +1052,12 @@ trait BotDeviceSubscriptions
                         $this->deviceView($owner, $problem, [$this->deviceBack('/deviceAdmin')]);
                         return true;
                     }
-                    $this->allocateDevice($m[1], $name, $relay, false, $created);
+                    $slot = $this->allocateDevice($m[1], $name, $relay, false, $created);
                     $route = $relay === '' ? $this->t('основной сервер', 'main server') : self::esc($relay);
                     $status = $created ? $this->t('Место выделено', 'Place allocated') : $this->t('Место уже выделено', 'Place already allocated');
                     $this->deviceView($owner, $status . ' · ' . self::esc($name) . ' · ' . $route . ' · ID <code>' . $m[1] . '</code>. '
                         . $this->t('Владелец открывает /devices в личном чате с ботом.', 'The owner opens /devices in a private chat with the bot.'), [$this->deviceBack('/deviceAdmin')]);
-                    if ($created && $m[1] !== $owner) {
-                        // Telegram delivers this only after the owner has started the bot.
-                        $this->send($m[1], $this->t('Администратор выделил место для устройства «', 'The administrator allocated a device place “') . self::esc($name)
-                            . $this->t('». Откройте /devices, чтобы подключить его.', '”. Open /devices to connect it.'));
-                    }
+                    if ($m[1] !== $owner) $this->notifyDeviceGrant($slot, $m[1], $name, $created);
                 } elseif (preg_match('~^dev:x:([a-f0-9]{16})(?::([oa])(\d+)(?::([a-f0-9]{16}))?)?$~D', $cmd, $m)) {
                     $this->deviceRemove($m[1], $m[2] ?? 'a', (int) ($m[3] ?? 0), $m[4] ?? '');
                 } else {
@@ -1059,25 +1096,23 @@ trait BotDeviceSubscriptions
                         . "\n" . $this->publicAgeKeyHint() . "\n" . $this->publicAgeKeyCommand('deviceage', $m[2]), [$this->deviceBack('dev:place:' . $m[2])]);
                 } else {
                     $kind = match ($m[1]) { 'h' => 'happ', 'j' => 'happconfig', default => 'hwid' };
-                    $link = $this->deviceInvite($m[2], $kind);
+                    $link = $this->deviceInvite($m[2], $kind, '', $issuedHash);
                     $hint = in_array($kind, ['happ', 'happconfig'], true) ? $this->t('Happ получает персональную ссылку crypt4 локальной генерации. Профиль загружается напрямую с бота по HTTPS.', 'Happ uses a locally generated crypt4 link. The profile downloads directly from the bot over HTTPS.') . "\n" : '';
-                    $this->deviceView($owner, $hint . $this->t('Включите отправку HWID и откройте ссылку на устройстве. В течение ', 'Enable HWID and open this link on the device. Within ') . $this->deviceTtlText()
+                    $this->deliverDeviceInvite($owner, $m[2], $issuedHash, $link, $hint . $this->t('Включите отправку HWID и откройте ссылку на устройстве. В течение ', 'Enable HWID and open this link on the device. Within ') . $this->deviceTtlText()
                         . $this->t(' подтвердите устройство: придёт сообщение «Новый запрос устройства», либо откройте /devices. Затем обновите подписку. Знаете HWID — нажмите в /devices «Привязать HWID заранее».', ' approve the device from the “New device request” message or in /devices. Then refresh the subscription. If you know the HWID, use “Pre-bind HWID” in /devices.')
-                        . "\n" . $this->deviceImportText($link), [$this->deviceBack('dev:place:' . $m[2])]);
-                    $this->deviceSendQr($owner, $link, (string) ($this->deviceState()['vpnbot_devices'][$m[2]]['name'] ?? ''));
+                        . "\n" . $this->deviceImportText($link));
                 }
                 return true;
             }
             if (preg_match('~^/device(age|prizrak) ([a-f0-9]{16}) (' . DeviceProfileCrypto::RECIPIENT . ')$~D', $cmd, $m)) {
-                $link = $this->deviceInvite($m[2], $m[1], $m[3]);
+                $link = $this->deviceInvite($m[2], $m[1], $m[3], $issuedHash);
                 $hint = $m[1] === 'prizrak'
                     ? $this->t('В Prizrak-Box включите HWID. При добавлении профиля вставьте адрес «Для ручного импорта по HTTPS» в поле URL, а в поле со значком ключа слева внизу вставьте целиком Age Secret Key из той же пары, публичный ключ которой вы отправили боту. Сохраните ссылку до подтверждения. После первого запроса подтвердите устройство в /devices в течение ', 'Enable HWID in Prizrak-Box. When adding the profile, paste the manual HTTPS import address into the URL field and use the key icon at the bottom left to enter the entire Age Secret Key paired with the public key you sent to the bot. Keep the URL until approval. After the first request, approve the device in /devices within ')
                     : $this->t('Подтвердите запрос на этот публичный ключ в /devices в течение ', 'Approve the request for this public key in /devices within ');
                 $hint .= $this->deviceTtlText() . ($m[1] === 'prizrak'
                     ? $this->t('. Обновите подписку. Если профиль не сохранился, добавьте его ещё раз по той же ссылке.', '. Refresh the subscription. If the profile was not saved, add it again with the same URL.')
                     : $this->t('. В настройках HTTP-провайдера Mihomo укажите эту ссылку в поле <code>url</code>, а свой секретный ключ — в <code>age-secret-key</code>.', '. In your Mihomo HTTP provider settings, put this URL in <code>url</code> and your secret key in <code>age-secret-key</code>.'));
-                $this->deviceView($owner, $hint . "\n" . $this->deviceImportText($link), [$this->deviceBack('dev:place:' . $m[2])]);
-                $this->deviceSendQr($owner, $link, (string) ($this->deviceState()['vpnbot_devices'][$m[2]]['name'] ?? ''));
+                $this->deliverDeviceInvite($owner, $m[2], $issuedHash, $link, $hint . "\n" . $this->deviceImportText($link));
                 return true;
             } elseif (preg_match('~^/(deviceage|deviceprizrak)(?: |$)~D', $cmd, $m)) {
                 $args = explode(' ', $cmd, 3);

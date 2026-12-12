@@ -208,6 +208,7 @@ def nvd_findings(cpe, version):
     name = f'cpe:2.3:a:{cpe}:{clean}:*:*:*:*:*:*:*'
     key = os.environ.get('NVD_API_KEY') or None
     findings, start, total = [], 0, None
+    seen = set()
     while True:
         query = urllib.parse.urlencode({'cpeName': name, 'resultsPerPage': 500, 'startIndex': start})
         # Без ключа NVD принимает пять запросов за тридцать секунд.
@@ -219,8 +220,14 @@ def nvd_findings(cpe, version):
         if (type(total) is not int or not isinstance(rows, list) or data.get('startIndex') != start
                 or data.get('totalResults') != total or start + len(rows) > total):
             raise ValueError('unexpected NVD response')
-        findings.extend((item['cve']['id'], severity(item['cve'])) for item in rows
-                        if item['cve'].get('vulnStatus') != 'Rejected')
+        for item in rows:
+            cve = item.get('cve') if isinstance(item, dict) else None
+            ident = cve.get('id') if isinstance(cve, dict) else None
+            if not isinstance(ident, str) or not ident.strip() or ident in seen:
+                raise ValueError('missing or duplicate NVD identifier')
+            seen.add(ident)
+            if cve.get('vulnStatus') != 'Rejected':
+                findings.append((ident, severity(cve)))
         start += len(rows)
         if start == total:
             return sorted(findings)
@@ -360,13 +367,17 @@ def release_notes_findings(repo, version, prefix, token):
         if not isinstance(data, list):
             raise ValueError('unexpected releases response')
         for item in data:
-            tag = item.get('tag_name') or ''
+            tag = item.get('tag_name') if isinstance(item, dict) else None
+            if not isinstance(tag, str) or not tag.strip():
+                raise ValueError('missing release tag')
             if item.get('prerelease') or item.get('draft') or not tag.startswith(prefix) or not numbers(tag) \
                     or re.search(r'(?i)(rc|beta|alpha|pre|dev)', tag.removeprefix(prefix)):
                 continue
             if numbers(tag) <= current:
                 continue
-            notes = item.get('body') or ''
+            if 'body' not in item or not isinstance(item['body'], (str, type(None))):
+                raise ValueError('missing or invalid release notes')
+            notes = item['body'] or ''
             if RELEASE_SECURITY.search(notes):
                 idents = sorted({ident[:4].upper() + ident[4:].lower() for ident in RELEASE_IDENT.findall(notes)}) or ['security fix in ' + tag]
                 found += [(ident, 'HIGH', True) for ident in idents]

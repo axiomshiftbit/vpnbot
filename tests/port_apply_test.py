@@ -102,6 +102,14 @@ class PortApplyTests(unittest.TestCase):
         self.assertEqual(state['results']['wg']['state'], 'applied')
         self.assertEqual(state['results']['wg']['ports'], [['', '51999', 51820, 'udp']])
 
+    def test_address_only_change_is_checked_before_recreate(self):
+        old = dict(host_ip='127.0.0.1', target=51820, published='51820', protocol='udp')
+        fake = FakeDocker({'wg': [old | {'host_ip':'127.0.0.2'}]}, {'wg':[old]})
+        self.request(['wg'])
+        probe = self.run_apply(fake, free=False)
+        self.assertEqual(probe.call_args.args[0], {('127.0.0.2', '51820', 51820, 'udp')})
+        self.assertFalse(any(c[0][:1] == ['up'] for c in fake.calls))
+
     def test_same_request_is_processed_once(self):
         fake = FakeDocker({'wg': [{'target': 51820, 'published': '51999', 'protocol': 'udp'}]},
                           {'wg': [{'target': 51820, 'published': '51820', 'protocol': 'udp'}]})

@@ -81,29 +81,25 @@ LINK_RE='^(https://|wbstream://)[A-Za-z0-9._~:/?#=&%+-]{1,255}$'
 # начинается заново с отметки текущего запуска. «== start» и «== exit» —
 # границы запуска: бот считает звонок готовым только внутри живого запуска.
 redact() {
-    awk -v out="$1" -v id="$2" -v max=65536 '
-    function hide(s,   n, i, k) {
-        gsub(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t"<>]+/, "<link>", s)
-        n = split("token call_id peer_id room_id room key-source join_link conference media_server", k, " ")
-        for (i = 1; i <= n; i++) {
-            gsub(k[i] "=\"[^\"]*\"", k[i] "=<hidden>", s)
-            gsub(k[i] "=[^ \t,]+", k[i] "=<hidden>", s)
-            gsub(k[i] ": *[^ \t,]+", k[i] ": <hidden>", s)
-        }
-        return s
+    # Сохраняем только известные события. Произвольная строка может содержать
+    # данные входа в любом формате. Оставляем запас для записи об остановке.
+    LC_ALL=C awk -v out="$1" -v id="$2" '
+    function begin_run() {
+        close(out)
+        printf "== start\n== supervised\n" > out
+        fflush(out)
+        size = 23
     }
-    # При переполнении последняя строка состояния (звонок создан, отказ входа)
-    # переносится в новый файл: иначе живой звонок выглядел бы «создаётся».
-    function put(s) {
-        if (size + length(s) + 1 > max) {
-            close(out); printf "== start\n" > out; size = 9
-            if (keep != "") { print keep >> out; size += length(keep) + 1 }
-        }
-        print s >> out; fflush(out); size += length(s) + 1
-        if (s ~ /CALL CREATED|STATUS:AUTH_ERROR:/) keep = s
+    BEGIN { begin_run() }
+    {
+        if ($0 ~ /CALL CREATED/) event = "CALL CREATED"
+        else if ($0 ~ /STATUS:AUTH_ERROR:INVALID_CREDENTIALS/) event = "STATUS:AUTH_ERROR:INVALID_CREDENTIALS"
+        else if ($0 ~ /STATUS:AUTH_ERROR:/) event = "STATUS:AUTH_ERROR:SESSION_EXPIRED"
+        else next
+        if (size + length(event) + 1 > 65504) begin_run()
+        print event >> out; fflush(out); size += length(event) + 1
+        print "call " id ": " event > "/dev/stderr"; fflush("/dev/stderr")
     }
-    BEGIN { printf "== start\n" >> out; fflush(out); size = 9; while ((getline l < out) > 0) size += length(l) + 1; close(out) }
-    { line = hide($0); put(line); print "call " id ": " line > "/dev/stderr"; fflush("/dev/stderr") }
     '
 }
 
@@ -117,9 +113,22 @@ current_link() {
 # Устройство живёт в своём цикле: отказ одного не рвёт звонки остальных,
 # пауза перед повтором тоже своя. TERM останавливает creator устройства.
 run_device() {
-    id=$1 fresh=1 delay=$TICK child= filter=
+    id=$1 delay=$TICK child= filter=
     link_file="$STATE/$id.link" out="$STATE/$id.out" pipe="$STATE/.$id.pipe"
-    trap '[ -n "$child" ] && kill "$child" 2>/dev/null; [ -n "$child" ] && wait "$child" 2>/dev/null; [ -n "$filter" ] && wait "$filter" 2>/dev/null; rm -f "$pipe"; exit 0' TERM INT
+    trap '
+        trap "" TERM INT
+        if [ -n "$child" ]; then
+            kill "$child" 2>/dev/null
+            wait "$child" 2>/dev/null
+        fi
+        if [ -n "$filter" ]; then
+            [ -n "$child" ] || kill "$filter" 2>/dev/null
+            wait "$filter" 2>/dev/null
+            printf "== exit 143\\n" >> "$out"
+        fi
+        rm -f "$pipe"
+        exit 0
+    ' TERM INT
     while :; do
         link=$(current_link "$link_file")
         if [ -n "$link" ]; then
@@ -130,9 +139,7 @@ run_device() {
         set -- --cookies "$cookies" --write-file "$link_file" --resources "$resources"
         [ -n "$link" ] && set -- "$@" "$flag" "$link"
         echo "call: device $id"
-        # Новые настройки или cookies начинают файл состояния заново.
-        [ "$fresh" = 1 ] && : > "$out"
-        fresh=0
+        : > "$out"
         rm -f "$pipe"; mkfifo "$pipe" || return 1
         redact "$out" "$id" < "$pipe" &
         filter=$!
@@ -141,9 +148,10 @@ run_device() {
         child=$!
         wait "$child"; code=$?
         child=
-        wait "$filter"; filter=
+        wait "$filter"
         rm -f "$pipe"
         printf '== exit %s\n' "$code" >> "$out"
+        filter=
         # Creator падает при истёкших cookies или запрете платформы: пауза растёт
         # до 5 минут, чтобы не долбить API с адреса сервера (риск блокировки
         # аккаунта). После долгой работы — снова короткая.
@@ -162,6 +170,7 @@ stop_all() {
 trap 'stop_all; exit 0' TERM INT
 
 start_all() {
+    ids=
     platform=$(jq -r '.platform // ""' "$CONFIG" 2>/dev/null)
     case "$platform" in
         vk) bin=headless-vk-creator; flag=--vk-link ;;
@@ -198,6 +207,12 @@ while :; do
         sleep "$TICK" &
         wait $!
         [ "$(stamp)" = "$current" ] || break
+        # Пока цикл жив, обновляем время даже молчащего creator.
+        set -- $pids
+        for id in $ids; do
+            kill -0 "$1" 2>/dev/null && touch -c "$STATE/$id.out"
+            shift
+        done
     done
     stop_all
 done

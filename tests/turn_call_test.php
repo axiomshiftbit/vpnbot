@@ -210,6 +210,15 @@ file_put_contents("$root/config/call/state/abcdef01.out", "\n  CALL CREATED\n", 
 $check($bot->callDeviceState('abcdef01') === 'ready', 'a later successful start clears the error');
 file_put_contents("$root/config/call/state/abcdef01.out", str_repeat('x', 200000) . "STATUS:AUTH_ERROR:SESSION_EXPIRED\n");
 $check($bot->callDeviceState('abcdef01') === 'auth_expired', 'a large output is read from its tail');
+file_put_contents("$root/config/call/state/abcdef01.out", "== start\n  CALL CREATED\n" . str_repeat('x', 140000) . "\n== exit 0\n");
+$check($bot->callDeviceState('abcdef01') === 'creating', 'a truncated run does not fall back to a saved link');
+file_put_contents("$root/config/call/state/abcdef01.out", "== start\n== supervised\nCALL CREATED\n");
+touch("$root/config/call/state/abcdef01.out", time() - 90);
+clearstatcache();
+$check($bot->callDeviceState('abcdef01') === 'creating', 'a stale supervisor heartbeat cannot confirm a live call');
+touch("$root/config/call/state/abcdef01.out");
+clearstatcache();
+$check($bot->callDeviceState('abcdef01') === 'ready', 'an active but silent creator stays ready');
 $check($bot->callDeviceState('../../x') === 'creating', 'device id is validated');
 $bot->callSetResources('unlimited');
 $check($bot->callConfig()['resources'] === 'unlimited', 'resources mode is saved');

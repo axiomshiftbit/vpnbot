@@ -9,6 +9,14 @@ final class ComposeAuditBot extends Bot
 {
     public array $queued = [];
     public bool $queueOk = true;
+    public $interleave = null;
+    protected function composeOverrideRead(string $file): array {
+        $snapshot = parent::composeOverrideRead($file);
+        if ($this->interleave) ($this->interleave)();
+        return $snapshot;
+    }
+    public function menu($type = false, $arg = false, $return = false) {}
+    public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { return []; }
     public array $pacConf = [];
     public array $upstream = [];
     public array $applied = [];
@@ -18,6 +26,7 @@ final class ComposeAuditBot extends Bot
         $this->compose = $this->backupComposeFile = "$dir/compose";
         $this->backupEnvFile = "$dir/.env";
         $this->protocolModulesFile = "$dir/protocol-services.json";
+        $this->ports = [];
         $this->portApplyWait = 0;
         $this->admin = true; $this->language = 'ru';
         $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 10, 'callback_id' => 'x'];
@@ -117,6 +126,32 @@ $bot->backupEnvFile = "$root/missing/.env";
 $bot->queued = [];
 $check($throws(fn() => $bot->call('restoreBackupPorts', ['services' => [], 'override' => [], 'env' => ['CKPORT' => 7444]])) && !$bot->queued, 'audit 29: a failed .env write is an error, nothing is queued');
 $bot->backupEnvFile = "$root/.env";
+
+foreach (["services:\n  ad:\n    ports: !reset []\n", "networks:\n  isolated: {}\n", "services:\n  ad:\n    restart: always\n---\nvolumes:\n  cache: {}\n"] as $unsupported) {
+    file_put_contents($f, $unsupported);
+    $check($throws(fn() => $bot->turnEnsurePort()) && file_get_contents($f) === $unsupported, 'unsupported YAML left intact');
+}
+file_put_contents($f, "services:\n  ad:\n    restart: always\n");
+$bot->interleave = fn() => (new ComposeAuditBot($root))->turnEnsurePort();
+$bot->setPort('53909', 'hy');
+$bot->interleave = null;
+$after = yaml_parse_file($f)['services'];
+$check(isset($after['turn']['ports'], $after['hy']['ports'], $after['ad']['restart']), 'simultaneous TURN and Hysteria edits both survive');
+$other = "services:\n  turn:\n    ports: ['56001:56000/udp']\n";
+file_put_contents($f, "services:\n  turn:\n    restart: always\n");
+$bot->interleave = fn() => file_put_contents($f, $other);
+$check($throws(fn() => $bot->turnEnsurePort()) && file_get_contents($f) === $other, 'conflicting service edits leave the newer binding untouched');
+$bot->interleave = null;
+foreach ([['target'=>true], ['target'=>80.0], ['target'=>'5300-5310','published'=>'6300-6310'], '127.0.0.1:80'] as $bad) {
+    $check($throws(fn() => $bot->call('validateBackupPorts',['services'=>['wg'=>[$bad]]])), 'invalid long form or missing published port');
+}
+$bot->queued = [];
+$bot->backupEnvFile = "$root/absent/ports";
+putenv('IPSECIKEPORT=500');
+foreach (['5522xyz', '5522'] as $number) $bot->setIpsecPort($number, 'ike', 'ipsec');
+$check(!$bot->queued && getenv('IPSECIKEPORT') === '500', 'failed manual IPsec writes leave runtime untouched');
+$bot->backupEnvFile = "$root/.env";
+file_put_contents($f, "services:\n  wg:\n    ports: ['51999:51820/udp']\n");
 
 // № 34: отказ очереди — восстановление сообщает о ручном перезапуске.
 file_put_contents($f, "services:\n  wg:\n    ports:\n    - 51999:51820/udp\n");

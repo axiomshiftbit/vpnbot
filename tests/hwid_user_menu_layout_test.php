@@ -37,6 +37,11 @@ class HwidLayoutBot extends Bot
 
 $failed = 0; $count = 0;
 $check = static function (bool $ok, string $what) use (&$failed, &$count) { $count++; if (!$ok) { $failed++; echo "FAIL: $what\n"; } };
+$invalid = new HwidLayoutBot($i, 'ru');
+foreach (['text', '-1', '3.7', '4x', '1e4', str_repeat('9', 25)] as $countInput) {
+    $invalid->saveHwidUserLimit($countInput, 0);
+    $check(($invalid->xr['inbounds'][0]['settings']['clients'][0]['hwid_limit'] ?? null) === 2, 'invalid count does not change a limit');
+}
 $menu = new ReflectionMethod(Bot::class, 'hwidUserLocked');
 foreach (['ru', 'en'] as $language) {
     foreach ([0, 2, 5] as $devices) {

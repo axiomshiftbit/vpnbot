@@ -671,7 +671,8 @@ def ports_free(added, own_ids=()):
         numbers = range(int(first), int(last or first) + 1)
         # Фильтр Docker не учитывает адрес: привязка чужого контейнера к другому
         # адресу того же семейства (или к другому семейству) порт не занимает.
-        for uid in foreign:
+        occupied_by_self = False
+        for uid in used:
             raw = subprocess.run(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}', uid],
                                  capture_output=True, check=True, text=True).stdout
             for key, values in (json.loads(raw or 'null') or {}).items():
@@ -680,8 +681,10 @@ def ports_free(added, own_ids=()):
                     bound = str(value.get('HostPort') or '')
                     if (proto or 'tcp') == protocol and bound.isdigit() and int(bound) in numbers \
                             and hosts_overlap(host, value.get('HostIp') or ''):
-                        return False
-        if len(foreign) < len(used):
+                        if uid in foreign:
+                            return False
+                        occupied_by_self = True
+        if occupied_by_self:
             continue  # порт держит свой контейнер: сокетом его не проверить
         # Диапазон (ручная правка override): проверяем сокетом, только если он короткий.
         # Без адреса Docker публикует и 0.0.0.0, и [::]: процесс, занявший порт
@@ -731,7 +734,8 @@ def apply_port_service(root, current, service):
     own = compose(current, ['ps', '--all', '-q', service], capture=True).stdout.split()
     own = [x.decode() if isinstance(x, bytes) else x for x in own]
     previous = have['ports'] if have else set()
-    added = {item for item in want['ports'] if (item[1], item[3]) not in {(p[1], p[3]) for p in previous}}
+    bound = {(host, port, proto) for host, port, _, proto in previous}
+    added = {item for item in want['ports'] if (item[0], item[1], item[3]) not in bound}
     if not ports_free(added, own):
         return {'state': 'port_unavailable', 'ports': sorted(map(list, previous))}
     result = compose(current, ['up', '-d', '--no-deps', service], capture=True)

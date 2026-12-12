@@ -68,6 +68,7 @@ services:
     environment:
       C: d
 YAML);
+file_put_contents("$root/target/.env", "VER=1\n");
 $target = new BackupPortsBot("$root/target");
 $target->call('restoreBackupPorts', json_decode(json_encode($ports), true));
 $restored = file_get_contents("$root/target/compose");

@@ -157,9 +157,11 @@ trait BotOperatorAccounts
                 return;
             default: throw new DomainException('Unsupported action');
         }
-        if($this->restartXray($x)===false) throw new RuntimeException('Client change unconfirmed');
-        // Перевыпуск меняет UUID: привязки и блокировки HWID переходят к новому, как у владельца.
-        if ($action === 'replace') $this->moveHwidUser($hwidFrom, self::hwidUid($u));
+        $apply = function () use ($x) {
+            if ($this->restartXray($x) === false) throw new RuntimeException('Client change unconfirmed');
+        };
+        if ($action === 'replace') $this->applyHwidMoves([[$hwidFrom, self::hwidUid($u)]], $apply);
+        else $apply();
         if ($action === 'rename') $this->adguardXrayClients();
     }
 

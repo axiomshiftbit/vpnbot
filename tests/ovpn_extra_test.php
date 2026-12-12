@@ -18,6 +18,8 @@ class OvpnLabBot extends Bot
         $this->t_root = sys_get_temp_dir() . '/vpnbot-ovpn-' . bin2hex(random_bytes(6));
         foreach (['pki/issued', 'pki/private', 'ccd'] as $dir) mkdir("$this->t_root/$dir", 0700, true);
         file_put_contents("$this->t_root/server.conf", $conf);
+        $this->backupEnvFile = "$this->t_root/vars";
+        file_put_contents($this->backupEnvFile, "OVPNPROTO=udp4\n");
         foreach (['pki/ca.crt' => 'CA', 'pki/private/ca.key' => 'CAKEY', 'pki/ta.key' => 'TA', 'pki/crl.pem' => 'CRL',
             'pki/issued/server.crt' => 'S', 'pki/private/server.key' => 'SK'] as $file => $body) file_put_contents("$this->t_root/$file", $body);
     }
@@ -65,8 +67,8 @@ class OvpnLabBot extends Bot
     public function protocolModuleEnabled(string $key, ?array $pac = null): bool { return $this->t_module; }
     public function getDomain($a = false) { return 'vpn.example.org'; }
     public function getPacConf() { return []; }
-    public function setEnvVar($key, $value) { $this->t_ssh[] = "env $key=$value"; }
-    public function syncOvpnOverridePort() {}
+    public function setEnvVar($key, $value) { $this->t_ssh[] = "env $key=$value"; return true; }
+    protected function composeOverridePath(): string { return "$this->t_root/compose"; }
     public function setUpstreamPortOvpn($port, $proto = null) { $this->t_ssh[] = 'upstream ' . self::ovpnUpstreamBlock((int) $port, $proto ? [$proto] : $this->ovpnListenProtos()); }
     protected function ovpnAdminChat() { return $this->t_admin; }
     public function menu($type = false, $arg = false, $return = false) { $this->t_menus[] = $type; }
@@ -153,6 +155,22 @@ $seen = [];
 for ($n = 0; $n < 5; $n++) { $bot->toggleOvpnMss(); $seen[] = $bot->getOvpnMss(); }
 check($seen === [1360, 1280, 1200, 0, 1360] && $bot->t_restarts === 5, 'MSS cycles through the values and back to default');
 check(block($bot->conf(), 'ovpn-mss') === "mssfix 1360\n", 'MSS is one mssfix line inside its block');
+
+// Не запускаем сервис с частично переключённым протоколом.
+foreach (['partial', 'yaml'] as $failure) {
+    $broken = new class($fresh) extends OvpnLabBot {
+        public bool $partial = false;
+        public function setEnvVar($key, $value) {
+            file_put_contents($this->backupEnvFile, $this->partial ? 'incomplete' : "$key=$value\n");
+            return !$this->partial;
+        }
+    };
+    $broken->partial = $failure === 'partial';
+    if (!$broken->partial) file_put_contents("$broken->t_root/compose", "services: [\n");
+    $broken->toggleOvpnProto();
+    check(!$broken->t_restarts && !$broken->t_ssh && $broken->conf() === $fresh
+        && file_get_contents($broken->backupEnvFile) === "OVPNPROTO=udp4\n", "rollback on $failure");
+}
 
 // --- udp → tcp → udp+tcp → udp
 $bot = new OvpnLabBot($fresh);

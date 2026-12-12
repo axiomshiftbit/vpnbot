@@ -151,6 +151,38 @@ try {
     $flow->click(712, $onlyNotice, "dev:d:$second:0123456789abcdef");
     $flow->delete(712, $onlyNotice); // A late send acknowledgement discovers the request is already resolved.
     $check(count($wire->messages[712]) === 1 && !isset($wire->messages[712][$onlyNotice]), 'Запоздалое удаление уведомления сохраняет меню даже при первом входе владельца');
+    foreach ([710,711] as $who) {
+        foreach (['/device','/devices'] as $command) {
+            $wire->clearedByUser[$who] = array_keys($wire->messages[$who]);
+            $flow->type($who, $command);
+            $visible = array_diff_key($wire->messages[$who], array_flip($wire->clearedByUser[$who]));
+            $check(count($visible) === 1 && isset(reset($visible)['reply_markup']), "Новое меню после очистки истории $who $command");
+        }
+    }
+    $flow->wire = $wire = new class extends NavigationTransport {
+        public int $attempts = 0;
+        public function call($method, $data, $json = 0) {
+            if ($method === 'sendMessage' && ($data['chat_id'] ?? 0) == 713 && ++$this->attempts === 1)
+                return ['ok'=>false,'error_code'=>429,'parameters'=>['retry_after'=>60]];
+            return parent::call($method, $data, $json);
+        }
+    };
+    $flow->type(710, '/devicegrant 713 Device');
+    $slot = array_key_last($flow->state['vpnbot_devices']);
+    $flow->type(710, '/devicegrant 713 Device');
+    $check($wire->attempts === 1 && !empty($flow->state['vpnbot_devices'][$slot]['grant_retry']), 'Учитываем задержку Telegram');
+    $flow->state['vpnbot_devices'][$slot]['grant_retry'] = time() - 1;
+    $flow->type(710, '/devicegrant 713 Device');
+    $flow->type(710, '/devicegrant 713 Device');
+    $check($wire->attempts === 2 && count($wire->messages[713]) === 1, 'Повтор только после отказа, без дублей');
+    $flow->type(713, '/devices');
+    $menu = array_key_last($wire->messages[713]);
+    $wire->error = ['ok'=>false,'error_code'=>429];
+    $flow->click(713, $menu, "dev:h:$slot");
+    $check($flow->state['vpnbot_devices'][$slot]['state'] === 'idle', 'Неотправленное приглашение можно повторить');
+    $wire->error = null;
+    $flow->click(713, $menu, "dev:h:$slot");
+    $check($flow->state['vpnbot_devices'][$slot]['state'] === 'invited', 'Повторная выдача после отказа Telegram');
     for ($r=0;$r<5;$r++) {
         $b->begin();
         $b->update(1,1,str_repeat('Строка\n',1600),$buttons);

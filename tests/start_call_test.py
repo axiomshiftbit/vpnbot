@@ -25,13 +25,16 @@ echo "start ${link:-none}" >> "$FAKE_DIR/$id.starts"
 [ -n "${link:-}" ] || link="https://vk.com/call/join/SECRETLINK$id"
 echo "[auth] Joining existing call token=SECRETTOKEN$id" >&2
 echo "[auth] call_id: SECRETCALL$id" >&2
+echo '{"room":"SECRETJSON"}'
+echo "Room: SECRETCAPITAL"
 echo "  CALL CREATED"
+[ "$id" != aaaa0001 ] || printf '%0140000d\n' 1
 echo "  join_link: $link"
 printf '%s\n' "$link" >> "$wf"
 echo "[obf] key-source=\"$link\" localEpoch=0x00000001" >&2
 case "$id" in
     dead0001) exit 1 ;;
-    f100d001) i=0; while [ $i -lt 4000 ]; do echo "noise $i padding padding padding padding padding padding"; i=$((i+1)); done; exec sleep 100 ;;
+    f100d001) i=0; while [ $i -lt 4000 ]; do echo "noise $i padding padding padding padding padding padding"; echo "  CALL CREATED"; i=$((i+1)); done; exec sleep 100 ;;
     *) exec sleep 100 ;;
 esac
 '''
@@ -114,10 +117,12 @@ class StartCallTest(unittest.TestCase):
             self.assertLessEqual(len(lines), 2)
         with self.subTest('26: the state file stays bounded while a creator runs'):
             size = (self.state / 'f100d001.out').stat().st_size
-            self.assertLessEqual(size, 65536 + 4096)
+            self.assertLessEqual(size, 65536)
+            self.assertLessEqual((self.state / 'aaaa0001.out').stat().st_size, 65536)
         with self.subTest('26: after the file restarts, the running call still reads as created'):
             text = self.out('f100d001')
-            self.assertGreater(text.count('noise'), 0)
+            self.assertNotIn('noise', text)
+            self.assertGreater(text.count('CALL CREATED'), 1)
             self.assertIn('CALL CREATED', text[text.rindex('== start'):])
         with self.subTest('25: every run is marked, an exit is recorded'):
             self.assertTrue(self.out('aaaa0001').startswith('== start'))
@@ -125,6 +130,7 @@ class StartCallTest(unittest.TestCase):
         with self.subTest('TERM stops every creator'):
             self.assertEqual(self.proc.returncode, 0)
             self.assertEqual(self.leftover, [])
+            self.assertIn('== exit', self.out('aaaa0001'))
         with self.subTest('state files stay private to the container user'):
             for f in self.state.iterdir():
                 self.assertFalse(f.stat().st_mode & stat.S_IROTH, f.name)

@@ -9,6 +9,7 @@ blob из архива, поэтому digest в реестре совпадае
 
   ci_push_oci.py АРХИВ ghcr.io/владелец/имя:тег
 
+OCI_SCAN_RECEIPT — квитанция сканера, OCI_BUILD_DIGEST — digest сборки.
 Учётные данные — REGISTRY_USERNAME и REGISTRY_PASSWORD из окружения. Значения
 и адреса загрузки не печатаются: в них подпись и токен.
 """
@@ -25,7 +26,7 @@ import urllib.parse
 import urllib.request
 
 from ci_retry import retrying
-from ci_scan_layers import OPENER, Verified
+from ci_scan_layers import OPENER, Verified, archive_snapshot
 
 NETWORK = (OSError, http.client.HTTPException)
 
@@ -37,7 +38,8 @@ def request(url, method='GET', headers=None, data=None):
 
 def archive_image(archive):
     """Единственный манифест образа из index.json архива."""
-    index = json.loads(archive.extractfile(archive.getmember('index.json')).read())
+    with archive.extractfile(archive.getmember('index.json')) as stream:
+        index = json.load(stream)
     manifests = index.get('manifests') or []
     if index.get('schemaVersion') != 2 or len(manifests) != 1:
         raise ValueError('expected an OCI archive with exactly one manifest')
@@ -67,16 +69,25 @@ def push(path, ref):
     def token():
         with request(f'https://{host}/token?scope=repository:{repo}:pull,push&service={host}', headers={'Authorization': basic}) as r:
             return json.load(r)['token']
-    auth = {'Authorization': 'Bearer ' + retrying(token, errors=NETWORK + (ValueError,))}
     base = f'https://{host}/v2/{repo}'
-
-    with tarfile.open(path, 'r:') as archive:
+    origin = urllib.parse.urlsplit(base)
+    receipt = json.loads(os.environ.get('OCI_SCAN_RECEIPT') or '{}')
+    expected = os.environ.get('OCI_BUILD_DIGEST', '')
+    if not re.fullmatch('sha256:[0-9a-f]{64}', expected) or not isinstance(receipt, dict) or receipt.get('digest') != expected:
+        raise ValueError('missing receipt or different build digest')
+    with archive_snapshot(path) as (archive, checksum):
+        if checksum != receipt.get('sha256'):
+            raise ValueError('archive digest differs from scan receipt')
         top = archive_image(archive)
-        raw = archive.extractfile(blob_member(archive, top['digest'])).read()
+        if top['digest'] != expected:
+            raise ValueError('manifest digest differs from build')
+        with archive.extractfile(blob_member(archive, top['digest'])) as stream:
+            raw = stream.read()
         Verified(io.BytesIO(raw), top['digest'], top.get('size')).check()
         manifest = json.loads(raw)
         if 'manifests' in manifest or not manifest.get('layers'):
             raise ValueError('expected a single-platform image manifest')
+        auth = {'Authorization': 'Bearer ' + retrying(token, errors=NETWORK + (ValueError,))}
         for descriptor in [manifest['config'], *manifest['layers']]:
             item = blob_member(archive, descriptor['digest'])
             if descriptor.get('size') is not None and item.size != descriptor['size']:
@@ -98,14 +109,18 @@ def push(path, ref):
                     if r.status != 202 or not r.headers.get('Location'):
                         raise ValueError('upload was not started')
                     location = urllib.parse.urljoin(base + '/', r.headers['Location'])
-                if urllib.parse.urlsplit(location).scheme != 'https':
-                    raise ValueError('upload location is not HTTPS')
+                dest = urllib.parse.urlsplit(location)
+                if dest.scheme != 'https' or not dest.hostname or dest.username is not None or dest.fragment or dest.port == 0:
+                    raise ValueError('invalid HTTPS upload location')
+                same = (dest.hostname, dest.port or 443) == (origin.hostname, origin.port or 443)
+                headers = auth if same else {}
                 target = location + ('&' if '?' in location else '?') + 'digest=' + urllib.parse.quote(descriptor['digest'])
-                stream = Verified(archive.extractfile(item), descriptor['digest'], item.size)
-                with request(target, 'PUT', auth | {'Content-Type': 'application/octet-stream', 'Content-Length': str(item.size)}, stream) as r:
-                    if r.status != 201:
-                        raise ValueError('blob was not accepted')
-                stream.check()
+                with archive.extractfile(item) as data:
+                    stream = Verified(data, descriptor['digest'], item.size)
+                    with request(target, 'PUT', headers | {'Content-Type': 'application/octet-stream', 'Content-Length': str(item.size)}, stream) as r:
+                        if r.status != 201:
+                            raise ValueError('blob was not accepted')
+                    stream.check()
             retrying(upload, errors=NETWORK)
 
         media = manifest.get('mediaType') or top.get('mediaType') or 'application/vnd.oci.image.manifest.v1+json'
