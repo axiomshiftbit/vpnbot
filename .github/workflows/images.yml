@@ -200,7 +200,7 @@ jobs:
         continue-on-error: true
         env:
           SERVICE: ${{ matrix.service }}
-          IMAGE: ${{ matrix.image }}
+          CANDIDATE_IMAGE: ${{ matrix.image }}
         run: bash scripts/ci_bake.sh
       # Сбой получения базового образа с Docker Hub длится дольше полуминуты:
       # 2026-10-09 обе попытки с паузой 30 с упёрлись в один и тот же таймаут.
@@ -210,7 +210,7 @@ jobs:
         if: steps.image.outcome == 'failure'
         env:
           SERVICE: ${{ matrix.service }}
-          IMAGE: ${{ matrix.image }}
+          CANDIDATE_IMAGE: ${{ matrix.image }}
         run: bash scripts/ci_bake.sh
       # Секреты и приметы установки ищутся в архиве сборки до публикации:
       # кандидат с находкой в открытый реестр не попадает. На home-build

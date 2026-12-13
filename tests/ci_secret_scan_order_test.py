@@ -42,10 +42,17 @@ class SecretScanOrderTest(unittest.TestCase):
         steps = self.images['build']['steps']
         bakes = [step for step in steps if step.get('run') == 'bash scripts/ci_bake.sh']
         self.assertEqual(len(bakes), 2)
+        for step in bakes:
+            self.assertNotIn('IMAGE', step['env'])
+            self.assertEqual(step['env']['CANDIDATE_IMAGE'], '${{ matrix.image }}')
         bake = (ROOT / 'scripts/ci_bake.sh').read_text()
+        self.assertIn('-${CANDIDATE_IMAGE}:candidate-', bake)
         self.assertNotIn('--push',bake)
         self.assertNotIn('cache-to',bake)
-        self.assertIn('*.output=type=oci,dest=$RUNNER_TEMP/image.tar',bake)
+        self.assertNotIn('--allow',bake)
+        self.assertIn('mktemp -d "$PWD/',bake)
+        self.assertIn('*.output=type=oci,dest=$stage/image.tar',bake)
+        self.assertIn('mv -- "$stage/image.tar" "$RUNNER_TEMP/image.tar"',bake)
         runs = [step.get('run', '') for step in steps]
         scan = next(i for i, run in enumerate(runs) if 'ci_scan_layers.py --oci-archive "$RUNNER_TEMP/image.tar"' in run)
         push = next(i for i, run in enumerate(runs) if 'ci_push_oci.py "$RUNNER_TEMP/image.tar"' in run)
