@@ -121,7 +121,7 @@ NGINX_XRAY_H1, NGINX_XHTTP_H2 = 'vpnbot-xray-h1', 'vpnbot-xhttp-h2'
 # Same lines as Bot::NGINX_XHTTP_LINES: /ws carries both handlers, one active.
 NGINX_XHTTP_LINES = (
     'proxy_pass http://xr_backend; # vpnbot-xray-h1',
-    '# grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2',
+    '# grpc_pass grpc://xr:443; # vpnbot-xhttp-h2',
     'grpc_set_header Host $host;',
     'grpc_set_header X-Real-IP $remote_addr;',
     'grpc_set_header X-Forwarded-For $remote_addr;',
@@ -136,6 +136,7 @@ NGINX_XHTTP_LINES = (
 def xray_nginx_handler(body, commented, h2):
     # Counterpart of Bot::xrayNginxHandler: WebSocket via proxy_pass, XHTTP via
     # grpc_pass (HTTP/2 to Xray, needed by stream-up behind nginx).
+    body = body.replace('grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2', 'grpc_pass grpc://xr:443; # vpnbot-xhttp-h2')
     lead = r'[ \t]*#[ \t]*' if commented else r'[ \t]*'
     body = re.sub(r'(?m)^(' + lead + r')proxy_pass\s+http://xr_backend\s*;[ \t]*$',
                   lambda l: '\n'.join(l[1] + line for line in NGINX_XHTTP_LINES), body, count=1)
@@ -323,7 +324,7 @@ def enabled(s, service):
 def prepare_dirs(root, service):
     """Каталоги turn и call с нужными владельцем и правами; ссылка вместо каталога — отказ."""
     if service == 'turn':
-        paths = ((root / 'config/turn', 0, 0, 0o755),)
+        paths = ((root / 'config/turn', 0, 0, 0o755), (root / 'config/turn/runtime', NOBODY, NOBODY, 0o700))
     elif service == 'call':
         paths = ((root / 'config/call', 0, NOBODY, 0o750), (root / 'config/call/state', NOBODY, NOBODY, 0o700))
     else:

@@ -84,6 +84,12 @@ guardAssert(str_contains($open, "         location /pac {\n             $line\n"
 foreach (['nginx.conf', 'nginx_default.conf'] as $name) {
     $text = file_get_contents(__DIR__ . "/../config/$name");
     guardAssert(Bot::nginxPhpMultipartGuard($text) === $text, "$name: уже защищён");
+    guardAssert(Bot::nginxDecoyGuard($text)===$text && substr_count($text,'limit_req zone=vpnbot_decoy ')===4
+        && substr_count($text,'limit_req zone=vpnbot_decoy_total ')===4, "$name: лимиты заглушки в обоих серверах");
+    $legacy = preg_replace('~^.*(?:map .*vpnbot_decoy|limit_req_zone .*zone=vpnbot_decoy|limit_req zone=vpnbot_decoy).*\n~m','',$text);
+    $legacy = preg_replace('~(auth_basic_user_file /app/\.htpasswd;\n)(?:[^\n]*\n){3}~','$1',$legacy);
+    guardAssert(Bot::nginxDecoyGuard($legacy)===$text,
+        "$name: миграция заглушки повторяема");
     preg_match_all('~^[ \t]*(?:#[ \t]*)?location[ \t]+(?:/pac|/tlgrm|@php)[ \t]*\{\n(.*)$~m', $text, $m);
     guardAssert(count($m[1]) >= 3, "$name: найдены location PHP");
     foreach ($m[1] as $next) guardAssert(str_contains($next, $line), "$name: первая строка location PHP — защита");

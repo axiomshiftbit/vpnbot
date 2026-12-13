@@ -72,9 +72,27 @@ trait BotShadowrocketOnline
         if (!$run || $run['pending'] || $run['reason']==='auto') return;
         $owner = AdminAccess::owner($this->administrativeConfig());
         if (!$owner) return;
-        [$text,$rows] = $this->srReport($store,$run,0);
-        $rows[] = [self::srButton($this->t('🌐 Онлайн','🌐 Online'),'/sr online')];
-        $this->send($owner,$text,button:$rows);
+        // Обновляем только ещё открытый экран владельца. Не используем запасную
+        // отправку update(): удалённое меню не должно возникать заново.
+        $this->withLock('shadowrocket-screen',function () use ($owner,$store,$run) {
+            $screen = $store->closeReport($owner,$run['id']);
+            if (!$screen) return;
+            [$text,$rows] = $this->srReport($store,$run,$screen['page']);
+            $rows[] = [self::srButton($this->i18n('back'),$screen['back'])];
+            $this->request('editMessageText',[
+                'chat_id'=>$owner,'message_id'=>$screen['message'],'text'=>$text,'parse_mode'=>'HTML',
+                'link_preview_options'=>'{"is_disabled":true}',
+                'reply_markup'=>json_encode(['inline_keyboard'=>$rows],JSON_THROW_ON_ERROR),
+            ]);
+        });
+    }
+
+    private function srLeaveReport(): void
+    {
+        $this->withLock('shadowrocket-screen',function () {
+            $this->shadowStore(false)?->closeReport((int)$this->input['chat']);
+            $this->sessionApply(static function () { unset($_SESSION['sr_watching']); });
+        });
     }
 
     private function srPeriod(string $period): string
@@ -261,8 +279,20 @@ trait BotShadowrocketOnline
             $rows[] = [$this->srRefresh('/sr summary')];
         } else {
             if ($op==='check') $id = $store->requestCheck($id);
-            [$text,$rows] = $this->srReport($store,$store->run($id),min(9999,max(0,(int)($args[1] ?? 0))));
+            $page = min(9999,max(0,(int)($args[1] ?? 0)));
             if ($op==='run') $back = '/sr runs ' . intdiv((int)array_search($id,array_column($store->runs(),'id'),true),6);
+            // Пока рисуется очередь, загрузка может успеть закончиться.
+            // Под этим же коротким замком воркер проверяет, куда отправить итог.
+            $this->withLock('shadowrocket-screen',function () use ($store,$id,$page,$back) {
+                $run = $store->run($id);
+                [$text,$rows] = $this->srReport($store,$run,$page);
+                $this->srScreen($text,$rows,$back);
+                if ($run['pending'] && $run['reason']!=='auto' && !$this->transport) {
+                    $store->watchReport((int)$this->input['chat'],(int)$this->input['message_id'],$id,$page,$back);
+                    $this->sessionApply(static function () { $_SESSION['sr_watching']=true; });
+                }
+            });
+            return;
         }
         $this->srScreen($text,$rows,$back);
     }

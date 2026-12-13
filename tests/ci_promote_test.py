@@ -208,7 +208,7 @@ class PublishTest(unittest.TestCase):
             env = dict(CHECKS='{}', EXPECTED_BUNDLE=bundles.fingerprint(value), GITHUB_SHA=SOURCE, GITHUB_REF_NAME=branch,
                        CI_REPORT_DIRECTORY='unused', GITHUB_EVENT_NAME=event, GITHUB_REPOSITORY='axiomshiftbit/vpnbot')
             with patch.dict(os.environ, env, clear=True), patch.object(publish, 'command', command), \
-                    patch.object(publish, 'admit', lambda *a, **k: None), patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
+                    patch.object(publish, 'publish_envelope'), patch.object(publish, 'admit', lambda *a, **k: None), patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
                     patch.object(sys, 'argv', ['ci_publish_bundle.py', str(manifest), str(evidence)]):
                 publish.main()
         return [c[6] for c in calls if c[:4] == ('docker', 'buildx', 'imagetools', 'create')]
@@ -235,7 +235,7 @@ class PublishTest(unittest.TestCase):
                        CI_REPORT_DIRECTORY='unused', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY='axiomshiftbit/vpnbot')
             # Сборка конверта получает временный каталог: его путь у каждой попытки свой.
             with patch.dict(os.environ, env, clear=True), patch.object(publish, 'command', flaky), \
-                    patch.object(publish, 'admit', lambda *a, **k: None), patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
+                    patch.object(publish, 'publish_envelope'), patch.object(publish, 'admit', lambda *a, **k: None), patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
                     patch.object(sys, 'argv', ['ci_publish_bundle.py', str(manifest), str(evidence)]), \
                     patch.object(publish.retrying.__globals__['time'], 'sleep') as sleep:
                 publish.main()
@@ -262,7 +262,7 @@ class PublishTest(unittest.TestCase):
             env = dict(CHECKS='{}', EXPECTED_BUNDLE=bundles.fingerprint(value), GITHUB_SHA=SOURCE, GITHUB_REF_NAME='dev',
                        CI_REPORT_DIRECTORY='unused', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY='axiomshiftbit/vpnbot')
             with patch.dict(os.environ, env, clear=True), patch.object(publish, 'command', command), \
-                    patch.object(publish, 'admit', lambda *a, **k: None), patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
+                    patch.object(publish, 'publish_envelope'), patch.object(publish, 'admit', lambda *a, **k: None), patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
                     patch.object(sys, 'argv', ['ci_publish_bundle.py', str(manifest), str(evidence)]), \
                     patch.object(publish.retrying.__globals__['time'], 'sleep'), \
                     self.assertRaisesRegex(ValueError, 'branch moved'):

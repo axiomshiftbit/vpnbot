@@ -212,7 +212,7 @@ cronAssert(!in_array('.', $files, true) && !in_array('..', $files, true), 'то�
 // Имя как идентификатор устойчиво к появлению нового файла — в отличие от
 // позиции в scandir.
 $before = array_search('xray', $lb->logFiles(), true);
-file_put_contents($lb->dir . '/aaa_new', 'n');
+file_put_contents($lb->dir . '/adguard', 'n');
 $after  = array_search('xray', $lb->logFiles(), true);
 cronAssert($before !== $after, 'позиция в списке действительно съезжает от нового файла');
 cronAssert(in_array('xray', $lb->logFiles(), true), 'а имя остаётся тем же идентификатором');

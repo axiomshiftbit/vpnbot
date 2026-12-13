@@ -21,7 +21,6 @@ COPY dockerfile/download-file.sh /build-tools/download-file.sh
 
 RUN set -eux; \
     echo "apk refresh token: $APK_REFRESH"; \
-    apk update; \
     apk upgrade --no-cache --available; \
     # постоянные пакеты: -dev тянут за собой runtime-библиотеки ocserv/occtl,
     # openssh/iptables нужны боту и start_oc.sh
@@ -58,7 +57,7 @@ RUN set -eux; \
     meson install -C build; \
     cd /; \
     rm -rf /tmp/ocserv-* /sources.sha256 /build-tools/download-file.sh; \
-    apk del .build-deps; \
+    apk del --no-cache .build-deps; \
     mkdir -p /root/.ssh; \
     # sanity: все нужные боту бинарники на месте, и ocserv запускается
     # (без пайпа — код возврата не маскируется, set -e уронит сборку)

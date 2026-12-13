@@ -7,15 +7,32 @@ class LogMenuTestBot extends Bot
     public string $dir;
     public array $buttons = [];
     public array $files = [];
+    public string $body = '';
+    public bool $late = false;
+    public bool $failSend = false;
+    public string $snapshot = '';
     public array $answers = [];
     public array $pacFake = [];
+    public bool $rotated = false;
     protected function logDirectory(): string { return $this->dir; }
+    protected function logPaths(): array {
+        $paths = parent::logPaths();
+        if ($this->rotated) $paths['rotated'] = "$this->dir/vanished";
+        return $paths;
+    }
     public function getPacConf() { return $this->pacFake; }
     public function setPacConf(array $conf) { $this->pacFake = $conf; return true; }
     public function i18n(string $menu): string { return $menu; }
     public string $lastText = '';
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->buttons = $button; $this->lastText = $text; }
-    public function sendFile($chat, $id_url_cFile, $caption = false, $to = false) { $this->files[] = $id_url_cFile->getFilename(); }
+    public function sendFile($chat, $id_url_cFile, $caption = false, $to = false) {
+        $this->snapshot = $id_url_cFile->getFilename();
+        $this->files[] = $id_url_cFile->getPostFilename();
+        if ($this->late) file_put_contents("$this->dir/telemt", "new data\n", FILE_APPEND);
+        $this->body = file_get_contents($this->snapshot);
+        return ['ok' => !$this->failSend];
+    }
+    public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->answers[] = $text; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->answers[] = $textNotify; }
 }
 $checks = 0;
@@ -27,14 +44,15 @@ function logCheck(bool $ok, string $message): void {
 $root = sys_get_temp_dir() . '/vpnbot-logs-' . bin2hex(random_bytes(6));
 mkdir($root);
 $b = (new ReflectionClass(LogMenuTestBot::class))->newInstanceWithoutConstructor();
+$b->protocolModulesFile = "$root/protocol-services.json";
 $b->dir = "$root/logs";
 $b->protocolRoot = "$root/protocols";
 $b->hysteriaUsersRoot = "$root/hysteria";
-$b->input = ['chat' => 1, 'message_id' => 2, 'callback_id' => 'test'];
+$b->input = ['from' => 1, 'chat' => 1, 'message_id' => 2, 'callback_id' => 'test'];
 try {
     logCheck($b->logFiles() === [], 'Отсутствующий каталог безопасен');
     mkdir($b->dir);
-    $protected = ['xray_core' => '3', 'menu_status.json' => '{}', 'menu_versions.json' => '{}', 'sub_ratelimit.json' => '{"requests":9}', '.lock.telemt' => 'lock'];
+    $protected = ['reality_mask.json' => '{}', 'export.conf' => 'keep', 'other.log' => 'hidden', 'xray_core' => '3', 'menu_status.json' => '{}', 'menu_versions.json' => '{}', 'sub_ratelimit.json' => '{"requests":9}', '.lock.telemt' => 'lock'];
     foreach ($protected as $name => $data) file_put_contents("$b->dir/$name", $data);
     mkdir("$b->dir/geodata");
     file_put_contents("$root/outside", 'keep');
@@ -52,11 +70,45 @@ try {
     logCheck(count($b->logFiles()) === 19, 'Доступны плоские журналы, шесть протоколов и нативный журнал Hysteria');
     foreach ($protected as $name => $data) logCheck(!in_array($name, $b->logFiles(), true), "Служебный файл $name скрыт");
     $b->getLog('anytls.core.previous.log');
-    logCheck($b->files === ["$b->protocolRoot/anytls/runtime/core.previous.log"], 'Кнопка отдаёт нужный журнал');
+    logCheck($b->files === ['anytls.core.previous.log'] && $b->body === "anytls core.previous.log\n" && !file_exists($b->snapshot), 'Кнопка отдаёт нужный журнал');
     foreach (['../outside', 'linked', 'xray_core', 'anytls.status.json'] as $name) { $b->getLog($name); $b->clearLog($name); $b->delLog($name); }
     logCheck(count($b->files) === 1, 'Обход пути, ссылка и служебные файлы не отправлены');
     $b->getLog('hysteria.core.log');
-    logCheck(end($b->files) === "$b->hysteriaUsersRoot/runtime/core.log", 'Нативный журнал Hysteria доступен из меню');
+    logCheck(end($b->files) === "hysteria.core.log" && $b->body === "hysteria native log\n", 'Нативный журнал Hysteria доступен из меню');
+    link("$root/outside", "$b->dir/xray");
+    symlink("$root/outside", "$b->dir/dnstt");
+    logCheck(!array_intersect($b->logFiles(), ['xray','dnstt']), 'Ссылки с известным именем исключены');
+    foreach (['call/state/call.log', 'turn/runtime/turn.log'] as $relative) {
+        mkdir(dirname("$root/$relative"), 0700, true);
+        file_put_contents("$root/$relative", "activity\n");
+        $b->getLog(basename($relative));
+        logCheck($b->body === "activity\n" && !file_exists($b->snapshot), 'Доступен отдельный журнал ' . basename($relative));
+    }
+    file_put_contents("$root/call/state/abcdef01.out", "state\n");
+    file_put_contents("$root/call/state/abcdef01.link", "keep\n");
+    file_put_contents("$root/turn/target", 'wg1');
+    file_put_contents("$b->dir/telemt", "before\n");
+    $b->late = true;
+    $b->getLog('telemt');
+    logCheck($b->body === "before\n", 'Данные, дописанные во время отправки, не попали в снимок');
+    $b->late = false;
+    $b->failSend = true;
+    $b->getLog('telemt');
+    logCheck(end($b->answers) && !file_exists($b->snapshot), 'Ошибка отправки видна, копия удалена');
+    $b->failSend = false;
+    $fixture = str_repeat('Z', 42);
+    foreach (['Authorization: Bearer ', 'Cookie: ', 'private_key = ', 'GET /?k=', 'vless' . '://', 'password' . '=',
+              'X-API-Key: ', 'token%3D', 'client_secret: ', 'password\x3d', 'ssh-' . 'ed25519 '] as $prefix) {
+        file_put_contents("$b->dir/telemt","ok\n$prefix$fixture\n");
+        $b->tailLog('telemt');
+        $b->getLog('telemt');
+        logCheck(!str_contains($b->lastText . $b->body, $fixture) && str_contains($b->body, 'ok'), 'Маскировка на экране и в файле');
+    }
+    file_put_contents("$b->dir/telemt", str_repeat('A', 140000) . "$fixture\nlast\n");
+    $b->getLog('telemt');
+    logCheck(!str_contains($b->body, $fixture) && str_contains($b->body, 'last'), 'Продолжение длинной строки тоже скрыто');
+    $b->upload('telemt','demo');
+    logCheck(!file_exists($b->snapshot) && file_get_contents("$b->dir/telemt") !== 'demo', 'Одноимённый экспорт не меняет журнал');
     $writer = fopen("$b->dir/telemt", 'ab');
     $inode = fileinode("$b->dir/telemt");
     $b->clearLog('telemt');
@@ -66,6 +118,8 @@ try {
     fwrite($writer, "after legacy delete\n"); fclose($writer);
     logCheck(fileinode("$b->dir/telemt") === $inode && file_get_contents("$b->dir/telemt") === "after legacy delete\n", 'Старая кнопка удаления не теряет inode демона');
     $b->cleanLog();
+    logCheck(file_get_contents("$root/call/state/abcdef01.out") === "state\n" && file_get_contents("$root/call/state/abcdef01.link") === "keep\n"
+        && file_get_contents("$root/turn/target") === 'wg1', 'Очистка не меняет состояние Call и выбор TURN');
     foreach ($b->logFiles() as $name) {
         $before = count($b->files); $b->getLog($name);
         logCheck(count($b->files) === $before && end($b->answers) === 'log empty', "Пустой $name не отправляется в Telegram");
@@ -83,9 +137,22 @@ try {
     rename("$b->protocolRoot/masque", "$root/moved");
     symlink("$root/moved", "$b->protocolRoot/masque");
     logCheck(!in_array('masque.core.log', $b->logFiles(), true), 'Симлинк в каталоге протокола отфильтрован');
-    for ($i = 0; $i < 50; $i++) file_put_contents("$b->dir/extra_$i", 'log');
+    foreach (['upstream_access','upstream_error','dockerproxy_access','dockerproxy_error','unit_access','unit_error','requests',
+              'requests_error','php_error','nginx_http_access','nginx_pac_access','nginx_doh_access','nginx_error','adguard',
+              'ck-server.log','simple-tls.log','trusttunnel.log','ocserv.log','openvpn.log','ipsec.log','l2tp.log','caddy',
+              'nginx_ip_access','nginx_domain_access','nginx_default_access','nginx_webapp_access','nginx_tlgrm_access',
+              'nginx_v2ray_access','nginx_tgrelay_access','nginx_certbot_access','nginx_adguard_access',
+              'openvpn-connections.log','ipsec-connections.log','xray_stdout'] as $name) {
+        file_put_contents("$b->dir/$name", "test\n");
+        logCheck(in_array($name, $b->logFiles(), true), 'Сервисный журнал доступен ' . $name);
+    }
+    logCheck(count($b->logFiles()) > 40, 'Для проверки нужны минимум три страницы');
+    $b->logs(2);
+    $name = substr($b->buttons[0][0]['callback_data'], 8);
+    $b->tailLog($name);
+    logCheck(end($b->buttons)[0]['callback_data'] === '/logs 2', 'Возврат из просмотра на исходную страницу');
     $seen = [];
-    foreach (range(0, 3) as $page) {
+    foreach (range(0, (int) ceil(count($b->logFiles()) / 20) - 1) as $page) {
         $b->logs($page); $buttons = array_merge(...$b->buttons);
         logCheck(count($buttons) < 100, 'Клавиатура помещается в лимит Telegram');
         foreach ($buttons as $button) {
@@ -95,11 +162,11 @@ try {
     }
     $all = $b->logFiles(); sort($all); $sorted = $seen; sort($sorted);
     logCheck($sorted === $all && count($seen) === count(array_unique($seen)), 'Пагинация показывает каждый журнал ровно один раз');
-    touch("$b->dir/extra_7", time() + 60); touch("$b->dir/wireguard", time() + 30);
+    touch("$b->dir/adguard", time() + 60); touch("$b->dir/wireguard", time() + 30);
     $b->logs(0);
     $first = array_values(array_filter(array_merge(...$b->buttons), static fn($x) => str_starts_with($x['callback_data'], '/getLog ')));
-    logCheck($first[0]['callback_data'] === '/getLog extra_7' && $first[1]['callback_data'] === '/getLog wireguard', 'Свежие журналы сверху');
-    logCheck(str_contains($first[0]['text'], 'extra_7') && preg_match('~ · \d\d\.\d\d \d\d:\d\d$~', $first[0]['text']) === 1, 'Размер и время изменения на кнопке');
+    logCheck($first[0]['callback_data'] === '/getLog adguard' && $first[1]['callback_data'] === '/getLog wireguard', 'Свежие журналы сверху');
+    logCheck(str_contains($first[0]['text'], 'adguard') && preg_match('~ · \d\d\.\d\d \d\d:\d\d$~', $first[0]['text']) === 1, 'Размер и время изменения на кнопке');
     $rows = array_filter($b->buttons, static fn($r) => str_starts_with($r[0]['callback_data'] ?? '', '/getLog '));
     foreach ($rows as $r) logCheck(count($r) === 3 && $r[1]['callback_data'] === '/tailLog ' . substr($r[0]['callback_data'], 8) && str_starts_with($r[2]['callback_data'], '/clearLog '), 'Строка журнала: файл, просмотр, очистка');
     file_put_contents("$b->dir/shadowsocks", implode("\n", array_map(static fn($n) => "line $n <b>x</b>", range(1, 100))) . "\n");
@@ -113,12 +180,34 @@ try {
     logCheck(!str_contains($b->lastText, 'keep'), 'Обход пути не показывается');
     foreach (['wrong', 'now', '/1 day', 'now/1 day/extra', 'now/1 day'] as $schedule) { $b->pacFake = ['autocleanlogs' => $schedule]; $b->logs(999); }
     $b->logs(-10);
+    $b->pacFake = [];
+    foreach (['now / -2 hours', 'now / 0 days', 'now / now', 'now / tomorrow', 'now / 1 week / 2 days'] as $bad) {
+        $b->setAutoCleanLogs($bad);
+        logCheck(empty($b->pacFake['autocleanlogs']), 'Запрещён некорректный период');
+    }
+    $b->setAutoCleanLogs('now / 2 weeks');
+    logCheck(str_ends_with($b->pacFake['autocleanlogs'], ' / 2 weeks'), 'Положительный период принят');
+    $b->setAutoCleanLogs('');
+    logCheck(empty($b->pacFake['autocleanlogs']), 'Автоочистка отключена');
     $b->input = [];
     $b->buttons = [];
     $b->pacFake = ['autocleanlogs' => date('Y-m-d') . '/1 hour'];
     $b->checkLogs();
     logCheck($b->buttons === [], 'Плановая очистка не пытается обновить сообщение Telegram');
     logCheck(!empty($b->pacFake['last_clean_logs_time']), 'Плановая очистка сохраняет время выполнения');
+    file_put_contents("$b->dir/telemt", "after schedule\n");
+    $b->checkLogs();
+    logCheck(file_get_contents("$b->dir/telemt") === "after schedule\n", 'Второй запуск в одном периоде ничего не очищает');
+    $b->rotated = true;
+    unset($b->pacFake['last_clean_logs_time']);
+    $b->checkLogs();
+    logCheck(empty($b->pacFake['last_clean_logs_time']), 'Частичная очистка не считается успешной');
+    file_put_contents("$b->dir/telemt", "new entries\n");
+    $b->checkLogs();
+    logCheck(file_get_contents("$b->dir/telemt") === "new entries\n", 'После ошибки не стираем новые строки каждую минуту');
+    $b->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'test'];
+    $b->logs();
+    logCheck(str_contains($b->lastText, '⚠'), 'В меню видна ошибка автоочистки');
     echo "logs_test OK: $checks checks\n";
 } finally {
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

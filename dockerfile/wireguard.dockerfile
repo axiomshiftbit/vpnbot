@@ -78,7 +78,6 @@ COPY dockerfile/sources.sha256 /sources.sha256
 
 RUN set -eux; \
     echo "apk refresh token: $APK_REFRESH"; \
-    apk update; \
     apk upgrade --no-cache --available; \
     apk add --no-cache \
         iproute2 \
@@ -101,8 +100,8 @@ RUN set -eux; \
     cd /amneziawg-tools/src; \
     make install WITH_WGQUICK=yes; \
     cd /; \
-    rm -rf /amneziawg-tools /root/go /root/.cache; \
-    apk del .build-deps; \
+    rm -rf /usr/share/man /amneziawg-tools /root/go /root/.cache; \
+    apk del --no-cache .build-deps; \
     mkdir -p /root/.ssh; \
     # у wgcf нет `--version`/`version` — версию для меню бота (warpVersion)
     # фиксируем в файл на этапе сборки

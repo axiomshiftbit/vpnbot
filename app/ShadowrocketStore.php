@@ -18,9 +18,14 @@ final class ShadowrocketStore
             $this->db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_TIMEOUT=>5,PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
             $this->db->exec('PRAGMA secure_delete=ON');
-            if ($this->db->query('PRAGMA user_version')->fetchColumn() >= 2) return;
+            if ($this->db->query('PRAGMA user_version')->fetchColumn() >= 3) return;
             $this->atomic(function () {
-                if ($this->db->query('PRAGMA user_version')->fetchColumn() >= 2) return;
+                $version = (int)$this->db->query('PRAGMA user_version')->fetchColumn();
+                if ($version>=3) return;
+                $this->db->exec('CREATE TABLE IF NOT EXISTS report_screen (
+                    chat INTEGER PRIMARY KEY, message INTEGER, run INTEGER, page INTEGER, back TEXT);
+                    PRAGMA user_version=3');
+                if ($version>=2) return;
                 $this->db->exec('
                     CREATE TABLE IF NOT EXISTS releases (rev INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER, stamp TEXT);
                     CREATE TABLE IF NOT EXISTS files (rev INTEGER, name TEXT, raw TEXT, PRIMARY KEY(rev,name));
@@ -38,8 +43,7 @@ final class ShadowrocketStore
                     CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, enabled INTEGER DEFAULT 1,
                         checked INTEGER DEFAULT 0, changed INTEGER DEFAULT 0, error TEXT, manifest TEXT, job INTEGER DEFAULT 0);
                     CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, reason TEXT, results TEXT);
-                    CREATE TABLE schedule (period TEXT, next INTEGER);
-                    PRAGMA user_version=2');
+                    CREATE TABLE schedule (period TEXT, next INTEGER)');
                 $this->query('INSERT INTO schedule VALUES(?,?)',['7d',time()+604800]);
             });
         } finally { umask($mask); }
@@ -168,7 +172,7 @@ final class ShadowrocketStore
     {
         $this->atomic(function () use ($expected) {
             if (!hash_equals($this->wipeStamp(),$expected)) throw new DomainException(Lang::t('Состав изменился. Обновите меню','Files changed. Refresh the menu'));
-            $this->db->exec('DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
+            $this->db->exec('DELETE FROM report_screen; DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
             $this->save([],false);
         });
     }
@@ -179,7 +183,7 @@ final class ShadowrocketStore
         if ($online!==null) self::validateOnlineBackup($online);
         if ($draft!==null) $draft = self::decodeDraft($files,$draft);
         return $this->atomic(function () use ($files,$online,$draft,$grants) {
-            $this->db->exec('DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
+            $this->db->exec('DELETE FROM report_screen; DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
             if ($files || $draft===null) $this->save($files,false);
             if ($draft!==null) $this->save($draft,true);
             if ($online!==null) $this->restoreOnline($online);

@@ -1324,6 +1324,7 @@ services:
             GODEBUG: multipathtcp=0
         volumes:
             - ./config/turn:/turn:ro
+            - ./config/turn/runtime:/state
             - ./scripts/start_turn.sh:/start_turn.sh:ro
         tmpfs:
             - /run:size=1m,mode=0755

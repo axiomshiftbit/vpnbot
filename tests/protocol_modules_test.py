@@ -346,7 +346,7 @@ class ProtocolModulesTests(unittest.TestCase):
             modules.apply(self.root)
         self.assertEqual([['up', '-d', '--no-deps', 'turn'], ['up', '-d', '--no-deps', 'call']],
                          [call.args[1] for call in compose.call_args_list])
-        for path, mode in (('config/turn', 0o755), ('config/call', 0o750), ('config/call/state', 0o700)):
+        for path, mode in (('config/turn', 0o755), ('config/turn/runtime', 0o700), ('config/call', 0o750), ('config/call/state', 0o700)):
             self.assertTrue((self.root / path).is_dir(), path)
             self.assertEqual(mode, (self.root / path).stat().st_mode & 0o777, path)
         self.assertTrue(json.loads(self.status.read_text())['ok'])

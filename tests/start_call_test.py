@@ -104,7 +104,10 @@ class StartCallTest(unittest.TestCase):
 
     def test_supervisor(self):
         with self.subTest('01: no link or call identifier in the container log or state files'):
-            text = self.log + ''.join(self.out(d) for d in ('aaaa0001', 'dead0001', 'f100d001'))
+            history = (self.state / 'call.log').read_text()
+            self.assertIn('CALL CREATED', history)
+            self.assertIn('exit 1', history)
+            text = history + self.log + ''.join(self.out(d) for d in ('aaaa0001', 'dead0001', 'f100d001'))
             self.assertFalse('SECRET' in text, f"secret in output: {text.count('SECRET')} times")
             self.assertIn('CALL CREATED', self.out('aaaa0001'))
         with self.subTest('18: a failing device does not restart the others'):

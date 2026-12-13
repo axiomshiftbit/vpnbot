@@ -97,7 +97,8 @@ class VersionPinsTests(unittest.TestCase):
         # shared images, so there is no partial env-to-target filter to maintain.
         for service in ('php', 'anytls', 'mieru'):
             self.assertIn('{service: ' + service + ', image:', ci)
-        self.assertIn('files: docker-compose.yml', ci)
+        self.assertIn('scripts/ci_bake.sh', ci)
+        self.assertIn('docker buildx bake --file docker-compose.yml', (ROOT / 'scripts/ci_bake.sh').read_text())
 
 
 if __name__ == "__main__":

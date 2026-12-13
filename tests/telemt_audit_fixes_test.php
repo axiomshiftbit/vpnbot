@@ -135,7 +135,7 @@ try {
     $check(!str_contains(file_get_contents("$root/logs/telemt"), $SECRET) && (fileperms("$root/logs/telemt") & 0777) === 0600 && fileinode("$root/logs/telemt") === $inode, 'T01: при остановке старые строки вычищены на месте, журнал 0600');
     file_put_contents("$root/logs/telemt", "plain\n");
     $b->getLog('telemt');
-    $check(end($b->requests)[1]['document']->getFilename() === "$root/logs/telemt", 'T01: журнал без ссылок уходит как есть');
+    $check(end($b->requests)[1]['document_body'] === "plain\n" && !file_exists(end($b->requests)[1]['document']->getFilename()), 'T01: отправленный снимок обычного журнала удалён');
 
     // ── T02 (решение владельца): журнал определяет страну и провайдера ───
     $b = $fresh();

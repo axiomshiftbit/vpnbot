@@ -44,6 +44,7 @@ class PublishOrderTest(unittest.TestCase):
             env = dict(CHECKS='{}', EXPECTED_BUNDLE=bundles.fingerprint(value), GITHUB_SHA=SOURCE, GITHUB_REF_NAME='dev',
                        CI_REPORT_DIRECTORY='unused', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY='axiomshiftbit/vpnbot')
             with patch.dict(os.environ, env, clear=True), patch.object(publish, 'command', command), \
+                    patch.object(publish, 'publish_envelope'), \
                     patch.object(publish, 'admit', lambda *a, **k: None), \
                     patch.object(publish.release_policy, 'collect', return_value={'warnings': []}), patch('sys.stdout', io.StringIO()), \
                     patch.object(sys, 'argv', ['ci_publish_bundle.py', str(manifest), str(evidence)]), \

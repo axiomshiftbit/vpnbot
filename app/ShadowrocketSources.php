@@ -171,6 +171,21 @@ trait ShadowrocketSources
         return $this->query('SELECT id,ts,reason FROM runs ORDER BY id DESC')->fetchAll();
     }
 
+    public function watchReport(int $chat, int $message, int $run, int $page, string $back): void
+    {
+        $this->query('INSERT OR REPLACE INTO report_screen VALUES(?,?,?,?,?)',[$chat,$message,$run,$page,$back]);
+    }
+
+    public function closeReport(int $chat, ?int $run = null): ?array
+    {
+        return $this->atomic(function () use ($chat,$run) {
+            $row = $this->query('SELECT * FROM report_screen WHERE chat=?',[$chat])->fetch();
+            if (!$row || ($run!==null && $row['run']!==$run)) return null;
+            $this->query('DELETE FROM report_screen WHERE chat=?',[$chat]);
+            return $row;
+        });
+    }
+
     public function run(int $id): array
     {
         $row = $this->query('SELECT *, (SELECT count(*) FROM sources WHERE job=runs.id) pending FROM runs WHERE id=?',[$id])->fetch();

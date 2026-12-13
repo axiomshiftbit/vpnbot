@@ -17,3 +17,5 @@ bbc3b412030dd9d97da6fbcb2e6da5c6a8137c7f0609700f5bc0a36176c04bbd  example key in
 # Документация AWS (Signature Version 4): учебный ключ доступа из опубликованного
 # примера подписи — эталон проверки SigV4 в tests/xdrive_test.php, ничего не открывает.
 1a5d44a2dca19669d72edf4c4f1c27c4c1ca4b4408fbb17f6ce4ad452d78ddb3  AWS SigV4 documentation example access key (AKIA…EXAMPLE), tests/xdrive_test.php
+48c8c64751025e79ff714cad531b65570c376f1a5141b45bb1ab5c53792488c3  gnutls self-test key, libgnutls.so (short PEM, Alpine 3.25)
+2ef7d19bfd663d81ddd53bd4985519d138d4c1271b5aea01aa46918aeced4a18  gnutls self-test key, libgnutls.so (short PEM, Alpine 3.25)

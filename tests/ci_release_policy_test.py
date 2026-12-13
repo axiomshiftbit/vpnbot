@@ -218,11 +218,15 @@ class PolicyTest(unittest.TestCase):
                        CHECKS=json.dumps(statuses), GITHUB_REF_NAME='dev', GITHUB_EVENT_NAME='workflow_dispatch',
                        GITHUB_REPOSITORY='axiomshiftbit/vpnbot')
             with patch.dict(os.environ, env), patch.object(publish, 'command', side_effect=command), \
+                    patch.object(publish, 'publish_envelope') as upload, \
                     patch.object(sys, 'argv', ['ci_publish_bundle.py', str(manifest), str(evidence)]):
                 publish.main(); self.assertEqual(len(packed), 1)
+                self.assertEqual(upload.call_args.args[0].name, 'bundle.tar')
+                upload.assert_called_once()
                 (reports/'unit-host.json').unlink()
                 with self.assertRaises(ValueError): publish.main()
                 self.assertEqual(len(packed), 1)
+                upload.assert_called_once()
 
 
 if __name__ == '__main__':

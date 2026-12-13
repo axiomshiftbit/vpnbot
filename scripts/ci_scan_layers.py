@@ -51,7 +51,7 @@ CHUNK, OVERLAP = 32 * 1024 * 1024, 256 * 1024
 
 # Тело ключа обязательно: одна строка-маркер встречается в любой библиотеке TLS.
 CONTENT = [
-    ('private key', rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\\rn]+(?:[A-Za-z-]+: [^\n]+\s+)*[A-Za-z0-9+/=\s\\]{100,}?-----END'),
+    ('private key', rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\\rn]+(?:[A-Za-z-]+: [^\n]+\s+)*[A-Za-z0-9+/=\s\\]{32,}?-----END'),
     ('OpenVPN static key', rb'-----BEGIN OpenVPN (?:Static key V1|tls-crypt-v2 (?:server|client) key)-----\s+[0-9A-Za-z+/=\s]{100,}?-----END'),
     ('PuTTY private key', rb'PuTTY-User-Key-File-\d: [^\n]+\n(?:[^\n]+\n){2,}?Private-Lines: \d+\s+[A-Za-z0-9+/=\s]{40,}'),
     ('age secret key', rb'AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{58}'),
@@ -107,6 +107,20 @@ def known():
     return {line.split()[0] for line in KNOWN.read_text().splitlines() if line and not line.startswith('#')}
 
 
+class MarkerSet:
+    """Отсекаем блоки без буквальных совпадений до проверки границ маркеров."""
+    def __init__(self, values):
+        self.groups = len(values)
+        self.terms = tuple(v.encode().lower() for v in values)
+        self.pattern = re.compile('|'.join(marker_expression(i,v) for i,v in enumerate(values)).encode(), re.I)
+
+    def finditer(self, data):
+        lower = data.lower()
+        if any(term in lower for term in self.terms):
+            return self.pattern.finditer(data)
+        return iter(())
+
+
 def markers(path=None):
     """Приметы конкретной установки: адреса серверов, домены, учётные записи."""
     path = Path(path or MARKERS)
@@ -118,15 +132,33 @@ def markers(path=None):
         return None
     if any(len(v.encode()) > 2048 or '\0' in v for v in values):
         raise ValueError('invalid marker')
-    return re.compile('|'.join(marker_expression(i,v) for i,v in enumerate(values)).encode(), re.I)
+    return MarkerSet(values)
 
 
 def fingerprint(value):
     return hashlib.sha256(re.sub(rb'\\[rn]|[\s\\]', b'', value)).hexdigest()
 
 
-def scan_bytes(path, data, where, allowed, private=None):
+# Отпечатки файлов из официальных пакетов. Не импортируем правила из образа.
+PUBLIC_COMPONENTS = {}
+PUBLIC_LITERALS = set()
+for line in Path(__file__).with_name('ci_public_components.txt').read_text().splitlines():
+    if not line or line.startswith('#'):
+        continue
+    digest, name = line.split()
+    if not re.fullmatch('[0-9a-f]{64}', digest):
+        raise ValueError('invalid public component fingerprint')
+    if name.startswith('literal:'):
+        PUBLIC_LITERALS.add(digest)
+    else:
+        PUBLIC_COMPONENTS[digest] = name
+
+
+def scan_bytes(path, data, where, allowed, private=None, *, compiled=False):
     found = set()
+    component = ''
+    if where.startswith('layer ') or where == 'artifact':
+        component = PUBLIC_COMPONENTS.get(hashlib.sha256(data).hexdigest(), '')
     for body in variants(data):
         if private:
             for match in private.finditer(body):
@@ -146,7 +178,8 @@ def scan_bytes(path, data, where, allowed, private=None):
                 masked = bytearray(body)
             masked[match.start():match.end()] = b' ' * len(value)
         if where != 'repository':
-            for rule in risks(bytes(masked) if masked is not None else body, binary=b'\x00' in data[:8192]):
+            for rule in risks(bytes(masked) if masked is not None else body, binary=b'\x00' in data[:8192],
+                              component=component, compiled=compiled, literals=PUBLIC_LITERALS):
                 found.add((rule, path, where))
     return sorted(found)
 
@@ -204,6 +237,8 @@ def scan_file(stream, path, where, allowed, private, depth=0, budget=None):
     found = []
     budget = budget if budget is not None else [MAX_UNPACKED, MAX_NESTED_FILES]
     for i, data in enumerate(pieces(stream)):
+        if i == 0:
+            compiled = data.startswith(b'\x7fELF')
         tar = data[257:262] == b'ustar'
         if i == 0 and (tar or data.startswith((b'PK\x03\x04', b'\x1f\x8b\x08'))):
             if depth >= 3:
@@ -248,7 +283,7 @@ def scan_file(stream, path, where, allowed, private, depth=0, budget=None):
             break
         if re.fullmatch(r'/etc/g?shadow-?', path):
             found.extend(shadow(path, data, where))
-        found.extend(scan_bytes(path, data, where, allowed, private))
+        found.extend(scan_bytes(path, data, where, allowed, private, compiled=compiled))
     return found
 
 

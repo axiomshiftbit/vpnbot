@@ -44,6 +44,9 @@ env:
 concurrency:
   group: images-${{ github.ref }}
   cancel-in-progress: false
+defaults:
+  run:
+    shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
 jobs:
   # master, перемотанный ровно на коммит, комплект которого уже прошёл сборку,
   # проверки CVE и стенд в dev, получает ТЕ ЖЕ образы без пересборки. Во всех
@@ -193,52 +196,22 @@ jobs:
         with:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/bake-action@018cb6412ab401ebaa809aa5f85966b74628600f # v7
-        id: image
+      - id: image
         continue-on-error: true
-        with:
-          files: docker-compose.yml
-          targets: ${{ matrix.service }}
-          # Не в реестр, а в локальный OCI-архив: наружу уходят только байты,
-          # прошедшие проверку слоёв (аудит 09.12, М02).
-          push: false
-          pull: true
-          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-          provenance: false
-          sbom: false
-          set: |
-            *.platform=linux/amd64
-            *.tags=ghcr.io/axiomshiftbit/vpnbot-${{ matrix.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
-            *.output=type=oci,dest=${{ runner.temp }}/image.tar
-            *.cache-from=type=gha,scope=${{ matrix.service }}
-            *.cache-to=${{ (runner.environment == 'self-hosted') && 'type=inline' || format('type=gha,mode=max,scope={0}', matrix.service) }}
-            *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            *.labels.org.opencontainers.image.revision=${{ github.sha }}
+        env:
+          SERVICE: ${{ matrix.service }}
+          IMAGE: ${{ matrix.image }}
+        run: bash scripts/ci_bake.sh
       # Сбой получения базового образа с Docker Hub длится дольше полуминуты:
       # 2026-10-09 обе попытки с паузой 30 с упёрлись в один и тот же таймаут.
       - if: steps.image.outcome == 'failure'
         run: sleep 120
-      - uses: docker/bake-action@018cb6412ab401ebaa809aa5f85966b74628600f # v7
-        id: image_retry
+      - id: image_retry
         if: steps.image.outcome == 'failure'
-        with:
-          files: docker-compose.yml
-          targets: ${{ matrix.service }}
-          # Не в реестр, а в локальный OCI-архив: наружу уходят только байты,
-          # прошедшие проверку слоёв (аудит 09.12, М02).
-          push: false
-          pull: true
-          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-          provenance: false
-          sbom: false
-          set: |
-            *.platform=linux/amd64
-            *.tags=ghcr.io/axiomshiftbit/vpnbot-${{ matrix.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
-            *.output=type=oci,dest=${{ runner.temp }}/image.tar
-            *.cache-from=type=gha,scope=${{ matrix.service }}
-            *.cache-to=${{ (runner.environment == 'self-hosted') && 'type=inline' || format('type=gha,mode=max,scope={0}', matrix.service) }}
-            *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            *.labels.org.opencontainers.image.revision=${{ github.sha }}
+        env:
+          SERVICE: ${{ matrix.service }}
+          IMAGE: ${{ matrix.image }}
+        run: bash scripts/ci_bake.sh
       # Секреты и приметы установки ищутся в архиве сборки до публикации:
       # кандидат с находкой в открытый реестр не попадает. На home-build
       # действует и закрытый словарь. Задание security повторяет проверку

@@ -20,7 +20,7 @@ runs:
   steps:
     - name: Передать JSON через хранилище HomeBuild
       if: runner.environment == 'self-hosted'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       env:
         ARTIFACT_NAME: ${{ inputs.name }}
         ARTIFACT_PATH: ${{ inputs.path }}
@@ -42,7 +42,7 @@ runs:
         merge-multiple: ${{ inputs.merge-multiple }}
         path: ${{ inputs.path }}
     - if: steps.attempt1.outcome == 'failure'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: sleep 15
     - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
       id: attempt2
@@ -54,7 +54,7 @@ runs:
         merge-multiple: ${{ inputs.merge-multiple }}
         path: ${{ inputs.path }}
     - if: steps.attempt2.outcome == 'failure'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: sleep 45
     - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
       id: attempt3
@@ -66,7 +66,7 @@ runs:
         merge-multiple: ${{ inputs.merge-multiple }}
         path: ${{ inputs.path }}
     - if: steps.attempt3.outcome == 'failure'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: sleep 90
     - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
       if: steps.attempt3.outcome == 'failure'

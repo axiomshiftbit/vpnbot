@@ -40,11 +40,12 @@ class SecretScanOrderTest(unittest.TestCase):
         # Аудит 09.12, М02: bake пишет локальный OCI-архив, его слои проверяются,
         # и только затем тот же digest уходит в открытый реестр.
         steps = self.images['build']['steps']
-        bakes = [step for step in steps if str(step.get('uses', '')).startswith('docker/bake-action@')]
+        bakes = [step for step in steps if step.get('run') == 'bash scripts/ci_bake.sh']
         self.assertEqual(len(bakes), 2)
-        for bake in bakes:
-            self.assertIs(bake['with']['push'], False)
-            self.assertIn('*.output=type=oci,dest=${{ runner.temp }}/image.tar', bake['with']['set'])
+        bake = (ROOT / 'scripts/ci_bake.sh').read_text()
+        self.assertNotIn('--push',bake)
+        self.assertNotIn('cache-to',bake)
+        self.assertIn('*.output=type=oci,dest=$RUNNER_TEMP/image.tar',bake)
         runs = [step.get('run', '') for step in steps]
         scan = next(i for i, run in enumerate(runs) if 'ci_scan_layers.py --oci-archive "$RUNNER_TEMP/image.tar"' in run)
         push = next(i for i, run in enumerate(runs) if 'ci_push_oci.py "$RUNNER_TEMP/image.tar"' in run)

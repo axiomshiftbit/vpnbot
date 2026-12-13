@@ -23,7 +23,6 @@ COPY scripts/ovpn_traffic.py /ovpn_traffic.py
 
 RUN set -eux; \
     echo "apk refresh token: $APK_REFRESH"; \
-    apk update; \
     apk upgrade --no-cache --available; \
     # постоянные пакеты: библиотеки, с которыми слинкован openvpn, и то, что
     # нужно боту и start_ovpn.sh
@@ -66,7 +65,7 @@ RUN set -eux; \
     mkdir -p /usr/share/easy-rsa; \
     tar -xzf /tmp/easyrsa.tgz --strip-components=1 -C /usr/share/easy-rsa; \
     rm /tmp/easyrsa.tgz /build-tools/download-file.sh; \
-    apk del .build-deps; \
+    apk del --no-cache .build-deps; \
     ln -s /usr/share/easy-rsa/easyrsa /usr/bin/easyrsa; \
     mkdir -p /root/.ssh /etc/openvpn/ccd /etc/openvpn/clients; \
     openvpn --version | head -n1 | grep -F "OpenVPN ${OPENVPN_VERSION} "; \

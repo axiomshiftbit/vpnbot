@@ -188,12 +188,20 @@ def encrypt(archive, certificate, output):
 
 
 def main(arguments=None):
+    from ci_public_output import layers, policy
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--certificate', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(arguments)
     os.umask(0o077)
     entries, counts = collect()
+    # Не упаковываем даже в зашифрованный архив строки и имена с оставшимися
+    # после маскировки признаками секретов. Содержимое журналов не выводим.
+    rules = policy()
+    for name in list(entries):
+        if layers.entry_name(name,'diagnostics',*rules)[1] or layers.scan_bytes('',entries[name],'diagnostics',*rules):
+            del entries[name]
+            counts['blocked-files'] = counts.get('blocked-files',0) + 1
     if not entries:
         print('Diagnostics: nothing to collect')
         return 0

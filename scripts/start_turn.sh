@@ -11,6 +11,19 @@
 set -u
 NOBODY=65534
 
+# В общий каталог логов контейнер доступа не получает. Пишем только события
+# жизненного цикла, без адресов клиентов и необработанного вывода сервера.
+event() {
+    echo "turn: $*"
+    file=/state/turn.log
+    [ -d /state ] && [ ! -L "$file" ] && { [ ! -e "$file" ] || [ -f "$file" ]; } || return 0
+    (
+        umask 077
+        if [ "$(stat -c %s "$file" 2>/dev/null || echo 0)" -ge 1048576 ]; then : > "$file"; fi
+        printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$file"
+    ) 2>/dev/null || :
+}
+
 reject() {
     # REJECT нужен модуль ядра, которого на части хостов нет: тогда DROP.
     "$@" -j REJECT 2>/dev/null || "$@" -j DROP
@@ -58,23 +71,29 @@ target() {
 child=
 stop() {
     [ -n "$child" ] && kill "$child" 2>/dev/null
+    event stopped
     exit 0
 }
 trap stop TERM INT
 
 while :; do
     want=$(target)
-    echo "turn: -> $want"
+    case "$want" in
+        10.10.0.14:*) event "starting -> wg1" ;;
+        *) event "starting -> wg" ;;
+    esac
     turn-server -listen 0.0.0.0:56000 -connect "$want" &
     child=$!
     while kill -0 "$child" 2>/dev/null; do
         sleep 5
         if [ "$(target)" != "$want" ]; then
+            event "target changed"
             kill "$child" 2>/dev/null
             break
         fi
     done
     wait "$child" 2>/dev/null
+    event "exit $?"
     child=
     sleep 2
 done

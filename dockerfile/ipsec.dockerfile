@@ -24,7 +24,6 @@ COPY scripts/ipsec_credentials.py /ipsec_credentials.py
 RUN --mount=type=bind,from=xl2tpd_apk,source=/out,target=/backport \
     set -eux; cp /backport/*.pub /etc/apk/keys/; \
     echo "apk refresh token: $APK_REFRESH"; \
-    apk update; \
     apk upgrade --no-cache --available; \
     apk add --no-cache \
         openssh \
@@ -53,8 +52,10 @@ RUN --mount=type=bind,from=xl2tpd_apk,source=/out,target=/backport \
     make -j2; \
     make install; \
     cd /; \
-    rm -rf /tmp/strongswan /tmp/strongswan.tar.bz2; \
-    apk del .build-deps; \
+    # Стоковый пример не нужен, start_ipsec.sh создаёт файл перед запуском.
+    rm -f /etc/xl2tpd/xl2tpd.conf; \
+    rm -rf /usr/share/man /tmp/strongswan /tmp/strongswan.tar.bz2; \
+    apk del --no-cache .build-deps; \
     mkdir -p /root/.ssh /etc/swanctl /config/ipsec; \
     # Санити-гейт: без vici-демона `swanctl --version` падает (exit 2), поэтому
     # проверяем НАЛИЧИЕ критичных бинарей — сборка честно валится, если alpine
@@ -71,7 +72,7 @@ RUN --mount=type=bind,from=xl2tpd_apk,source=/out,target=/backport \
 ARG PPP_VERSION=2.5.5
 ARG PPP_SHA256=c75b2ee2cbc6f16407e2a908f5ae5802a2f8717d19a8faf0262d1bfa3cc4ba27
 RUN set -eux; \
-    apk del ppp; \
+    apk del --no-cache ppp; \
     apk add --no-cache --virtual .ppp-build-deps \
         build-base linux-headers openssl-dev libpcap-dev curl autoconf automake libtool pkgconf; \
     sh /build-tools/download-file.sh "https://codeload.github.com/ppp-project/ppp/tar.gz/refs/tags/v${PPP_VERSION}" /tmp/ppp.tar.gz; \
@@ -84,7 +85,7 @@ RUN set -eux; \
     make -j2; \
     make install-strip; \
     cd /; \
-    rm -rf /tmp/ppp /tmp/ppp.tar.gz /build-tools/download-file.sh; \
-    apk del .ppp-build-deps; \
+    rm -rf /usr/share/man /tmp/ppp /tmp/ppp.tar.gz /build-tools/download-file.sh; \
+    apk del --no-cache .ppp-build-deps; \
     pppd --version; \
     test -f /usr/lib/pppd/${PPP_VERSION}/pppol2tp.so

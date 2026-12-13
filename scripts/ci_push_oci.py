@@ -59,7 +59,7 @@ def blob_member(archive, digest):
 def push(path, ref):
     host, _, rest = ref.partition('/')
     repo, _, tag = rest.rpartition(':')
-    if not host or not repo or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', tag or ''):
+    if host != 'ghcr.io' or not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+',repo) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', tag or ''):
         raise ValueError('reference must be host/repository:tag')
     user, password = os.environ.get('REGISTRY_USERNAME'), os.environ.get('REGISTRY_PASSWORD')
     if not user or not password:

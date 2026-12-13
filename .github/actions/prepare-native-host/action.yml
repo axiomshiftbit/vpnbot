@@ -4,7 +4,7 @@ description: Пакеты, модули ядра и устройства для 
 runs:
   using: composite
   steps:
-    - shell: bash
+    - shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: |
         set -euo pipefail
         if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then

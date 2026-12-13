@@ -45,8 +45,9 @@ secAssert(!preg_match('~[^\w.-]~u', Bot::safeFileName('клиент (2).conf')),
 
 // Санитайзер обязан стоять в САМОМ upload(), а не у вызывающих: иначе
 // следующий вызывающий снова принесёт сырое имя.
-secAssert((bool) preg_match("~public function upload\(.*?\)\s*\{\s*\n\s*\\\$path = '/logs/' \. self::safeFileName\(\\\$name\);~s", $src),
-    'upload() строит путь через safeFileName()');
+$upload = substr($src, strpos($src, 'public function upload('), strpos($src, 'public function proxy(') - strpos($src, 'public function upload('));
+secAssert(str_contains($upload, 'tmpfile()') && str_contains($upload, 'self::safeFileName($name)') && !str_contains($upload, '/logs/'),
+    'upload() использует отдельный временный файл и безопасное имя');
 secAssert(!preg_match('~\$path = "/logs/\$name";~', $src),
     'старая конкатенация "/logs/$name" удалена');
 secAssert(substr_count($src, 'self::safeFileName(') >= 2,

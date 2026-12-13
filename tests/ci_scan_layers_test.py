@@ -585,6 +585,25 @@ class DockerfileTest(unittest.TestCase):
 
 
 class ExtendedGateTest(unittest.TestCase):
+    def test_component_hash_never_approves_different_bytes_or_a_key(self):
+        message = b'\x7fELF\0' + b'password=' + b'Example98765'
+        trusted = {hashlib.sha256(message).hexdigest(): 'fixture'}
+        with patch.dict(layers.PUBLIC_COMPONENTS, trusted, clear=True):
+            self.assertFalse(scan({'/bin/tool':message}))
+            self.assertTrue(scan({'/bin/tool':message+b'\0'}))
+            self.assertTrue(layers.scan_bytes('', message, 'output', set()))
+            self.assertTrue(layers.scan_bytes('', message, 'layer 2', set(), layers.MarkerSet(['Example98765'])))
+        for data in [pem(), b'ghp_' + b'a'*36, b'ssh-' + b'ed25519 ' + b'A'*50,
+                     b'openssh-key-' + b'v1\0\0\0\0\4none' + bytes(60)]:
+            with patch.dict(layers.PUBLIC_COMPONENTS, {hashlib.sha256(data).hexdigest(): 'fixture'}):
+                self.assertTrue(scan({'/bin/tool':data}))
+
+    def test_compiled_configuration_is_scanned(self):
+        for record in [b'password=' + b'Qx34', b'token=' + b'DemoTestOnly', b'{"api_key":"' + b'Test1234567"}',
+                       b'endpoint='+SERVER.encode(), SERVER.encode(), b'ssh '+b'root'+b'@edge.example.net']:
+            data = b'\x7fELF' + bytes(900) + record + bytes(900)
+            self.assertTrue(scan({'/opt/program': data}))
+
     def test_credentials_and_addresses_anywhere(self):
         import gzip
         import zipfile

@@ -53,7 +53,7 @@ hpAssert($user !== '', 'логин не пустой');
 // схемы (apr1 PHP не умеет, {SHA} слаб) сюда попасть не должны.
 // Фигурные скобки обязательны: в двойных кавычках PHP считает частью имени
 // переменной и байты выше ASCII, поэтому «$hash»» разобралось бы как одно имя.
-hpAssert(str_starts_with($hash, '$2y$'), "хеш bcrypt, а не «{$hash}»");
+hpAssert(str_starts_with($hash, '$2y$'), 'использован bcrypt');
 hpAssert(strlen($hash) === 60, 'длина bcrypt-хеша 60 символов');
 
 // Права: файл создаёт root, читает воркер nginx.
@@ -92,6 +92,12 @@ clearstatcache(true, $empty);
 hpAssert(filesize($empty) > 0, 'после пересоздания файл не пуст');
 
 // --- 5: недоступный путь не роняет cron --------------------------------------
+$target = "$dir/empty-target";
+touch($target);
+symlink($target, "$dir/linked");
+hpAssert(!hpBot("$dir/linked")->ensureHtpasswd() && filesize($target)===0, 'символическая ссылка не меняет чужой файл');
+unlink("$dir/linked");
+unlink($target);
 // Каталога нет — запись провалится. Шаг обязан вернуть false и жить дальше:
 // он крутится в общем цикле cron рядом с продлением сертификатов и бэкапом.
 $b = hpBot("$dir/nope/deeper/.htpasswd");

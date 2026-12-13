@@ -13,7 +13,7 @@ runs:
   steps:
     - name: Передать JSON через хранилище HomeBuild
       if: runner.environment == 'self-hosted'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       env:
         ARTIFACT_NAME: ${{ inputs.name }}
         ARTIFACT_PATH: ${{ inputs.path }}
@@ -23,18 +23,26 @@ runs:
           GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
           RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" \
           python3 scripts/ci_local_artifacts.py upload --name "$ARTIFACT_NAME" --path "$ARTIFACT_PATH"
+    - name: Проверить и изолировать файлы перед отправкой
+      id: checked
+      if: runner.environment != 'self-hosted'
+      shell: bash
+      env:
+        ARTIFACT_NAME: ${{ inputs.name }}
+        ARTIFACT_PATH: ${{ inputs.path }}
+      run: python3 -I -B scripts/ci_public_output.py stage
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       id: attempt1
       if: runner.environment != 'self-hosted'
       continue-on-error: true
       with:
         name: ${{ inputs.name }}
-        path: ${{ inputs.path }}
+        path: ${{ steps.checked.outputs.path }}
         if-no-files-found: error
         overwrite: true
         retention-days: 1
     - if: steps.attempt1.outcome == 'failure'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: sleep 15
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       id: attempt2
@@ -42,12 +50,12 @@ runs:
       if: steps.attempt1.outcome == 'failure'
       with:
         name: ${{ inputs.name }}
-        path: ${{ inputs.path }}
+        path: ${{ steps.checked.outputs.path }}
         if-no-files-found: error
         overwrite: true
         retention-days: 1
     - if: steps.attempt2.outcome == 'failure'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: sleep 45
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       id: attempt3
@@ -55,18 +63,18 @@ runs:
       if: steps.attempt2.outcome == 'failure'
       with:
         name: ${{ inputs.name }}
-        path: ${{ inputs.path }}
+        path: ${{ steps.checked.outputs.path }}
         if-no-files-found: error
         overwrite: true
         retention-days: 1
     - if: steps.attempt3.outcome == 'failure'
-      shell: bash
+      shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
       run: sleep 90
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       if: steps.attempt3.outcome == 'failure'
       with:
         name: ${{ inputs.name }}
-        path: ${{ inputs.path }}
+        path: ${{ steps.checked.outputs.path }}
         if-no-files-found: error
         overwrite: true
         retention-days: 1

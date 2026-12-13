@@ -83,7 +83,9 @@ chAssert(!preg_match('~mihomo-linux-amd64-v1\.19\.30~', $df), 'версия miho
 
 // CI читает все аргументы из Compose и проверяет полный комплект.
 $ci = (string) file_get_contents(__DIR__ . '/../.github/workflows/images.yml');
-chAssert(str_contains($ci, 'files: docker-compose.yml') && str_contains($ci, '{service: php, image: php}'),
+$bake = (string) file_get_contents(__DIR__ . '/../scripts/ci_bake.sh');
+chAssert(str_contains($ci, 'run: bash scripts/ci_bake.sh') && str_contains($bake, 'bake --file docker-compose.yml')
+    && str_contains($ci, '{service: php, image: php}'),
     'images.yml собирает PHP с пинами Compose');
 
 // ── 4. Образы ───────────────────────────────────────────────────────────────

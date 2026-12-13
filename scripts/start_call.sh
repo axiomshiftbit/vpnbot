@@ -67,6 +67,16 @@ fi
 # Ссылки, токены и идентификаторы звонков — только у бота: файлы state 0600.
 umask 077
 
+# *.out определяет состояние устройства. Очистка истории его не затрагивает.
+event() {
+    file=$STATE/call.log
+    [ ! -L "$file" ] && { [ ! -e "$file" ] || [ -f "$file" ]; } || return 0
+    (
+        if [ "$(stat -c %s "$file" 2>/dev/null || echo 0)" -ge 1048576 ]; then : > "$file"; fi
+        printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$file"
+    ) 2>/dev/null || :
+}
+
 stamp() {
     cat "$CONFIG" "$CALL_DIR"/cookies-*.json 2>/dev/null | cksum
 }
@@ -99,8 +109,9 @@ redact() {
         if (size + length(event) + 1 > 65504) begin_run()
         print event >> out; fflush(out); size += length(event) + 1
         print "call " id ": " event > "/dev/stderr"; fflush("/dev/stderr")
+        if (event != previous) { print event; fflush(); previous = event }
     }
-    '
+    ' | while IFS= read -r status; do event "$2 $status"; done
 }
 
 # Одно правило выбора ссылки с ботом: последняя корректная строка файла.
@@ -139,6 +150,7 @@ run_device() {
         set -- --cookies "$cookies" --write-file "$link_file" --resources "$resources"
         [ -n "$link" ] && set -- "$@" "$flag" "$link"
         echo "call: device $id"
+        event "$id starting"
         : > "$out"
         rm -f "$pipe"; mkfifo "$pipe" || return 1
         redact "$out" "$id" < "$pipe" &
@@ -151,6 +163,7 @@ run_device() {
         wait "$filter"
         rm -f "$pipe"
         printf '== exit %s\n' "$code" >> "$out"
+        event "$id exit $code"
         filter=
         # Creator падает при истёкших cookies или запрете платформы: пауза растёт
         # до 5 минут, чтобы не долбить API с адреса сервера (риск блокировки
@@ -181,6 +194,7 @@ start_all() {
     cookies=$CALL_DIR/cookies-$platform.json
     if [ ! -s "$cookies" ]; then
         echo "call: no cookies for $platform"
+        event "$platform missing cookies"
         return
     fi
     resources=$(jq -r '.resources // "moderate"' "$CONFIG")

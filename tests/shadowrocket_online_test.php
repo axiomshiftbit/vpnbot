@@ -5,6 +5,12 @@ if (!extension_loaded('pdo_sqlite')) { echo "shadowrocket: SKIP sqlite\n"; retur
 class OnlineFixture extends ShadowrocketFixture
 {
     public array $remote = [], $requests = [];
+    public array $edits = [];
+    public function request($method,$data,$json_header=0) {
+        verifySr($method==='editMessageText' && (string)$data['chat_id']==='1' && $data['message_id']===11,'edit original owner menu only');
+        $this->edits[]=$data['text'];
+        return ['ok'=>false,'error_code'=>400,'description'=>'Bad Request: message to edit not found'];
+    }
     public bool $apply = true;
     public function setPacConf(array $pac) { $this->srPac = $pac; return true; }
     public function restartXray($x,$norestart=false) {
@@ -99,6 +105,8 @@ try {
     verifySr(!$bot->requests && $db->source(1)['job'],'concurrent worker excluded');
     $bot->checkShadowrocketUpdates();
     $files=$db->files();
+    verifySr(!$bot->reports && count($bot->edits)===1 && str_contains($bot->edits[0],'extra.list')
+        && !str_contains($bot->edits[0],'https://'),'completion edits original message without a second notification');
     $db->change($db->stamp(),'upload',['manual.conf'=>"[Rule]\nRULE-SET,direct.list,DIRECT\nFINAL,PROXY\n"]);
     $initial = $bot->remote[$raw];
     $bot->remote[$raw]="[Rule]\nFINAL,PROXY\n";
@@ -111,8 +119,8 @@ try {
     verifySr($db->files()===$files && isset($db->files(0)['direct.list']) && $db->source(1)['error'],'no new missing dependency in incomplete draft');
     $db->change($db->stamp(),'discard');
     $bot->remote[$raw]=$initial;
-    verifySr(count($files)===4 && $files['direct.list']===$bot->remote[$list] && count($bot->reports)===3
-        && str_contains($bot->reports[0],'extra.list') && !str_contains($bot->reports[0],'https://'),'all dependencies published');
+    verifySr(count($files)===4 && $files['direct.list']===$bot->remote[$list] && !$bot->reports
+        && count($bot->edits)===1,'background checks leave the menu alone');
     verifySr(!$db->totals('')['lists'] && !$db->log('','',90,'all',0)[0]['n'],'imports not counted as downloads');
     $bot->press('/sr online');
     $bot->push('/sr sources');
@@ -120,7 +128,7 @@ try {
     $bot->push('/sr check ');
     $rev=$db->revision();
     $bot->checkShadowrocketUpdates();
-    verifySr($db->revision()===$rev && count($bot->requests)===10 && str_contains(end($bot->reports),'Изменений нет'),'304 checks all files');
+    verifySr($db->revision()===$rev && count($bot->requests)===10 && str_contains(end($bot->edits),'Изменений нет'),'304 checks all files');
     $db->change($db->stamp(),'upload',['local.list'=>"DOMAIN,local.example\n"]);
     $bot->remote[$list]="DOMAIN,b.example\n";
     $db->requestCheck();
@@ -149,9 +157,9 @@ try {
     foreach ([null,new DomainException('HTTP 429'),new DomainException('Timeout'),new RuntimeException('private diagnostic'),
         "DOMAIN,a\n<script>","[Script]\ntest",str_repeat('x',2097153)] as $broken) {
         $bot->remote[$other]=$broken;
-        $db->requestCheck();
+        $bot->press('/sr check 1');
         $bot->checkShadowrocketUpdates();
-        verifySr($db->files()===$before && $db->source(1)['error']!=='' && !str_contains(end($bot->reports),'private diagnostic'),'failure keeps old release');
+        verifySr($db->files()===$before && $db->source(1)['error']!=='' && !$bot->reports && !str_contains(end($bot->edits),'private diagnostic'),'failure keeps old release');
     }
     $bot->remote=$saved;
     $bot->remote[$raw]="[Rule]\nRULE-SET,https://127.0.0.1/unsafe.list,PROXY\nFINAL,DIRECT";
@@ -183,8 +191,12 @@ try {
     $bot->push('/sr check');
     $job=$db->source(1)['job'];
     verifySr($job && $job===$db->source(3)['job'],'common manual run');
+    $edits=count($bot->edits);
     $bot->checkShadowrocketUpdates();
+    verifySr(count($bot->edits)===$edits,'no intermediate notification');
+    $bot->push('/sr online');
     $bot->checkShadowrocketUpdates();
+    verifySr(!$bot->reports && count($bot->edits)===$edits,'back before completion preserves the current screen');
     verifySr(count($db->run($job)['results'])===2 && !$db->run($job)['pending'],'batch complete');
     $bot->press('/sr runs');
     $bot->push('/sr run ');

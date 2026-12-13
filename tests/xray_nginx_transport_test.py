@@ -42,7 +42,7 @@ class XrayNginxRoutesTest(unittest.TestCase):
     def handlers(body):
         # Активная строка обработчика: в закомментированной копии блока у неё
         # один «#» (его снимает uncomment()), у выключенной — два.
-        lines = [l for l in body.splitlines() if re.search(r'(proxy|grpc)_pass\s+\S+xr_backend;', l) and 'location ~' not in l]
+        lines = [l for l in body.splitlines() if re.search(r'(proxy|grpc)_pass\s+\S+(?:xr_backend|xr:443);', l) and 'location ~' not in l]
         depth = min(l.split('_pass')[0].count('#') for l in lines)
         return [re.search(r'(proxy_pass|grpc_pass)', l)[1] for l in lines if l.split('_pass')[0].count('#') == depth]
 
@@ -57,7 +57,7 @@ class XrayNginxRoutesTest(unittest.TestCase):
         self.assertEqual(text,
             '        location /ws {\n'
             '            # proxy_pass http://xr_backend; # vpnbot-xray-h1\n'
-            '            grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2\n'
+            '            grpc_pass grpc://xr:443; # vpnbot-xhttp-h2\n'
             '            grpc_set_header Host $host;\n'
             '            grpc_set_header X-Real-IP $remote_addr;\n'
             '            grpc_set_header X-Forwarded-For $remote_addr;\n'
@@ -70,7 +70,7 @@ class XrayNginxRoutesTest(unittest.TestCase):
             '        }\n'
             '    #     location /ws {\n'
             '    #         # proxy_pass http://xr_backend; # vpnbot-xray-h1\n'
-            '    #         grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2\n'
+            '    #         grpc_pass grpc://xr:443; # vpnbot-xhttp-h2\n'
             '    #         grpc_set_header Host $host;\n'
             '    #         grpc_set_header X-Real-IP $remote_addr;\n'
             '    #         grpc_set_header X-Forwarded-For $remote_addr;\n'
@@ -126,6 +126,8 @@ class XrayNginxRoutesTest(unittest.TestCase):
                     self.assertTrue(line, 'Незавершённый packet-up POST должен иметь прежний тайм-аут 60 с')
                     self.assertEqual(prefix + '    ' + ('' if network == 'xhttp' else '# ') + packet, line)
                     self.assertIn('client_body_timeout 5d;', text)
+                    self.assertIn('grpc_pass grpc://xr:443; # vpnbot-xhttp-h2',text)
+                    self.assertNotIn('grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2',text)
 
     def test_custom_backends_and_other_locations_are_preserved(self):
         text = ('location /grpc-custom {\n    grpc_pass grpc://custom:443;\n}\n'

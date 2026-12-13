@@ -8,12 +8,23 @@ import sys
 import tempfile
 
 from ci_retry import retrying
+from ci_public_output import layers, policy
 from image_bundle import BUNDLE_REPO, REGISTRY, admit, command, fingerprint, read, source_reference
 import ci_release_policy as release_policy
 
 
 def network(*args):
     return retrying(command, *args)
+
+
+def publish_envelope(path, ref):
+    receipt = {}
+    findings, _ = layers.scan_archive(path, *policy(), receipt=receipt)
+    if findings or not receipt.get('digest'):
+        raise ValueError('bundle publication blocked')
+    env = dict(os.environ, OCI_BUILD_DIGEST=receipt['digest'], OCI_SCAN_RECEIPT=json.dumps(receipt),
+               REGISTRY_USERNAME=os.environ['GITHUB_ACTOR'], REGISTRY_PASSWORD=os.environ['GH_TOKEN'])
+    subprocess.run([sys.executable, str(Path(__file__).with_name('ci_push_oci.py')), path, ref], env=env, check=True)
 
 
 def main():
@@ -51,7 +62,9 @@ def main():
         ref = BUNDLE_REPO + ':bundle-' + release
         network('docker', 'buildx', 'build', '--platform', 'linux/amd64', '--provenance=false', '--sbom=false',
                 '--label', 'org.opencontainers.image.source=https://github.com/axiomshiftbit/vpnbot',
-                '--label', 'org.opencontainers.image.revision=' + bundle['source'], '--push', '-t', ref, directory)
+                '--label', 'org.opencontainers.image.revision=' + bundle['source'],
+                '--output', 'type=oci,dest=' + str(root/'bundle.tar'), '-t', ref, directory)
+        publish_envelope(root/'bundle.tar',ref)
         if channel:
             def move_channel():
                 # Check again immediately before the one mutable pointer changes.

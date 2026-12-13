@@ -36,6 +36,9 @@ concurrency:
   group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: 'python3 -I -B scripts/ci_public_output.py run {0}'
 jobs:
   tests:
     runs-on: ubuntu-24.04

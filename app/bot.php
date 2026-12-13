@@ -851,6 +851,7 @@ class Bot
     {
         if ($this->adminRole === 'operator') { $this->operatorUpdate(); return; }
         if ($this->administrativeUpdate && !$this->admin) return;
+        if (!empty($_SESSION['sr_watching']) && $this->shadowOwner()) $this->srLeaveReport();
         $previous = $this->xrayActionSource;
         $this->xrayActionSource = null;
         try { return $this->actionDispatch(); }
@@ -882,6 +883,7 @@ class Bot
 
         $callback = (string) ($this->input['callback'] ?? '');
         if (preg_match('~^/sr(?:Xr [0-9]{1,7})?(?: |$)~D', $callback)) {
+            $this->chatNavigationStart();
             $this->shadowAction($callback);
             return;
         }
@@ -2795,6 +2797,9 @@ class Bot
                 break;
             case preg_match('~^/changeFakeDomain$~', $this->input['callback'], $m):
                 $this->changeFakeDomain();
+                break;
+            case $this->input['callback'] === '/autoCleanLogsOff':
+                $this->setAutoCleanLogs('');
                 break;
             case preg_match('~^/autoCleanLogs$~', $this->input['callback'], $m):
                 $this->autoCleanLogs();
@@ -8519,18 +8524,35 @@ NFT;
         }
     }
 
+    private static function logSchedule($text): ?array
+    {
+        if (!is_string($text) || strlen($text) > 120 || substr_count($text, '/') !== 1) return null;
+        [$start, $period] = array_map('trim', explode('/', $text));
+        if (!preg_match('~^\+?[1-9]\d{0,4}\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)$~iD', $period)) return null;
+        $at = strtotime($start);
+        if (!$at || $at < 0 || strtotime($period, $at) <= $at) return null;
+        return [$at, $period];
+    }
+
     public function checkLogs()
     {
-        $clean = $this->pacConfUpdate(function (&$c) {
-            if (empty($c['autocleanlogs'])) return false;
+        if (empty($this->getPacConf()['autocleanlogs'])) return;
+        $this->pacConfUpdate(function (&$c) {
+            $schedule = self::logSchedule($c['autocleanlogs'] ?? null);
+            if (!$schedule) return;
             $now = time();
-            [$start, $period] = array_pad(explode('/', $c['autocleanlogs']), 2, '');
-            $scheduled = self::lastScheduled((int) strtotime(trim($start)), trim($period), $now);
-            if ($scheduled <= 0 || ($c['last_clean_logs_time'] ?? 0) >= $scheduled) return false;
-            $c['last_clean_logs_time'] = $now;
-            return true;
+            $scheduled = self::lastScheduled($schedule[0], $schedule[1], $now);
+            // При ротации одного журнала остальные уже очищены. Повтор
+            // в том же периоде стирал бы каждую минуту все свежие записи.
+            if ($scheduled <= 0 || max($c['last_clean_logs_time'] ?? 0, $c['failed_clean_logs_time'] ?? 0) >= $scheduled) return;
+            if ($this->cleanLog(true)) {
+                $c['last_clean_logs_time'] = $now;
+                unset($c['failed_clean_logs_time']);
+            } else {
+                $c['failed_clean_logs_time'] = $now;
+                error_log('checkLogs: could not clear all logs');
+            }
         });
-        if ($clean) $this->cleanLog(true);
     }
 
     public function cleanQueue(): void
@@ -8643,6 +8665,8 @@ NFT;
 
     public function ensureHtpasswd(): bool
     {
+        $dir = dirname($this->htpasswd);
+        if (!is_dir($dir) || is_link($dir) || is_link($this->htpasswd)) return false;
         // Пустой файл считаем отсутствующим: nginx на нём отвечает 401, но
         // осмысленным он от этого не становится, а появиться мог только от
         // оборванной записи.
@@ -8654,15 +8678,23 @@ NFT;
         // bcrypt, а не apr1: PHP умеет его из коробки, а nginx на alpine
         // принимает (проверено на живом сервере — верный пароль проходит
         // авторизацию, неверный получает 401).
-        if (!is_string($hash) || false === @file_put_contents($this->htpasswd, 'admin:' . $hash . "\n")) {
-            error_log('ensureHtpasswd: ' . $this->htpasswd . ' not written');
-
-            return false;
+        // Временный файл тоже скрыт от HTTP. Воркер nginx видит только
+        // законченную запись. Не пишем через ссылки и не трогаем ручной пароль.
+        $line = 'admin:' . $hash . "\n";
+        $tmp = $dir . '/.htpasswd-' . bin2hex(random_bytes(12));
+        $file = @fopen($tmp,'xb');
+        if (!$file) return false;
+        try {
+            if (fwrite($file,$line)!==strlen($line) || !fflush($file) || !@chmod($tmp,0644)) return false;
+            clearstatcache(true,$this->htpasswd);
+            if (is_link($this->htpasswd)) return false;
+            if (file_exists($this->htpasswd)) {
+                if (!is_file($this->htpasswd) || filesize($this->htpasswd)!==0 || !@rename($tmp,$this->htpasswd)) return false;
+            } elseif (!@link($tmp,$this->htpasswd)) return false;
+        } finally {
+            fclose($file);
+            if (is_file($tmp)) @unlink($tmp);
         }
-        // Файл создаётся от root, а читает его воркер nginx (uid nginx). Без
-        // прав на чтение всем nginx вернётся ровно к тому 403, от которого мы
-        // уходим, — только теперь молча и с файлом на месте.
-        @chmod($this->htpasswd, 0644);
         error_log('ensureHtpasswd: fake-page password file created');
 
         return true;
@@ -12696,14 +12728,18 @@ NFT;
 
     public function upload($name, $code, $chat = false)
     {
-        $path = '/logs/' . self::safeFileName($name);
-        file_put_contents($path, $code);
-        $r = $this->sendFile(
-            $chat ?: $this->input['chat'],
-            curl_file_create($path),
-        );
-        unlink($path);
-        return $r;
+        // Имя выгрузки никогда не становится именем файла рабочего журнала.
+        $stream = tmpfile();
+        if (!$stream) throw new RuntimeException('Temporary file unavailable');
+        try {
+            if (fwrite($stream, $code) !== strlen($code) || !fflush($stream)) throw new RuntimeException('Incomplete upload');
+            return $this->sendFile(
+                $chat ?: $this->input['chat'],
+                curl_file_create(stream_get_meta_data($stream)['uri'], null, self::safeFileName($name)),
+            );
+        } finally {
+            fclose($stream);
+        }
     }
 
     public function proxy()
@@ -22229,8 +22265,7 @@ DNS-over-HTTPS with IP:
 
     // Разобранный файл кэша целиком (ts / try / v). Отдельный метод, потому что
     // читать его нужно из трёх мест, а json_decode отдаёт null и на пустом
-    // файле, и на мусоре: cleanLog() ЗАТИРАЕТ всё в /logs пустотой, так что
-    // пустой файл здесь — штатное состояние, а не поломка.
+    // файле, и на мусоре. Пустые файлы остались после старых версий очистки.
     protected function menuVersionsCache(): array
     {
         $f = static::MENU_VERSIONS_FILE;
@@ -37471,7 +37506,7 @@ DNS-over-HTTPS with IP:
     public const NGINX_XHTTP_H2 = 'vpnbot-xhttp-h2';
     public const NGINX_XHTTP_LINES = [
         'proxy_pass http://xr_backend; # vpnbot-xray-h1',
-        '# grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2',
+        '# grpc_pass grpc://xr:443; # vpnbot-xhttp-h2',
         'grpc_set_header Host $host;',
         'grpc_set_header X-Real-IP $remote_addr;',
         'grpc_set_header X-Forwarded-For $remote_addr;',
@@ -37513,6 +37548,9 @@ DNS-over-HTTPS with IP:
     // добавляется или снимается второй.
     private static function xrayNginxHandler(string $body, bool $commented, bool $h2): string
     {
+        // Длинные потоки XHTTP нельзя отдавать следующему запросу из пула.
+        // Поздний кадр предыдущего потока приводил к 502. Для packet-up пул остаётся.
+        $body = str_replace('grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2','grpc_pass grpc://xr:443; # vpnbot-xhttp-h2',$body);
         $lead = $commented ? '[ \t]*#[ \t]*' : '[ \t]*';
         $body = preg_replace_callback('~^(' . $lead . ')proxy_pass\s+http://xr_backend\s*;[ \t]*$~m',
             static fn($l) => implode("\n", array_map(static fn($line) => $l[1] . $line, self::NGINX_XHTTP_LINES)), $body, 1);
@@ -37564,8 +37602,32 @@ DNS-over-HTTPS with IP:
             $text);
     }
 
+    // Только штатная заглушка. Одинаково для действующего сервера и шаблона
+    // домена, где каждая строка до установки сертификата закомментирована.
+    public static function nginxDecoyGuard(string $text): string
+    {
+        if (!str_contains($text,'auth_basic_user_file /app/.htpasswd;')) return $text;
+        if (!str_contains($text,'zone=vpnbot_decoy:')) {
+            $text = preg_replace_callback('~^([ \t]*)http[ \t]*\{\r?\n~m',static fn($m) => $m[0] . $m[1]
+                . '    map $http_authorization $vpnbot_decoy_peer { default ""; "~*^Basic " $binary_remote_addr; }' . "\n" . $m[1]
+                . '    map $vpnbot_decoy_peer $vpnbot_decoy_host { "" ""; default $server_addr; }' . "\n" . $m[1]
+                . '    limit_req_zone $vpnbot_decoy_peer zone=vpnbot_decoy:2m rate=2r/s;' . "\n" . $m[1]
+                . '    limit_req_zone $vpnbot_decoy_host zone=vpnbot_decoy_total:1m rate=6r/s;' . "\n",$text,1);
+        }
+        if (!str_contains($text,'zone=vpnbot_decoy:')) return $text;
+        $noPath = (bool)preg_match('~^\s*log_format\s+nopath\s~m',$text);
+        return preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)auth_basic_user_file /app/\.htpasswd;[ \t]*\r?\n(?![^\n]*limit_req zone=vpnbot_decoy )~m',
+            static function ($m) use ($noPath) {
+                $log = str_contains($m[1],'#') ? 'domain' : 'ip';
+                $lines = ['limit_req zone=vpnbot_decoy burst=6 nodelay;','limit_req zone=vpnbot_decoy_total burst=12 nodelay;',
+                    'limit_req_status 429;','error_log /dev/null;', $noPath ? "access_log /logs/nginx_{$log}_access nopath;" : 'access_log off;'];
+                return $m[0] . $m[1] . implode("\n" . $m[1],$lines) . "\n";
+            },$text);
+    }
+
     public static function nginxSubscriptionTls(string $text): string
     {
+        $text = self::nginxDecoyGuard($text);
         $text = self::nginxShadowrocketPeer($text);
         // Reject bursts at the existing HTTPS entry before the PHP worker reads device state.
         // Empty map keys leave unrelated VPN traffic and rule-set fetches outside this zone.
@@ -39395,47 +39457,63 @@ DNS-over-HTTPS with IP:
         $this->menu('update');
     }
 
-    /**
-     * Файлы логов в /logs: только обычные файлы, без точечных, без каталогов и
-     * без служебных кэшей меню.
-     *
-     * Каталог там ровно один — geodata (скачанные .dat), и он показывался в
-     * меню логов наравне с файлами: «очистить» звало file_put_contents на
-     * каталог, «удалить» — unlink. Кэши menu_status/menu_versions логами не
-     * являются вовсе.
-     */
+    // Доверяем перечню источников, а не расширению файла. В /logs также
+    // живут кэши, данные лимитеров и временные выгрузки.
+    private const FLAT_LOGS = [
+        'nginx_access', 'nginx_error', 'nginx_ip_access', 'nginx_domain_access',
+        'nginx_default_access', 'nginx_certbot_access', 'nginx_http_access',
+        'nginx_doh_access', 'nginx_tlgrm_access', 'nginx_tgrelay_access',
+        'nginx_pac_access', 'nginx_webapp_access', 'nginx_adguard_access', 'nginx_v2ray_access',
+        'upstream_access', 'upstream_error', 'dockerproxy_access', 'dockerproxy_error',
+        'unit_access', 'unit_error', 'requests', 'requests_error', 'php_error', 'debug',
+        'xray', 'xray_stdout', 'xray.log', 'block_torrent', 'wireguard', 'wireguard1',
+        'adguard', 'telemt', 'warp', 'ocserv.log', 'caddy', 'shadowsocks', 'shadowsocks_proxy',
+        'ck-server.log', 'simple-tls.log', 'dnstt', 'openvpn.log', 'openvpn-connections.log',
+        'ipsec.log', 'ipsec-connections.log', 'l2tp.log', 'trusttunnel.log', 'hysteria',
+    ];
+
     protected function logDirectory(): string { return '/logs'; }
+
+    private static function logStat(string $path): ?array
+    {
+        clearstatcache(true);
+        $s = @lstat($path);
+        return $s && ($s['mode'] & 0170000) === 0100000 && $s['nlink'] === 1
+            && realpath($path) === $path ? $s : null;
+    }
 
     protected function logPaths(): array
     {
-        // Служебные файлы, которые лежат в /logs, но логами не являются: кэши
-        // меню и счётчики лимитера подписок. Показывать их как логи (и давать
-        // кнопку «очистить») незачем.
-        $skip = ['menu_status.json', 'menu_versions.json', 'sub_ratelimit.json', 'xray_core'];
         $dir = $this->logDirectory();
-        $out  = [];
-        foreach (is_dir($dir) ? scandir($dir) : [] as $v) {
-            if (!preg_match('/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,53}$/D', $v) || in_array($v, $skip, true)
-                || is_link("$dir/$v") || !is_file("$dir/$v")) {
-                continue;
-            }
-            $out[$v] = "$dir/$v";
-        }
-        $roots = ['hysteria' => $this->hysteriaUsersRoot];
-        foreach (['anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque'] as $protocol) {
-            $roots[$protocol] = "$this->protocolRoot/$protocol";
-        }
-        foreach ($roots as $protocol => $root) {
+        $out = [];
+        foreach (self::FLAT_LOGS as $name) $out[$name] = "$dir/$name";
+        foreach (['hysteria', 'anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque'] as $protocol) {
+            $root = $protocol === 'hysteria' ? $this->hysteriaUsersRoot : "$this->protocolRoot/$protocol";
             foreach (['core.log', 'core.previous.log'] as $name) {
-                $path = "$root/runtime/$name";
-                if (is_file($path) && !is_link($path)
-                    && realpath($path) === realpath(dirname($root)) . '/' . basename($root) . "/runtime/$name") {
-                    $out["$protocol.$name"] = $path;
-                }
+                $out["$protocol.$name"] = "$root/runtime/$name";
             }
         }
+        $out['turn.log'] = $this->turnDir() . '/runtime/turn.log';
+        $out['call.log'] = $this->callDir() . '/state/call.log';
+        $out = array_filter($out, static fn($path) => self::logStat($path) !== null);
         ksort($out);
         return $out;
+    }
+
+    // Открытие без создания и обнуления. Перед чтением или ftruncate сверяем
+    // именно открытый файл, чтобы подмена пути при ротации не задела соседний.
+    private static function openLog(string $path, bool $write = false)
+    {
+        $before = self::logStat($path);
+        if (!$before || !($stream = @fopen($path, $write ? 'r+b' : 'rb'))) return false;
+        $opened = fstat($stream);
+        $after = self::logStat($path);
+        if ($opened && $after && $opened['nlink'] === 1 && $before['dev'] === $opened['dev']
+            && $before['ino'] === $opened['ino'] && $after['dev'] === $opened['dev'] && $after['ino'] === $opened['ino']) {
+            return $stream;
+        }
+        fclose($stream);
+        return false;
     }
 
     public function logFiles(): array { return array_keys($this->logPaths()); }
@@ -39477,30 +39555,23 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/cleanLog",
             ],
         ];
-        $autocleanlogs = array_values(array_filter(explode('/', $p['autocleanlogs'] ?? '')));
-        if (!empty($autocleanlogs)) {
-            if (count($autocleanlogs) === 2 && strtotime($autocleanlogs[0]) !== false && strtotime($autocleanlogs[1]) !== false) {
-                $autocleanlogs = "{$autocleanlogs[0]} start / {$autocleanlogs[1]} period";
-            } else {
-                $autocleanlogs = $this->i18n('off') . " {$p['autocleanlogs']} - wrong format";
-            }
+        $schedule = self::logSchedule($p['autocleanlogs'] ?? null);
+        $label = $schedule ? date('d.m.Y H:i', $schedule[0]) . ' / ' . $schedule[1] : $this->i18n('off');
+        $data[] = [['text' => $this->i18n('autoclean') . ' · ' . $label, 'callback_data' => '/autoCleanLogs']];
+        if (!empty($p['autocleanlogs'])) {
+            $data[] = [['text' => $this->t('Отключить автоочистку', 'Disable automatic cleanup'), 'callback_data' => '/autoCleanLogsOff']];
         }
         $data[] = [
-            [
-                'text'          => $this->i18n('autoclean'). ': ' . ($autocleanlogs ?: $this->i18n('off')),
-                'callback_data' => "/autoCleanLogs",
-            ],
-        ];
-        $data[] = [
-            [
-                'text'          => $this->i18n('back'),
-                'callback_data' => "/menu config",
-            ],
+            ['text' => $this->i18n('back'), 'callback_data' => '/menu config'],
+            ['text' => '🔄 ' . $this->i18n('refresh'), 'callback_data' => "/logs $page"],
         ];
         $this->update(
             $this->input['chat'],
             $this->input['message_id'],
             implode("\n", ['Menu -> config -> ' . $this->t('логи', 'logs'),
+                $this->t('Файлов журналов', 'Log files') . ' · ' . count($paths)
+                    . (empty($p['failed_clean_logs_time']) ? '' : "\n⚠ " . $this->t('Автоочистка выполнена не полностью', 'Automatic cleanup incomplete')
+                        . ' · ' . date('d.m.Y H:i', $p['failed_clean_logs_time'])),
                 $this->t('Свежие сверху (по времени последней записи). 📄 — скачать файл, 👁 — последние строки в чате, 🧹 — очистить.',
                     'Newest first (by last write). 📄 downloads the file, 👁 shows the last lines here, 🧹 clears it.')]),
             $data ?: false,
@@ -39522,107 +39593,158 @@ DNS-over-HTTPS with IP:
         return (string) preg_replace('~(\bsecret=)[^&\s"\'<>]+~i', '$1[redacted]', $text);
     }
 
-    /** The last lines of a log in the chat, newest first; the whole file stays one tap away. */
+    private function logPage(string $name): int
+    {
+        $index = array_search($name, array_keys($this->logPathsByTime()), true);
+        return $index === false ? 0 : intdiv($index, 20);
+    }
+
+    private function logError(): void
+    {
+        $this->answer($this->input['callback_id'], $this->t('Не удалось обработать журнал', 'Could not process the log'), true);
+    }
+
+    // Проверяем снимок ровно до размера при открытии. Длинные строки нельзя
+    // разбивать и маскировать независимо, иначе продолжение раскроет значение.
+    private static function logLines($stream, int $size, int $limit): Generator
+    {
+        $offset = max(0, $size - $limit);
+        if (fseek($stream, max(0, $offset - 1)) !== 0) throw new RuntimeException('Log seek failed');
+        $skip = $offset > 0 && fgetc($stream) !== "\n";
+        $key = false;
+        for ($left = $size - $offset; $left > 0; $left -= strlen($raw)) {
+            $raw = @fgets($stream, min(65536, $left) + 1);
+            if ($raw === false) throw new RuntimeException('Log read failed');
+            $end = str_ends_with($raw, "\n");
+            if ($skip || (!$end && strlen($raw) < $left)) {
+                if (!$skip) yield "[…]\n";
+                $skip = !$end;
+                continue;
+            }
+            if (preg_match('~-----BEGIN [A-Z0-9 ]*PRIVATE KEY~', $raw)) $key = true;
+            if ($key) {
+                if (str_contains($raw, '-----END ')) $key = false;
+                yield "[redacted]\n";
+                continue;
+            }
+            $line = self::redactProxySecrets(mb_scrub($raw, 'UTF-8'));
+            // Даже в архивных журналах остаются параметры вебхуков, ссылки
+            // подписок, Cookie и заголовки авторизации. Скрываем строку целиком.
+            $check = str_ireplace(['\\x3d', '\\u003d', '\\x3a', '\\u003a', '\\/', '\\"'],
+                ['=', '=', ':', ':', '/', '"'], rawurldecode($line));
+            if (preg_match('~(?:\b(?:authorization|cookie|set-cookie|password|passwd|private[_-]?key|preshared[_-]?key|api[_-]?key'
+                . '|(?:access[_-]?|auth[_-]?|bot[_-]?|refresh[_-]?|session[_-]?)?token|(?:client[_-]?)?secret(?!\s*=\[redacted\]))\b["\x27]?\s*[:=]'
+                . '|\b(?:ssr?|vmess|vless|trojan|hy2|hysteria2?|tuic|wireguard)://|https?://[^\s/]+@|(?:/bot)?\d{6,12}:[A-Za-z0-9_-]{30,}'
+                . '|[?&](?:k|s|hash|auth|initData|key|token|access_token)=|/(?:pac|sr|shadowrocket)[a-z0-9_/-]{16,}'
+                . '|\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-\w+)\s+[a-z0-9+/]{24,}|^\s*[a-z0-9+/]{40,}={0,2}\s*$)~i', $check) !== 0) {
+                yield "[redacted]\n";
+            } else {
+                yield $line;
+            }
+        }
+    }
+
     public function tailLog($name)
     {
-        $f = $this->logFileOr404((string) $name);
-        if ($f === null) return $this->logs();
-        $size = (int) @filesize($f);
-        $lines = [];
-        if ($size > 0 && ($h = @fopen($f, 'rb')) !== false) {
-            fseek($h, max(0, $size - 65536));
-            $chunk = self::redactProxySecrets((string) stream_get_contents($h));
-            fclose($h);
-            $all = preg_split('~\r?\n~', rtrim(mb_scrub($chunk, 'UTF-8')));
-            if ($size > 65536) array_shift($all); // the first line may be cut
-            $lines = array_reverse(array_slice($all, -40));
+        $path = $this->logPaths()[$name] ?? null;
+        if ($path === null) return $this->logs();
+        $stream = self::openLog($path);
+        if (!$stream) return $this->logError();
+        try {
+            $stat = fstat($stream);
+            if (!$stat) return $this->logError();
+            $size = $stat['size'];
+            $lines = [];
+            foreach (self::logLines($stream, $size, 65536) as $line) {
+                $lines[] = rtrim($line, "\r\n");
+                if (count($lines) > 40) array_shift($lines);
+            }
+        } catch (RuntimeException $e) {
+            return $this->logError();
+        } finally {
+            fclose($stream);
         }
-        $text = ['Menu -> config -> ' . $this->t('логи', 'logs') . ' -> ' . htmlspecialchars((string) $name, ENT_QUOTES),
-            ($size ? $this->getBytes($size) : $this->t('пусто', 'empty')) . ((int) @filemtime($f) ? $this->t(' · изменён ', ' · modified ') . date('d.m.Y H:i:s', (int) filemtime($f)) : '')];
+        $text = ['Menu -> config -> ' . $this->t('логи', 'logs') . ' -> ' . htmlspecialchars($name, ENT_QUOTES),
+            ($size ? $this->getBytes($size) : $this->t('пусто', 'empty')) . $this->t(' · изменён ', ' · modified ') . date('d.m.Y H:i:s', $stat['mtime'])];
         if ($lines) {
-            $text[] = $this->t('Последние строки, новые сверху:', 'Last lines, newest first:');
+            $text[] = $this->t('Последние строки, новые сверху', 'Last lines, newest first');
             $body = '';
-            foreach ($lines as $line) {
+            foreach (array_reverse($lines) as $line) {
                 $line = mb_substr(preg_replace('~[[:cntrl:]]~u', ' ', $line), 0, 300);
                 if (mb_strlen($body) + mb_strlen($line) > 3300) break;
                 $body .= $line . "\n";
             }
             $text[] = '<pre>' . htmlspecialchars(rtrim($body), ENT_QUOTES) . '</pre>';
         } else {
-            $text[] = $this->i18n('log empty');
+            $text[] = $size ? $this->t('Длинная строка скрыта', 'Long line hidden') : $this->i18n('log empty');
         }
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), [
             [['text' => '🔄 ' . $this->i18n('refresh'), 'callback_data' => "/tailLog $name"], ['text' => '📄 ' . $this->t('Файл', 'File'), 'callback_data' => "/getLog $name"]],
-            [['text' => $this->i18n('back'), 'callback_data' => '/logs']],
+            [['text' => $this->i18n('back'), 'callback_data' => '/logs ' . $this->logPage($name)]],
         ]);
-    }
-
-    // Имя приходит из кнопки, а уходит в путь: принимаем только то, что
-    // действительно есть в списке логов (заодно отсекает «..» и любой обход).
-    protected function logFileOr404(string $name): ?string
-    {
-        return $this->logPaths()[$name] ?? null;
     }
 
     public function getLog($name)
     {
-        $f = $this->logFileOr404((string) $name);
-        if ($f === null) {
-            return $this->logs();
-        }
-        if (filesize($f) === 0) {
-            return $this->answer($this->input['callback_id'], $this->i18n('log empty'));
-        }
-        // Построчно, без чтения журнала в память целиком: копия нужна, только
-        // если в нём нашлась ссылка с секретом.
-        $copy = null;
-        if (($in = @fopen($f, 'rb')) !== false) {
-            $tmp = tempnam(sys_get_temp_dir(), 'log-');
-            $out = $tmp === false ? false : @fopen($tmp, 'wb');
-            if ($out === false) {
-                // Без временной копии проверить журнал нельзя: не отдаём его вовсе.
-                fclose($in);
-                if ($tmp !== false) @unlink($tmp);
-                return $this->answer($this->input['callback_id'], $this->i18n('error'), true);
-            }
-            $changed = false;
-            while (($line = fgets($in)) !== false) {
-                $clean = self::redactProxySecrets($line);
-                $changed = $changed || $clean !== $line;
-                fwrite($out, $clean);
-            }
-            fclose($in);
-            fclose($out);
-            if ($changed) $copy = $tmp;
-            else @unlink($tmp);
-        }
+        $path = $this->logPaths()[$name] ?? null;
+        if ($path === null) return $this->logs();
+        $in = self::openLog($path);
+        if (!$in) return $this->logError();
+        $out = null;
         try {
-            $this->sendFile(
-                $this->input['chat'],
-                $copy === null ? curl_file_create($f) : curl_file_create($copy, 'text/plain', basename($f)),
-            );
+            $stat = fstat($in);
+            if (!$stat) return $this->logError();
+            $size = $stat['size'];
+            if (!$size) return $this->answer($this->input['callback_id'], $this->i18n('log empty'));
+            $limit = 45 * 1024 * 1024;
+            $out = @tmpfile();
+            if (!$out) return $this->logError();
+            foreach (self::logLines($in, $size, $limit) as $line) {
+                if (@fwrite($out, $line) !== strlen($line)) return $this->logError();
+            }
+            if (!@fflush($out) || ftell($out) <= 0 || ftell($out) > 49000000) return $this->logError();
+            $caption = $size > $limit ? $this->t('Только последние 45 МиБ журнала', 'Last 45 MiB of the log only') : false;
+            $copy = stream_get_meta_data($out)['uri'];
+            $sent = $this->sendFile($this->input['chat'], curl_file_create($copy, 'text/plain', $name), $caption);
+            if (empty($sent['ok'])) $this->logError();
+        } catch (Exception $e) {
+            $this->logError();
         } finally {
-            if ($copy !== null) @unlink($copy);
+            fclose($in);
+            if ($out) fclose($out);
+        }
+    }
+
+    private static function truncateLog(string $path): bool
+    {
+        $stream = self::openLog($path, true);
+        if (!$stream) return false;
+        try {
+            return @ftruncate($stream, 0);
+        } finally {
+            fclose($stream);
         }
     }
 
     public function clearLog($name)
     {
-        if (($f = $this->logFileOr404((string) $name)) !== null) {
-            file_put_contents($f, '');
-        }
-        $this->logs();
+        $page = $this->logPage($name);
+        $path = $this->logPaths()[$name] ?? null;
+        if (!$path || !self::truncateLog($path)) $this->logError();
+        $this->logs($page);
     }
 
     public function cleanLog($nomenu = false)
     {
-        // По списку logFiles(), а не по сырому scandir: раньше сюда попадали и
-        // «.», и «..», и каталог geodata — file_put_contents на них сыпал
-        // warning'ами при каждой автоочистке по расписанию.
+        $failed = 0;
         foreach ($this->logPaths() as $path) {
-            file_put_contents($path, '');
+            if (!self::truncateLog($path)) $failed++;
         }
-        if (!$nomenu) $this->logs();
+        if (!$nomenu) {
+            if ($failed) $this->answer($this->input['callback_id'], $this->t('Не очищено файлов', 'Files not cleared') . " · $failed", true);
+            $this->logs();
+        }
+        return !$failed;
     }
 
     public function delLog($name)
@@ -40041,18 +40163,19 @@ DNS-over-HTTPS with IP:
 
     public function setAutoCleanLogs($text)
     {
-        $text = trim($text);
         $value = '';
-        if ($text !== '') {
-            [$start, $period] = array_pad(explode('/', $text, 2), 2, '');
-            if (!strtotime($start) || !strtotime($period)) {
-                $this->send($this->input['from'], $this->input['message'] . ' - wrong format');
-                $this->logs();
-                return;
+        if (trim($text) !== '') {
+            $schedule = self::logSchedule($text);
+            if (!$schedule) {
+                $this->send($this->input['from'], $this->t('Неверное расписание. Пример — now / 12 hours', 'Invalid schedule. Example — now / 12 hours'));
+                return $this->logs();
             }
-            $value = implode(' / ', [date('Y-m-d H:i', strtotime($start)), trim($period)]);
+            $value = date('Y-m-d H:i', $schedule[0]) . ' / ' . $schedule[1];
         }
-        $this->pacConfUpdate(function (&$c) use ($value) { $c['autocleanlogs'] = $value; });
+        $this->pacConfUpdate(function (&$c) use ($value) {
+            if (($c['autocleanlogs'] ?? '') !== $value) unset($c['last_clean_logs_time'], $c['failed_clean_logs_time']);
+            $c['autocleanlogs'] = $value;
+        });
         $this->logs();
     }
 
