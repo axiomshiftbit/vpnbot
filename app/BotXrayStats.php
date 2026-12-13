@@ -138,9 +138,11 @@ trait BotXrayStats
         catch (Throwable $error) { return true; }
     }
 
-    private function restoreBackupXraySnapshot(array $config, ?array $stats): bool
+    private function restoreBackupXraySnapshot(array $config, ?array $stats, ?callable $afterApply = null): bool
     {
-        return $this->withLock('xray', fn() => $this->withXrayApplyLock(function () use ($config, $stats) {
+        return $this->withLock('xray', fn() => $this->withXrayApplyLock(function () use ($config, $stats, $afterApply) {
+            // Новые клиенты не наследуют старые ссылки даже при импорте копии без Shadowrocket.
+            $this->shadowStore(false)?->revokeAll();
             $beforeClients = $this->getXray()['inbounds'][0]['settings']['clients'] ?? null;
             try { $before = $this->getXrayStats(); }
             catch (XrayStatsUnavailable $error) { $before = null; }
@@ -153,7 +155,9 @@ trait BotXrayStats
                 } elseif ($this->setXrayStats($stats) === false) return false;
                 // Restored session counters must not meet the old live session.
                 $this->xrayStatsResetting = true;
-                return $applied = $this->restoreBackupXrayLocked($config);
+                $applied = $this->restoreBackupXrayLocked($config);
+                if ($applied && $afterApply) $afterApply();
+                return $applied;
             } finally {
                 $this->xrayStatsResetting = false;
                 if (!$applied) {

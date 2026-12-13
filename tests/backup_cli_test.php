@@ -78,6 +78,17 @@ try {
     [$code, $out, $err] = $b->run(['--check'], json_encode(['pac' => [], 'xray' => [], 'unknown' => 1]));
     check($code === 0 && $err === '' && trim($out) === 'Разделы копии: pac, xray' && $b->applied === 0, '--check');
 
+    $sr = ['pac'=>[], 'shadowrocket'=>[], 'shadowrocket_draft'=>['new.conf'=>"[Rule]\nFINAL,DIRECT\n"],
+        'shadowrocket_online'=>['period'=>'off','sources'=>[]]];
+    [$code, $out, $err] = (new CliBot($root, $i))->run(['--check'], json_encode($sr));
+    check($code===0 && $err==='' && str_starts_with($out,'Разделы копии: pac, shadowrocket, shadowrocket_draft, shadowrocket_online') && !str_contains($out,'new.conf') && str_contains($out,'нет персональных ссылок'), 'проверка показывает разделы Shadowrocket без содержимого');
+    unset($sr['shadowrocket_draft']);
+    [$code, $out, $err] = (new CliBot($root, $i))->run(['--check'], json_encode($sr));
+    check($code===0 && $err==='' && str_contains($out,'текущий черновик будет удалён'), 'предупреждение до восстановления старой копии');
+    $sr['shadowrocket_draft']['new.conf'] = ['sha256'=>str_repeat('0',64)];
+    [$code, $out, $err] = (new CliBot($root, $i))->run(['--check'], json_encode($sr));
+    check($code===1 && $out==='' && $err!=='', 'неверная ссылка на рабочий файл отклонена при проверке');
+
     // Восстановление: ход построчно, без повторов, итог, код 0, временный файл удалён.
     $b = new CliBot($root, $i);
     [$code, $out, $err] = $b->run([], $good);

@@ -173,14 +173,24 @@ final class ShadowrocketStore
         });
     }
 
-    public function restore(array $files, ?array $online = null): void
+    public function restore(array $files, ?array $online = null, ?array $draft = null, array $grants = []): int
     {
         ShadowrocketProfile::validate($files);
         if ($online!==null) self::validateOnlineBackup($online);
-        $this->atomic(function () use ($files,$online) {
+        if ($draft!==null) $draft = self::decodeDraft($files,$draft);
+        return $this->atomic(function () use ($files,$online,$draft,$grants) {
             $this->db->exec('DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
-            $this->save($files, false);
+            if ($files || $draft===null) $this->save($files,false);
+            if ($draft!==null) $this->save($draft,true);
             if ($online!==null) $this->restoreOnline($online);
+            $restored = 0;
+            foreach ($grants as $grant) {
+                if (!self::active($grant)) continue;
+                $this->query('INSERT INTO grants(source,id,profile,expires) VALUES(?,?,?,?)',
+                    [$grant['source'],$grant['id'],$grant['profile'],$grant['expires']]);
+                $restored++;
+            }
+            return $restored;
         });
     }
 

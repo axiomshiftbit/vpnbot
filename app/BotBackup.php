@@ -468,6 +468,12 @@ trait BotBackup
             try { ShadowrocketProfile::validate($json['shadowrocket']); }
             catch (DomainException $e) { throw new InvalidArgumentException('Shadowrocket', 0, $e); }
         }
+        if (array_key_exists('shadowrocket_draft', $json)) {
+            if (!isset($json['shadowrocket']) || !is_array($json['shadowrocket_draft'])) throw new InvalidArgumentException('Shadowrocket');
+            try { ShadowrocketStore::decodeDraft($json['shadowrocket'],$json['shadowrocket_draft']); }
+            catch (DomainException $e) { throw new InvalidArgumentException('Shadowrocket', 0, $e); }
+        }
+        if (array_key_exists('shadowrocket_links',$json)) $this->shadowReadLinks($json);
         if (isset($json['hwid'])) self::normalizeHwidStorage($json['hwid']);
         if (array_key_exists('access_groups', $json['pac'] ?? [])) self::validateAccessGroups($json['pac']['access_groups']);
         if (array_key_exists('xraystats', $json)) self::normalizeXrayStats($json['xraystats']);

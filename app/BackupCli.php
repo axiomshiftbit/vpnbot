@@ -58,8 +58,27 @@ class BackupCli extends Bot
         if (!$found) { $this->backupImportError('file', true); return 1; }
         try { $this->validateBackup($json); }
         catch (Throwable $error) { $this->backupImportError('file', true, $error); return 1; }
+        foreach (['shadowrocket','shadowrocket_draft','shadowrocket_online','shadowrocket_links'] as $section) {
+            if (isset($json[$section])) $found[] = $section;
+        }
         fwrite($this->cliOut, $this->t('Разделы копии: ', 'Backup sections: ') . implode(', ', $found) . "\n");
-        if ($check) return 0;
+        if ($check) {
+            if (isset($json['shadowrocket']) && !isset($json['shadowrocket_draft'])) fwrite($this->cliOut, $this->t(
+                "В копии Shadowrocket нет черновика. При восстановлении текущий черновик будет удалён.\n",
+                "No Shadowrocket draft in the backup. Restoring will remove the current draft.\n"));
+            if (isset($json['shadowrocket_links'])) {
+                $sameBot = hash_equals($this->shadowBackupKeyId(),$json['shadowrocket_links']['key_id']);
+                fwrite($this->cliOut, !$sameBot
+                    ? $this->t("Ключ бота отличается. Ссылки Shadowrocket не восстановятся.\n",
+                        "Different bot key. Shadowrocket links will not be restored.\n")
+                    : $this->t("Вернутся ссылки Shadowrocket на дату копии, включая отозванные позже. Сроки не продлеваются.\n",
+                        "Shadowrocket links revert to the backup date, including links revoked later. Expiry dates stay the same.\n"));
+            } elseif (isset($json['shadowrocket'])) {
+                fwrite($this->cliOut, $this->t("В копии нет персональных ссылок Shadowrocket. Текущие ссылки будут отозваны.\n",
+                    "No personal Shadowrocket links in the backup. Current links will be revoked.\n"));
+            }
+            return 0;
+        }
         $mask = umask(0077);
         $tmp = tempnam(sys_get_temp_dir(), 'vpnbot-restore-');
         umask($mask);

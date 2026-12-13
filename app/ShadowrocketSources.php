@@ -28,9 +28,9 @@ trait ShadowrocketSources
         $this->query('UPDATE schedule SET period=?,next=?',[$period,self::nextCheck($period,$now)]);
     }
 
-    public function backup(): array
+    public function backup(?callable $sealLinks = null): array
     {
-        return $this->atomic(function () {
+        return $this->atomic(function () use ($sealLinks) {
             $sources = [];
             foreach ($this->sources() as $source) {
                 $files = [];
@@ -38,8 +38,36 @@ trait ShadowrocketSources
                     $files[$name] = ['url'=>$entry['url'],'sha256'=>$entry['sha256']];
                 $sources[$source['url']] = $files;
             }
-            return ['shadowrocket'=>$this->files(),'shadowrocket_online'=>['period'=>$this->schedule()['period'],'sources'=>$sources]];
+            $live = $this->files();
+            $backup = ['shadowrocket'=>$live,'shadowrocket_online'=>['period'=>$this->schedule()['period'],'sources'=>$sources]];
+            if ($this->draft()) {
+                // Перечень полный, даже если удалён последний файл. Одинаковые байты храним один раз.
+                $draft = $this->files(0);
+                foreach ($draft as $name=>$raw) {
+                    if (($live[$name] ?? null)===$raw) $draft[$name] = ['sha256'=>hash('sha256',$raw)];
+                }
+                $backup['shadowrocket_draft'] = $draft;
+            }
+            if ($sealLinks) {
+                $grants = $this->query('SELECT source,id,profile,expires FROM grants WHERE expires=0 OR expires>?',[time()])->fetchAll();
+                if ($grants && ($box=$sealLinks($grants,$live))!==null) $backup['shadowrocket_links'] = $box;
+            }
+            return $backup;
         });
+    }
+
+    public static function decodeDraft(array $live, array $draft): array
+    {
+        if (count($draft)>ShadowrocketProfile::MAX_FILES) throw new DomainException('Shadowrocket');
+        foreach ($draft as $name=>$entry) {
+            if (!is_array($entry)) continue;
+            if (!isset($live[$name]) || $entry!==['sha256'=>hash('sha256',$live[$name])])
+                throw new DomainException('Shadowrocket · SHA-256');
+            $draft[$name] = $live[$name];
+        }
+        // Незавершённый черновик может ссылаться на ещё не загруженный список.
+        ShadowrocketProfile::validate($draft,false);
+        return $draft;
     }
 
     public static function validateOnlineBackup(mixed $online): void

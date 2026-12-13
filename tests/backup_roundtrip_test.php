@@ -164,7 +164,47 @@ try{
  rtCheck(($confirmed['confirmed_snapshot']??null)===$binding && !empty($confirmed['backup_time']),'Штатное получение снимка связало его байты и поколение с карточкой');
  $pac['managed_nodes']['c0ffee00']=$confirmed;
  $attempts=$b->offlineRequests;
+ if (extension_loaded('pdo_sqlite')) {
+  $srPath="$root/config/shadowrocket/store.sqlite";
+  $sr=new ShadowrocketStore($srPath);
+  $url='https://raw.githubusercontent.com/example/rules/refs/heads/main/profiles/remote.conf';
+  $sr->addSource($url);
+  $source=$sr->pending(time());
+  [$files,$manifest]=ShadowrocketGithub::collect($source,[],static fn($u)=>[str_ends_with($u,'.conf')
+   ? "[Rule]\nRULE-SET,../lists/remote.list,DIRECT\nFINAL,PROXY\n" : "DOMAIN,remote.example\n",['etag'=>'omit-this-header']]);
+  $sr->finish($source,$files,$manifest);
+  $sr->setPeriod('14d',time());
+  $sr->change($sr->stamp(),'upload',['local.conf'=>"[Rule]\r\nDOMAIN-SET,local.list,PROXY\r\nFINAL,DIRECT\r\n",
+   'local.list'=>"# Правила\r\nlocal.example\r\n",'unused.list'=>"unused.example\n"]);
+  $sr->change($sr->stamp(),'publish');
+  $sr->change($sr->stamp(),'delete',[],'unused.list');
+  $sr->change($sr->stamp(),'upload',['local.list'=>"draft.example\n",'pending.conf'=>"[Rule]\nRULE-SET,missing.list,DIRECT\nFINAL,PROXY\n"]);
+  $live=$sr->files();$draft=$sr->files(0);
+  $b->key=$signingKey=bin2hex(random_bytes(32));
+  $owner=ManagedProtocol::xraySource($b->getXray()['inbounds'][0]['settings']['clients'][0]);
+  $sr->assign($owner,'local.conf',time()+604800,null);
+  $issued=$sr->grant($owner);
+  $profilePath=ShadowrocketStore::path($issued,$signingKey);
+  $listPath=ShadowrocketStore::path($issued,$signingKey,ShadowrocketProfile::id('local.list').'.list');
+  $sr->requestCheck();
+ }
  $json=$b->export();$snapshot=json_decode($json,true,512,JSON_THROW_ON_ERROR);file_put_contents($b->update,$json);
+ if (isset($sr)) {
+  rtCheck(count($live)===5 && $snapshot['shadowrocket']===$live && isset($snapshot['shadowrocket_draft']),'Shadowrocket сохраняет рабочие файлы и ручной черновик');
+  rtCheck($snapshot['shadowrocket_online']['period']==='14d' && count($snapshot['shadowrocket_online']['sources'][$url])===2
+   && !str_contains($json,'omit-this-header') && !str_contains($json,$issued['id']) && !str_contains($json,$signingKey)
+   && !str_contains($json,$profilePath) && !str_contains($json,$listPath),'В копии нет HTTP-кэша, открытых ссылок и ключа бота');
+  $bad=$snapshot;
+  $bad['shadowrocket_draft']['../bad.list']="invalid.example\n";
+  file_put_contents($b->update,json_encode($bad));
+  $stamp=$sr->stamp();
+  rtCheck(!$b->importFile($b->update) && $stamp===$sr->stamp() && $sr->grant($owner)===$issued && $sr->pending(time())!==null,
+   'Неверный черновик отклонён до изменения данных и отзыва ссылок');
+  file_put_contents($b->update,$json);
+  $sr->restore(['other.conf'=>"[Rule]\nFINAL,DIRECT\n"]);
+  $sr->assign($owner,'other.conf',0,null);
+  $newPath=ShadowrocketStore::path($sr->grant($owner),$signingKey);
+ }
  rtCheck($b->offlineRequests>$attempts && $snapshot['pac']['managed_nodes']['c0ffee00']['confirmed_snapshot']===$binding,'Полная выгрузка недоступной ноды использует подтверждённую локальную копию');
  $beforeInvalid=$b->getPacConf();
  foreach (['file','generation'] as $change) {
@@ -210,6 +250,13 @@ try{
  rmdir("$root/nodes/c0ffee00");
  file_put_contents("$root/config/turn/target","wg\n");unlink("$root/config/call/call.json");
  rtCheck($b->importFile($b->update)===true,'Полное восстановление возвращает успех');
+ if (isset($sr)) {
+  rtCheck($sr->files()===$live && $sr->draft() && $sr->files(0)===$draft,'Рабочие файлы и незавершённый черновик восстановлены отдельно');
+  rtCheck($sr->authenticate($profilePath,$signingKey)===$issued && $sr->authenticate($listPath,$signingKey)===$issued
+   && !$sr->authenticate($newPath,$signingKey),'Ссылки на профиль и список восстановлены на момент создания копии');
+  rtCheck(!$sr->pending(time()+30*86400) && !$sr->sources()[0]['enabled'],'Источники на паузе');
+  $sr->assign($owner,null,0,$issued['id']);
+ }
  foreach ($nodeFiles as $n=>$v) rtCheck(file_get_contents("$root/nodes/c0ffee00/$n")===$v && (fileperms("$root/nodes/c0ffee00/$n")&0777)===0600,"Файл ноды $n восстановлен побайтно и закрыт");
  rtCheck((fileperms("$root/nodes/c0ffee00")&0777)===0700 && ($b->managedNodes()['c0ffee00']['backup_time']??0)===$confirmed['backup_time']
   && ($b->managedNodes()['c0ffee00']['confirmed_snapshot']??null)===$binding,'Каталог ноды закрыт, время и привязка копии восстановлены');
@@ -235,10 +282,19 @@ try{
  rtCheck($b->importFile($b->update)===true,'Повторное восстановление работает');
  if (extension_loaded('pdo_sqlite')) {
   // Новая БД и новый объект, как при переносе копии на чистую установку.
+  rtCheck($sr->files()===$live && $sr->files(0)===$draft && $sr->grant($owner)===$issued,'Повторный импорт вернул отозванную после копии ссылку');
+  unset($sr);
+  rtRemove(dirname($srPath));
   $b=null;gc_collect_cycles();
   foreach (['vpnbot.sqlite','vpnbot.sqlite-wal','vpnbot.sqlite-shm','hwid.json'] as $file) if (is_file("$root/config/$file")) unlink("$root/config/$file");
-  $b=new RoundTripBot($root,$i);$b->setPacConf(['language'=>'ru']);
+  $b=new RoundTripBot($root,$i);$b->key=$signingKey;$b->setPacConf(['language'=>'ru']);
   rtCheck($b->importFile($b->update)===true,'Восстановление на чистую SQLite');
+  $sr=new ShadowrocketStore($srPath);
+  rtCheck($sr->files()===$live && $sr->files(0)===$draft && $sr->backup()['shadowrocket_online']===$snapshot['shadowrocket_online'],
+   'Чистая установка получила обе версии, адреса, контрольные суммы и период');
+  rtCheck($sr->grant($owner)===$issued && $sr->download($issued,$listPath,$signingKey,'https://vpn.example.test/','fixture','192.0.2.1',false)==="local.example\n",
+   'Старая ссылка на чистой установке выдаёт рабочий список без публикации черновика');
+  unset($sr);
   rtCheck($b->getHwidStorage()===$snapshot['hwid'],'Все устройства перенесены в новую БД');
   rtCheck(!$b->hwidRegister('fixture','new-device',1,[]),'Восстановленный HWID участвует в ограничении числа устройств');
   rtCheck($b->telemtQuotaRead($b->getPacConf())===$quota,'Квота и календарь сохраняются при переносе');

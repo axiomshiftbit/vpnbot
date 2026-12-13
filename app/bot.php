@@ -8993,7 +8993,12 @@ NFT;
             }
             $ssl = ['private' => $private, 'public' => $public];
         }
-        $xraySnapshot = $this->withLock('xray', fn() => $this->withXrayApplyLock(fn() => [$this->getXray(), $this->getXrayStats()]), 30);
+        // Клиенты и назначения Shadowrocket должны относиться к одному снимку.
+        $xraySnapshot = $this->withLock('xray', fn() => $this->withXrayApplyLock(function () {
+            $xray = $this->getXray();
+            $shadow = $this->shadowStore(false)?->backup(fn($grants,$files) => $this->shadowBackupLinks($grants,$files,$xray ?? []));
+            return [$xray, $this->getXrayStats(), $shadow ?? []];
+        }), 30);
         if (!is_array($xraySnapshot)) throw new RuntimeException('Could not lock Xray backup');
         $ssSnapshot = $this->withShadowsocksLock(function () {
             $server = $this->getSSConfig(); $local = $this->getSSLocalConfig();
@@ -9041,7 +9046,7 @@ NFT;
         foreach (['ad', 'hy', 'oc', 'ocu', 'tt'] as $key) {
             if ($conf[$key] === false) throw new RuntimeException($this->t('Не удалось прочитать раздел бэкапа: ', 'Could not read the backup section: ') . $key);
         }
-        if ($sr = $this->shadowStore(false)) $conf += $sr->backup();
+        $conf += $xraySnapshot[2];
         $this->validateBackup($conf);
         return json_encode($conf, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
@@ -9533,7 +9538,11 @@ NFT;
             $this->input['chat'],
             $this->t("@{$this->input['username']} отправьте файл экспорта:", "@{$this->input['username']} send the export file:")
                 . "\n" . $this->t('Для сверки вставьте в подпись к файлу строку SHA-256 из сообщения с бэкапом.',
-                    'To verify it, put the SHA-256 line from the backup message into the file caption.'),
+                    'To verify it, put the SHA-256 line from the backup message into the file caption.')
+                . "\n\n" . $this->t('Раздел Shadowrocket заменит рабочие файлы и черновик. Если в этом разделе нет черновика, текущий черновик будет удалён.',
+                    'The Shadowrocket section replaces live files and the draft. If this section has no draft, the current draft will be removed.')
+                . "\n" . $this->t('⚠️ При восстановлении Xray вернутся ссылки Shadowrocket на дату копии, даже отозванные позже. Ссылки, которых в копии нет, перестанут работать.',
+                    '⚠️ Restoring Xray reinstates the Shadowrocket links from the backup, including links revoked later. Links missing from the backup stop working.'),
             $this->input['message_id'],
             reply: $this->t('отправьте файл экспорта:', 'send the export file:'),
         );
@@ -9832,9 +9841,9 @@ NFT;
                     $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
                     if ($this->datSync(true)) $failed('DAT');
                 }
-                // Never let a restored Xray identity inherit a live rules link, even from a legacy backup.
-                $this->shadowStore(false)?->revokeAll();
-                if (!$this->restoreBackupXraySnapshot($json['xray'], $json['xraystats'] ?? null)) {
+                if (!$this->restoreBackupXraySnapshot($json['xray'], $json['xraystats'] ?? null, function () use ($json,&$out) {
+                    $this->shadowRestoreBackup($json,$out);
+                })) {
                     $xrayApplied = false;
                     $ok = false;
                     $out[] = '❌ xray: configuration rejected; previous configuration preserved';
@@ -9846,12 +9855,7 @@ NFT;
                 $pac = $json['pac'] ?? $this->getPacConf();
                 if ($this->setUpstreamDomain(($pac['transport'] ?? '') !== 'Reality' ? 't' : ($pac['reality']['domain'] ?? $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '')) === false) $failed('NGINX Xray');
             }
-            if ($xrayApplied && isset($json['shadowrocket'])) {
-                $this->shadowStore()->restore($json['shadowrocket'],$json['shadowrocket_online'] ?? null);
-                if (!empty($json['shadowrocket_online']['sources'])) $out[] = $this->t(
-                    'Shadowrocket · проверьте и включите источники в разделе «Онлайн».',
-                    'Shadowrocket · review and enable sources under Online.');
-            }
+            if (empty($json['xray'])) $this->shadowRestoreBackup($json,$out);
             // xraystats
             // Индексы счётчиков относятся к пользователям снимка. При отказе
             // Xray остаётся прежний список: его расход менять нельзя.
