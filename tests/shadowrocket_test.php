@@ -27,6 +27,7 @@ $conf = "[General]\r\nipv6 = false\r\nupdate-url = https://example.org/rules.con
 $files = ['main.conf'=>$conf, 'dom.list'=>".example.com\nexample.net\n", 'ip.list'=>"192.0.2.1\n2001:db8::/32\nIP-ASN,64512\n"];
 $bundle = ShadowrocketProfile::upload('rules.zip', zipSr($files));
 $deps = ShadowrocketProfile::validate($bundle);
+checkSr(ShadowrocketProfile::upload('export.zip', ShadowrocketProfile::archive($files))===$files,'reimport ZIP');
 checkSr($deps['main.conf'] === ['dom.list','ip.list'], 'dependencies');
 foreach (['../a.list', '/a.list', 'A\\b.list', '.hidden.list', 'a.php', 'A.list.php'] as $name) {
     rejectedSr(fn()=>ShadowrocketProfile::upload('test.zip', zipSr([$name=>'example.net'])), 'unsafe zip');
@@ -136,7 +137,21 @@ try {
     $direct->exec('UPDATE grants SET expires=1');
     $expired = $db->grant($source);
     checkSr(!$get($expired,ShadowrocketStore::path($expired,$key)), 'expired');
+    // Как при обновлении с v1, могли сохраниться общие счётчики за период длиннее истории.
+    $direct->exec('DROP TABLE file_counts; DROP TABLE sources; DROP TABLE runs; DROP TABLE schedule; PRAGMA user_version=1');
+    $db = new ShadowrocketStore($path);
+    $details = $db->stats($source,'',0,0)[0];
+    checkSr($db->totals($source)===$before && $details['profiles']===$before['profiles']-1 &&
+        $db->grant($source)===$expired && $db->files()===$backup,'v1 migration preserves previous totals and grants');
+    $db = new ShadowrocketStore($path);
+    checkSr($details===$db->stats($source,'',0,0)[0],'migration is idempotent');
+    $direct->exec('UPDATE events SET ts=1');
+    $db->maintain(fn()=>[]);
+    checkSr($details===$db->stats($source,'',0,0)[0] && !$db->stats($source,'',90,0)[0]['n'],'file counters survive timed cleanup');
+    $b=$db->grant($other);
+    $get($b,ShadowrocketStore::path($b,$key));
     $db->clear($source);
+    checkSr(!$db->stats($source,'',0,0)[0]['n'],'explicit clear resets file counters');
     checkSr(!$db->totals($source)['profiles'] && $db->log('','',90,'all',0)[0]['n']>0, 'clear per client');
     $db->change($db->stamp(),'delete',[],'main.conf');
     $db->change($db->stamp(),'publish');

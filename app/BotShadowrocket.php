@@ -1,8 +1,11 @@
 <?php
 require_once __DIR__ . '/ShadowrocketStore.php';
+require_once __DIR__ . '/BotShadowrocketOnline.php';
 
 trait BotShadowrocket
 {
+    use BotShadowrocketOnline;
+
     private function shadowStore(bool $create = true): ?ShadowrocketStore
     {
         $path = dirname($this->storeFile()) . '/shadowrocket/store.sqlite';
@@ -53,11 +56,58 @@ trait BotShadowrocket
             && !$this->xrayQuotaUnavailableOrExhausted($client,$index);
     }
 
+    // Не меняем глобальный real_ip_header. Только на маршруте SR принимаем адрес
+    // из PROXY, который отправил локальный Xray на штатный PROXY-listener.
+    public static function nginxShadowrocketPeer(string $text): string
+    {
+        if (!str_contains($text,'$vpnbot_sr_peer {')) {
+            $block = <<<'NGINX'
+    map "$realip_remote_addr|$server_addr|$server_port|$uri" $vpnbot_sr_peer {
+        default $remote_addr;
+        ~^10\.10\.0\.9\|10\.10\.0\.2\|443\|/pac[0-9A-Za-z]*/sr/ $proxy_protocol_addr;
+    }
+
+NGINX;
+            $text = (string)preg_replace_callback('~^http[ \t]*\{\r?\n~m',fn($m)=>$m[0] . $block,$text,1);
+        }
+        if (!str_contains($text,'$vpnbot_sr_peer {')) return $text;
+        return (string)preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)location[ \t]+/pac[0-9A-Za-z]*[ \t]*\{\r?\n.*?^\1\}~ms',
+            static fn($m)=>str_replace('proxy_set_header X-Real-IP $remote_addr;','proxy_set_header X-Real-IP $vpnbot_sr_peer;',$m[0]),$text);
+    }
+
+    private static function srLocalReality(array $xray, array $pac): bool
+    {
+        $stream = $xray['inbounds'][0]['streamSettings'] ?? [];
+        $rs = $stream['realitySettings'] ?? [];
+        return ($pac['transport'] ?? '')==='Reality' && ($stream['security'] ?? '')==='reality'
+            && ($stream['sockopt']['acceptProxyProtocol'] ?? false)===true
+            && empty($rs['xver']) && empty($pac['reality']['xver'])
+            && self::realityDest($rs)==='10.10.1.2:443'
+            && ($pac['reality']['destination'] ?? '10.10.1.2:443')==='10.10.1.2:443';
+    }
+
+    private function srEnableProxy(): void
+    {
+        $ok = $this->withLock('xray',function () {
+            $xray = $this->getXray();
+            $pac = $this->getPacConf();
+            if (!$this->shadowOwner() || !self::srLocalReality($xray,$pac)) return false;
+            $rs = &$xray['inbounds'][0]['streamSettings']['realitySettings'];
+            unset($rs['target']);
+            $rs['xver'] = $pac['reality']['xver'] = 1;
+            $rs['dest'] = $pac['reality']['destination'] = '10.10.0.2:443';
+            $this->commitPacXray($pac,['reality'],fn()=>$this->restartXray($xray));
+            return true;
+        },5);
+        if (!$ok) throw new DomainException($this->t('Обновите журнал и проверьте настройки REALITY','Refresh the log and check REALITY settings'));
+    }
+
     private static function shadowIp(array $server): string
     {
         $ip = $server['REMOTE_ADDR'] ?? '';
         if (in_array($ip, ['10.10.0.2','10.10.1.2'], true)) $ip = $server['HTTP_X_REAL_IP'] ?? '';
-        return filter_var($ip, FILTER_VALIDATE_IP) ? inet_ntop(inet_pton($ip)) : '';
+        if (!is_string($ip) || !filter_var($ip,FILTER_VALIDATE_IP)) return '';
+        return inet_ntop(inet_pton($ip));
     }
 
     public function shadowHttp(string $path): void
@@ -116,6 +166,7 @@ trait BotShadowrocket
     {
         $nav = [];
         if ($page > 0) $nav[] = self::srButton('←', $route . ($page - 1));
+        if ($count>6) $nav[] = self::srButton(($page+1) . '/' . (int)ceil($count/6),$route . $page);
         if ($count > ($page+1)*6) $nav[] = self::srButton('→', $route . ($page + 1));
         if ($nav) $rows[] = $nav;
     }
@@ -144,8 +195,8 @@ trait BotShadowrocket
             $ok = $this->withLock('xray',function () use ($index,$source,$profile,$days,$previous,$store,$rev) {
                 [$current,$client] = $this->shadowClient($source) ?? [null,null];
                 if ($index !== $current || $store->revision() !== $rev || ($profile && (!$this->shadowBase() || !$this->shadowEligible($index,$client)))) return false;
-                $expires = time()+$days*86400;
-                if (!empty($client['time'])) $expires = min($expires,(int)$client['time']);
+                $expires = $days ? time()+$days*86400 : 0;
+                if ($days && !empty($client['time'])) $expires = min($expires,(int)$client['time']);
                 $store->assign($source,$profile,$expires,$previous,$rev);
                 return true;
             });
@@ -154,13 +205,38 @@ trait BotShadowrocket
             $this->srClientScreen($store,$index,[]);
             return;
         }
+        if ($action[0] === 'proxy') {
+            $this->srEnableProxy();
+            $this->srLog($store,[$action[1]]);
+            return;
+        }
         if ($action[0] === 'clear') {
             $store->clear($action[1]);
+            $this->srLog($store,[$action[1] ?: '-']);
+            return;
+        } elseif ($action[0] === 'wipe') {
+            $store->wipe($action[1]);
+        } elseif ($action[0] === 'unlink') {
+            $store->editSource($action[1],'remove');
+            $this->srOnline($store,'sources',[]);
+            return;
         } else {
             [, $stamp,$op,$name] = $action;
             $store->change($stamp,$op,[],$name);
         }
         $this->srHome($store,0);
+    }
+
+    private function srTotals(array $total): string
+    {
+        return $this->t('📄 Конфигурации','📄 Configurations') . ' — <b>' . $total['profiles'] . "</b>\n"
+            . $this->t('📋 Списки правил','📋 Rule lists') . ' — <b>' . $total['lists'] . "</b>\n"
+            . $this->t('Всего скачиваний','Total downloads') . ' — <b>' . ($total['profiles']+$total['lists']) . "</b>\n";
+    }
+
+    private function srRefresh(string $route): array
+    {
+        return self::srButton($this->t('🔄 Обновить','🔄 Refresh'),$route);
     }
 
     private function srClientScreen(ShadowrocketStore $store, int $index, array $args): void
@@ -170,54 +246,69 @@ trait BotShadowrocket
         if ($index !== $current) { $this->staleXrayAction(); return; }
         $back = "/srXr $index";
         $grant = $store->grant($source);
-        $total = $store->totals($source);
         $base = $this->shadowBase();
         $allowed = $this->shadowEligible($index,$client);
-        $text = 'Shadowrocket · ' . self::esc($this->xrayClientLabel($client)) . "\n"
-            . $this->t('Скачано с последней очистки','Since last reset') . " · .conf {$total['profiles']} · .list {$total['lists']}\n";
-        $rows = [];
+        $text = "<b>🚀 Shadowrocket</b>\n👤 " . self::esc($this->xrayClientLabel($client)) . "\n\n";
+        $link = '';
         if ($grant) {
-            $text .= self::esc($grant['profile']) . ' · ' . $this->t('до ','until ') . date('Y-m-d H:i:s T',$grant['expires']) . "\n";
-            if ($allowed && $base && $grant['expires'] > time()) {
-                $text .= $this->t('Скопируйте ссылку в раздел конфигураций. Любой обладатель ссылки может скачать правила.',
-                    'Copy into Config. Anyone with this link can download the rules.') . "\n<code>"
-                    . self::esc($base . ShadowrocketStore::path($grant,$this->key)) . "</code>\n";
-            }
-            if ($grant['expires'] <= time()) $text .= $this->t('Срок ссылки истёк.', 'Link expired.') . "\n";
-            $rows[] = [self::srButton($this->t('Отозвать','Revoke'),"$back revoke")];
+            $text .= $this->t('<b>📄 Конфигурация</b>','<b>📄 Configuration</b>') . "\n<code>" . self::esc($grant['profile']) . "</code>\n";
+            if (!ShadowrocketStore::active($grant)) $text .= $this->t('⏳ Срок ссылки истёк','⏳ Link expired');
+            elseif ($allowed && $base) {
+                $text .= $this->t('🟢 Ссылка активна','🟢 Active link');
+                $link = $base . ShadowrocketStore::path($grant,$this->key);
+            } else $text .= $this->t('⛔ Ссылка недоступна','⛔ Link unavailable');
+            $text .= "\n" . ($grant['expires'] ? $this->t('📅 До ','📅 Until ') . date('d.m.Y H:i:s T',$grant['expires'])
+                : $this->t('♾ Бессрочно','♾ No expiry')) . "\n\n";
         }
+        $text .= $this->t('<b>📊 Скачивания с последней очистки</b>','<b>📊 Downloads since last reset</b>') . "\n"
+            . $this->srTotals($store->totals($source)) . "\n";
+        if ($link) {
+            $text .= $this->t('<b>🔗 Ссылка на конфигурацию</b>','<b>🔗 Configuration link</b>') . "\n<code>" . self::esc($link) . "</code>\n\n"
+                . $this->t("Добавьте ссылку в раздел конфигураций Shadowrocket.\n⚠️ Любой обладатель ссылки может скачать конфигурацию и её списки.",
+                    "Add the link in Shadowrocket under Config.\n⚠️ Anyone with the link can download the configuration and its lists.") . "\n\n";
+        }
+        $rows = [];
         $op = $args[0] ?? '';
+        $profiles = $store->profiles();
+        $page = $op==='page' ? min(max(0,(int)($args[1] ?? 0)),max(0,intdiv(count($profiles)-1,6))) : 0;
         if ($op === 'revoke' && $grant) {
             $this->srConfirm(['grant',$index,$source,null,0,$grant['id'],$store->revision()],
                 $this->t('Отозвать ссылку и доступ ко всем её спискам?', 'Revoke this link and its lists?'),$back);
             return;
         }
         if (!$base) $text .= $this->t('Нужны домен и HTTPS.','Domain and HTTPS required.');
-        elseif (!$allowed) $text .= $this->t('Недоступно. Проверьте доступ, срок, квоту и HWID.','Unavailable. Check access, expiry, quota and HWID.');
+        elseif (!$allowed) $text .= $this->t('Проверьте доступ, срок, квоту и HWID.','Check access, expiry, quota and HWID.');
         else {
-            $profiles = $store->profiles();
             if (!$profiles) $text .= $this->t('Сначала примените конфигурацию.','Publish a configuration first.');
+            else $text .= $this->t('<b>Выберите конфигурацию</b>','<b>Select a configuration</b>');
             if (in_array($op,['pick','set'],true)) {
                 $file = self::srFind($profiles,$args[1] ?? '');
-                $days = (int)($args[2] ?? 0);
-                if ($op === 'set' && in_array($days,[7,30,90,365],true)) {
-                    $this->srConfirm(['grant',$index,$source,$file,$days,$grant['id'] ?? null,$store->revision()],
-                        self::esc($file) . ' · ' . $days . $this->t(" дн., максимум до конца доступа. Выдать ссылку? Прежняя перестанет работать.",
-                            " days, capped by access expiry. Issue a link? The previous one will stop working."),$back);
+                $page = intdiv(array_search($file,$profiles,true),6);
+                $duration = $args[2] ?? '';
+                $options = ['7','30','90','365'];
+                $forever = $this->t('♾ Бессрочно','♾ No expiry');
+                if ($op==='set' && in_array($duration,[...$options,'0'],true)) {
+                    $period = $duration==='0' ? $forever : $duration . $this->t(' дн.',' days');
+                    $this->srConfirm(['grant',$index,$source,$file,(int)$duration,$grant['id'] ?? null,$store->revision()],
+                        self::esc($file) . "\n" . $period . "\n\n" . $this->t('Ссылка доступна, пока действует доступ клиента. Выдать новую ссылку? Прежняя перестанет работать.',
+                            'Client access must remain active. Issue a new link? The previous one will stop working.'),"$back pick {$args[1]}");
                     return;
                 }
-                $options = [];
-                foreach ([7,30,90,365] as $d) $options[] = self::srButton((string)$d,"$back set {$args[1]} $d");
-                $this->srScreen(self::esc($file) . ' · ' . $this->t('Срок в днях','Days'),[$options],$back);
+                $days = array_map(fn($d)=>self::srButton($d,"$back set {$args[1]} $d"),$options);
+                $this->srScreen(self::esc($file) . "\n" . $this->t('Срок в днях','Days'),
+                    [$days,[self::srButton($forever,"$back set {$args[1]} 0")]],$page ? "$back page $page" : $back);
                 return;
             }
-            $page = min(10,max(0,(int)($args[1] ?? 0)));
             foreach (array_slice($profiles,$page*6,6) as $file) {
                 $rows[] = [self::srButton('＋ ' . $file, "$back pick " . ShadowrocketProfile::id($file))];
             }
             self::srPages($rows,$page,count($profiles),"$back page ");
         }
-        $rows[] = [self::srButton($this->t('Журнал','Log'),"/sr log $source"),self::srButton('Shadowrocket','/sr')];
+        $rows[] = [self::srButton($this->t('📊 Статистика','📊 Statistics'),"/sr stats $source"),
+            self::srButton($this->t('📋 Журнал','📋 Log'),"/sr log $source")];
+        $actions = [$this->srRefresh("$back page $page")];
+        if ($grant) $actions[] = self::srButton($this->t('🚫 Отозвать ссылку','🚫 Revoke link'),"$back revoke");
+        $rows[] = $actions;
         $this->srScreen($text,$rows,"/userXr $index");
     }
 
@@ -227,29 +318,59 @@ trait BotShadowrocket
         throw new DomainException(Lang::t('Файл изменился', 'File changed'));
     }
 
+    private function srDraftIssue(array $files, array $current, string $stamp, array &$rows): string
+    {
+        try {
+            ShadowrocketProfile::validate($files);
+            return '';
+        } catch (DomainException $e) {
+            $issue = $this->t('⚠️ Черновик пока нельзя применить.','⚠️ Cannot publish this draft yet.') . "\n";
+            $missing = [];
+            foreach (ShadowrocketProfile::validate($files,false) as $profile=>$lists)
+                foreach ($lists as $file) if (!isset($files[$file])) $missing[$file][] = $profile;
+            if (!$missing) return $issue . self::esc($e->getMessage());
+            foreach (array_slice($missing,0,5,true) as $file=>$profiles) {
+                $issue .= '<code>' . self::esc($file) . '</code>' . $this->t(' нужен для ',' required by ')
+                    . self::esc(implode(', ',array_slice($profiles,0,3))) . (count($profiles)>3?'…':'') . "\n";
+                if (isset($current[$file])) $rows[] = [self::srButton($this->t('↩ Вернуть ','↩ Restore ') . $file,
+                    "/sr recover $stamp " . ShadowrocketProfile::id($file))];
+            }
+            if (count($missing)>5) $issue .= $this->t('Всего отсутствует списков — ','Total missing lists — ') . count($missing) . "\n";
+            return $issue . $this->t('Верните или загрузите недостающие списки. Чтобы удалить список, сначала загрузите конфигурацию без ссылки на него.',
+                'Restore or upload the missing lists. To remove a list, upload the configuration without its reference first.');
+        }
+    }
+
     private function srHome(ShadowrocketStore $store, int $page): void
     {
         $stamp = $store->stamp();
         $draft = $store->draft();
         $current = $store->files();
         $files = $draft ? $store->files(0) : $current;
-        $text = 'Shadowrocket · iOS · v' . $store->revision() . "\n"
-            . $this->t('Клиент → Shadowrocket → выберите конфигурацию и срок ссылки.',
-                'Client → Shadowrocket → select a configuration and link duration.') . "\n";
-        $rows = [[self::srButton($this->t('Загрузить','Upload'),"/sr upload $stamp"),
-            self::srButton($this->t('Справка','Help'),'/sr help')]];
+        $conf = count(array_filter(array_keys($files),fn($n)=>str_ends_with($n,'.conf')));
+        $text = "<b>🚀 Shadowrocket</b> · v" . $store->revision() . "\n\n"
+            . ($draft ? $this->t('<b>✏️ Файлы черновика</b>','<b>✏️ Draft files</b>') : $this->t('<b>📂 Загруженные файлы</b>','<b>📂 Uploaded files</b>'))
+            . "\n" . $this->t('Конфигурации','Configurations') . " — $conf\n" . $this->t('Списки правил','Rule lists') . ' — ' . (count($files)-$conf)
+            . "\n" . $this->t('Общий размер','Total size') . ' — ' . self::datHumanSize(array_sum(array_map('strlen',$files)))
+            . "\n\n" . $this->srOnlineSummary($store) . "\n\n" . $this->t('<b>📊 Скачивания с последней очистки</b>','<b>📊 Downloads since last reset</b>')
+            . "\n" . $this->srTotals($store->totals(''));
+        $rows = [
+            [self::srButton($this->t('📥 Загрузить','📥 Upload'),"/sr upload $stamp"),self::srButton($this->t('🌐 Онлайн','🌐 Online'),'/sr online')],
+            [self::srButton($this->t('📦 Экспорт ZIP','📦 Export ZIP'),"/sr zip $stamp"),self::srButton($this->t('🗑 Удалить всё','🗑 Delete all'),"/sr wipe $stamp")],
+            [self::srButton($this->t('📊 Статистика','📊 Statistics'),'/sr stats -'),self::srButton($this->t('📋 Общий журнал','📋 All downloads'),'/sr log -')],
+            [$this->srRefresh("/sr page $page"),self::srButton($this->t('📖 Справка','📖 Help'),'/sr help')],
+        ];
         if ($draft) {
             $text .= "\n" . $this->t('Черновик. Действующие ссылки пока выдают прежние правила.',
                 'Draft. Existing links still serve the previous rules.') . "\n";
             $removed = array_keys(array_diff_key($current,$files));
             if ($removed) $text .= $this->t('Убрано','Removed') . ' · ' . self::esc(implode(', ',array_slice($removed,0,6))) . ' (' . count($removed) . ")\n";
-            try {
-                ShadowrocketProfile::validate($files);
-                $rows[] = [self::srButton($this->t('Применить','Publish'),"/sr publish $stamp")];
-            } catch (DomainException $e) { $text .= '⚠ ' . self::esc($e->getMessage()) . "\n"; }
+            $issue = $this->srDraftIssue($files,$current,$stamp,$rows);
+            if ($issue!=='') $text .= "\n" . $issue;
+            $rows[] = [self::srButton($this->t('Применить черновик','Publish draft'),"/sr publish $stamp")];
             $rows[] = [self::srButton($this->t('Удалить черновик','Discard draft'),"/sr discard $stamp")];
         }
-        $text .= $this->t('Файлов','Files') . ' · ' . count($files);
+
         $page = min(max(0,$page),max(0,intdiv(count($files)-1,6)));
         foreach (array_slice($files,$page*6,6,true) as $name=>$raw) {
             $prefix = !isset($current[$name]) ? '+ ' : ($current[$name] === $raw ? '' : '✎ ');
@@ -257,20 +378,21 @@ trait BotShadowrocket
         }
         self::srPages($rows,$page,count($files),'/sr page ');
         if (!$draft) foreach (array_slice($store->history(),1,null,true) as $rev=>$created) {
-            $rows[] = [self::srButton('↶ v' . $rev . ' · ' . date('Y-m-d H:i',$created),"/sr rollback $stamp $rev")];
+            $rows[] = [self::srButton('↶ v' . $rev . ' · ' . date('d.m.Y H:i T',$created),"/sr rollback $stamp $rev")];
         }
-        $rows[] = [self::srButton($this->t('Общий журнал','All downloads'),'/sr log -')];
-        $this->srScreen($text,$rows,'/menu');
+        $this->srScreen($text,$rows,'/xray');
     }
 
-    private function srLog(ShadowrocketStore $store, array $args): void
+    private function srLog(ShadowrocketStore $store, array $args, bool $stats = false): void
     {
         [$id,$d,$filter,$p] = array_pad($args,4,'');
-        $days = in_array((int)$d,[1,7,30,90],true) ? (int)$d : 90;
-        $filter = in_array($filter,['conf','list','deny'],true) ? $filter : 'all';
+        $days = ($stats && $d==='0') ? 0 : (in_array((int)$d,[1,7,30,90],true) ? (int)$d : 90);
+        $filter = !$stats && in_array($filter,['conf','list','deny'],true) ? $filter : 'all';
         $page = min(max(0,(int)$p),999999);
         $source = $profile = '';
         $back = '/sr';
+        $text = '<b>' . ($stats ? $this->t('📊 Статистика Shadowrocket','📊 Shadowrocket statistics')
+            : $this->t('📋 Журнал скачиваний','📋 Download log')) . "</b>\n";
         if (preg_match('/^[a-f0-9]{32}$/D',$id)) {
             $source = $id;
             $found = $this->shadowClient($source);
@@ -278,38 +400,84 @@ trait BotShadowrocket
                 $this->xrayActionSource = $source;
                 $back = '/srXr ' . $found[0];
             }
-        } elseif ($id !== '-') $profile = self::srFind($store->profiles(),$id);
-        [$summary,$events] = $store->log($source,$profile,$days,$filter,$page);
-        $text = 'Shadowrocket · ' . $this->t('журнал','log') . ' · ' . date('T') . "\n";
-        if ($profile) $text .= self::esc($profile) . "\n";
-        if ($source) {
-            $totals = $store->totals($source);
-            $text .= self::esc($found ? $this->xrayClientLabel($found[1]) : substr($source,0,8)) . ' · '
-                . $this->t('всего','total') . " .conf {$totals['profiles']} · .list {$totals['lists']}\n";
+            $text .= '👤 ' . ($found ? self::esc($this->xrayClientLabel($found[1])) : $this->t('Удалённый клиент','Removed client')) . "\n";
+        } elseif ($id !== '-') {
+            $profile = self::srFind($store->profiles(),$id);
+            $text .= '📄 <code>' . self::esc($profile) . "</code>\n";
+            if (!$store->draft() || isset($store->files(0)[$profile])) $back = "/sr file {$store->stamp()} $id";
         }
-        $text .= $days . $this->t(' дн.',' days') . " · .conf {$summary['profiles']} · .list {$summary['lists']} · ⛔ {$summary['denied']}\n";
+        $text .= '📅 ' . ($days ? $days . $this->t(' дн.',' days') : $this->t('С последней очистки','Since last reset')) . ' · ' . date('T') . "\n\n";
+        [$summary,$events] = $stats ? $store->stats($source,$profile,$days,$page) : $store->log($source,$profile,$days,$filter,$page);
+        if ($page && !$events) {
+            $this->srLog($store,[$id,(string)$days,$filter,0],$stats);
+            return;
+        }
+        $total = $stats && !$days && !$profile ? $store->totals($source) : $summary;
+        if ($filter!=='all') $text .= $this->t("По выбранному фильтру\n","Selected filter\n");
+        $text .= $this->srTotals($total) . $this->t('⛔ Отказов','⛔ Denied') . ' — ' . $summary['denied'] . "\n";
+        if ($stats) {
+            if (!$days && !$profile) {
+                $missing = ($total['profiles']+$total['lists'])-($summary['profiles']+$summary['lists']);
+                if ($missing>0) $text .= $this->t('В том числе без детализации по файлам — ','Of these, earlier downloads without details — ') . $missing . "\n";
+            }
+            $text .= $this->t('Уникальных файлов','Unique files') . ' — ' . $summary['n'] . "\n";
+            if ($summary['last']) $text .= $this->t('Последнее скачивание — ','Last download — ') . date('d.m.Y H:i:s',$summary['last']) . "\n";
+            $kind = '';
+            foreach ($events as $row) {
+                if ($kind!==$row['kind']) {
+                    $kind = $row['kind'];
+                    $text .= "\n<b>" . ($kind==='conf' ? $this->t('📄 Конфигурации','📄 Configurations') :
+                        $this->t('📋 Списки правил','📋 Rule lists')) . "</b>\n";
+                }
+                $text .= '<code>' . self::esc($row['name']) . '</code> — <b>' . $row['hits'] . "</b>\n";
+            }
+        } else {
+            $text .= $this->srEventLines($events);
+        }
+        if (!$events) $text .= "\n" . $this->t('Записей нет.','No entries.');
+        $route = ($stats ? '/sr stats ' : '/sr log ') . $id;
+        $rows = [[]];
+        foreach ([1,7,30,90] as $n) $rows[0][] = self::srButton(($days===$n?'• ':'') . $n . $this->t(' дн.',' d'),"$route $n $filter");
+        if ($stats) $rows[] = [self::srButton(($days?'':'• ') . $this->t('С последней очистки','Since last reset'),"$route 0")];
+        else foreach (['all'=>$this->t('Все','All'),'conf'=>$this->t('Конфиги','Configs'),'list'=>$this->t('Списки','Lists'),'deny'=>$this->t('Отказы','Denied')] as $key=>$label) {
+            $rows[1][] = self::srButton(($key===$filter?'• ':'') . $label,"$route $days $key");
+        }
+        self::srPages($rows,$page,$summary['n'],"$route $days $filter ");
+        $rows[] = [$this->srRefresh("$route $days $filter $page"),self::srButton(
+            $stats ? $this->t('📋 Журнал','📋 Log') : $this->t('📊 Статистика','📊 Statistics'),
+            ($stats ? '/sr log ' : '/sr stats ') . $id . ' ' . ($days ?: 90))];
+        if (!$stats && self::srLocalReality($this->getXray() ?: [],$this->getPacConf() ?: [])) {
+            $rows[] = [self::srButton($this->t('Передавать IP клиента','Forward client IP'),"/sr proxy $id")];
+        }
+        if (!$profile && !$stats) $rows[] = [self::srButton($this->t('🗑 Очистить журнал','🗑 Clear log'),"/sr clear $id")];
+        $this->srScreen($text,$rows,$back);
+    }
+
+    private function srEventLines(array $events): string
+    {
         $cache = $this->getGeoCache();
         $clients = $this->uniqueGroupXrayClients($this->getXray()['inbounds'][0]['settings']['clients'] ?? []);
+        $text = $last = '';
         foreach ($events as $row) {
-            $ip = $row['ip'];
-            $geo = $row['org'] === null ? $this->geoLookup($ip,$cache,true) : $row;
+            $day = date('d.m.Y',$row['ts']);
+            if ($last!==$day) $text .= "\n<b>$day</b>\n";
+            $last = $day;
             $user = $clients[$row['source']][1] ?? null;
-            $label = $row['label'] ?: ($user ? $this->xrayClientLabel($user) : substr($row['source'],0,8));
-            $text .= "\n" . ($row['ok'] ? '✓' : '⛔') . ' ' . date('Y-m-d H:i:s',$row['ts']) . ' · '
-                . self::esc(mb_substr($label,0,64)) . ' · Σ .conf ' . (int)$row['lifetime'] . "\n"
-                . self::esc($row['profile'] . ($row['kind']==='list' ? ' → ' . ($row['file'] ?: '.list') : '')) . "\n"
-                . $this->countryFlag($geo['country'] ?? '') . ' <code>' . self::esc($ip ?: '—') . '</code> '
-                . self::esc($geo['org'] ? mb_substr($geo['org'],0,60) : '—') . "\n";
+            $label = $row['label'] ?: ($user ? $this->xrayClientLabel($user) : $this->t('Удалённый клиент','Removed client'));
+            $text .= "\n" . ($row['ok'] ? '✅' : '⛔') . ' <b>' . date('H:i:s',$row['ts']) . ' · ' . self::esc(mb_substr($label,0,64)) . "</b>\n";
+            if (!$row['ok']) $text .= $this->t("Доступ отклонён\n","Access denied\n");
+            if ($row['kind']==='list') $text .= $this->t('📋 Список','📋 List') . ' · <code>' . self::esc($row['file'] ?: '—') . "</code>\n";
+            $text .= $this->t('📄 Конфигурация','📄 Configuration') . ' · <code>' . self::esc($row['profile']) . "</code>\n";
+            $ip = $row['ip'];
+            if (!$ip || in_array($ip,['10.10.1.9','10.10.0.9','10.10.0.10'],true)) {
+                $text .= $this->t("IP клиента недоступен\n","Client IP unavailable\n");
+                continue;
+            }
+            $geo = $row['org'] === null ? $this->geoLookup($ip,$cache,true) : $row;
+            $text .= $this->countryFlag($geo['country'] ?? '') . ' <code>' . self::esc($ip) . '</code>'
+                . (!empty($geo['org']) ? ' · ' . self::esc(mb_substr($geo['org'],0,60)) : '') . "\n";
         }
-        $rows = [[],[]];
-        foreach ([1,7,30,90] as $n) $rows[0][] = self::srButton(($days===$n?'• ':'') . $n . $this->t(' дн.',' d'),"/sr log $id $n $filter");
-        foreach (['all'=>$this->t('Все','All'),'conf'=>'.conf','list'=>'.list','deny'=>'⛔'] as $key=>$label) {
-            $rows[1][] = self::srButton(($key===$filter?'• ':'') . $label,"/sr log $id $days $key");
-        }
-        self::srPages($rows,$page,$summary['n'],"/sr log $id $days $filter ");
-        $rows[] = [self::srButton('↻',"/sr log $id $days $filter $page")];
-        if (!$profile) $rows[] = [self::srButton($this->t('Очистить','Clear'),"/sr clear $id")];
-        $this->srScreen($text,$rows,$back);
+        return $text;
     }
 
     private function shadowReply($message, string $stamp, string $old): void
@@ -337,11 +505,11 @@ trait BotShadowrocket
         } catch (Throwable $e) { $this->srError($e); }
     }
 
-    private function srError(Throwable $e): void
+    private function srError(Throwable $e, string $back = '/sr'): void
     {
         $message = $e instanceof DomainException ? self::esc($e->getMessage()) : $this->t('Операция не выполнена. Проверьте состояние и повторите.',
             'Operation failed. Check the status and retry.');
-        $this->srScreen('Shadowrocket · ' . $message);
+        $this->srScreen('Shadowrocket · ' . $message,[],$back);
     }
 
     private function shadowAction(string $callback): void
@@ -351,9 +519,13 @@ trait BotShadowrocket
             $store = $this->shadowStore();
             $args = explode(' ',$callback);
             $route = array_shift($args);
+            if ($route!=='/sr' || ($args[0] ?? '')!=='yes') {
+                $this->sessionApply(static function () { unset($_SESSION['sr_confirm']); });
+            }
             if ($route === '/srXr') {
                 $index = (int)array_shift($args);
-                $this->srClientScreen($store,$index,$args);
+                try { $this->srClientScreen($store,$index,$args); }
+                catch (DomainException $e) { $this->srError($e,"/srXr $index"); }
                 return;
             }
             $op = array_shift($args) ?? '';
@@ -361,12 +533,23 @@ trait BotShadowrocket
             if ($op === 'yes') { $this->srConfirmed($store,$stamp); return; }
             if ($op === 'help') {
                 $this->srScreen($this->t(
-                    "Shadowrocket · iOS\n\nЗагрузите .conf и все его .list по одному или плоским ZIP до 8 МиБ. Совпадение имени заменяет файл в черновике. Принимаются [General] и [Rule] с FINAL. Для RULE-SET и DOMAIN-SET используется имя локального списка. Внешние файлы бот не скачивает.\n\nПримените черновик. Откройте карточку Xray → Shadowrocket, выберите файл и срок. Передайте ссылку лично. В приложении добавьте её в разделе конфигураций, обновите и выберите профиль. Подключение VPN добавляется отдельно. При HWID выдача закрыта.\n\nСсылка даёт доступ каждому, кто её знает. Отзыв закрывает новые загрузки. Уже сохранённые копии остаются на устройстве. Журнал хранит IP 90 дней. Для флага и провайдера публичный IP передаётся ipinfo.io при отсутствии записи в кэше. Списки считаются отдельно.",
-                    "Shadowrocket · iOS\n\nUpload .conf and all .list files separately or in a flat ZIP up to 8 MiB. Matching names replace draft files. Use [General] and [Rule] with FINAL. RULE-SET and DOMAIN-SET use local file names. The bot never fetches remote files.\n\nPublish the draft. In the Xray client card choose Shadowrocket, file and duration. Share the link privately. Add it in Config, refresh and select the profile. VPN connections are separate. HWID clients are excluded.\n\nAnyone with the link can download the rules. Revocation stops future downloads only. IP history is retained for 90 days. Uncached public IPs are sent to ipinfo.io for country and provider. Lists are counted separately."
+                    "<b>🚀 Shadowrocket · iOS</b>\n\n<b>📥 Локальные файлы</b>\nЗагрузите .conf и все его .list по одному или в ZIP без папок до 8 МиБ. Новый файл с тем же именем заменит его в черновике. Допускаются [General] и [Rule] с FINAL.\n\nПримените черновик, когда все списки на месте. Перед удалением списка уберите ссылки на него из RULE-SET и DOMAIN-SET. «Экспорт ZIP» сохраняет комплект без персональных ссылок бота.\n\n<b>🌐 Онлайн</b>\nДобавьте публичную ссылку GitHub. Бот загрузит конфигурацию и её списки. Общий график действует для всех включённых источников. Конфликтующие изменения откладываются.\n\n<b>🔗 Доступ клиента</b>\nОткройте карточку клиента VLESS → Shadowrocket. Выберите конфигурацию и срок. Бессрочная ссылка работает, пока активен клиент. В приложении добавьте ссылку в разделе конфигураций, обновите и выберите профиль. VPN добавляется отдельно. При HWID выдача закрыта.\n\n<b>🔒 Конфиденциальность</b>\nПередавайте ссылку лично. Её обладатель может скачать правила. Отзыв блокирует будущие загрузки. Сохранённые копии остаются на устройстве.\n\nЖурнал хранит IP 90 дней. Для определения страны и провайдера публичный IP передаётся ipinfo.io при отсутствии записи в кэше.",
+                    "<b>🚀 Shadowrocket · iOS</b>\n\n<b>📥 Local files</b>\nUpload .conf and all referenced .list files separately or in a flat ZIP up to 8 MiB. Matching names replace draft files. Use [General] and [Rule] with FINAL.\n\nPublish when all lists are present. Before deleting a list, remove its RULE-SET and DOMAIN-SET references. Export ZIP saves the files without personal bot links.\n\n<b>🌐 Online</b>\nAdd a public GitHub link. The bot downloads the configuration and its lists. One schedule applies to all enabled sources. Conflicting changes are deferred.\n\n<b>🔗 Client access</b>\nOpen the VLESS client card → Shadowrocket and choose a file and duration. Links without expiry still require active client access. Add the link under Config, refresh and select the profile. Add VPN connections separately. HWID clients are excluded.\n\n<b>🔒 Privacy</b>\nShare links privately. Anyone with the link can download the rules. Revocation blocks future downloads. Existing copies stay on the device.\n\nIP history is retained for 90 days. Uncached public IPs are sent to ipinfo.io for country and provider."
                 ));
                 return;
             }
-            if ($op === 'log') { $this->srLog($store,$args); return; }
+            if ($op === 'log' || $op === 'stats') { $this->srLog($store,$args,$op==='stats'); return; }
+            if (in_array($op,['online','sources','source','add','check','pause','resume','unlink','period','runs','run','summary'],true)) {
+                try { $this->srOnline($store,$op,$args); }
+                catch (Throwable $e) { $this->srError($e,'/sr online'); }
+                return;
+            }
+            if ($op==='proxy' && preg_match('~^(?:-|[a-f0-9]{16}|[a-f0-9]{32})$~D',$stamp)) {
+                $this->srConfirm(['proxy',$stamp],$this->t(
+                    "Включить PROXY protocol для локального сайта REALITY?\n\nXray передаст IP при новых скачиваниях. Параметр xver изменится на 1 для локального сайта, возможен краткий перезапуск Xray. Старые записи останутся без исходного IP.",
+                    "Enable PROXY protocol for the local REALITY site?\n\nXray will forward client IPs for new downloads. This sets xver to 1 for the local site and may briefly restart Xray. Earlier IPs cannot be recovered."),"/sr log $stamp");
+                return;
+            }
             if ($op === 'clear' && preg_match('~^(?:-|[a-f0-9]{32})$~D',$stamp)) {
                 $this->srConfirm(['clear',$stamp==='-'?'':$stamp],$stamp==='-' ?
                     $this->t('Удалить весь журнал и все счётчики?', 'Clear all events and counters?') :
@@ -377,6 +560,46 @@ trait BotShadowrocket
             if ($stamp !== $store->stamp()) throw new DomainException(Lang::t('Обновите меню', 'Refresh the menu'));
             $files = $store->files($store->draft() ? 0 : null);
             $name = in_array($op,['file','rename','delete'],true) ? self::srFind(array_keys($files),$id) : '';
+            if ($op==='recover' && $store->draft()) {
+                $current = $store->files();
+                $file = self::srFind(array_keys(array_diff_key($current,$files)),$id);
+                $store->change($stamp,'upload',[$file=>$current[$file]]);
+                $this->srHome($store,0);
+                return;
+            }
+            if ($op==='publish' && $store->draft()) {
+                $rows = [];
+                $issue = $this->srDraftIssue($files,$store->files(),$stamp,$rows);
+                if ($issue!=='') {
+                    $rows[] = [self::srButton($this->t('📥 Загрузить','📥 Upload'),"/sr upload $stamp")];
+                    $this->srScreen($issue,$rows);
+                    return;
+                }
+            }
+            if ($op==='wipe') {
+                $count = count($files+$store->files());
+                $sources = count($store->sources());
+                $this->srConfirm(['wipe',$store->wipeStamp()],$this->t(
+                    "Удалить все конфигурации и списки?\n\nФайлов — $count\nИсточников — $sources\n\nЧерновик и версии будут удалены, все ссылки отозваны. Журнал сохранится.",
+                    "Delete all configurations and lists?\n\nFiles — $count\nSources — $sources\n\nThis removes drafts and versions and revokes all links. Logs are kept."),'/sr');
+                return;
+            }
+            if ($op==='zip') {
+                if ($store->draft() && !$id) {
+                    $this->srScreen($this->t('📦 Выберите версию для экспорта','📦 Select a version to export'),[
+                        [self::srButton($this->t('Рабочая версия','Published'),"/sr zip $stamp current"),
+                         self::srButton($this->t('Черновик','Draft'),"/sr zip $stamp draft")]]);
+                    return;
+                }
+                $draft = $id==='draft';
+                $archive = ShadowrocketProfile::archive($store->files($draft ? 0 : null));
+                if (!$this->shadowOwner()) return;
+                $filename = 'shadowrocket-' . ($draft?'draft':'v'.$store->revision()) . '.zip';
+                $sent = $this->sendFile($this->input['chat'],new CURLStringFile($archive,$filename,'application/zip'));
+                if (empty($sent['ok'])) throw new DomainException($this->t('Не удалось отправить ZIP','Could not send ZIP'));
+                $this->srHome($store,0);
+                return;
+            }
             if ($op === 'file') {
                 $rows = [[self::srButton($this->t('Переименовать','Rename'),"/sr rename $stamp $id"),
                     self::srButton($this->t('Убрать','Remove'),"/sr delete $stamp $id")]];
@@ -385,8 +608,10 @@ trait BotShadowrocket
                 $related = $deps[$name] ?? array_keys(array_filter($deps,fn($names)=>in_array($name,$names,true)));
                 $text .= (isset($deps[$name]) ? $this->t('Списки','Lists') : $this->t('Используется','Used by'))
                     . ' (' . count($related) . ")\n" . self::esc(implode("\n",array_slice($related,0,36)));
-                if (in_array($name,$store->profiles(),true)) $rows[] = [self::srButton($this->t('Журнал','Log'),"/sr log $id")];
-                $this->srScreen($text,$rows);
+                if (in_array($name,$store->profiles(),true)) $rows[] = [
+                    self::srButton($this->t('📊 Статистика','📊 Statistics'),"/sr stats $id"),
+                    self::srButton($this->t('📋 Журнал','📋 Log'),"/sr log $id")];
+                $this->srScreen($text,$rows,'/sr page ' . intdiv(array_search($name,array_keys($files),true),6));
                 return;
             }
             if ($op === 'upload' || $op === 'rename') {
@@ -405,7 +630,7 @@ trait BotShadowrocket
                 'delete'=>$this->t('Убрать из черновика ','Remove from draft ') . self::esc($name) . '?',
                 default=>throw new DomainException(Lang::t('Обновите меню', 'Refresh the menu')),
             };
-            $this->srConfirm(['files',$stamp,$op,$op==='rollback'?$id:$name],$question,'/sr');
+            $this->srConfirm(['files',$stamp,$op,$op==='rollback'?$id:$name],$question,$op==='delete' ? "/sr file $stamp $id" : '/sr');
         } catch (Throwable $e) { $this->srError($e); }
     }
 }

@@ -458,6 +458,11 @@ trait BotBackup
             'xraystats', 'managed_protocols', 'extra_files', 'telemt_quota'] as $key) {
             if (array_key_exists($key, $json) && !is_array($json[$key])) throw new InvalidArgumentException($this->t('Неверный раздел: ', 'Invalid section: ') . $key);
         }
+        if (array_key_exists('shadowrocket_online',$json)) {
+            if (!isset($json['shadowrocket'])) throw new InvalidArgumentException('Shadowrocket');
+            try { ShadowrocketStore::validateOnlineBackup($json['shadowrocket_online']); }
+            catch (DomainException $e) { throw new InvalidArgumentException('Shadowrocket', 0, $e); }
+        }
         if (array_key_exists('shadowrocket', $json)) {
             if (!is_array($json['shadowrocket'])) throw new InvalidArgumentException('Shadowrocket');
             try { ShadowrocketProfile::validate($json['shadowrocket']); }

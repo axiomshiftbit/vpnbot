@@ -1,9 +1,12 @@
 <?php
 require_once __DIR__ . '/ShadowrocketProfile.php';
+require_once __DIR__ . '/ShadowrocketSources.php';
 
 /** Отдельная БД. Черновик, три предыдущих выпуска и рабочий выпуск не попадают в pac.json. */
 final class ShadowrocketStore
 {
+    use ShadowrocketSources;
+
     private PDO $db;
 
     public function __construct(string $path)
@@ -15,8 +18,9 @@ final class ShadowrocketStore
             $this->db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_TIMEOUT=>5,PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
             $this->db->exec('PRAGMA secure_delete=ON');
-            if ($this->db->query('PRAGMA user_version')->fetchColumn() == 1) return;
+            if ($this->db->query('PRAGMA user_version')->fetchColumn() >= 2) return;
             $this->atomic(function () {
+                if ($this->db->query('PRAGMA user_version')->fetchColumn() >= 2) return;
                 $this->db->exec('
                     CREATE TABLE IF NOT EXISTS releases (rev INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER, stamp TEXT);
                     CREATE TABLE IF NOT EXISTS files (rev INTEGER, name TEXT, raw TEXT, PRIMARY KEY(rev,name));
@@ -27,7 +31,16 @@ final class ShadowrocketStore
                     CREATE INDEX IF NOT EXISTS event_source ON events(source,ts);
                     CREATE INDEX IF NOT EXISTS event_pending ON events(ip) WHERE org IS NULL;
                     CREATE TABLE IF NOT EXISTS totals (source TEXT PRIMARY KEY, profiles INTEGER, lists INTEGER);
-                    PRAGMA user_version=1');
+                    CREATE TABLE file_counts (source TEXT, profile TEXT, kind TEXT, file TEXT, ok INTEGER, n INTEGER, last INTEGER,
+                        PRIMARY KEY(source,profile,kind,file,ok));
+                    INSERT INTO file_counts SELECT source,profile,kind,file,ok,count(*),max(ts)
+                        FROM events GROUP BY source,profile,kind,file,ok;
+                    CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, enabled INTEGER DEFAULT 1,
+                        checked INTEGER DEFAULT 0, changed INTEGER DEFAULT 0, error TEXT, manifest TEXT, job INTEGER DEFAULT 0);
+                    CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, reason TEXT, results TEXT);
+                    CREATE TABLE schedule (period TEXT, next INTEGER);
+                    PRAGMA user_version=2');
+                $this->query('INSERT INTO schedule VALUES(?,?)',['7d',time()+604800]);
             });
         } finally { umask($mask); }
     }
@@ -143,12 +156,31 @@ final class ShadowrocketStore
         $this->query('DELETE FROM grants');
     }
 
-    public function restore(array $files): void
+    public function wipeStamp(): string
+    {
+        // Подтверждение относится и к источникам, добавленным без изменения рабочего выпуска.
+        $state = [$this->stamp(),$this->revision(),$this->query('SELECT id FROM sources ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
+            $this->query('SELECT id FROM grants ORDER BY id')->fetchAll(PDO::FETCH_COLUMN)];
+        return substr(hash('sha256',json_encode($state)),0,20);
+    }
+
+    public function wipe(string $expected): void
+    {
+        $this->atomic(function () use ($expected) {
+            if (!hash_equals($this->wipeStamp(),$expected)) throw new DomainException(Lang::t('Состав изменился. Обновите меню','Files changed. Refresh the menu'));
+            $this->db->exec('DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
+            $this->save([],false);
+        });
+    }
+
+    public function restore(array $files, ?array $online = null): void
     {
         ShadowrocketProfile::validate($files);
-        $this->atomic(function () use ($files) {
-            $this->db->exec('DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
+        if ($online!==null) self::validateOnlineBackup($online);
+        $this->atomic(function () use ($files,$online) {
+            $this->db->exec('DELETE FROM sources; DELETE FROM grants; DELETE FROM files; DELETE FROM releases');
             $this->save($files, false);
+            if ($online!==null) $this->restoreOnline($online);
         });
     }
 
@@ -166,9 +198,14 @@ final class ShadowrocketStore
                 $this->query('DELETE FROM grants WHERE source=?', [$source]);
                 return;
             }
-            if ($expires <= time() || !in_array($profile,$this->profiles(),true)) throw new DomainException(Lang::t('Недоступно', 'Unavailable'));
+            if (($expires !== 0 && $expires <= time()) || !in_array($profile,$this->profiles(),true)) throw new DomainException(Lang::t('Недоступно', 'Unavailable'));
             $this->query('INSERT OR REPLACE INTO grants VALUES(?,?,?,?)', [$source,bin2hex(random_bytes(16)),$profile,$expires]);
         });
+    }
+
+    public static function active(array $grant): bool
+    {
+        return $grant['expires'] === 0 || $grant['expires'] > time();
     }
 
     // В базе только случайный идентификатор. Подписи профиля и каждого списка независимы.
@@ -204,7 +241,7 @@ final class ShadowrocketStore
             $kind = str_ends_with($path,'.list') ? 'list' : 'conf';
             $name = '';
             $content = null;
-            if ($label !== null && $grant['expires'] > time()) {
+            if ($label !== null && self::active($grant)) {
                 $rev = $this->revision();
                 $render = ShadowrocketProfile::profile($profile, $this->raw($rev,$profile), $base . self::path($grant,$key),
                     function ($file) use ($base,$grant,$key,$path,&$name) {
@@ -219,6 +256,8 @@ final class ShadowrocketStore
             $ok = $content !== null;
             $this->query('INSERT INTO events(ts,source,label,profile,file,kind,ok,ip) VALUES(?,?,?,?,?,?,?,?)',
                 [time(),$source,$label ?? '',$profile,$name,$kind,(int)$ok,$ip]);
+            $this->query('INSERT INTO file_counts VALUES(?,?,?,?,?,1,?) ON CONFLICT(source,profile,kind,file,ok)
+                DO UPDATE SET n=n+1,last=excluded.last',[$source,$profile,$kind,$name,(int)$ok,time()]);
             if ($ok) $this->query('INSERT INTO totals VALUES(?,?,?) ON CONFLICT(source) DO UPDATE
                 SET profiles=profiles+excluded.profiles,lists=lists+excluded.lists',[$source,(int)($kind==='conf'),(int)($kind==='list')]);
             return $content;
@@ -227,7 +266,31 @@ final class ShadowrocketStore
 
     public function totals(string $source): array
     {
+        if ($source === '') return $this->query('SELECT coalesce(sum(profiles),0) profiles,coalesce(sum(lists),0) lists FROM totals')->fetch();
         return $this->query('SELECT profiles,lists FROM totals WHERE source=?', [$source])->fetch() ?: ['profiles'=>0,'lists'=>0];
+    }
+
+    /** Нулевой период берёт накопительные счётчики, включая доступную на момент миграции историю. */
+    public function stats(string $source, string $profile, int $days, int $page): array
+    {
+        $where = '1';
+        $args = [];
+        if ($source !== '') { $where .= ' AND source=?'; $args[] = $source; }
+        if ($profile !== '') { $where .= ' AND profile=?'; $args[] = $profile; }
+        if ($days) {
+            $where .= ' AND ts>=?';
+            $args[] = time()-$days*86400;
+        }
+        $table = $days ? 'events' : 'file_counts';
+        $n = $days ? '1' : 'n';
+        $ts = $days ? 'ts' : 'last';
+        $groups = "SELECT ok,kind,CASE WHEN kind='conf' THEN profile ELSE file END AS name,sum($n) AS hits,max($ts) AS recent
+            FROM $table WHERE $where GROUP BY ok,kind,name";
+        $total = $this->query("SELECT coalesce(sum(CASE WHEN ok AND kind='conf' THEN hits END),0) AS profiles,
+            coalesce(sum(CASE WHEN ok AND kind='list' THEN hits END),0) AS lists,coalesce(sum(CASE WHEN NOT ok THEN hits END),0) AS denied,
+            count(CASE WHEN ok THEN 1 END) AS n,max(CASE WHEN ok THEN recent END) AS last FROM ($groups)",$args)->fetch();
+        $rows = $this->query("SELECT * FROM ($groups) WHERE ok ORDER BY kind,hits DESC,name LIMIT 6 OFFSET " . max(0,$page)*6,$args)->fetchAll();
+        return [$total,$rows];
     }
 
     public function log(string $source, string $profile, int $days, string $filter, int $page): array
@@ -241,14 +304,14 @@ final class ShadowrocketStore
         };
         $counts = $this->query("SELECT count(*) AS n,count(CASE WHEN ok=1 AND kind='conf' THEN 1 END) AS profiles,
             count(CASE WHEN ok=1 AND kind='list' THEN 1 END) AS lists,count(CASE WHEN ok=0 THEN 1 END) AS denied FROM events WHERE $where", $args)->fetch();
-        $rows = $this->query("SELECT *, (SELECT profiles FROM totals WHERE totals.source=events.source) AS lifetime FROM events WHERE $where ORDER BY id DESC LIMIT 6 OFFSET " . max(0,$page)*6, $args)->fetchAll();
+        $rows = $this->query("SELECT * FROM events WHERE $where ORDER BY id DESC LIMIT 6 OFFSET " . max(0,$page)*6, $args)->fetchAll();
         return [$counts,$rows];
     }
 
     public function clear(string $source): void
     {
         $this->atomic(function () use ($source) {
-            foreach (['events','totals'] as $table) $this->query("DELETE FROM $table WHERE ?='' OR source=?", [$source,$source]);
+            foreach (['events','totals','file_counts'] as $table) $this->query("DELETE FROM $table WHERE ?='' OR source=?", [$source,$source]);
         });
     }
 
@@ -257,6 +320,7 @@ final class ShadowrocketStore
     {
         $now = time();
         $this->query('DELETE FROM events WHERE ts<?', [$now - 90*86400]);
+        $this->query('DELETE FROM runs WHERE ts<? AND id NOT IN (SELECT job FROM sources)',[$now - 90*86400]);
         $ips = $this->query('SELECT DISTINCT ip FROM events WHERE org IS NULL AND retry<=? ORDER BY id DESC LIMIT 8', [$now])->fetchAll(PDO::FETCH_COLUMN);
         foreach ($ips as $ip) {
             $this->query('UPDATE events SET retry=? WHERE ip=? AND org IS NULL', [$now+3600,$ip]);

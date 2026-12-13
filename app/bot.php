@@ -8087,6 +8087,7 @@ NFT;
             'rotateAmneziaCron',
             'refreshExtSubCache',
             'checkDatUpdates',
+            'checkShadowrocketUpdates',
             'checkDiskSpace',
             'checkCpuLoad',
             'backfillSubTokens',
@@ -9040,7 +9041,7 @@ NFT;
         foreach (['ad', 'hy', 'oc', 'ocu', 'tt'] as $key) {
             if ($conf[$key] === false) throw new RuntimeException($this->t('Не удалось прочитать раздел бэкапа: ', 'Could not read the backup section: ') . $key);
         }
-        if ($sr = $this->shadowStore(false)) $conf['shadowrocket'] = $sr->files();
+        if ($sr = $this->shadowStore(false)) $conf += $sr->backup();
         $this->validateBackup($conf);
         return json_encode($conf, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
@@ -9846,7 +9847,10 @@ NFT;
                 if ($this->setUpstreamDomain(($pac['transport'] ?? '') !== 'Reality' ? 't' : ($pac['reality']['domain'] ?? $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '')) === false) $failed('NGINX Xray');
             }
             if ($xrayApplied && isset($json['shadowrocket'])) {
-                $this->shadowStore()->restore($json['shadowrocket']);
+                $this->shadowStore()->restore($json['shadowrocket'],$json['shadowrocket_online'] ?? null);
+                if (!empty($json['shadowrocket_online']['sources'])) $out[] = $this->t(
+                    'Shadowrocket · проверьте и включите источники в разделе «Онлайн».',
+                    'Shadowrocket · review and enable sources under Online.');
             }
             // xraystats
             // Индексы счётчиков относятся к пользователям снимка. При отказе
@@ -22500,8 +22504,6 @@ DNS-over-HTTPS with IP:
                             ],
                         ],
                     ],
-                    $this->admin && $this->adminRole === 'owner' && !$this->transport
-                        ? [[['text'=>'Shadowrocket', 'callback_data'=>'/sr']]] : [],
                     array_chunk($managedProtocolButtons, 2),
                     [[
                         ['text' => '🛰 TURN · VK', 'callback_data' => '/turn'],
@@ -32016,11 +32018,16 @@ DNS-over-HTTPS with IP:
                 'text'          => $this->i18n('sing-box templates'),
                 'callback_data' => "/templates sing",
             ],
+        ];
+        $data[] = [
             [
                 'text'          => $this->i18n('mihomo templates'),
                 'callback_data' => "/templates clash",
             ],
         ];
+        if ($this->admin && $this->adminRole === 'owner' && !$this->transport) {
+            $data[array_key_last($data)][] = self::srButton($this->t('Шаблоны Shadowrocket','Shadowrocket templates'),'/sr');
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('routes'),
@@ -37530,6 +37537,7 @@ DNS-over-HTTPS with IP:
 
     public static function nginxSubscriptionTls(string $text): string
     {
+        $text = self::nginxShadowrocketPeer($text);
         // Reject bursts at the existing HTTPS entry before the PHP worker reads device state.
         // Empty map keys leave unrelated VPN traffic and rule-set fetches outside this zone.
         if (!str_contains($text, 'zone=vpnbot_device_fetch:')) {

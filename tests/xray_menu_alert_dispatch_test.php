@@ -58,8 +58,12 @@ foreach (['ru', 'en'] as $language) {
     foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
         $bot = new XrayMenuAlertFixture($i, $dir);
         $bot->language = $language;
+        $bot->adminRole = 'owner';
         $bot->settings['transport'] = $transport;
         $bot->xray();
+        $rows = array_map(fn($row)=>array_column($row,'callback_data'),$bot->buttons);
+        $at = array_search(['/templates v2ray','/templates sing'],$rows,true);
+        if ($at===false || $rows[$at+1]!==['/templates clash','/sr']) throw new RuntimeException('VLESS template rows');
         $relay = array_values(array_filter($bot->buttons, static fn($row) => in_array('/relayMenu', array_column($row, 'callback_data'), true)));
         $all = array_column(array_merge(...$bot->buttons), 'callback_data');
         if (count($relay) !== 1 || in_array('/selfFakeDomain', $all, true) !== ($transport === 'Reality')) {

@@ -1,89 +1,7 @@
 <?php
-require_once __DIR__ . '/../app/bot.php';
-require __DIR__ . '/../app/i18n.php';
+require __DIR__.'/shadowrocket_fixture.php';
 if (!extension_loaded('pdo_sqlite')) { echo "shadowrocket: SKIP sqlite\n"; return; }
 
-function verifySr(bool $ok, string $label): void
-{
-    if (!$ok) throw new RuntimeException($label);
-}
-
-class ShadowrocketFixture extends Bot
-{
-    public array $buttons = [], $xr, $srPac, $cache = [], $scopes = [];
-    public string $text = '', $upload = '';
-    public bool $tls = true, $enabled = true;
-    public int $lookups = 0;
-    public function __construct(public string $root, array $strings) {
-        $this->key = bin2hex(random_bytes(32));
-        $this->lockDir = "$root/";
-        $this->hwid = "$root/hwid.json";
-        $this->i18n = $strings;
-        $this->adminRole = 'owner'; $this->admin = true; $this->language = 'ru';
-        $this->input_raw = ['message'=>['chat'=>['type'=>'private']]];
-        $this->input = ['from'=>1,'chat'=>1,'message_id'=>11,'callback_id'=>'fixture','message'=>''];
-        $this->srPac = ['domain'=>'vpn.example.test','transport'=>'Reality'];
-        $this->xr = ['inbounds'=>[['settings'=>['clients'=>[
-            ['id'=>self::xrayUuid(),'subtoken'=>bin2hex(random_bytes(16)),'email'=>'client <A>'],
-        ]]]]];
-    }
-    public function protocolModuleEnabled(string $module): bool { return $this->enabled; }
-    public function getXray() { return $this->xr; }
-    public function getPacConf() { return $this->srPac; }
-    public function getHashBot($notset = false) { return 'fixture'; }
-    public function getWgMsg() { return null; }
-    public function nginxGetTypeCert() { return $this->tls ? 'acme' : ''; }
-    public function xrayProtocolUsage(array $client): array { return ['upload'=>200, 'download'=>100]; }
-    public function getXrayStats() { return []; }
-    public function subRateLimit($sid, $scope = '') { $this->scopes[] = $scope; }
-    public function getGeoCache(): array { return $this->cache; }
-    public function setGeoCache(array $cache) { $this->cache = $cache; }
-    public function geoLookup(string $ip, array &$cache, bool $cacheOnly = false): array {
-        if (!$cacheOnly && !isset($cache[$ip])) {
-            $this->lookups++;
-            $cache[$ip] = ['country'=>'CA','org'=>'Test <ISP>','ts'=>time(),'city'=>''];
-        }
-        return parent::geoLookup($ip,$cache,true);
-    }
-    public function telegramGetFile(string $id): ?array { return ['ok'=>true,'result'=>['file_size'=>strlen($this->upload),'file_path'=>'documents/test']]; }
-    public function telegramFile(string $path, int $max): string|false { return $this->upload; }
-    public function delete($chat,$message_id) { return ['ok'=>true]; }
-    public function send($chat,$text,?int $to=0,$button=false,$reply=false,$mode='HTML',$disable_notification=false) { return ['result'=>['message_id'=>37]]; }
-    public function update($chat,$message_id,$text,$button=false,$reply=false,$mode='HTML') {
-        $this->text = $text;
-        $this->buttons = array_column(array_merge(...$this->xrayIdentityKeyboard($button)),'callback_data');
-        foreach ($this->buttons as $b) verifySr(strlen($b)<=64,'callback size');
-        verifySr(mb_strlen($text)<4096,'screen size');
-    }
-    protected function administrativeConfig(): array { return ['admin'=>[1,2]]; }
-    protected function sessionApply(callable $fn) { return $fn(); }
-    public function xray($page=0) { $this->text = 'stale'; }
-    public function answer($callback_id,$textNotify=false,$notify=false) {}
-    public function press(string $data): void {
-        $this->input['callback']=$data;
-        $this->buttons = []; $this->text = '';
-        $this->action();
-    }
-    public function button(string $prefix): string {
-        foreach ($this->buttons as $data) if (str_starts_with($data,$prefix)) return $data;
-        throw new RuntimeException('missing button');
-    }
-    public function push(string $prefix): void { $this->press($this->button($prefix)); }
-    public function uploadFile(string $name, string $content): void {
-        $this->push('/sr upload ');
-        $this->input['reply']=37;
-        $this->input['file_id']='fixture';
-        $this->input['file_name']=$name;
-        $this->upload = $content;
-        $this->reply();
-    }
-    public function get(string $url, array $server=[]): string {
-        $_SERVER = $server + ['HTTPS'=>'on','REMOTE_ADDR'=>'2606:4700:4700::1111','REQUEST_METHOD'=>'GET','HTTP_X_REAL_IP'=>'192.0.2.9','SERVER_NAME'=>'invalid.example.test'];
-        ob_start();
-        try { $this->shadowHttp(explode('/sr/',$url,2)[1]); return ob_get_contents(); }
-        finally { ob_end_clean(); }
-    }
-}
 $root = sys_get_temp_dir().'/sr-bot-'.bin2hex(random_bytes(6));
 mkdir($root,0700);
 try {
@@ -97,6 +15,7 @@ try {
     verifySr(!$bot->buttons,'no group');
     $bot->input_raw['message']['chat']['type']='private';
     $bot->press('/sr');
+    verifySr(in_array('/xray',$bot->buttons,true) && in_array('/sr online',$bot->buttons,true),'VLESS back and online');
     $bot->push('/sr upload ');
     $bot->input += ['reply'=>37,'file_id'=>'fixture','file_name'=>'unauthorized.conf'];
     $bot->upload = "[Rule]\nFINAL,DIRECT\n";
@@ -108,14 +27,25 @@ try {
     $bot->uploadFile('rules.conf',"[Rule]\nRULE-SET,test.list,PROXY\nFINAL,DIRECT\n");
     verifySr(str_contains($bot->text,'test.list'),'missing file in draft');
     $bot->uploadFile('test.list',"DOMAIN-SUFFIX,example.com\n");
+    $bot->push('/sr zip ');
+    $bot->press($bot->buttons[1]);
+    verifySr(count(ShadowrocketProfile::upload('draft.zip',$bot->zip))===2,'draft export');
     $bot->push('/sr publish ');
     $bot->push('/sr yes ');
     $db = new ShadowrocketStore("$root/shadowrocket/store.sqlite");
+    $bot->push('/sr zip ');
+    verifySr(ShadowrocketProfile::upload('export.zip',$bot->zip)===$db->files(),'owner ZIP round trip');
+    $bot->push('/sr file ');
+    $bot->push('/sr log ');
+    $bot->push('/sr file ');
+    $bot->push('/sr page ');
+    verifySr(in_array('/xray',$bot->buttons,true),'file log back to file and VLESS');
     $client = &$bot->xr['inbounds'][0]['settings']['clients'][0];
     $source = ManagedProtocol::xraySource($client);
     $card = $bot->xrayIdentityButtons([[['callback_data'=>'/srXr 0']]],$bot->xr)[0][0]['callback_data'];
     $bot->press($card);
     $bot->push('/srXr 0 pick ');
+    verifySr(in_array('♾ Бессрочно',$bot->captions,true),'unlimited available');
     $bot->push('/srXr 0 set ');
     $yes=$bot->button('/sr yes ');
     $bot->press($yes);
@@ -135,10 +65,17 @@ try {
     verifySr(array_column($events,'ip')===['192.0.2.5','2606:4700:4700::1111'],'trusted IP');
     $bot->press('/sr log -');
     verifySr($bot->lookups===0 && str_contains($bot->text,'&lt;A&gt;') && !str_contains($bot->text,$url),'no IP lookup on view');
+    $bot->press($card);
+    $bot->push('/sr stats ');
+    verifySr(str_contains($bot->text,'rules.conf</code> — <b>1') && str_contains($bot->text,'test.list</code> — <b>1')
+        && !str_contains($bot->text,$url),'per-file stats');
+    $bot->push('/srXr 0 !');
+    verifySr(str_starts_with($bot->button('/userXr 0 '),'/userXr 0 !'),'back carries user identity');
     $bot->ip = '';
     $bot->warmGeoCache();
     $bot->press('/sr log '.$source);
     verifySr($bot->lookups===1 && str_contains($bot->text,'🇨🇦') && str_contains($bot->text,'&lt;ISP&gt;'),'async geo');
+    verifySr(in_array('🔄 Обновить',$bot->captions,true),'readable refresh');
     $bot->push('/srXr 0 !');
     verifySr(str_contains($bot->text,$url),'back to client');
     foreach ([['HTTPS'=>'','HTTP_X_FORWARDED_PROTO'=>'https'], ['REQUEST_METHOD'=>'POST'], ['QUERY_STRING'=>'unexpected=1']] as $bad) {
@@ -184,9 +121,89 @@ try {
     $bot->push('/sr clear -');
     $bot->push('/sr yes ');
     verifySr(!$db->totals($source)['profiles'] && !$db->log('','',90,'all',0)[0]['n'],'clear confirmed');
+    foreach (['7','30','90','365','0'] as $period) {
+        $bot->press($card);
+        $bot->push('/srXr 0 pick ');
+        $start = time();
+        $bot->push('/srXr 0 set '.ShadowrocketProfile::id('rules.conf').' '.$period.' !');
+        $bot->push('/sr yes ');
+        $g = $db->grant($source);
+        verifySr($period==='0' ? $g['expires']===0 && str_contains($bot->text,'Бессрочно') :
+            ($g['expires'] >= $start + $period*86400 && $g['expires'] <= time()+$period*86400),'duration '.$period);
+        verifySr((bool)preg_match('~<code>(https://[^<]+)</code>~',$bot->text,$m),'duration link');
+        $issued = $m[1];
+        verifySr((bool)$bot->get($issued),'duration GET');
+    }
+    $client['time']=time()-1;
+    verifySr(!$bot->get($issued),'no expiry still enforces client expiry');
+    unset($client['time']);
+    verifySr((bool)$bot->get($issued),'client renewed');
+    for ($n=0;$n<9;$n++) $bot->get($issued);
+    $bot->press('/sr log '.$source);
+    $bot->push('/sr log '.$source.' 90 all 1');
+    verifySr(in_array('🔄 Обновить',$bot->captions,true) && in_array('2/3',$bot->captions,true),'event pages');
+    $bot->press('/sr stats '.$source.' 0');
+    verifySr(str_contains($bot->text,'rules.conf</code> — <b>15</b>') && str_contains($bot->text,'Отказов — 1'),'lifetime stats');
+    $bot->language='en';
+    $bot->press('/sr log -');
+    verifySr(in_array('🔄 Refresh',$bot->captions,true) && !str_contains($bot->text,'скачиваний'),'English log');
+    $bot->language='ru';
     $bot->validateBackup(['shadowrocket'=>$db->files()]);
     try { $bot->validateBackup(['shadowrocket'=>['bad.conf'=>'[Proxy]']]); throw new RuntimeException('bad backup accepted'); }
     catch (InvalidArgumentException $e) {}
+    $bot->press('/sr');
+    $bot->press('/sr file '.$db->stamp().' '.ShadowrocketProfile::id('test.list'));
+    $bot->push('/sr delete ');
+    $bot->push('/sr yes ');
+    verifySr($db->draft() && isset($db->files()['test.list']) && !isset($db->files(0)['test.list'])
+        && str_contains($bot->text,'rules.conf') && in_array('Применить черновик',$bot->captions,true),'explain missing dependency');
+    $bot->push('/sr publish ');
+    verifySr(str_contains($bot->text,'test.list') && str_contains($bot->text,'rules.conf')
+        && !str_contains(implode(' ',$bot->buttons),'/sr yes '),'broken draft cannot be confirmed');
+    $bot->push('/sr recover ');
+    $bot->push('/sr publish ');
+    $bot->push('/sr yes ');
+    verifySr(!$db->draft() && isset($db->files()['test.list']),'recover one list');
+    $bot->uploadFile('unused.list',"DOMAIN,demo.example\n");
+    $bot->push('/sr publish ');
+    $bot->push('/sr yes ');
+    $bot->press('/sr file '.$db->stamp().' '.ShadowrocketProfile::id('unused.list'));
+    $bot->push('/sr delete ');
+    $bot->push('/sr yes ');
+    $bot->push('/sr publish ');
+    $bot->push('/sr yes ');
+    verifySr(!$db->draft() && !isset($db->files()['unused.list']),'deleting an unused list can be applied');
+    $bot->press('/sr');
+    $bot->push('/sr wipe ');
+    $cancelled=$bot->button('/sr yes ');
+    $bot->press(end($bot->buttons));
+    $bot->press($cancelled);
+    verifySr(count($db->files())===2,'cancel wipe invalidates confirmation');
+    $bot->press('/sr');
+    $bot->push('/sr wipe ');
+    $confirm=$bot->button('/sr yes ');
+    $db->change($db->stamp(),'delete',[],'test.list');
+    $bot->press($confirm);
+    verifySr($db->draft() && $db->files(),'stale wipe');
+    $bot->press('/sr');
+    $bot->push('/sr wipe ');
+    $bot->push('/sr yes ');
+    verifySr(!$db->files() && !$db->draft() && !$db->grant($source) && !$bot->get($issued)
+        && $db->totals($source)['profiles']===15,'wipe keeps logs only');
+    $many=[];
+    for ($n=0;$n<64;$n++) $many[str_pad((string)$n,2,'0',STR_PAD_LEFT) . str_repeat('Я',71) . '.conf'] = "[Rule]\nFINAL,DIRECT\n";
+    $db->restore($many);
+    $bot->press($card);
+    $bot->push('/srXr 0 page 1');
+    $bot->push('/srXr 0 pick ');
+    $bot->press(end($bot->buttons));
+    verifySr(in_array('2/11',$bot->captions,true),'back from duration preserves page');
+    $bot->press('/sr page 10');
+    $bot->push('/sr file ');
+    $bot->press(end($bot->buttons));
+    verifySr(in_array('11/11',$bot->captions,true),'file back to last page');
+    $bot->press('/sr help');
+    verifySr(str_contains($bot->text,'GitHub') && in_array('/sr',$bot->buttons,true),'new help');
 } finally {
     unset($db);
     foreach (glob("$root/shadowrocket/*") as $file) unlink($file);

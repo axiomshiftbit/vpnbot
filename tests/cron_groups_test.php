@@ -38,7 +38,7 @@ cgCheck(count($access) + count($maintenance) === count($all), 'группы не
 foreach (['shutdownClient', 'shutdownClientXr', 'xrayStatsUser', 'checkTrafficLimits', 'checkAccessPolicies', 'trackOnline'] as $step) {
     cgCheck(in_array($step, $access, true), "критичный шаг в access: $step");
 }
-foreach (['checkExitNodes', 'refreshExtSubCache', 'checkDatUpdates', 'checkVersion', 'checkBackup', 'checkRealityMask', 'checkRelayHealth', 'warmGeoCache', 'checkCert', 'checkXrayCore'] as $step) {
+foreach (['checkExitNodes', 'refreshExtSubCache', 'checkDatUpdates', 'checkShadowrocketUpdates', 'checkVersion', 'checkBackup', 'checkRealityMask', 'checkRelayHealth', 'warmGeoCache', 'checkCert', 'checkXrayCore'] as $step) {
     cgCheck(in_array($step, $maintenance, true), "медленный шаг в maintenance: $step");
 }
 cgCheck(array_search('xrayStatsUser', $access, true) < array_search('checkTrafficLimits', $access, true), 'учёт трафика перед проверкой лимитов');

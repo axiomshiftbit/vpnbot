@@ -5,7 +5,7 @@ require_once __DIR__ . '/Lang.php';
 final class ShadowrocketProfile
 {
     public const MAX_BYTES = 8388608;
-    private const MAX_FILES = 64;
+    public const MAX_FILES = 64;
     private const BOOLEAN = [
         'bypass-system','dns-fallback-system','ipv6','prefer-ipv6','dns-direct-system','icmp-auto-reply',
         'always-reject-url-rewrite','private-ip-answer','dns-direct-fallback-proxy','dns-direct-ipv6',
@@ -18,12 +18,30 @@ final class ShadowrocketProfile
         return substr(hash('sha256', $name), 0, 16);
     }
 
-    private static function name(string $name): string
+    public static function name(string $name): string
     {
         if (!preg_match('~^[\pL\pN_][\pL\pN_. -]{0,72}\.(?:list|conf)$~uD', $name) || str_contains($name, '..')) {
             throw new DomainException(Lang::t('Проверьте имя файла .conf или .list', 'Check the .conf or .list file name'));
         }
         return $name;
+    }
+
+    public static function archive(array $files): string
+    {
+        if (!$files) throw new DomainException(Lang::t('Нет файлов для экспорта','No files to export'));
+        self::validate($files, false);
+        $path = tempnam(sys_get_temp_dir(), 'sr-');
+        if (!$path) throw new RuntimeException();
+        $zip = new ZipArchive();
+        try {
+            if ($zip->open($path, ZipArchive::OVERWRITE) !== true) throw new RuntimeException();
+            foreach ($files as $name=>$raw) if (!$zip->addFromString($name,$raw)) throw new RuntimeException();
+            if (!$zip->close() || !($data = file_get_contents($path))) throw new RuntimeException();
+            return $data;
+        } finally {
+            unset($zip);
+            @unlink($path);
+        }
     }
 
     // Разбираем архив по индексам. Ничего не извлекаем в файловую систему.
@@ -63,8 +81,8 @@ final class ShadowrocketProfile
         return $files;
     }
 
-    /** Возвращает зависимости каждого профиля. Черновик может ожидать дополнительные файлы. */
-    public static function validate(array $files, bool $complete = true): array
+    /** В неполном черновике проверяем связи, затронутые обновлением, с обеих сторон. */
+    public static function validate(array $files, bool $complete = true, array $touched = []): array
     {
         if (count($files) > self::MAX_FILES) throw new DomainException(Lang::t('До 64 файлов', 'Up to 64 files'));
         $deps = $lists = $names = $origins = $uses = [];
@@ -85,12 +103,12 @@ final class ShadowrocketProfile
             }
             if ($conf) {
                 $deps[$name] = [];
-                self::profile($name, $raw, '', function ($file, $ref, $type) use (&$deps, $name, &$origins, &$uses) {
+                self::profile($name, $raw, '', function ($file, $ref, $type) use (&$deps, $name, &$origins, &$uses, $complete, $touched) {
                     if (isset($origins[$file]) && $origins[$file] !== $ref && $file !== $ref && $origins[$file] !== $file) {
                         throw new DomainException(Lang::t('Разные URL · ', 'Conflicting URLs · ') . $file);
                     }
                     if ($ref !== $file) $origins[$file] = $ref;
-                    $uses[$file][$type] = true;
+                    if ($complete || isset($touched[$name]) || isset($touched[$file])) $uses[$file][$type] = true;
                     $deps[$name][] = $file;
                     return $file;
                 });
@@ -99,7 +117,7 @@ final class ShadowrocketProfile
                 $lists[$name] = self::ruleList($name, $raw);
             }
         }
-        if ($complete) foreach ($uses as $file=>$types) {
+        foreach ($uses as $file=>$types) {
             if (!isset($lists[$file])) throw new DomainException(Lang::t('Нет списка · ', 'Missing list · ') . $file);
             foreach ($types as $type=>$_) {
                 if ($type !== $lists[$file]) throw new DomainException($file . ' · ' . Lang::t('нужен ', 'use ') . $lists[$file]);

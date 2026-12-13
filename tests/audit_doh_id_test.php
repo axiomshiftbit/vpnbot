@@ -210,8 +210,11 @@ foreach (['nginx.conf', 'nginx_default.conf'] as $f) {
     // подделкой заголовка (ключ ведра это hash(sid|ip|scope)).
     dohAssert((bool) preg_match('~location /pac \{[^}]*proxy_set_header X-Forwarded-For \$remote_addr;~s', $conf),
         "$f: /pac перетирает X-Forwarded-For своим значением");
-    dohAssert((bool) preg_match('~location /pac \{[^}]*proxy_set_header X-Real-IP \$remote_addr;~s', $conf),
-        "$f: /pac ставит X-Real-IP");
+    dohAssert((bool) preg_match('~location /pac \{[^}]*proxy_set_header X-Real-IP \$vpnbot_sr_peer;~s', $conf)
+        && str_contains($conf, 'map "$realip_remote_addr|$server_addr|$server_port|$uri" $vpnbot_sr_peer {')
+        && str_contains($conf, 'default $remote_addr;')
+        && str_contains($conf, '~^10\.10\.0\.9\|10\.10\.0\.2\|443\|/pac[0-9A-Za-z]*/sr/ $proxy_protocol_addr;'),
+        "$f: /pac ставит X-Real-IP по адресу соединения или PROXY локального Xray только для SR");
 }
 
 // ── 5. Сторож по unit.json ──────────────────────────────────────────────────
