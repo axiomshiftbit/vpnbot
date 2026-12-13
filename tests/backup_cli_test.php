@@ -37,7 +37,8 @@ class CliBot extends BackupCli
     public function menu($type = false, $arg = false, $return = false) { throw new LogicException('CLI не показывает меню'); }
     public function getPacConf() { return ['language' => $this->language, 'limitpage' => 5]; }
     public array $sshWaited = [];
-    public function waitForSshService(string $service, int $timeout = 30): bool { $this->sshWaited[] = $service; return true; }
+    public bool $sshReady = true;
+    public function waitForSshService(string $service, int $timeout = 30): bool { $this->sshWaited[] = $service; return $this->sshReady; }
     public function run(array $args, string $stdin): array
     {
         $in = fopen('php://memory', 'w+'); fwrite($in, $stdin); rewind($in);
@@ -146,6 +147,29 @@ try {
     file_put_contents($status, json_encode(['ok' => true, 'settings' => ProtocolModules::DEFAULTS, 'errors' => []]));
     check($b->waitProtocolModulesApplied($before, 5), 'подтверждённое включение успешно');
     check($b->sshWaited === ['oc', 'ovpn', 'tt', 'hy', 'ss', 'dnstt', 'ipsec'], 'ждёт SSH только впервые включённых сервисов');
+
+    // Флаг IPsec остаётся включённым, но контейнер отсутствует при двух выключенных дочерних протоколах.
+    $idle = array_replace(ProtocolModules::DEFAULTS, ['ikev2' => false, 'l2tp' => false]);
+    foreach (['ikev2', 'l2tp'] as $child) {
+        $active = array_replace($idle, [$child => true]);
+        $b->sshWaited = [];
+        file_put_contents($b->protocolModulesFile, json_encode($active));
+        file_put_contents($status, json_encode(['ok' => true, 'settings' => $active]));
+        check($b->waitProtocolModulesApplied($idle, 1) && $b->sshWaited === ['ipsec'], "$child starts shared IPsec");
+        $b->sshReady = false;
+        check(!$b->waitProtocolModulesApplied($idle, 1), "$child cannot restore before IPsec is ready");
+        // Смена состава при работающем IPsec тоже меняет окружение контейнера.
+        check(!$b->waitProtocolModulesApplied(ProtocolModules::DEFAULTS, 1), "IPsec readiness after turning off one child");
+        $b->sshReady = true;
+        $b->sshWaited = [];
+        file_put_contents($b->protocolModulesFile, json_encode(ProtocolModules::DEFAULTS));
+        file_put_contents($status, json_encode(['ok' => true, 'settings' => ProtocolModules::DEFAULTS]));
+        check($b->waitProtocolModulesApplied($active, 1) && $b->sshWaited === ['ipsec'], "IPsec readiness after restoring both");
+        $b->sshWaited = [];
+        file_put_contents($b->protocolModulesFile, json_encode($idle));
+        file_put_contents($status, json_encode(['ok' => true, 'settings' => $idle]));
+        check($b->waitProtocolModulesApplied($active, 1) && !$b->sshWaited, "$child stopped shared IPsec");
+    }
 
     // Общий импорт также обязан сообщить об отказе выключения контейнера.
     foreach (['missing', 'failed', 'applied'] as $case) {

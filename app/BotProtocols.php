@@ -472,15 +472,21 @@ trait BotProtocols
             }
         }
         $buttons = [];
+        $indicator = static function (string $key) use ($status, $settings): string {
+            $service = in_array($key, ['ikev2', 'l2tp'], true) ? 'ipsec' : $key;
+            if (!empty($status['errors'][$service]) || ($status && ($status['settings'][$key] ?? null) !== $settings[$key])) return '🟡 ';
+            return $settings[$key] ? '🟢 ' : '🔴 ';
+        };
+        $text[] = $this->t('🟢 и 🔴 показывают положение переключателя. 🟡 означает ожидание, ошибку или отключённую зависимость.', '🟢 and 🔴 show the switch setting. 🟡 means pending, failed or blocked by a disabled dependency.');
         foreach (ProtocolModules::LABELS as $key => $label) {
             if (isset(ManagedProtocol::NAMES[$key])) continue;
             $blocked = $settings[$key] && !$modules->enabled($key);
             $hint = $blocked ? ($key === 'ipsec' ? $this->t(' · IKEv2 и L2TP выключены', ' · IKEv2 and L2TP are off') : $this->t(' · IPsec выключен', ' · IPsec is off')) : '';
-            $row = [['text' => ($blocked ? '🟡 ' : ($settings[$key] ? '🟢 ' : '🔴 ')) . $label . $hint, 'callback_data' => "/protocolModules $key"]];
+            $row = [['text' => ($blocked ? '🟡 ' : $indicator($key)) . $label . $hint, 'callback_data' => "/protocolModules $key"]];
             $buttons[] = $row;
         }
         foreach (ManagedProtocol::NAMES as $key => $label) {
-            $buttons[] = [['text' => ($settings[$key] ? '🟢 ' : '🔴 ') . $label, 'callback_data' => "/protocol $key"]];
+            $buttons[] = [['text' => $indicator($key) . $label, 'callback_data' => "/protocol $key"]];
         }
         $buttons[] = [['text' => '🔄 ' . $this->t('Обновить', 'Refresh'), 'callback_data' => '/protocolModules']];
         $buttons[] = [['text' => $this->i18n('back'), 'callback_data' => '/menu config']];

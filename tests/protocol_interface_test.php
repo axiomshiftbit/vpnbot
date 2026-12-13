@@ -81,6 +81,19 @@ try {
     $modules = new ProtocolModules($bot->protocolModulesFile);
     $bot->protocolModulesMenu(); [$text, $buttons] = uiLast($bot);
     foreach (array_diff_key(ManagedProtocol::NAMES, ['snolc' => true, 'masque' => true]) as $key => $label) uiCheck(in_array("/protocol $key", uiCallbacks($buttons), true), "$key: настройка доступна до включения");
+    $statusFile = dirname($bot->protocolModulesFile) . '/protocol-services.status.json';
+    $wanted = $modules->read();
+    foreach (['operation_pending', 'operation_failed'] as $error) {
+        ManagedProtocol::writeJson($statusFile, ['ok' => false, 'settings' => array_replace($wanted, ['oc' => false]),
+            'errors' => ['oc' => $error, 'ipsec' => $error, 'tuic' => $error]]);
+        $bot->protocolModulesMenu(); [, $rows] = uiLast($bot);
+        $labels = array_column(array_merge(...$rows), 'text', 'callback_data');
+        foreach (['/protocolModules oc', '/protocolModules ipsec', '/protocolModules ikev2', '/protocolModules l2tp', '/protocol tuic'] as $cb) {
+            uiCheck(str_starts_with($labels[$cb], '🟡 '), "Unconfirmed $cb has a warning");
+        }
+        uiCheck(str_starts_with($labels['/protocolModules tt'], '🟢 '), 'Other services keep their state');
+    }
+    unlink($statusFile);
     // Нажимаем реальные callback из меню через общий диспетчер. Прямой вызов
     // protocolModulesToggle не обнаруживал отсутствующий маршрут TrustTunnel.
     $callbacks = uiCallbacks($buttons);

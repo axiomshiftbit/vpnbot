@@ -529,6 +529,23 @@ def apply(root):
         lock.close()
 
 
+def module_applied(current, service, actual):
+    if enabled(current, service):
+        return actual.get(service) == 'running'
+    return service not in actual
+
+
+def confirm_module(current, service):
+    if not module_applied(current, service, container_states(current)):
+        return False
+    if not enabled(current, service):
+        return True
+    # Сразу после up Docker ещё может показывать running для завершающегося
+    # процесса. Повторяем только при запуске, включая откат на прежний порт.
+    time.sleep(0.5)
+    return module_applied(current, service, container_states(current))
+
+
 def apply_modules(root):
     desired = root / "config/protocol-services.json"
     if not desired.exists():
@@ -547,16 +564,21 @@ def apply_modules(root):
     unchanged = previous.get("settings") == current and previous.get("bindings", {}) == ports and previous.get("ok") and not certificate_errors
     missing = set()
     checked_at = previous.get('checked_at', 0)
-    if unchanged:
-        if 0 <= time.time() - checked_at < 30:
-            return
+    recent = 0 <= time.time() - checked_at < 30
+    if unchanged and recent:
+        return
+    # Пауза повторов действует только для сбойного модуля. Остальные
+    # контейнеры сверяем с Docker с прежним интервалом даже во время ошибки.
+    backoff = {k: v for k, v in previous.get('backoff', {}).items() if isinstance(v, dict)}
+    def target(service):
+        return [current[service], ports.get(service)] + ([current['l2tp'], current['ikev2']] if service == 'ipsec' else [])
+    cancelled = any(s in SERVICES and held.get('want') != target(s) for s, held in backoff.items())
+    if cancelled or (not recent and (unchanged or previous.get('errors') or certificate_errors)):
         inputs = compose_inputs(root)
         actual = container_states(current, allow_fast=previous.get('compose_inputs') == inputs)
-        missing = {service for service in SERVICES
-                   if (enabled(current, service) and actual.get(service) != 'running')
-                   or (not enabled(current, service) and service in actual)}
+        missing = {service for service in SERVICES if not module_applied(current, service, actual)}
         checked_at = time.time()
-        if not missing:
+        if unchanged and not missing:
             write_status(status, previous | {'checked_at': checked_at, 'compose_inputs': inputs})
             return
     old = previous.get("settings", {})
@@ -568,7 +590,6 @@ def apply_modules(root):
     # каждые 10 с не лечится, а откат после него пересоздавал службу дважды
     # за проход. Повтор того же желаемого состояния — с растущей паузой;
     # новое значение от администратора и прерванная операция — сразу.
-    backoff = {k: v for k, v in previous.get('backoff', {}).items() if isinstance(v, dict)}
     now = time.time()
     changed = []
     for service in SERVICES:
@@ -580,7 +601,7 @@ def apply_modules(root):
         if same and service in old and service not in missing and pending not in ('operation_pending', 'operation_failed', 'operation_failed_rolled_back'):
             backoff.pop(service, None)
             continue
-        want = [current[service], ports.get(service)] + ([current['l2tp'], current['ikev2']] if service == 'ipsec' else [])
+        want = target(service)
         held = backoff.get(service)
         if held and held.get('want') == want and pending in ('operation_failed', 'operation_failed_rolled_back') \
                 and now < held.get('retry_at', 0):
@@ -613,12 +634,15 @@ def apply_modules(root):
             result = compose(current, ["stop", "--timeout", "45" if service == 'telemt' else "10", service], capture=True)
             if result.returncode == 0:
                 result = compose(current, ["rm", "--force", service], capture=True)
-        if result.returncode != 0:
+        # Успешный up -d не гарантирует, что процесс остался запущен.
+        # После rm ожидаем полного удаления, включая остановленный контейнер.
+        if result.returncode != 0 or not confirm_module(current, service):
             prior_port = previous.get('bindings', {}).get(service)
             rolled_back = False
-            if old.get(service) and prior_port and prior_port != ports.get(service):
-                rolled_back = compose(current, ['up', '-d', '--no-deps', service], capture=True,
-                                      port_overrides={service: prior_port}).returncode == 0
+            if enabled(current, service) and old.get(service) and prior_port and prior_port != ports.get(service):
+                rollback = compose(current, ['up', '-d', '--no-deps', service], capture=True,
+                                   port_overrides={service: prior_port})
+                rolled_back = rollback.returncode == 0 and confirm_module(current, service)
             failures[service] = 'operation_failed_rolled_back' if rolled_back else 'operation_failed'
             # Только запуск: повтор stop/rm простоя не даёт, его сбой обычно временный.
             if enabled(current, service):

@@ -112,7 +112,11 @@ trait BotBackup
             if ($this->backupModuleFailures) return false;
             if ($settled && !$pending && ($applied['ok'] ?? false) === true) {
                 foreach (['oc', 'ovpn', 'tt', 'hy', 'ss', 'dnstt', 'ipsec', 'telemt'] as $service) {
-                    if (!empty($before[$service]) || ($applied['settings'][$service] ?? false) !== true || !$this->protocolModuleEnabled($service)) continue;
+                    // Смена IKEv2/L2TP меняет окружение общего контейнера. Compose создаёт
+                    // его заново даже при неизменном флаге IPsec, если остался активный протокол.
+                    $recreate = $service === 'ipsec' && (in_array('ikev2', $changed, true) || in_array('l2tp', $changed, true));
+                    if (!empty($before[$service]) && !$recreate) continue;
+                    if (($applied['settings'][$service] ?? false) !== true || !$this->protocolModuleEnabled($service)) continue;
                     $seconds = (int) ceil(($deadline - hrtime(true)) / 1_000_000_000);
                     if (!$this->waitForSshService($service, max(1, min(30, $seconds)))) {
                         $this->backupModuleFailures[] = $service;

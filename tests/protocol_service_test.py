@@ -183,6 +183,7 @@ class ProtocolTests(unittest.TestCase):
             old = modules.DEFAULTS.copy()
             status.write_text(json.dumps({'ok': True, 'settings': old, 'bindings': {}}))
             with patch.object(modules, 'bindings', return_value={}), patch.object(modules, 'sync_certificates'), \
+                 patch.object(modules, 'container_states', side_effect=[{}, {'telemt': 'running'}, {'telemt': 'running'}]), \
                  patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
                 desired.write_text(json.dumps(old | {'telemt': False}))
                 modules.apply(root)

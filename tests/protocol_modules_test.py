@@ -83,6 +83,8 @@ class ProtocolModulesTests(unittest.TestCase):
                               ('check_port', {}), ('prepare_upstream', {})]:
             stub = patch.object(modules, name, **options)
             stub.start(); self.addCleanup(stub.stop)
+        delay = patch.object(modules.time, 'sleep')
+        delay.start(); self.addCleanup(delay.stop)
         stub = patch.object(modules, 'container_states', side_effect=lambda current, **kwargs: {
             service: 'running' for service in modules.SERVICES if modules.enabled(current, service)})
         stub.start(); self.addCleanup(stub.stop)
@@ -90,8 +92,12 @@ class ProtocolModulesTests(unittest.TestCase):
     def test_missing_enabled_containers_are_recreated_after_external_deployment(self):
         current = modules.DEFAULTS.copy()
         self.state(current)
-        with patch.object(modules, 'container_states', return_value={'telemt': 'running'}), \
-             patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
+        observed = {'telemt': 'running'}
+        def start(_current, args, **kwargs):
+            if args[0] == 'up': observed[args[-1]] = 'running'
+            return subprocess.CompletedProcess(args, 0)
+        with patch.object(modules, 'container_states', return_value=observed), \
+             patch.object(modules, 'compose', side_effect=start) as compose:
             modules.apply(self.root)
         restarted = [call.args[1][-1] for call in compose.call_args_list if call.args[1][:1] == ['up']]
         self.assertEqual(set(restarted), {s for s in modules.SERVICES if modules.enabled(current, s)} - {'telemt'})
@@ -99,6 +105,113 @@ class ProtocolModulesTests(unittest.TestCase):
         self.assertTrue(state['ok'])
         self.assertEqual(current, state['settings'])
         self.assertGreater(state['checked_at'], 0)
+
+    def test_a_failed_module_does_not_hide_other_stopped_or_unwanted_containers(self):
+        current = modules.FRESH | {'tt': True, 'hy': True}
+        self.state(current)
+        retry = {'want': [True, None], 'attempts': 1, 'retry_at': modules.time.time() + 600}
+        prev = json.loads(self.status.read_text())
+        prev.update(ok=False, settings=current | {'tt': False}, errors={'tt': 'operation_failed'}, backoff={'tt': retry})
+        self.status.write_text(json.dumps(prev))
+        actual = {'oc': 'running', 'telemt': 'running'}
+        def apply(_settings, args, **kwargs):
+            if args[0] == 'up': actual[args[-1]] = 'running'
+            if args[0] == 'rm': actual.pop(args[-1], None)
+            return subprocess.CompletedProcess(args, 0)
+        with patch.object(modules, 'container_states', return_value=actual) as inventory, \
+                patch.object(modules, 'compose', side_effect=apply) as compose:
+            modules.apply_modules(self.root)
+            self.assertEqual({'hy': 'running', 'telemt': 'running'}, actual)
+            self.assertEqual(['oc', 'oc', 'hy'], [c.args[1][-1] for c in compose.call_args_list])
+            self.assertEqual({'tt': retry}, json.loads(self.status.read_text())['backoff'])
+            inventory.reset_mock(); compose.reset_mock()
+            modules.apply_modules(self.root)
+            inventory.assert_not_called()
+            compose.assert_not_called()
+
+    def test_process_exiting_immediately_after_first_running_snapshot_is_not_applied(self):
+        self.state(modules.FRESH)
+        self.desired.write_text(json.dumps(modules.FRESH | {'ovpn': True}))
+        states = [{'ovpn': phase, 'telemt': 'running'} for phase in ('running', 'exited')]
+        with patch.object(modules, 'container_states', side_effect=states), \
+                patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)):
+            modules.apply_modules(self.root)
+        result = json.loads(self.status.read_text())
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['settings']['ovpn'])
+        self.assertEqual('operation_failed', result['errors']['ovpn'])
+
+    def test_cancelling_backoff_also_rechecks_recent_inventory(self):
+        current = modules.FRESH | {'hy': True}
+        self.state(current)
+        previous = json.loads(self.status.read_text())
+        previous.update(ok=False, checked_at=modules.time.time(), errors={'tt': 'operation_failed'},
+                        backoff={'tt': {'want': [True, None], 'attempts': 1, 'retry_at': modules.time.time() + 600}})
+        self.status.write_text(json.dumps(previous))
+        actual = {'telemt': 'running', 'oc': 'running'}
+        def apply(_settings, args, **kwargs):
+            if args[0] == 'up': actual[args[-1]] = 'running'
+            if args[0] == 'rm': actual.pop(args[-1], None)
+            return subprocess.CompletedProcess(args, 0)
+        with patch.object(modules, 'container_states', return_value=actual), \
+                patch.object(modules, 'compose', side_effect=apply):
+            modules.apply_modules(self.root)
+        self.assertEqual({'telemt': 'running', 'hy': 'running'}, actual)
+        self.assertTrue(json.loads(self.status.read_text())['ok'])
+
+    def test_docker_success_without_requested_state_is_not_applied(self):
+        for on, observed in [(True, {}), (True, {'oc': 'exited'}), (True, {'oc': 'paused'}),
+                             (True, {'oc': 'restarting'}), (False, {'oc': 'running'}), (False, {'oc': 'exited'})]:
+            with self.subTest(on=on, observed=observed):
+                old = modules.FRESH | {'oc': not on}
+                self.state(old)
+                self.desired.write_text(json.dumps(old | {'oc': on}))
+                with patch.object(modules, 'container_states', return_value={'telemt': 'running'} | observed), \
+                        patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)):
+                    modules.apply_modules(self.root)
+                status = json.loads(self.status.read_text())
+                self.assertFalse(status['ok'])
+                self.assertEqual('operation_failed', status['errors']['oc'])
+                self.assertEqual(old, status['settings'])
+                self.assertEqual(on, 'oc' in status['backoff'])
+
+    def test_failed_disable_never_rolls_back_to_a_running_service(self):
+        old = modules.FRESH | {'tuic': True}
+        self.state(old)
+        state = json.loads(self.status.read_text())
+        state['bindings']['tuic'] = 9998
+        self.status.write_text(json.dumps(state))
+        self.desired.write_text(json.dumps(modules.FRESH))
+        with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 1)) as compose:
+            modules.apply_modules(self.root)
+        self.assertEqual([['stop', '--timeout', '10', 'tuic']], [c.args[1] for c in compose.call_args_list])
+        self.assertEqual('operation_failed', json.loads(self.status.read_text())['errors']['tuic'])
+
+    def test_unconfirmed_rollback_is_not_reported_as_running(self):
+        current = modules.FRESH | {'tuic': True}
+        self.state(current)
+        state = json.loads(self.status.read_text())
+        state['bindings']['tuic'] = 9998
+        self.status.write_text(json.dumps(state))
+        with patch.object(modules, 'compose', side_effect=[subprocess.CompletedProcess([], n) for n in (1, 0)]), \
+                patch.object(modules, 'container_states', return_value={'tuic': 'exited'}):
+            modules.apply_modules(self.root)
+        self.assertEqual('operation_failed', json.loads(self.status.read_text())['errors']['tuic'])
+
+    def test_interrupt_during_state_confirmation_is_retried(self):
+        self.state(modules.FRESH)
+        wanted = modules.FRESH | {'hy': True}
+        self.desired.write_text(json.dumps(wanted))
+        with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
+            with patch.object(modules, 'container_states', side_effect=RuntimeError('unavailable')):
+                with self.assertRaises(RuntimeError): modules.apply_modules(self.root)
+            pending = json.loads(self.status.read_text())
+            self.assertEqual('operation_pending', pending['errors']['hy'])
+            self.assertFalse(pending['ok'])
+            self.desired.write_text(json.dumps(modules.FRESH))
+            modules.apply_modules(self.root)
+        self.assertEqual(['up', 'stop', 'rm'], [c.args[1][0] for c in compose.call_args_list])
+        self.assertTrue(json.loads(self.status.read_text())['ok'])
 
     def test_periodic_reconciliation_does_not_probe_docker_each_second(self):
         current = modules.DEFAULTS.copy()
@@ -133,7 +246,7 @@ class ProtocolModulesTests(unittest.TestCase):
     def test_disabled_but_externally_started_container_is_removed(self):
         current = dict.fromkeys(modules.DEFAULTS, False)
         self.state(current)
-        with patch.object(modules, 'container_states', return_value={'telemt': 'running'}), \
+        with patch.object(modules, 'container_states', side_effect=[{'telemt': 'running'}, {}]), \
              patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
             modules.apply(self.root)
         self.assertEqual([['stop', '--timeout', '45', 'telemt'], ['rm', '--force', 'telemt']],
@@ -173,9 +286,9 @@ class ProtocolModulesTests(unittest.TestCase):
         self.state(modules.settings(self.root))
         enabled = modules.settings(self.root) | {'oc': True, 'hy': True}
         self.desired.write_text(json.dumps(enabled))
-        with patch.object(modules, 'container_states', return_value={'telemt': 'running'}), \
-             patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
+        with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
             modules.apply(self.root)
+        self.assertTrue(json.loads(self.status.read_text())['ok'])
         started = [call.args[1] for call in compose.call_args_list if call.args[1][:1] == ['up']]
         self.assertEqual(sorted(args[-1] for args in started), ['hy', 'oc'])
 
@@ -372,10 +485,6 @@ class ProtocolModulesTests(unittest.TestCase):
                 self.assertEqual(before, json.loads(self.status.read_text())['settings'])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class ModuleRetryBackoffTests(unittest.TestCase):
     """Отказ, который не лечится повтором, не должен пересоздавать службу каждые 10 с."""
     setUp = ProtocolModulesTests.setUp
@@ -422,3 +531,7 @@ class ModuleRetryBackoffTests(unittest.TestCase):
         state = json.loads(self.status.read_text())
         self.assertNotIn('tuic', state.get('backoff', {}))
         self.assertNotIn('tuic', state['errors'])
+
+
+if __name__ == '__main__':
+    unittest.main()
