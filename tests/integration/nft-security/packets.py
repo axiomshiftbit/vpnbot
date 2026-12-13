@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual kernel traversal of both complete profiles; all frames remain in this namespace tree."""
 import importlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -239,6 +240,11 @@ def check(label, endpoint, src, dst, port=22, proto='tcp', expected=False, dmac=
         data=json.loads(run(['nft','-j','list','counter',family,'audit_witness','arrived']))
         counts[family]=sum(x.get('counter',{}).get('packets',0) for x in data['nftables'])
     observed=any(counts.values())
+    # В публичном отчёте обозначаем роль источника без адреса стенда.
+    if label == f'main-ipv6-{src}-{port}':
+        address = ipaddress.ip_address(src)
+        role = 'server' if src == dst else 'loopback' if address.is_loopback else 'ula' if address.is_private else 'wan'
+        label = f'main-ipv6-{role}-{port}'
     result=dict(case=label,expected=expected,accepted=observed,passed=observed==expected,counters=counts)
     if maximum is not None:
         result['maximum']=maximum
