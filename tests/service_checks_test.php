@@ -41,15 +41,61 @@ try {
     $trace = ['code' => 200, 'body' => "fl=1\nip=203.0.113.7\nloc=FI\ncolo=AMS\nwarp=off\nevil=<b>x</b>\n"];
     $check(ServiceChecksBot::serviceTrace($trace) === ['fl' => '1', 'ip' => '203.0.113.7', 'loc' => 'FI', 'colo' => 'AMS', 'warp' => 'off'], 'trace parsed, odd values dropped');
 
+    foreach ([['code' => 503], ['errno' => 28], ['code' => 0]] as $failure) {
+        $bad = $failure + $trace;
+        $check(!ServiceChecksBot::serviceTrace($bad) && !str_contains($b->serviceChecksText(['trace' => $bad]), '🇫🇮'), 'failed trace discarded');
+    }
+    $check(!str_contains($b->serviceChecksText(['trace' => ['code' => 200]]), 'reachable (200)'), 'no country from malformed trace');
+    $check($s('Claude', ['code' => 200, 'body' => '<title>Claude</title>'])[0] === 'ok', 'Claude web page');
+    $redirect = 'https://claude.com/app-unavailable-in-region';
+    $check($s('Claude', ['code' => 302, 'redirect' => $redirect]) === ['limited', 'not available in the server country'], 'Claude regional redirect');
+    foreach ([$redirect . '-other', 'https://example.org/app-unavailable-in-region', 'http://claude.com/app-unavailable-in-region'] as $other) {
+        [$kind, $note] = $s('Claude', ['code' => 302, 'redirect' => $other]);
+        $check($kind === 'limited' && !str_contains($note, 'country') && !str_contains($note, $other), 'unknown redirect is not proof of a region block');
+    }
+    foreach ([200, 403] as $code) {
+        [$kind, $note] = $s('Claude', ['code' => $code, 'body' => '<script src="/cdn-cgi/challenge-platform/a"></script>']);
+        $check($kind === 'limited' && str_contains($note, 'browser'), 'browser challenge cannot prove Claude access');
+    }
+    $check(!ServiceChecksBot::serviceTrace(['code' => 200, 'body' => "loc=JP\nloc=DE\n"]), 'conflicting trace ignored');
+    $check($s('Google', ['code' => 200, 'body' => '<form id="captcha-form">'])[0] === 'limited', 'Google CAPTCHA');
+    $check($s('Claude', ['code' => 429])[0] === 'limited' && $s('Claude', ['errno' => 60])[0] === 'down', 'Claude rate limit and TLS');
+    $check($s('Google', ['code' => 200])[0] === 'ok' && $s('Google', ['code' => 429])[0] === 'limited', 'Google HTTP status');
+    $google = ['code' => 200, 'body' => '<script>window.WIZ_global_data = {"B4pZbd":"DE", "MgUcDb":"DE"};</script>'];
+    $yt = ['code' => 200, 'body' => "<script>ytcfg.set({\"INNERTUBE_CONTEXT_GL\"\n : \"JP\", \"gl\":\"GB\"})</script>"];
+    $regions = ['Google' => $google, 'YouTube region' => $yt, 'YouTube' => ['code' => 204], 'trace' => $trace];
+    $geo = $b->serviceChecksText($regions);
+    $check(str_contains($geo, '🇩🇪') && str_contains($geo, '🇯🇵') && str_contains($geo, '🇫🇮') && !str_contains($geo, '🇬🇧'), 'independent Google and YouTube web regions');
+    $check(mb_strlen($geo) < 4096 && !str_contains($geo, 'INNERTUBE_') && !str_contains($geo, 'WIZ_global_data'), 'only country codes are rendered');
+    $check(substr_count($geo, '<b>YouTube</b>') === 1 && str_contains($geo, 'reachable (204)'), 'region probe separate from connectivity');
+    foreach ([['code' => 302], ['code' => 403], ['errno' => 28], ['body' => '"gl":"DE","countryCode":"JP"'],
+              ['body' => '"INNERTUBE_CONTEXT_GL":"JP","INNERTUBE_CONTEXT_GL":"DE","B4pZbd":"DE","MgUcDb":"JP"'],
+              ['body' => '"INNERTUBE_CONTEXT_GL":"ZZ","MgUcDb":"XX"'],
+              ['body' => '"INNERTUBE_CONTEXT_GL":"JP","INNERTUBE_CONTEXT_GL":null,"MgUcDb":"DE","B4pZbd":null']] as $bad) {
+        $geo = $b->serviceChecksText(['Google' => $bad + $google, 'YouTube region' => $bad + $yt] + $regions);
+        $check(!preg_match('/🇩🇪|🇯🇵|🇽🇽|🇿🇿/', $geo) && substr_count($geo, '🇫🇮') === 1 && substr_count($geo, 'unknown') >= 2, 'unconfirmed regions are unknown');
+    }
+    $geo = $b->serviceChecksText(['YouTube region' => ['ip' => '2001:db8::7'] + $yt, 'YouTube' => ['ip' => '192.0.2.7', 'code' => 204]] + $regions);
+    $check(!str_contains($geo, '🇯🇵'), 'no IPv6 region attributed to IPv4 connectivity');
+    $b->language = 'ru'; Lang::$en = false;
+    $geo = $b->serviceChecksText($regions);
+    $check(str_contains($geo, '🇩🇪') && str_contains($geo, '🇯🇵') && str_contains($geo, 'регион'), 'regions in Russian');
+    $b->language = 'en'; Lang::$en = true;
+
     $b->fake = ['trace' => $trace, 'YouTube' => ['code' => 204, 'ms' => 40, 'ip' => '2001:db8::1'], 'Gemini' => ['code' => 403, 'ms' => 90],
         'Netflix' => ['code' => 0, 'errno' => 7], 'OpenAI API' => ['code' => 401, 'body' => '<script>']];
-    $b->serviceChecks();
+    $b->input += ['message' => '', 'reply' => false];
+    $b->action();
     [$text, $buttons] = end($b->screens);
     $check(count($b->screens) === 2 && str_contains($b->screens[0][0], 'Checking'), 'progress is shown before the probe');
     $check(str_contains($text, '🇫🇮 <b>FI</b>, node AMS') && str_contains($text, '<code>203.0.113.7</code>'), 'country, flag, node and address');
     $check(str_contains($text, '🟢 <b>YouTube</b> — reachable (204) · 40 ms · IPv6') && str_contains($text, '🟠 <b>Gemini</b>') && str_contains($text, '🔴 <b>Netflix</b> — could not connect'), 'rows: ' . $text);
     $check(substr_count($text, "\n🟢") + substr_count($text, "\n🟠") + substr_count($text, "\n🔴") + (str_contains($text, "\n\n🟢") ? 0 : 0) >= 6 && !str_contains($text, '<script>'), 'every service has a row, bodies never shown');
-    $check(array_keys($b->probed[0]) === [...array_keys(Bot::SERVICE_CHECKS), 'trace'], 'all services and the trace are probed at once');
+    $check(array_keys($b->probed[0]) === [...array_keys(Bot::SERVICE_CHECKS), 'YouTube region', 'trace'] && isset($b->probed[0]['Claude'], $b->probed[0]['Google']), 'all services and the trace are probed at once');
+    foreach (['Google' => 'www.google.com', 'Claude' => 'claude.ai', 'YouTube region' => 'www.youtube.com'] as $name => $host) {
+        [$url, $codes, $follow, $read] = $b->probed[0][$name];
+        $check(parse_url($url, PHP_URL_HOST) === $host && $codes === [200] && !$follow && $read, "$name checks the official page directly");
+    }
     foreach ($b->probed[0] as $name => [$url]) $check(str_starts_with($url, 'https://') && !preg_match('~(?:^https://(?:10|127|192\.168|172)\.)~', $url), "$name: fixed public https address");
     $check($buttons[0][0]['callback_data'] === '/checks' && $buttons[1][0]['callback_data'] === '/menu config', 'check again and back');
 
@@ -67,7 +113,8 @@ try {
     flock($lock, LOCK_UN); fclose($lock);
 
     $nobody = new ServiceChecksBot($root); $nobody->admin = false;
-    $nobody->serviceChecks();
+    $nobody->input += ['message' => '', 'reply' => false];
+    $nobody->action();
     $check(!$nobody->screens && !$nobody->probed, 'not an admin: nothing');
 
     // Ограничения настоящего curl без сети: http:// и переадресация запрещены протоколом.

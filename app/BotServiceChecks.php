@@ -14,6 +14,8 @@ trait BotServiceChecks
     // Netflix: 80018499 — собственный фильм, есть во всех странах сервиса;
     // 403/404 — адрес сервера заблокирован или Netflix здесь не работает.
     public const SERVICE_CHECKS = [
+        'Google'        => ['https://www.google.com/', [200], false, true],
+        'Claude'        => ['https://claude.ai/login', [200], false, true],
         'YouTube'       => ['https://www.youtube.com/generate_204', [200, 204], false, false],
         'YouTube video' => ['https://redirector.googlevideo.com/report_mapping?di=no', [200, 204, 302, 404], false, false],
         'Gemini'        => ['https://gemini.google.com/app', [200], true, true],
@@ -42,7 +44,11 @@ trait BotServiceChecks
         }
         try {
             $this->update($this->input['chat'], $this->input['message_id'], $title . "\n\n⏳ " . $this->t('Проверяю, до 10 секунд…', 'Checking, up to 10 seconds…'));
-            $results = $this->serviceCheckProbe(self::SERVICE_CHECKS + ['trace' => [self::SERVICE_TRACE, [200], false, true]]);
+            // generate_204 проверяет соединение, но не содержит регион сайта.
+            $results = $this->serviceCheckProbe(self::SERVICE_CHECKS + [
+                'YouTube region' => ['https://www.youtube.com/', [200], false, true],
+                'trace' => [self::SERVICE_TRACE, [200], false, true],
+            ]);
             $this->update($this->input['chat'], $this->input['message_id'], $this->serviceChecksText($results), $buttons);
         } finally {
             flock($lock, LOCK_UN);
@@ -53,13 +59,15 @@ trait BotServiceChecks
     public function serviceChecksText(array $results): string
     {
         $trace = self::serviceTrace($results['trace'] ?? []);
-        $country = preg_match('~\A[A-Z]{2}\z~', $trace['loc'] ?? '') ? $trace['loc'] : '';
+        $country = $trace['loc'] ?? '';
         $text = [$this->t('Настройки → Доступность сервисов', 'Settings → Service availability')];
         $text[] = $country !== ''
-            ? $this->t('Страна сервера по данным Cloudflare: ', 'Server country according to Cloudflare: ') . self::countryFlag($country) . ' <b>' . $country . '</b>'
+            ? $this->t('Страна сервера по данным Cloudflare: ', 'Server country according to Cloudflare: ') . $this->countryFlag($country) . ' <b>' . $country . '</b>'
                 . (preg_match('~\A[A-Z]{3}\z~', $trace['colo'] ?? '') ? $this->t(', узел ', ', node ') . $trace['colo'] : '')
                 . (filter_var($trace['ip'] ?? '', FILTER_VALIDATE_IP) ? "\n" . $this->t('Внешний адрес: ', 'Public address: ') . '<code>' . $trace['ip'] . '</code>' : '')
-            : $this->t('Страна сервера: Cloudflare не ответил', 'Server country: Cloudflare did not answer') . ' (' . self::esc($this->serviceCheckState('trace', $results['trace'] ?? [])[1]) . ')';
+            : (empty($results['trace']['code']) ? $this->t('Страна сервера: Cloudflare не ответил', 'Server country: Cloudflare did not answer')
+                : $this->t('Cloudflare не подтвердил страну', 'Cloudflare did not confirm the country'))
+                . ' (' . self::esc($this->serviceCheckState('trace', $results['trace'] ?? [])[1]) . ')';
         $lines = [];
         foreach (array_keys(self::SERVICE_CHECKS) as $name) {
             $r = $results[$name] ?? [];
@@ -67,11 +75,21 @@ trait BotServiceChecks
             $icon = ['ok' => '🟢', 'limited' => '🟠', 'down' => '🔴'][$state];
             $time = !empty($r['code']) ? ' · ' . (int) ($r['ms'] ?? 0) . $this->t(' мс', ' ms') : '';
             $ipv6 = str_contains((string) ($r['ip'] ?? ''), ':') ? ' · IPv6' : '';
-            $lines[] = "$icon <b>" . self::esc($this->serviceCheckLabel($name)) . '</b> — ' . self::esc($note) . $time . $ipv6;
+            $region = '';
+            if ($name === 'Google' || $name === 'YouTube') {
+                $page = $name === 'Google' ? $r : ($results['YouTube region'] ?? []);
+                $cc = $state === 'ok' ? self::serviceWebRegion($name, $page) : '';
+                // Разные семейства адресов могут выходить через разные страны.
+                if (!empty($page['ip']) && !empty($r['ip']) && str_contains($page['ip'], ':') !== str_contains($r['ip'], ':')) $cc = '';
+                $region = $this->t(' · регион сайта ', ' · web region ') . ($cc === ''
+                    ? $this->t('не определён', 'unknown') : $this->countryFlag($cc) . ' <b>' . $cc . '</b>');
+            }
+            $lines[] = "$icon <b>" . self::esc($this->serviceCheckLabel($name)) . '</b> — ' . self::esc($note) . $time . $ipv6 . $region;
         }
         $text[] = implode("\n", $lines);
-        $text[] = '<i>' . $this->t('Запросы идут с сервера напрямую, не через клиента VPN и не через WARP. 🟢 доступен; 🟠 отвечает, но отказывает (ограничение по стране или блокировка адреса сервера); 🔴 соединения нет.',
-            'Requests go from the server directly, not through a VPN client or WARP. 🟢 reachable; 🟠 answers but refuses (country restriction or the server address is blocked); 🔴 no connection.') . '</i>';
+        $text[] = '<i>' . $this->t('Запросы идут напрямую с сервера. Google и YouTube сами выбирают регион для запроса без входа в аккаунт. Он может отличаться от страны по Cloudflare. Проверка сайта не гарантирует доступ к функциям аккаунта.',
+            'Requests go directly from the server. Google and YouTube choose a region for the signed-out request. It may differ from the Cloudflare country. A website check does not guarantee access to account features.')
+            . "\n" . $this->t('🟢 доступен · 🟠 есть ограничения · 🔴 нет соединения', '🟢 reachable · 🟠 limited · 🔴 no connection') . '</i>';
         return implode("\n\n", $text);
     }
 
@@ -85,6 +103,19 @@ trait BotServiceChecks
         // есть, но ответ не завершён — это не «доступен».
         if ($errno !== 0) return ['limited', $this->t('ответ оборван: ', 'the answer was cut off: ') . $this->serviceCheckError($errno) . " ($code)"];
         $body = (string) ($r['body'] ?? '');
+        if ($name === 'Claude' && in_array($code, [301, 302, 303, 307, 308], true)
+            && ($r['redirect'] ?? '') === 'https://claude.com/app-unavailable-in-region') {
+            return ['limited', $this->t('недоступен в стране сервера', 'not available in the server country')];
+        }
+        if ($name === 'Claude' && in_array($code, [200, 403], true) && preg_match('~/cdn-cgi/challenge-platform/|cf-chl-~i', $body)) {
+            return ['limited', $this->t('требуется проверка в браузере', 'browser check required') . " ($code)"];
+        }
+        if ($name === 'Google' && $code === 200 && str_contains($body, 'id="captcha-form"')) {
+            return ['limited', $this->t('требуется CAPTCHA', 'CAPTCHA required')];
+        }
+        if ($name === 'trace' && $code === 200 && !self::serviceTrace($r)) {
+            return ['limited', $this->t('в ответе нет страны', 'no country in the response')];
+        }
         if ($name === 'Gemini' && $code === 200 && preg_match('~(?:is not |isn[\'’]t |is un)available in your (?:country|region)~iu', $body)) {
             return ['limited', $this->t('недоступен в стране сервера', 'not available in the server country')];
         }
@@ -118,6 +149,7 @@ trait BotServiceChecks
         return match ($errno) {
             6 => $this->t('имя не разрешилось (DNS)', 'the name did not resolve (DNS)'),
             7 => $this->t('соединение не установлено', 'could not connect'),
+            23 => $this->t('превышен предел размера ответа', 'response size limit exceeded'),
             28 => $this->t('нет ответа (тайм-аут)', 'no answer (timeout)'),
             35, 60, 51, 58, 59, 83, 90, 91 => $this->t('ошибка TLS — возможен перехват или блокировка', 'TLS error: interception or blocking is possible'),
             52, 55, 56 => $this->t('соединение сброшено — похоже на блокировку', 'the connection was reset, looks like blocking'),
@@ -128,23 +160,45 @@ trait BotServiceChecks
 
     public static function serviceTrace(array $r): array
     {
+        if (($r['code'] ?? 0) !== 200 || !empty($r['errno'])) return [];
         $out = [];
         foreach (preg_split('~\R~', (string) ($r['body'] ?? '')) as $line) {
-            if (preg_match('~\A([a-z]{1,16})=([A-Za-z0-9._:/+\-]{1,64})\z~', $line, $m)) $out[$m[1]] = $m[2];
+            if (!preg_match('~\A([a-z]{1,16})=([A-Za-z0-9._:/+\-]{1,64})\z~', $line, $m)) continue;
+            if (isset($out[$m[1]]) && $out[$m[1]] !== $m[2]) return [];
+            $out[$m[1]] = $m[2];
         }
-        return $out;
+        return self::serviceCountryCode($out['loc'] ?? '') ? $out : [];
     }
 
-    private static function countryFlag(string $cc): string
+    private static function serviceCountryCode(string $cc): bool
     {
-        return mb_chr(0x1F1E6 + ord($cc[0]) - 65) . mb_chr(0x1F1E6 + ord($cc[1]) - 65);
+        return preg_match('~\A[A-Z]{2}\z~', $cc) && !in_array($cc, ['XX', 'ZZ'], true);
+    }
+
+    private static function serviceWebRegion(string $name, array $page): string
+    {
+        if (($page['code'] ?? 0) !== 200 || !empty($page['errno'])) return '';
+        // Только поля региона анонимной веб-страницы. Язык, произвольный gl
+        // и страна из trace не говорят, какой регион выбрал конкретный сайт.
+        $keys = $name === 'Google' ? 'B4pZbd|MgUcDb' : 'INNERTUBE_CONTEXT_GL';
+        $body = (string) ($page['body'] ?? '');
+        $code = '';
+        $offset = 0;
+        while (preg_match('~"(?:' . $keys . ')"\s*:\s*(?:"([A-Z]{2})")?~', $body, $m, PREG_OFFSET_CAPTURE, $offset)) {
+            $next = $m[1][0] ?? '';
+            if (!self::serviceCountryCode($next) || ($code !== '' && $next !== $code)) return '';
+            $code = $next;
+            $offset = $m[0][1] + strlen($m[0][0]);
+        }
+        return $code;
     }
 
     /**
      * Все запросы параллельно, общий срок — serviceCheckTimeout секунд. Только
      * HTTPS (и в переадресациях), не более трёх переходов, прокси из окружения
      * не используется: проверяется выход самого сервера. Текст ответа читается
-     * только там, где по нему видно ограничение, и не более 1 МиБ.
+     * для проверки страны или ограничений. Для YouTube тот же предел, что
+     * и в проверке выходных нод, для прочих сервисов сохраняем до 1 МиБ.
      */
     protected function serviceCheckProbe(array $targets): array
     {
@@ -152,6 +206,7 @@ trait BotServiceChecks
         $handles = $bodies = [];
         foreach ($targets as $name => [$url, , $follow, $wantBody]) {
             $bodies[$name] = '';
+            $limit = $name === 'YouTube region' ? 3000000 : self::SERVICE_BODY_MAX;
             $ch = curl_init($url);
             curl_setopt_array($ch, [
                 CURLOPT_PROXY => '', CURLOPT_NOPROXY => '*',
@@ -161,8 +216,11 @@ trait BotServiceChecks
                 CURLOPT_CONNECTTIMEOUT => min(5, $this->serviceCheckTimeout), CURLOPT_TIMEOUT => $this->serviceCheckTimeout,
                 CURLOPT_USERAGENT => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36',
                 CURLOPT_HTTPHEADER => ['Accept-Language: en-US,en;q=0.8'],
-                CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$bodies, $name, $wantBody): int {
-                    if ($wantBody && strlen($bodies[$name]) < self::SERVICE_BODY_MAX) $bodies[$name] .= substr($chunk, 0, self::SERVICE_BODY_MAX - strlen($bodies[$name]));
+                CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$bodies, $name, $wantBody, $limit): int {
+                    if (!$wantBody) return strlen($chunk);
+                    $left = $limit - strlen($bodies[$name]);
+                    if (strlen($chunk) > $left && in_array($name, ['Google', 'YouTube region', 'Claude', 'trace'], true)) return 0;
+                    if ($left > 0) $bodies[$name] .= substr($chunk, 0, $left);
                     return strlen($chunk);
                 },
             ]);
@@ -185,6 +243,10 @@ trait BotServiceChecks
                 'ms' => (int) round(($info['total_time'] ?? 0) * 1000), 'ttfb' => (int) round(($info['starttransfer_time'] ?? 0) * 1000),
                 'ip' => (string) ($info['primary_ip'] ?? ''), 'body' => $bodies[$name],
             ];
+            if ($name === 'Claude') {
+                // Не переходим по Location и не сохраняем параметры и фрагмент.
+                $results[$name]['redirect'] = rtrim(preg_split('/[?#]/', (string) ($info['redirect_url'] ?? ''), 2)[0], '/');
+            }
             curl_multi_remove_handle($multi, $ch);
         }
         curl_multi_close($multi);
