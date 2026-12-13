@@ -24,7 +24,7 @@ if (method_exists($b, 'restartOvpnIfEnabled')) {
 }
 $source = file_get_contents(__DIR__ . '/../app/bot.php');
 $block = substr($source, strpos($source, "\$out[] = 'update openvpn';"), 2500);
-$check(substr_count($block, '$this->restartOvpn();') === 0 && substr_count($block, '$this->restartOvpnIfEnabled();') === 2,
+$check(substr_count($block, '$this->restartOvpn();') === 0 && substr_count($block, '$this->restartOvpnIfEnabled()') === 2,
     'both restarts of the restore OpenVPN section check the module');
 echo "ovpn_restore_disabled_test: " . ($count - $failed) . "/$count\n";
 exit($failed ? 1 : 0);

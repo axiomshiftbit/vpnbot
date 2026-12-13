@@ -9577,17 +9577,33 @@ NFT;
         return $caption;
     }
 
-    /** The checksum the administrator put into the caption of the uploaded file: 64 hex digits, with or without
-     *  the «SHA-256:» prefix. No such text — no check (older backups). A damaged or ambiguous explicit sum —
-     *  the «SHA-256» prefix without exactly one 64-digit value, two different values, or a hex run of nearly
-     *  64 digits (a character lost or added on copying) — returns '' and the restore is refused. */
+    /** null — старая копия без суммы, пустая строка — повреждённая или неоднозначная подпись. */
     public static function backupCaptionSha(string $caption): ?string
     {
-        preg_match_all('~(?<![0-9a-f])([0-9a-f]+)(?![0-9a-f])~i', $caption, $runs);
-        $exact = array_values(array_unique(array_map('strtolower', array_filter($runs[1], static fn($run) => strlen($run) === 64))));
-        $near = array_filter($runs[1], static fn($run) => strlen($run) !== 64 && strlen($run) >= 56 && strlen($run) <= 72);
-        if (count($exact) === 1 && !$near) return $exact[0];
-        return $exact || $near || preg_match('~sha-?256~i', $caption) ? '' : null;
+        $label = 'sha[\s\p{Pd}_−]*256';
+        $text = str_ireplace(['<code>', '</code>'], '', $caption);
+        if (preg_match_all('~' . $label . '~iu', $text, $labels) === false) return '';
+        if (count($labels[0]) > 1) return '';
+        if ($labels[0] && !preg_match('~' . $label . '\s*[:=]?\s*([a-f0-9]{64})(?![\pL\pN_])~iu', $text, $tagged)) return '';
+
+        // Нельзя подменить повреждённое значение другим хешем из комментария.
+        $count = preg_match_all('~(?<![\pL\pN_])[a-f0-9]{64}(?![\pL\pN_])~iu', $text, $hashes);
+        if ($count === false || $count > 1) return '';
+        if ($count && isset($tagged) && strcasecmp($tagged[1], $hashes[0][0]) !== 0) return '';
+        $rest = $count ? str_replace($hashes[0][0], ' ', $text) : $text;
+        // Одна подмена, пробел, перенос строки или невидимый разделитель внутри суммы.
+        $compact = preg_replace('~[\s\p{Cf}]+~u', '', $rest);
+        if ($compact === null || preg_match('~[a-f0-9]{56}~i', $compact)) return '';
+        // При единственной замене символа две части вместе содержат 63 цифры.
+        preg_match_all('~[a-f0-9]+~i', $compact, $parts, PREG_OFFSET_CAPTURE);
+        $end = -1; $length = 0;
+        foreach ($parts[0] as [$part, $offset]) {
+            if ($offset - $end <= 4 && strlen($part) + $length >= 56) return '';
+            $length = strlen($part);
+            $end = $offset + $length;
+        }
+        if ($count) return strtolower($hashes[0][0]);
+        return $labels[0] ? '' : null;
     }
 
     /** Checksums of the backups this bot sent, newest last. A separate file, not pac.json: restoring an older
@@ -9739,6 +9755,7 @@ NFT;
             $this->preflightBackupWireguard($json);
             $ports = $this->backupPortsToRestore($json);
             $applyPorts = $ports === null ? null : $this->stageBackupPorts($ports, $undoPorts);
+            $pendingPorts = $ports === null ? [] : $this->backupPendingPorts($ports);
             $modulesBefore = $this->protocolModulesSnapshot();
             if (array_key_exists('managed_protocols', $json)) {
                 try { $this->importManagedProtocols($json['managed_protocols'], false); }
@@ -9930,7 +9947,7 @@ NFT;
                 $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
                 if ($this->importOvpnPki($json['ovpn'])) {
                     $this->restoreOvpnBackupSections($json);
-                    $this->restartOvpnIfEnabled();
+                    if ($this->restartOvpnIfEnabled() === false) $failed('OpenVPN');
                 } else {
                     $ok = false;
                     // Причина конкретная: «снимок отвергнут, PKI не тронут» и
@@ -9996,8 +10013,16 @@ NFT;
                 try {
                     $portsResult = $applyPorts();
                     $undoPorts = null;
-                    if ($portsResult === 'queued') $out[] = $this->t('Порты восстановлены: пересоздаются только контейнеры этих служб, итог — в меню портов.', 'Ports restored: only the containers of these services are recreated; the result is in the ports menu.');
-                    elseif ($portsResult === 'manual') $out[] = '⚠️ ' . $this->t('Порты записаны, но запрос на применение не записан: нажмите «Перезапуск» в меню портов.', 'The ports are written, but the apply request was not: press Restart in the ports menu.');
+                    if ($portsResult === 'unchanged' && $pendingPorts) {
+                        $portsResult = $this->queuePortApply($pendingPorts) ? 'queued' : 'manual';
+                    }
+                    if ($portsResult === 'manual') {
+                        $failed('Ports', $this->t('Настройки записаны, запрос на применение не создан. Нажмите «Перезапуск».',
+                            'Settings saved, but the apply request could not be created. Press Restart.'));
+                    } elseif ($portsResult === 'queued' && !$this->backupPortsConfirmed()) {
+                        $failed('Ports', $this->t('Хост не подтвердил применение всех портов. Проверьте результат в меню портов.',
+                            'The host did not confirm every port change. Check the Ports menu.'));
+                    }
                 } catch (Throwable $error) { $failed('Ports'); }
             }
             foreach ($this->verifyBackupServices($json) as $protocol) $failed($protocol);
@@ -39135,9 +39160,12 @@ DNS-over-HTTPS with IP:
         return dirname($this->protocolModulesFile) . '/port-apply.' . $name . '.json';
     }
 
+    private ?array $lastPortRequest = null;
+
     /** Ставит сервисы в очередь хоста; ещё не взятые им запросы объединяются. */
     public function requestPortApply(array $services): bool
     {
+        $this->lastPortRequest = null;
         $services = array_values(array_intersect(self::PORT_APPLY_SERVICES, $services));
         if (!$services) return true;
         $lock = @fopen(dirname($this->protocolModulesFile) . '/port-apply.lock', 'c');
@@ -39149,8 +39177,9 @@ DNS-over-HTTPS with IP:
                 && ($status['request'] ?? null) !== $request['id']) {
                 $services = array_values(array_intersect(self::PORT_APPLY_SERVICES, array_merge($request['services'], $services)));
             }
-            ManagedProtocol::writeJson($this->portApplyFile('request'),
-                ['id' => bin2hex(random_bytes(8)), 'services' => $services, 'at' => time()]);
+            $next = ['id' => bin2hex(random_bytes(8)), 'services' => $services, 'at' => time()];
+            ManagedProtocol::writeJson($this->portApplyFile('request'), $next);
+            $this->lastPortRequest = $next;
             return true;
         } catch (Throwable $e) {
             error_log('port apply request: ' . $e->getMessage());

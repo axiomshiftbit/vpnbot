@@ -214,8 +214,35 @@ class ArchiveScanTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'digest|descriptor'):
             layers.scan_archive(self.path, set())
 
+    def test_no_receipt_on_index_leak_or_duplicate(self):
+        oci_archive(self.path, [{'/opt/clean': b'x'}])
+        with tarfile.open(self.path) as src:
+            files = [(item.name, src.extractfile(item).read()) for item in src]
+        for repeated in (True, False):
+            with tarfile.open(self.path, 'w') as dst:
+                for name, data in files:
+                    if name == 'index.json' and not repeated:
+                        index = json.loads(data)
+                        index['annotations'] = {'note':'ghp_'+'x'*36}
+                        data = json.dumps(index).encode()
+                    item = tarfile.TarInfo(name)
+                    item.size = len(data)
+                    dst.addfile(item,io.BytesIO(data))
+                    if name == 'index.json' and repeated:
+                        dst.addfile(item,io.BytesIO(data))
+            receipt = {'stale': True}
+            if repeated:
+                with self.assertRaises(ValueError):
+                    layers.scan_archive(self.path,set(),receipt=receipt)
+            else:
+                self.assertTrue(layers.scan_archive(self.path,set(),receipt=receipt)[0])
+            self.assertFalse(receipt)
+
     def test_command_line_exit_codes(self):
-        env = os.environ | {'VPNBOT_PRIVATE_MARKERS': '/nonexistent'}
+        with tempfile.NamedTemporaryFile('w', delete=False) as f:
+            f.write('fixture-marker.invalid\\n')
+        self.addCleanup(os.unlink, f.name)
+        env = os.environ | {'VPNBOT_PRIVATE_MARKERS': f.name}
         run = lambda: subprocess.run([sys.executable, str(ROOT / 'scripts/ci_scan_layers.py'), '--oci-archive', self.path],
                                      capture_output=True, text=True, env=env)
         oci_archive(self.path, [{'/bin/sh': b'x'}])

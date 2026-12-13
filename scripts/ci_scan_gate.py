@@ -5,6 +5,7 @@
 образа, ОС образа не Alpine или снятая с поддержки, отсутствие проверки пакетов ОС.
 Уязвимости без исправления только перечисляются: обновлять пока не на что.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -118,9 +119,10 @@ def gate(d, image_name=None, asset_bom=None):
             elif v.get('Severity') == 'MEDIUM' and v.get('FixedVersion'):
                 medium += 1
         # Ключ или токен, попавший в слой образа, публикуется вместе с ним.
-        # Печатаем только правило и путь: само значение в журнал не выводится.
+        # Путь тоже может содержать закрытые данные. В журнале нужен только идентификатор.
         for found in result.get('Secrets') or []:
-            secrets.append((found.get('RuleID', 'unknown'), result.get('Target', '')))
+            target = str(result.get('Target', '')).encode()
+            secrets.append((found.get('RuleID', 'unknown'), 'path sha256:' + hashlib.sha256(target).hexdigest()[:16]))
     return sorted(set(blocked)), sorted(set(secrets)), sorted(set(unfixed)), medium
 
 

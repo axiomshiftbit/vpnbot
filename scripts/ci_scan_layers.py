@@ -12,7 +12,7 @@
 своём runner в файле $VPNBOT_PRIVATE_MARKERS (по одной строке) и ищется во
 всех слоях. Прогоны на серверах GitHub идут без этого правила.
 
-Значения не печатаются — только вид находки, путь и отпечаток. Тестовые ключи
+В журнале остаются категория, номер слоя и отпечаток пути. Значения скрыты. Тестовые ключи
 из состава чужих пакетов перечислены по отпечаткам в ci_known_test_keys.txt:
 неизвестный ключ по тому же пути блокирует.
 
@@ -21,7 +21,11 @@
   ci_scan_layers.py --oci-archive ФАЙЛ  образ сборки до публикации
 """
 import base64
+import gzip
 import hashlib
+import io
+import posixpath
+import zipfile
 import http.client
 import ipaddress
 import json
@@ -38,6 +42,7 @@ import urllib.parse
 import urllib.request
 
 from ci_retry import retrying
+from ci_publication_rules import PUBLIC_ADDRESSES, PUBLIC_LABELS, marker_expression, negative_test, variants, risks
 
 KNOWN = Path(__file__).with_name('ci_known_test_keys.txt')
 MARKERS = Path(os.environ.get('VPNBOT_PRIVATE_MARKERS') or '/etc/vpnbot-ci-private-markers')
@@ -73,7 +78,9 @@ PATTERN = re.compile(b'|'.join(b'(?P<r%d>%s)' % (index, body) for index, (_, bod
 
 PATHS = [(label, re.compile(pattern)) for label, pattern in [
     ('SSH host key', r'/etc/ssh/ssh_host_[a-z0-9_]+_key$'),
-    ('SSH identity', r'/(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_[\w.-]+)?|[^/]+\.ppk)$(?<!\.pub)'),
+    ('SSH identity', r'/(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:[-_.][\w.-]+)?|[^/]+\.ppk)$(?<!\.pub)'),
+    ('SSH key file', r'/(?:ssh_host_[a-z0-9_]+_key\.pub|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[\w.-]+)?\.pub|dropbear_[a-z0-9_]+_host_key|identity\.pub|identity\.pem)$'),
+    ('mounted secret', r'^/(?:run|var/run)/(?:secrets|credentials)/.+$'),
     ('SSH client state', r'/\.ssh/[^/]+$|/authorized_keys2?$|/ssh/key(?:\.pub)?$'),
     ('credentials file', r'/(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.docker/config\.json|\.aws/credentials|\.kube/config|\.config/gh/hosts\.yml|\.cargo/credentials(?:\.toml)?|\.htpasswd|ipsec\.secrets|chap-secrets)$'),
     # Одноимённые программы лежат в …/bin/ и файлами паролей не являются.
@@ -87,7 +94,7 @@ PATHS = [(label, re.compile(pattern)) for label, pattern in [
     ('leftover in a home or temporary directory', r'^/(?:root|home/[^/]+|tmp|var/tmp)/.+$'),
 ]]
 # .env в репозитории — закреплённые версии, а не секреты; каталоги и дампы там свои.
-TREE_PATHS = {'SSH host key', 'SSH identity', 'credentials file', 'key store', 'shell or tool history'}
+TREE_PATHS = {'SSH key file', 'SSH client state', 'SSH host key', 'SSH identity', 'credentials file', 'key store', 'shell or tool history'}
 SECRET_NAME = re.compile(r'TOKEN|SECRET|PASSW|PRIVATE|CREDENTIAL|API_?KEY|AUTH', re.I)
 # Заполнители из документации: «scheme://user:password@host» секретом не является.
 PLACEHOLDER = re.compile(
@@ -105,11 +112,13 @@ def markers(path=None):
     path = Path(path or MARKERS)
     if not path.is_file():
         return None
-    values = [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.startswith('#')]
+    values = [v for v in map(str.strip, path.read_text().splitlines())
+              if v and not v.startswith('#') and v.lower() not in PUBLIC_LABELS]
     if not values:
         return None
-    parts = '|'.join('(?P<m%d>%s)' % (index, re.escape(value)) for index, value in enumerate(values))
-    return re.compile(('(?<![A-Za-z0-9])(?:' + parts + ')(?![A-Za-z0-9])').encode(), re.I)
+    if any(len(v.encode()) > 2048 or '\0' in v for v in values):
+        raise ValueError('invalid marker')
+    return re.compile('|'.join(marker_expression(i,v) for i,v in enumerate(values)).encode(), re.I)
 
 
 def fingerprint(value):
@@ -117,19 +126,29 @@ def fingerprint(value):
 
 
 def scan_bytes(path, data, where, allowed, private=None):
-    found = []
-    for match in PATTERN.finditer(data):
-        label = CONTENT[int(match.lastgroup[1:])][0]
-        value = match.group()
-        if label in ('URL with a password', 'proxy share link') and PLACEHOLDER.search(value):
-            continue
-        digest = fingerprint(value)
-        if digest not in allowed:
-            found.append((label, path, f'{where}, fingerprint {digest}'))
-    if private:
-        for match in private.finditer(data):
-            found.append((f'private marker #{int(match.lastgroup[1:]) + 1}', path, where))
-    return found
+    found = set()
+    for body in variants(data):
+        if private:
+            for match in private.finditer(body):
+                if where != 'repository' or not negative_test(body, match):
+                    found.add((f'private marker #{int(match.lastgroup[1:]) + 1}', path, where))
+        # Исключения для известных примеров применяются только к самому совпадению.
+        masked = None
+        for match in PATTERN.finditer(body):
+            label = CONTENT[int(match.lastgroup[1:])][0]
+            value = match.group()
+            if label in ('URL with a password', 'proxy share link') and PLACEHOLDER.search(value):
+                continue
+            digest = fingerprint(value)
+            if digest not in allowed:
+                found.add((label, path, f'{where}, fingerprint {digest}'))
+            if masked is None:
+                masked = bytearray(body)
+            masked[match.start():match.end()] = b' ' * len(value)
+        if where != 'repository':
+            for rule in risks(bytes(masked) if masked is not None else body, binary=b'\x00' in data[:8192]):
+                found.add((rule, path, where))
+    return sorted(found)
 
 
 def pieces(stream):
@@ -164,32 +183,94 @@ def shadow(path, data, where):
     return found
 
 
-def private_names(path, member, where, private):
-    """Закрытые приметы в имени записи и в цели ссылки: у каталога, ссылки и пустого файла тоже."""
+def entry_name(name, where, allowed, private, content=True):
+    """Не терять точку у .ssh и .env в корне. Имя ссылки и её цель проверяются отдельно."""
+    path = posixpath.normpath('/' + name.lstrip('/'))
+    rows = scan_bytes(path, name.encode(errors='surrogateescape'), where, allowed, private)
+    found = [(label + ' in a name', path, source) for label, _, source in rows]
+    if content:
+        for label, pattern in PATHS:
+            if pattern.search(path.lower()):
+                found.append((label, path, where))
+    return path, found
+
+
+# Ограничиваем распаковку внутри слоя. При превышении лимита нет допуска к публикации.
+MAX_UNPACKED = 64 * 1024 * 1024
+MAX_NESTED_FILES = 4096
+
+
+def scan_file(stream, path, where, allowed, private, depth=0, budget=None):
     found = []
-    for name in filter(None, (path, member.linkname)):
-        for match in private.finditer(name.encode(errors='surrogateescape')):
-            found.append((f'private marker #{int(match.lastgroup[1:]) + 1} in a name', path, where))
+    budget = budget if budget is not None else [MAX_UNPACKED, MAX_NESTED_FILES]
+    for i, data in enumerate(pieces(stream)):
+        tar = data[257:262] == b'ustar'
+        if i == 0 and (tar or data.startswith((b'PK\x03\x04', b'\x1f\x8b\x08'))):
+            if depth >= 3:
+                raise ValueError('archive nesting limit')
+            def child(reader, name):
+                budget[1] -= 1
+                if budget[1] < 0:
+                    raise ValueError('too many archive entries')
+                body = reader.read(budget[0] + 1)
+                budget[0] -= len(body)
+                if budget[0] < 0:
+                    raise ValueError('archive expansion limit')
+                found.extend(scan_file(io.BytesIO(body), name, where, allowed, private, depth+1, budget))
+
+            packed = data + stream.read(MAX_UNPACKED + 1 - len(data))
+            if len(packed) > MAX_UNPACKED:
+                raise ValueError('archive size limit')
+            found.extend(scan_bytes(path, packed, where, allowed, private))
+            if tar:
+                with tarfile.open(fileobj=io.BytesIO(packed), mode='r:') as archive:
+                    for item in archive:
+                        subpath, rows = entry_name(item.name, where, allowed, private, not item.isdir())
+                        found.extend(rows)
+                        if item.linkname:
+                            target = posixpath.join(posixpath.dirname(subpath), item.linkname) if item.issym() else item.linkname
+                            found.extend(entry_name(target, where, allowed, private)[1])
+                        if item.isfile():
+                            with archive.extractfile(item) as reader:
+                                child(reader, subpath)
+            elif data.startswith(b'PK'):
+                with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+                    found.extend(scan_bytes(path, archive.comment, where, allowed, private))
+                    for item in archive.infolist():
+                        subpath, rows = entry_name(item.filename, where, allowed, private, not item.is_dir())
+                        found.extend(rows)
+                        found.extend(scan_bytes(subpath, item.comment + item.extra, where, allowed, private))
+                        with archive.open(item) as reader:
+                            child(reader, subpath)
+            else:
+                with gzip.GzipFile(fileobj=io.BytesIO(packed)) as reader:
+                    child(reader, path)
+            break
+        if re.fullmatch(r'/etc/g?shadow-?', path):
+            found.extend(shadow(path, data, where))
+        found.extend(scan_bytes(path, data, where, allowed, private))
     return found
 
 
 def scan_layer(stream, layer, allowed, private=None):
-    """Находки одного слоя: [(вид, путь, где)]."""
+    """Находки одного слоя, включая данные, закрытые более поздними whiteout."""
     found, where = [], f'layer {layer}'
     with tarfile.open(fileobj=stream, mode='r|*') as archive:
         for member in archive:
-            path = '/' + member.name.lstrip('./')
-            if private:
-                found += private_names(path, member, where, private)
-            if not member.isfile() or member.size == 0:
-                continue
-            for label, pattern in PATHS:
-                if pattern.search(path):
-                    found.append((label, path, f'{where}, {member.size} bytes'))
-            for data in pieces(archive.extractfile(member)):
-                if re.fullmatch(r'/etc/g?shadow-?', path):
-                    found += shadow(path, data, where)
-                found += scan_bytes(path, data, where, allowed, private)
+            path, rows = entry_name(member.name, where, allowed, private,
+                                    member.islnk() or member.issym() or (member.isfile() and member.size > 0))
+            found.extend(rows)
+            if member.linkname:
+                target = posixpath.join(posixpath.dirname(path), member.linkname) if member.issym() else member.linkname
+                found.extend(entry_name(target, where, allowed, private)[1])
+            for owner in (member.uname, member.gname):
+                if owner:
+                    found.extend(scan_bytes(path, owner.encode(errors='surrogateescape'), where, allowed, private))
+            if member.pax_headers:
+                found.extend(scan_bytes(path, json.dumps(member.pax_headers, ensure_ascii=False).encode(), where, allowed, private))
+            if member.isfile() and member.size:
+                with archive.extractfile(member) as reader:
+                    found.extend(scan_file(reader, path, where, allowed, private))
     return sorted(set(found))
 
 
@@ -205,7 +286,9 @@ def scan_config(config, allowed, private=None):
     for match in re.finditer(r'\b(\w*(?:TOKEN|SECRET|PASSW|PRIVATE|CREDENTIAL|API_?KEY)\w*)=(?!\$)["\']?[^\s"\']', history, re.I):
         found.append(('secret-like value in the build history', match.group(1), 'image config'))
     # Вся конфигурация: комментарии истории, метки, rootfs и прочие поля тоже публикуются.
-    return found + scan_bytes('', (history + '\n' + json.dumps(config, ensure_ascii=False)).encode(), 'image config or build history', allowed, private)
+    rows = scan_bytes('', (history + '\n' + json.dumps(config, ensure_ascii=False)).encode(), 'image config or build history', allowed, private)
+    # Для известных переменных уже есть более точная категория.
+    return found + [row for row in rows if not found or row[0] != 'credential assignment']
 
 
 def tracked(root):
@@ -227,15 +310,19 @@ def scan_tree(root, allowed, private=None, addresses=None):
         path = Path(root) / name
         if private:
             found += [(f'private marker #{int(m.lastgroup[1:]) + 1} in a name', name, 'repository') for m in private.finditer(name.encode())]
-        if not path.is_file() or path.is_symlink():
+        if path.is_symlink():
+            target = posixpath.join(posixpath.dirname(name), os.readlink(path))
+            found.extend(entry_name(target, 'repository', allowed, private)[1])
             continue
+        if not path.is_file():
+            raise ValueError('missing tracked file')
         data = path.read_bytes()
         found += scan_bytes(name, data, 'repository', allowed, private)
         for label, pattern in PATHS:
-            if label in TREE_PATHS and pattern.search('/' + name):
+            if label in TREE_PATHS and pattern.search('/' + name.lower()):
                 found.append((label, name, 'repository'))
         if addresses is not None:
-            found += [('public IP address ' + address, name, 'repository') for address in sorted(public_addresses(data) - addresses)]
+            found += [('unrecognized public address', name, 'repository') for address in sorted(public_addresses(data) - addresses)]
     return sorted(set(found))
 
 
@@ -295,11 +382,13 @@ def registry(ref):
     """Доступ к реестру по ссылке «host/repo@sha256:…»; учётные данные — из окружения."""
     host, _, rest = ref.partition('/')
     repo, _, digest = rest.partition('@')
-    if not digest.startswith('sha256:'):
+    if not re.fullmatch('sha256:[0-9a-f]{64}', digest) or not re.fullmatch(r'[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*', repo) or '..' in repo:
         raise ValueError('image must be addressed by digest')
     headers = {}
     user, password = os.environ.get('REGISTRY_USERNAME'), os.environ.get('REGISTRY_PASSWORD')
     if user and password:
+        if host.lower() != 'ghcr.io':
+            raise ValueError('unexpected registry for CI credentials')
         headers['Authorization'] = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
     def token():
         with open_url(f'https://{host}/token?scope=repository:{repo}:pull&service={host}', headers) as response:
@@ -315,7 +404,14 @@ ACCEPT = ', '.join(['application/vnd.oci.image.index.v1+json', 'application/vnd.
 
 def attestation(descriptor):
     return (descriptor.get('annotations') or {}).get('vnd.docker.reference.type') == 'attestation-manifest' \
-        or (descriptor.get('platform') or {}).get('architecture') == 'unknown'
+        or descriptor.get('artifactType') == 'application/vnd.in-toto+json'
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate field in image metadata')
+    return result
 
 
 def scan_descriptors(tops, open_blob, allowed, private=None, retry=()):
@@ -341,23 +437,25 @@ def scan_descriptors(tops, open_blob, allowed, private=None, retry=()):
     def walk(descriptor, as_attestation=False):
         nonlocal layers, images
         raw = fetch('manifests', descriptor)
-        manifest = json.loads(raw)
+        manifest = json.loads(raw, object_pairs_hook=unique_object)
         # Аннотации и прочие поля манифеста тоже публикуются.
         found.extend(scan_bytes('', raw, 'manifest', allowed, private))
         if 'manifests' in manifest:
+            if not manifest['manifests'] or 'layers' in manifest or 'config' in manifest:
+                raise ValueError('ambiguous manifest')
             for child in manifest['manifests']:
                 walk(child, as_attestation or attestation(child))
             return
         if as_attestation:
             # Аттестации (происхождение, SBOM) несут параметры сборки.
-            for blob in [manifest.get('config') or {}, *(manifest.get('layers') or [])]:
-                if blob.get('digest'):
-                    found.extend(retrying(checked, blob, lambda r: [row for data in pieces(r) for row in scan_bytes('', data, 'attestation', allowed, private)], errors=retry))
+            for blob in [manifest['config'], *manifest['layers']]:
+                found.extend(retrying(checked, blob, lambda r: scan_file(r, '', 'attestation', allowed, private), errors=retry))
             return
         if not manifest.get('layers'):
             raise ValueError('image has no layers')
         images += 1
-        found.extend(scan_config(json.loads(fetch('blobs', manifest['config'])), allowed, private))
+        raw_config = fetch('blobs', manifest['config'])
+        found.extend(scan_config(json.loads(raw_config, object_pairs_hook=unique_object), allowed, private))
         for layer in manifest['layers']:
             layers += 1
             number = layers
@@ -405,8 +503,14 @@ def scan_archive(path, allowed, private=None, receipt=None):
                 raise ValueError('unexpected archive entry')
             return archive.extractfile(item)
 
+        names = set()
+        for item in archive:
+            if item.name in names or not (item.isfile() or item.isdir()):
+                raise ValueError('ambiguous archive member')
+            names.add(item.name)
         with member('index.json') as stream:
-            index = json.load(stream)
+            raw_index = stream.read()
+            index = json.loads(raw_index, object_pairs_hook=unique_object)
         if index.get('schemaVersion') != 2 or not index.get('manifests'):
             raise ValueError('not an OCI image archive')
 
@@ -418,25 +522,29 @@ def scan_archive(path, allowed, private=None, receipt=None):
         if receipt is not None and len(index['manifests']) != 1:
             raise ValueError('expected exactly one manifest')
         found, count = scan_descriptors(index['manifests'], open_blob, allowed, private)
+        found.extend(scan_bytes('', raw_index, 'index', allowed, private))
         if receipt is not None and not found:
             receipt.update(sha256=checksum, digest=index['manifests'][0]['digest'])
         return found, count
 
 
-def shown(path, private):
-    """Путь для журнала: имя с закрытой приметой заменяется отпечатком."""
-    if private and private.search(path.encode(errors='surrogateescape')):
-        return 'path sha256:' + hashlib.sha256(path.encode(errors='surrogateescape')).hexdigest()[:16]
-    return path
+def report(findings):
+    for kind, path, where in findings:
+        # Имя, имя переменной, имя пользователя и отпечаток пароля не выходят в журнал.
+        location = 'path sha256:' + hashlib.sha256(path.encode(errors='surrogateescape')).hexdigest()[:16] if path else 'metadata'
+        print('BLOCK', kind + ':', location, '(' + where.split(',')[0] + ')')
 
 
 def main(arguments):
+    if arguments[:1] in (['--tree'], ['--oci-archive']) and len(arguments) != 2:
+        raise ValueError('invalid arguments')
     allowed, private, total = known(), markers(), 0
+    if not arguments or ((os.environ.get('RUNNER_ENVIRONMENT') == 'self-hosted' or os.environ.get('VPNBOT_PRIVATE_MARKERS')) and not private):
+        raise ValueError('missing input or required markers')
     print('Private markers:', f'loaded ({private.groups})' if private else 'not configured on this runner')
     if arguments[:1] == ['--tree']:
-        found = scan_tree(arguments[1], allowed, private)
-        for kind, path, where in found:
-            print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
+        found = scan_tree(arguments[1], allowed, private, PUBLIC_ADDRESSES)
+        report(found)
         print(f'Repository gate: {len(found)} findings')
         return 1 if found else 0
     if arguments[:1] == ['--oci-archive']:
@@ -450,23 +558,21 @@ def main(arguments):
                     print(line, file=output)
             else:
                 print(line)
-        for kind, path, where in found:
-            print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
+        report(found)
         print(f'Layer gate: {len(found)} findings in {layers} layers of the local archive')
         return 1 if found else 0
     for ref in arguments:
         found, layers = scan_image(ref, allowed, private)
         total += len(found)
-        for kind, path, where in found:
-            print('BLOCK', kind + ':', shown(path, private), '(' + where + ')')
-        print(f'Layer gate: {len(found)} findings in {layers} layers of {ref.split("@")[0].rsplit("/", 1)[-1]}')
+        report(found)
+        print(f'Layer gate: {len(found)} findings in {layers} layers of the image')
     return 1 if total else 0
 
 
 if __name__ == '__main__':
     try:
         sys.exit(main(sys.argv[1:]))
-    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError, subprocess.SubprocessError, http.client.HTTPException) as error:
+    except Exception as error:
         # Текст ошибки может содержать адрес с учётными данными.
         print('Layer gate failed:', type(error).__name__, file=sys.stderr)
         sys.exit(2)

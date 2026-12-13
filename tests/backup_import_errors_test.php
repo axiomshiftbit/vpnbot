@@ -88,6 +88,18 @@ try {
     backupCheck(Bot::backupCaptionSha('SHA-256: ' . str_repeat('A', 64)) === str_repeat('a', 64), 'Верная сумма читается');
     $b = new BackupErrorBot($root, $i); $b->input['caption'] = 'SHA-256: ' . substr(hash('sha256', $body), 1);
     backupCheck($b->importFile() === false && $b->applied === 0 && str_contains((string) file_get_contents("$root/errors.log"), 'reason=checksum-format'), 'Сумма без одного символа — отказ до применения');
+    $sum = hash('sha256', $body);
+    foreach (["SHA-256: bad\nref $sum", "SHA-256: $sum\nSHA-256:", "$sum $sum", "SHA‑256: wrong",
+        substr_replace($sum, 'X', 30, 1), substr_replace($sum, ' ', 32, 0), str_repeat('a', 75),
+        substr_replace($sum, "\u{200B}", 30, 0), $sum . 'xyz'] as $damaged) {
+        backupCheck(Bot::backupCaptionSha($damaged) === '', 'Ошибка ввода не отключает сверку');
+    }
+    for ($at=0; $at<64; $at++) {
+        backupCheck(Bot::backupCaptionSha(substr_replace($sum, 'X', $at, 1)) === '', 'Повреждение в любой позиции');
+    }
+    foreach ([$sum, 'SHA256=' . strtoupper($sum), Bot::backupCaption($sum, 'Нода 1'), "SHA-256: $sum\n\nНода 1"] as $valid) {
+        backupCheck(Bot::backupCaptionSha($valid) === $sum, 'Читается подпись выгрузки и вручную введённая сумма');
+    }
     $caption = Bot::backupCaption(str_repeat('c', 64), implode("\n", array_fill(0, 40, str_repeat('н', 60))));
     backupCheck(str_starts_with($caption, 'SHA-256: <code>' . str_repeat('c', 64) . '</code>') && mb_strlen(strip_tags($caption)) <= 1024, 'Подпись: сумма первой и не длиннее 1024');
     backupCheck(Bot::backupCaption(str_repeat('c', 64), '') === 'SHA-256: <code>' . str_repeat('c', 64) . '</code>', 'Подпись без нод — только сумма');
@@ -167,6 +179,10 @@ try {
         $edited = json_encode(['managed_protocols' => ['modules' => [], 'protocols' => []], 'pac' => []]);
         $b = $flow($edited, '');
         backupCheck($b->applied === 1 && str_starts_with(end($b->updates), '⚠️ Файл не совпадает ни с одной выгрузкой'), 'Изменённый вручную файл восстанавливается с предупреждением');
+        foreach (["SHA-256: bad\\n" . hash('sha256', $edited), substr_replace($sha, 'X', 31, 1)] as $broken) {
+            $b = $flow($edited, $broken);
+            backupCheck($b->applied === 0 && !$b->updates, 'Повреждённая подпись останавливает импорт до первой записи');
+        }
         $b = $flow($edited, $copied);
         backupCheck($b->applied === 0 && !$b->updates && str_contains($b->messages[0] ?? '', 'Контрольная сумма SHA-256 в подписи не совпадает'), 'Изменённый файл со старой подписью не применяется');
     } finally {

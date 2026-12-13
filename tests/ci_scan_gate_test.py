@@ -54,7 +54,8 @@ class ScanGateTest(unittest.TestCase):
         secret = {'RuleID': 'private-key', 'Match': '-----BEGIN OPENSSH PRIVATE KEY----- s3cr3t', 'Code': {'Lines': [{'Content': 's3cr3t'}]}}
         code, text = self.run_gate(report(secrets=[secret]))
         self.assertEqual(code, 1)
-        self.assertIn('BLOCK secret private-key /root/.ssh/id_ed25519', text)
+        self.assertIn('BLOCK secret private-key path sha256:', text)
+        self.assertNotIn('/root/.ssh/', text)
         self.assertNotIn('s3cr3t', text)
 
     def test_duplicates_are_counted_once(self):

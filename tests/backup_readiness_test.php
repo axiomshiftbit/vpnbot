@@ -46,6 +46,10 @@ try {
     $bot = new ImmediateBackupReadinessBot($root);
     $ready['time'] = time();
     foreach ([
+        'неверный тип времени' => ['time' => 'tomorrow'],
+        'статус из будущего' => ['time' => time() + 600],
+        'строка вместо признака готовности' => ['running' => 'false'],
+        'ошибка в фазе supervisor' => ['phase' => 'error'],
         'старая ревизия' => ['revision' => $state['revision'] - 1],
         'устаревший статус' => ['time' => time() - 30],
         'ошибка ядра' => ['error' => 'synthetic failure'],
@@ -68,6 +72,14 @@ try {
     };
     $foreign = ['managed_protocols' => ['protocols' => ['snolc' => [], 'future-protocol' => []]]];
     readinessCheck($unknownEnabled->verifyBackupServices($foreign) === [], 'Протокол из копии другой версии пропускается без отказа');
+    require __DIR__.'/managed_protocol_fixture.php';
+    $store->configure(['host'=>'vpn.example.test'],true);
+    managedProtocolFixtureUser($store,'test');
+    foreach (['idle','disabled'] as $phase) {
+        ManagedProtocol::writeJson("$runtime/status.json", ['time'=>time(), 'running'=>false, 'phase'=>$phase,
+            'revision'=>$store->read()['revision']]);
+        readinessCheck($bot->verifyBackupServices($snapshot) === ['snolc'], 'У действующего клиента должен работать процесс');
+    }
     echo "backup_readiness_test OK\n";
 } finally {
     if (is_resource($writer)) { proc_terminate($writer); proc_close($writer); }

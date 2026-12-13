@@ -52,6 +52,8 @@ try {
     $pair=backupPkiFixture();
     $pki=['pki/ca.crt'=>$pair['ca'],'pki/issued/server.crt'=>$pair['server'],'pki/private/server.key'=>$pair['key'],'server.conf'=>'fixture'];
     $cases=[
+        'orphan passwords'=>['ocu'=>'synthetic'], 'empty oc'=>['ocu'=>'synthetic','oc'=>''],
+        'orphan cloak users'=>['ckusers'=>['sample']], 'null ssl'=>['ssl'=>null],
         'oc type'=>['oc'=>['invalid']], 'ocu type'=>['oc'=>'tcp-port = 443','ocu'=>['invalid']],
         'ovpn incomplete'=>['ovpn'=>['pki/ca.crt'=>base64_encode('incomplete')]],
         'ipsec base64'=>['ipsec'=>['psk'=>'%%%']],
@@ -73,6 +75,38 @@ try {
         $result=$b->importFile($b->update);
         if ($result!==false || $b->writes!==0 || file_get_contents($b->pac)!==$before) $failed[]=$name;
     }
+    $b->validateBackup(['cloak'=>null,'ckusers'=>null,'ssl'=>false]);
+    $b = new class($root,$i) extends BackupPreflightBot {
+        public string $scenario;
+        public function verifyBackupServices(array $json): array { return []; }
+        public function requestPortApply(array $services): bool {
+            if ($this->scenario==='manual' || !parent::requestPortApply($services)) return false;
+            if ($this->scenario==='timeout') return true;
+            $id=ManagedProtocol::readJson($this->portApplyFile('request'))['id'];
+            $status=['request'=>$this->scenario==='stale' ? 'older' : $id, 'results'=>[]];
+            if ($this->scenario!=='missing') $status['results'][$services[0]]=['state'=>$this->scenario==='stale'?'applied':$this->scenario];
+            ManagedProtocol::writeJson($this->portApplyFile('status'),$status);
+            return true;
+        }
+    };
+    $b->backupEnvFile="$root/ports"; $b->backupComposeFile="$root/compose"; $b->portApplyWait=0;
+    foreach (['manual','timeout','failed','rolled_back','port_unavailable','missing','stale','applied','inactive','unchanged'] as $case) {
+        $b->scenario=$case;
+        file_put_contents($b->backupComposeFile,"services:\n  wg:\n    ports: ['51820:51820/udp']\n");
+        file_put_contents($b->update,json_encode(['pac'=>['language'=>'ru','limitpage'=>5],
+            'ports'=>['services'=>['wg'=>['51821:51820/udp']],'env'=>[]]]));
+        $ok=in_array($case,['applied','inactive','unchanged'],true);
+        if ($b->importFile($b->update)!==$ok || str_contains(end($b->messages),'✅ Восстановление завершено.')!==$ok) $failed[]="ports-$case";
+        if (!$ok && $b->importFile($b->update)!==false) $failed[]="retry-$case";
+    }
+    $b = new class($root,$i) extends BackupPreflightBot {
+        public function protocolModuleEnabled(string $service): bool { return $service==='ovpn'; }
+        public function importOvpnPki(array $files, bool $locked=false) { return true; }
+        public function restartOvpn() { return false; }
+        public function ssh($cmd,$service='wg',$wait=true,$log='/dev/null') { return 'VPNBOT_SERVICE_READY'; }
+    };
+    file_put_contents($b->update,json_encode(['ovpn'=>array_map('base64_encode',$pki)]));
+    if ($b->importFile($b->update)!==false || str_contains(end($b->messages),'✅ Восстановление завершено.')) $failed[]='OpenVPN restart';
     $b->validateBackup(['ssl'=>['private'=>$pair['key'], 'public'=>$pair['server'].$pair['ca']]]);
     // Аудит 09.12 № 31: пустой список routes как false допустим, строка или число вместо списка — нет.
     $b->validateBackup(['pac'=>['packagelist'=>false, 'blocklist'=>[]]]);

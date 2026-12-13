@@ -152,7 +152,12 @@ class ContentRulesTest(unittest.TestCase):
                     'vless://11111111-2222-4333-8444-555555555555@vpn.example:443', 'trojan://credential@example.test:443']
         for text in harmless:
             with self.subTest(text):
-                self.assertEqual(scan({'/usr/share/doc/readme': text.encode()}), [])
+                found = scan({'/usr/share/doc/readme': text.encode()})
+                # Неподставной пароль блокируется даже в документации и для localhost.
+                if text.startswith(('postgres://admin:', 'http://foo:')):
+                    self.assertIn('URL credential', [row[0] for row in found])
+                else:
+                    self.assertEqual(found, [])
 
     def test_real_looking_credentials_in_a_url_are_found(self):
         for text in REAL_LOOKING:
@@ -205,7 +210,7 @@ class LayerRulesTest(unittest.TestCase):
         for path, label in blocked.items():
             with self.subTest(path):
                 self.assertIn(label, [row[0] for row in scan({path: b'x'})])
-        harmless = ['/usr/local/bin/ocpasswd', '/usr/bin/htpasswd', '/usr/sbin/ocpasswd', '/etc/ssh/ssh_host_rsa_key.pub', '/etc/ssh/sshd_config', '/etc/ssl/cert.pem', '/usr/share/doc/env', '/usr/bin/id',
+        harmless = ['/usr/local/bin/ocpasswd', '/usr/bin/htpasswd', '/usr/sbin/ocpasswd', '/etc/ssh/sshd_config', '/etc/ssl/cert.pem', '/usr/share/doc/env', '/usr/bin/id',
                     '/etc/ssh/moduli', '/usr/lib/python3/site-packages/dotenv/main.py', '/etc/environment', '/usr/share/git-core/templates/description']
         for path in harmless:
             with self.subTest(path):
@@ -226,7 +231,7 @@ class LayerRulesTest(unittest.TestCase):
             for offset in (0, 3000, 4000, 4096, 8100, 20000):
                 with self.subTest(offset=offset):
                     data = b'\0' * offset + key + b'\0' * 9000
-                    self.assertEqual([row[0] for row in scan({'/usr/lib/libbig.so': data})], ['private key'])
+                    self.assertIn('private key', [row[0] for row in scan({'/usr/lib/libbig.so': data})])
             self.assertEqual(scan({'/usr/lib/libbig.so': b'\0' * 50000}), [])
 
     def test_image_config_and_build_history(self):
@@ -453,16 +458,17 @@ class ImageTest(unittest.TestCase):
         def run(registry):
             out = io.StringIO()
             with patch.object(layers, 'open_url', registry), patch.object(ci_retry.time, 'sleep'), patch('sys.stdout', out), \
-                    patch.object(layers, 'MARKERS', Path('/nonexistent')):
+                    patch.dict(os.environ,{},clear=True), patch.object(layers, 'MARKERS', Path('/nonexistent')):
                 return layers.main([registry.ref]), out.getvalue()
         code, text = run(Registry([layer({'/bin/sh': b'x'})]))
         self.assertEqual(code, 0)
-        self.assertIn('Layer gate: 0 findings in 1 layers of vpnbot-demo', text)
+        self.assertIn('Layer gate: 0 findings in 1 layers of the image', text)
         self.assertIn('Private markers: not configured', text)
         code, text = run(Registry([layer({'/srv/.env': SAMPLES['Telegram bot token']})]))
         self.assertEqual(code, 1)
-        self.assertIn('BLOCK environment file: /srv/.env (layer 1', text)
-        self.assertIn('BLOCK Telegram bot token: /srv/.env', text)
+        self.assertIn('BLOCK environment file: path sha256:', text)
+        self.assertNotIn('/srv/.env', text)
+        self.assertIn('BLOCK Telegram bot token: path sha256:', text)
         self.assertNotIn(SAMPLES['Telegram bot token'].decode(), text)
         failed = subprocess.run([sys.executable, str(ROOT / 'scripts/ci_scan_layers.py'), 'ghcr.io/axiomshiftbit/vpnbot-demo:latest'],
                                 capture_output=True, text=True, env=os.environ | {'VPNBOT_PRIVATE_MARKERS': '/nonexistent'})
@@ -471,8 +477,9 @@ class ImageTest(unittest.TestCase):
 
 class RepositoryTest(unittest.TestCase):
     def test_tracked_files_carry_no_secrets_and_no_unknown_public_addresses(self):
-        found = layers.scan_tree(ROOT, layers.known(), None, PUBLIC_ADDRESSES)
-        self.assertEqual(found, [], 'секрет или адрес настоящего сервера в файле репозитория')
+        self.assertLessEqual(PUBLIC_ADDRESSES, layers.PUBLIC_ADDRESSES)
+        found = layers.scan_tree(ROOT, layers.known(), None, layers.PUBLIC_ADDRESSES)
+        self.assertFalse(bool(found), 'секрет или адрес настоящего сервера в файле репозитория')
 
     def test_repository_scan_finds_a_planted_secret_and_address(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -483,7 +490,7 @@ class RepositoryTest(unittest.TestCase):
             subprocess.run(['git', '-C', directory, 'add', 'notes.md', 'id_ed25519'], check=True)
             found = layers.scan_tree(directory, set(), None, PUBLIC_ADDRESSES)
         self.assertEqual(sorted(row[:2] for row in found), [('SSH identity', 'id_ed25519'), ('Telegram bot token', 'notes.md'),
-                                                           ('private key', 'id_ed25519'), ('public IP address ' + SERVER, 'notes.md')])
+                                                           ('private key', 'id_ed25519'), ('unrecognized public address', 'notes.md')])
 
     def test_unpacked_archive_without_git_is_scanned_as_a_whole(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -574,6 +581,92 @@ class DockerfileTest(unittest.TestCase):
         self.assertNotIn('continue-on-error', security)
         self.assertIn('python3 scripts/ci_scan_layers.py --tree .', workflow)
         self.assertRegex(workflow, r'publish:\n\s+needs: \[[^\]]*\bsecurity\b')
+
+
+
+class ExtendedGateTest(unittest.TestCase):
+    def test_credentials_and_addresses_anywhere(self):
+        import gzip
+        import zipfile
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr('nested/file', pem())
+        for index, data in enumerate([
+            b'password=' + b'Qx34', b'APK_PREUPGRADE_TOKEN=' + b'Q' * 16,
+            layer({'/opt/.ssh/config': b'fixture'}), b'prefix\0' + b'openssh-key-' + b'v1\0\0\0\0\4none' + bytes(60),
+            b'ssh-' + b'ed25519 ' + b'A' * 68, b'\0' + pem()[:140], base64.b64encode(pem()),
+            b'{"password":"' + b'Kp9Mw7!1613' + b'"}', b'authorization: ' + b'Basic ' + b'V'*24,
+            b'https://api.telegram.org/bot' + b'123456789:' + b'Z'*35 + b'/sendMessage',
+            b'host=' + SERVER.encode(), ('https://[' + '2a01' + ':2:3:4' + '::abc' + ']').encode(),
+            ('upstream=' + SERVER).encode('utf-16le'), SERVER.replace('.', '%2E').encode(),
+            b'ssh ' + b'root' + b'@srv.test-corp.net', b'\0endpoint=' + SERVER.encode(),
+            b'ghp_' + b'k'*36 + b'_value', gzip.compress(pem()), zipped.getvalue(),
+            b'https://user:' + b'Kqp67812345' + b'@localhost', b'secret=' + b'Db%42xQz9123',
+            bytes.fromhex('30 82 04 a3 02 01 00 02 82 01 01 00') + bytes(1179),
+        ]):
+            with self.subTest(index=index):
+                self.assertTrue(scan({'/opt/copy': data}))
+
+    def test_paths_and_links(self):
+        for path in ['/.env', '/.ssh/state', '/etc/ssh/ssh_host_ed25519_key.pub', '/srv/id_rsa.pub',
+                     '/srv/keys/ID_ED25519', '/etc/dropbear/dropbear_rsa_host_key', '/run/secrets/db']:
+            with self.subTest(path=path):
+                self.assertTrue(scan({path: b'x'}))
+        for kind in [tarfile.SYMTYPE, tarfile.LNKTYPE]:
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as archive:
+                item = tarfile.TarInfo('data/link')
+                item.type, item.linkname = kind, '../../etc/ssh/ssh_host_ed25519_key'
+                archive.addfile(item)
+            self.assertTrue(layers.scan_layer(io.BytesIO(stream.getvalue()), 1, set()))
+
+    def test_metadata_and_masking(self):
+        for section in [{'config': {'Labels': {'note': 'endpoint='+SERVER}}},
+                        {'history': [{'comment': 'api_key=' + 'xY46ld98d712'}]}]:
+            self.assertTrue(layers.scan_config(section,set()))
+        value = SAMPLES['GitHub token'].decode()
+        registry = Registry([layer({'/srv/' + value: pem()})])
+        with patch.object(layers, 'open_url', registry), patch('sys.stdout',io.StringIO()) as out, \
+                patch.dict(os.environ, {}, clear=True), patch.object(layers, 'MARKERS',Path('/nonexistent')):
+            self.assertEqual(layers.main([registry.ref]), 1)
+        self.assertNotIn(value, out.getvalue())
+        self.assertNotIn('fingerprint', out.getvalue())
+
+    def test_archive_limits_reject_unscanned_content(self):
+        import gzip
+        with patch.object(layers, 'MAX_UNPACKED', 1024):
+            with self.assertRaises(ValueError):
+                scan({'/opt/a': gzip.compress(b'a' * 4096)})
+        with self.assertRaises((EOFError, OSError)):
+            scan({'/opt/a': gzip.compress(b'fixture')[:-6]})
+        with self.assertRaises(ValueError):
+            scan({'/opt/a': gzip.compress(gzip.compress(gzip.compress(gzip.compress(b'text'))))})
+
+    def test_pax_and_shared_labels(self):
+        with tempfile.NamedTemporaryFile('w') as f:
+            f.write('home-build\nhome-win\nclosed.test.invalid\n')
+            f.flush()
+            private = layers.markers(f.name)
+            self.assertEqual(scan({'/opt/readme':b'home-build home-win'}, private=private), [])
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as t:
+                item = tarfile.TarInfo('empty')
+                item.pax_headers = {'comment':'home-build closed.test.invalid'}
+                t.addfile(item)
+            self.assertTrue(layers.scan_layer(io.BytesIO(stream.getvalue()),1,set(),private))
+
+    def test_registry_credentials_are_bound_to_the_registry(self):
+        with patch.dict(os.environ, {'REGISTRY_USERNAME':'ci', 'REGISTRY_PASSWORD':os.urandom(12).hex()}), \
+                patch.object(layers, 'open_url') as request:
+            with self.assertRaises(ValueError):
+                layers.registry('mirror.invalid/r@sha256:'+'0'*64)
+            request.assert_not_called()
+
+    def test_marker_file_required_on_private_runner(self):
+        with patch.dict(os.environ, {'RUNNER_ENVIRONMENT':'self-hosted'}), patch.object(layers,'MARKERS',Path('/nonexistent')):
+            with self.assertRaises((OSError,ValueError)):
+                layers.main(['--tree', '/nonexistent'])
+
 
 
 if __name__ == '__main__':

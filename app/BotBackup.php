@@ -368,7 +368,7 @@ trait BotBackup
             if (!isset(ManagedProtocol::NAMES[$name])) continue;
             if (!$this->protocolModuleEnabled($name)) continue;
             $store = $this->protocolStore($name); $state = $store->read();
-            $pending[$name] = [$store->directory() . '/runtime', $state['revision'], $state['restore_usage']['id'] ?? null];
+            $pending[$name] = [$store->directory() . '/runtime', $state['revision'], $state['restore_usage']['id'] ?? null, $state['enabled'] ? $state['users'] : []];
         }
         if ((isset($json['hy_users']) || !empty($json['hy'])) && $this->protocolModuleEnabled('hy')) {
             $state = $this->hysteriaUsersStore()->read();
@@ -376,7 +376,7 @@ trait BotBackup
                 // Без пользователей и общего пароля Hysteria обслуживать некого:
                 // ядро не настроено и законно не запускается — это не отказ копии.
                 if ($state['users'] || !empty($pac['hysteria_pass'])) {
-                    $pending['Hysteria'] = [$this->hysteriaUsersRoot . '/runtime', $state['revision'], $state['restore_usage']['id'] ?? null];
+                    $pending['Hysteria'] = [$this->hysteriaUsersRoot . '/runtime', $state['revision'], $state['restore_usage']['id'] ?? null, null];
                 }
             } elseif (!empty($pac['hysteria_pass'])) {
                 $output = $this->ssh('pgrep -x hysteria >/dev/null && printf VPNBOT_SERVICE_READY', 'hy');
@@ -387,13 +387,23 @@ trait BotBackup
         // на чистой установке последние ядра ещё могут ожидать своей очереди.
         $deadline = microtime(true) + static::BACKUP_APPLY_TIMEOUT;
         while ($pending) {
-            foreach ($pending as $name => [$root, $revision, $restoreId]) {
+            foreach ($pending as $name => [$root, $revision, $restoreId, $users]) {
                 $status = json_decode((string) @file_get_contents("$root/status.json"), true);
                 $usage = json_decode((string) @file_get_contents("$root/usage.json"), true);
-                if (is_array($status) && ($status['time'] ?? 0) >= time() - 15 && empty($status['error'])
+                // Фаза ожидания допустима, только если нет допущенных клиентов.
+                $idle = $users !== null && ($status['running'] ?? null) === false
+                    && in_array($status['phase'] ?? '', ['idle', 'disabled'], true);
+                if ($idle && $users) {
+                    $store = $this->protocolStore($name);
+                    foreach ($users as $id => $user) {
+                        if (!is_array($usage) || $store->allowed($user, (string) $id, $usage)) { $idle = false; break; }
+                    }
+                }
+                if (is_array($status) && is_int($status['time'] ?? null) && abs(time() - $status['time']) <= 15 && empty($status['error'])
                     && is_int($status['revision'] ?? null) && $status['revision'] >= $revision
                     && ($restoreId === null || ($usage['restored'] ?? null) === $restoreId)
-                    && (!empty($status['running']) || in_array($status['phase'] ?? '', ['idle', 'disabled'], true))) {
+                    && ((($status['running'] ?? null) === true && in_array($status['phase'] ?? 'running', ['running', 'cover_only'], true))
+                        || $idle)) {
                     unset($pending[$name]);
                 }
             }
@@ -484,6 +494,13 @@ trait BotBackup
             if (array_key_exists($key, $json) && !is_string($json[$key])) throw new InvalidArgumentException($this->t('Неверный раздел: ', 'Invalid section: ') . $key);
         }
         $pac = $json['pac'] ?? [];
+        // Эти данные применяются только вместе с родительской конфигурацией.
+        // Старые копии без необязательных разделов и отключённый Cloak (null) допустимы.
+        if ((array_key_exists('ocu', $json) && trim($json['oc'] ?? '') === '')
+            || (!empty($json['ckusers']) && empty($json['cloak']))
+            || (array_key_exists('ssl', $json) && $json['ssl'] === null)) {
+            throw new InvalidArgumentException($this->t('Неполная конфигурация в резервной копии', 'Incomplete backup configuration'));
+        }
         foreach (['domain', 'language', 'transport', 'dnsttDomain', 'dnsttPassword', 'hysteria_pass'] as $key) {
             if (isset($pac[$key]) && !is_string($pac[$key])) throw new InvalidArgumentException($this->t('Неверные настройки бота', 'Invalid bot settings'));
         }
@@ -681,6 +698,41 @@ trait BotBackup
                 throw $error;
             }
         } finally { fclose($h); }
+    }
+
+    /** После неудачи Compose уже содержит новые значения, но контейнер ещё на прежнем порту. */
+    private function backupPendingPorts(array $ports): array
+    {
+        $services = array_keys($ports['services'] ?? []);
+        foreach ($ports['env'] ?? [] as $key => $_) $services[] = self::BACKUP_PORT_ENV_SERVICE[$key];
+        $services = array_values(array_unique($services));
+        if (!empty($this->getPacConf()['restart'])) return $services;
+        $previous = $this->portApplyRead('request');
+        $status = $this->portApplyRead('status');
+        $pending = [];
+        foreach (array_intersect($services, (array) ($previous['services'] ?? [])) as $service) {
+            if (!isset($previous['id']) || ($status['request'] ?? null) !== $previous['id']
+                || !$this->backupPortReady($status, $service)) $pending[] = $service;
+        }
+        return $pending;
+    }
+
+    private function backupPortReady(array $status, string $service): bool
+    {
+        return in_array($status['results'][$service]['state'] ?? null, ['applied', 'inactive', 'unchanged'], true);
+    }
+
+    /** Требуется ответ именно на запрос этого восстановления, включая каждую затронутую службу. */
+    private function backupPortsConfirmed(): bool
+    {
+        $request = $this->lastPortRequest;
+        if (!$request || !$this->awaitPortApply()) return false;
+        $status = $this->portApplyRead('status');
+        if (($status['request'] ?? null) !== $request['id']) return false;
+        foreach ($request['services'] as $service) {
+            if (!$this->backupPortReady($status, $service)) return false;
+        }
+        return true;
     }
 
     /** Validate and persist the port section before changing any other backup section.
