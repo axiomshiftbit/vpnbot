@@ -39609,9 +39609,21 @@ DNS-over-HTTPS with IP:
     private static function logLines($stream, int $size, int $limit): Generator
     {
         $offset = max(0, $size - $limit);
-        if (fseek($stream, max(0, $offset - 1)) !== 0) throw new RuntimeException('Log seek failed');
-        $skip = $offset > 0 && fgetc($stream) !== "\n";
+        $skip = false;
         $key = false;
+        if ($offset > 0) {
+            // Заголовок многострочного ключа мог остаться перед границей хвоста.
+            $lookback = min(65536, $offset);
+            if (fseek($stream, $offset - $lookback) !== 0) throw new RuntimeException('Log seek failed');
+            $prefix = stream_get_contents($stream, $lookback);
+            if ($prefix === false || strlen($prefix) !== $lookback) throw new RuntimeException('Log read failed');
+            $skip = !str_ends_with($prefix, "\n");
+            if ($skip) $prefix .= (string) fgets($stream, 65537);
+            if (preg_match_all('~-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY~', $prefix, $markers)) {
+                $key = end($markers[1]) === 'BEGIN';
+            }
+        }
+        if (fseek($stream, $offset) !== 0) throw new RuntimeException('Log seek failed');
         for ($left = $size - $offset; $left > 0; $left -= strlen($raw)) {
             $raw = @fgets($stream, min(65536, $left) + 1);
             if ($raw === false) throw new RuntimeException('Log read failed');
@@ -39631,9 +39643,10 @@ DNS-over-HTTPS with IP:
             // Даже в архивных журналах остаются параметры вебхуков, ссылки
             // подписок, Cookie и заголовки авторизации. Скрываем строку целиком.
             $check = str_ireplace(['\\x3d', '\\u003d', '\\x3a', '\\u003a', '\\/', '\\"'],
-                ['=', '=', ':', ':', '/', '"'], rawurldecode($line));
-            if (preg_match('~(?:\b(?:authorization|cookie|set-cookie|password|passwd|private[_-]?key|preshared[_-]?key|api[_-]?key'
+                ['=', '=', ':', ':', '/', '"'], rawurldecode(rawurldecode($line)));
+            if (preg_match('~(?:\b(?:authorization|cookie|set-cookie|password|passwd|pwd|passphrase|private[_-]?key|preshared[_-]?key|api[_-]?key'
                 . '|(?:access[_-]?|auth[_-]?|bot[_-]?|refresh[_-]?|session[_-]?)?token|(?:client[_-]?)?secret(?!\s*=\[redacted\]))\b["\x27]?\s*[:=]'
+                . '|\b(?:bearer\s+[a-z0-9._+/=-]{12,}|gh[pousr]_[a-z0-9]{36,}|github_pat_[a-z0-9_]{60,}|glpat-[a-z0-9_-]{20,})'
                 . '|\b(?:ssr?|vmess|vless|trojan|hy2|hysteria2?|tuic|wireguard)://|https?://[^\s/]+@|(?:/bot)?\d{6,12}:[A-Za-z0-9_-]{30,}'
                 . '|[?&](?:k|s|hash|auth|initData|key|token|access_token)=|/(?:pac|sr|shadowrocket)[a-z0-9_/-]{16,}'
                 . '|\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-\w+)\s+[a-z0-9+/]{24,}|^\s*[a-z0-9+/]{40,}={0,2}\s*$)~i', $check) !== 0) {

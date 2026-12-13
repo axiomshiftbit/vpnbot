@@ -604,6 +604,18 @@ class ExtendedGateTest(unittest.TestCase):
             data = b'\x7fELF' + bytes(900) + record + bytes(900)
             self.assertTrue(scan({'/opt/program': data}))
 
+    def test_compiled_literal_needs_exact_context_and_never_approves_a_file(self):
+        for value in [b'password=' + b'Qx341234', SERVER.encode()]:
+            record = bytes(12) + value + bytes(12)
+            elf = b'\x7fELF' + record
+            with patch.object(layers, 'PUBLIC_LITERALS', {hashlib.sha256(record).hexdigest()}):
+                self.assertFalse(scan({'/usr/bin/sing-box': elf}))
+                self.assertTrue(scan({'/usr/bin/sing-box': elf[:-1] + b'Z'}))
+                self.assertTrue(scan({'/usr/bin/sing-box': elf + pem()}))
+                self.assertTrue(layers.scan_bytes('', record, 'artifact', set()))
+                private = layers.MarkerSet([value.decode()])
+                self.assertTrue(layers.scan_bytes('', elf, 'artifact', set(), private, compiled=True))
+
     def test_credentials_and_addresses_anywhere(self):
         import gzip
         import zipfile

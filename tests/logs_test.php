@@ -98,12 +98,20 @@ try {
     $b->failSend = false;
     $fixture = str_repeat('Z', 42);
     foreach (['Authorization: Bearer ', 'Cookie: ', 'private_key = ', 'GET /?k=', 'vless' . '://', 'password' . '=',
-              'X-API-Key: ', 'token%3D', 'client_secret: ', 'password\x3d', 'ssh-' . 'ed25519 '] as $prefix) {
+              'X-API-Key: ', 'token%3D', 'client_secret: ', 'password\x3d', 'ssh-' . 'ed25519 ',
+              'passphrase: ', 'Bearer ', 'ghp' . '_', 'bot_token=', 'user:pwd=', 'password%253D'] as $prefix) {
         file_put_contents("$b->dir/telemt","ok\n$prefix$fixture\n");
         $b->tailLog('telemt');
         $b->getLog('telemt');
         logCheck(!str_contains($b->lastText . $b->body, $fixture) && str_contains($b->body, 'ok'), 'Маскировка на экране и в файле');
     }
+    $type = 'OPENSSH ' . 'PRIVATE KEY';
+    $body = "test: $fixture\ntest: -----END $type-----\n";
+    $tail = $body . str_repeat(' ', 65536 - strlen($body) - 5) . "\nlast";
+    file_put_contents("$b->dir/telemt", "test: -----BEGIN $type-----\n" . $tail);
+    $b->tailLog('telemt');
+    $b->getLog('telemt');
+    logCheck(str_contains($b->lastText, 'last') && !str_contains($b->lastText . $b->body, $fixture), 'Начало блока ключа за границей хвоста');
     file_put_contents("$b->dir/telemt", str_repeat('A', 140000) . "$fixture\nlast\n");
     $b->getLog('telemt');
     logCheck(!str_contains($b->body, $fixture) && str_contains($b->body, 'last'), 'Продолжение длинной строки тоже скрыто');

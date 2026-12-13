@@ -168,8 +168,10 @@ jobs:
 
       - name: Инструменты проверяемой загрузки архивов
         run: |
-          sh scripts/ci_retry.sh sudo apt-get update -qq
-          sh scripts/ci_retry.sh sudo apt-get install -y curl jq
+          if ! command -v curl >/dev/null || ! command -v jq >/dev/null; then
+            sh scripts/ci_retry.sh sudo apt-get update -qq
+            sh scripts/ci_retry.sh sudo apt-get install -y curl jq
+          fi
 
       - name: Xray для проверки конфигураций
         run: |

@@ -351,9 +351,14 @@ class WorkflowRetryTest(unittest.TestCase):
                      if p.parent.name != 'prepare-native-host')
 
     def test_scanner_tools_skip_apt_when_present_and_keep_install_failures(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/images.yml').read_text())
-        step = next(s['run'] for s in workflow['jobs']['security']['steps']
-                    if s.get('name') == 'Инструменты проверяемой загрузки сканера')
+        for file, job, tools in (('images', 'security', 'сканера'), ('tests', 'alpine', 'архивов')):
+            with self.subTest(job=job):
+                workflow = yaml.safe_load((ROOT / f'.github/workflows/{file}.yml').read_text())
+                step = next(s['run'] for s in workflow['jobs'][job]['steps']
+                            if s.get('name') == 'Инструменты проверяемой загрузки ' + tools)
+                self.check_tool_installation(step)
+
+    def check_tool_installation(self, step):
         for present, apt_exit in ((('curl', 'jq'), 100), (('curl',), 0), (('jq',), 0), ((), 100)):
             with self.subTest(present=present, apt_exit=apt_exit), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
