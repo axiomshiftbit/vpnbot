@@ -1,6 +1,7 @@
 """Данные шага проверяются локально. В консоль выходят только счётчики."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,29 @@ def policy():
 
 def inspect_stream(stream, rules):
     return any(layers.scan_bytes('', block, 'output', *rules) for block in layers.pieces(stream))
+
+
+def unit_indices(log):
+    """Only ordinals and source line numbers from the checked tree, never log text."""
+    tests = sorted(p for p in (Path(__file__).resolve().parents[1]/'tests').glob('*_test.*')
+                   if p.suffix in {'.php', '.py'} and not p.is_symlink())
+    known = {p.name.encode(): (i, p) for i,p in enumerate(tests, 1)}
+    found = set()
+    log.seek(0)
+    while len(found) < 10 and (line := log.readline(4096)):
+        py = re.match(rb'(?:FAIL|ERROR): (test_\w+) \((\w+_test)\.', line)
+        php = re.fullmatch(rb'BLOCK (?:timeout )?(\w+_test\.php)\s*', line)
+        name = py[2]+b'.py' if py else php[1] if php else None
+        if name not in known:
+            continue
+        index, path = known[name]
+        number = 0
+        if py:
+            with path.open('rb') as source:
+                number = next((n for n,row in enumerate(source, 1)
+                               if row.lstrip().startswith(b'def '+py[1]+b'(')), 0)
+        found.add((index, number))
+    return sorted(found)
 
 
 def run(script):
@@ -55,6 +79,9 @@ def run(script):
             if data:
                 with open(os.environ[key], 'ab') as out:
                     out.write(data)
+        if result.returncode and not hidden:
+            for index, line in unit_indices(log):
+                print('Unit index', index, 'line', line)
         print('Step exit:', result.returncode, 'blocked log or summary:', hidden)
         return result.returncode
 

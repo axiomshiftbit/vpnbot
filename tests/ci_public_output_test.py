@@ -41,6 +41,23 @@ class PublicOutputTest(unittest.TestCase):
         script.write_text(code)
         return self.invoke('run',str(script))
 
+    def test_failed_units_report_only_indices_from_the_checked_tree(self):
+        tests = sorted(p.name for p in (ROOT/'tests').glob('*_test.*') if p.suffix in {'.php', '.py'})
+        py = 'ci_public_output_test.py'
+        php = 'backup_roundtrip_test.php'
+        method = 'test_failed_units_report_only_indices_from_the_checked_tree'
+        code = (f'echo "FAIL: {method} ({py[:-3]}.Case.{method})"\n'
+                f'echo "BLOCK timeout {php}"\n'
+                'echo "BLOCK unknown_test.php"\necho "raw diagnostic"\nexit 1')
+        result = self.shell(code)
+        self.assertEqual(result.returncode, 1)
+        line = next(n for n,s in enumerate(Path(__file__).read_text().splitlines(),1) if 'def '+method+'(' in s)
+        self.assertIn(f'Unit index {tests.index(py)+1} line {line}'.encode(), result.stdout)
+        self.assertIn(f'Unit index {tests.index(php)+1} line 0'.encode(), result.stdout)
+        for private in (b'_test.', method.encode(), b'raw diagnostic'):
+            self.assertNotIn(private, result.stdout)
+        self.assertNotIn(b'Unit index', self.shell(code.replace('raw diagnostic', self.marker)).stdout)
+
     def test_console_and_summary_are_private(self):
         p=self.shell('echo '+self.marker+' >&2\necho "raw diagnostic"\necho '+self.marker+' >> "$GITHUB_STEP_SUMMARY"\nexit 7')
         self.assertEqual(p.returncode,7)
