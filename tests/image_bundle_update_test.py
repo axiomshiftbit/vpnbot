@@ -33,6 +33,9 @@ class BundleUpdaterTests(unittest.TestCase):
             shutil.copy2(ROOT / name, self.root / name)
         (self.root / '.gitignore').write_text('update/*\n!update/update.sh\noverride.env\n')
         (self.root / '.env').write_text('VPNBOT_TAG=dev\nTELEGRAM_API=synthetic.invalid\n')
+        (self.root / 'config/AdGuardHome.yaml').write_text('schema_version: 34\n')
+        (self.root / 'docker-compose.yml').write_text(
+            'services:\n  ng:\n    volumes:\n      - ./logs/nginx_ip_access:/logs/nginx_ip_access\n')
         (self.root / 'config/custom.json').write_text('{"template":1}')
         (self.root / 'makefile').write_text(
             'pull:\n\tpython3 scripts/image_bundle.py ensure\n'
@@ -141,6 +144,8 @@ else:raise SystemExit(2)
         self.assertEqual(self.after, self.git('rev-parse', 'HEAD'))
         self.assertEqual(self.value, bundle.read(self.root / 'update/image-bundle.json'))
         self.assertEqual(self.runtime, (self.root / 'config/custom.json').read_text())
+        self.assertEqual((self.root / 'config/adguard/AdGuardHome.yaml').read_text(), 'schema_version: 34\n')
+        self.assertTrue((self.root / 'logs/nginx_ip_access').is_file())
         self.assertIn('CUSTOM=keep', (self.root / 'override.env').read_text())
         pull = next(i for i, args in enumerate(events) if args[0] == 'compose' and 'pull' in args)
         down = next(i for i, args in enumerate(events) if 'down' in args)

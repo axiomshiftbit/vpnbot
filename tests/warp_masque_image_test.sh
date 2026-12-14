@@ -49,10 +49,21 @@ ok 'account is read'
 
 # Ядро образа принимает оба транспорта и конфиг пробного подключения.
 for alpn in h3 h2; do
-    masque config 1080 "$alpn" > "$tmp/$alpn.json"
+    VPNBOT_HOST_ADDRS="192.0.2.7 2001:db8::7" masque config 1080 "$alpn" > "$tmp/$alpn.json"
     warp-socks run -test -config "$tmp/$alpn.json" 2>&1 | grep -q 'Configuration OK'
-    [ "$(jq -r '.outbounds | length' "$tmp/$alpn.json")" = 1 ]
-    [ "$(jq -r '.outbounds[0].protocol' "$tmp/$alpn.json")" = masque ]
+    # Ровно один сетевой выход. После DNS сначала проверяем запрет адресов,
+    # остаток направляем в туннель. Прямого запасного соединения нет.
+    jq -e '
+        [.outbounds[].protocol] == ["masque","blackhole","loopback"] and
+        [.outbounds[].tag] == ["warp","deny","resolve"] and
+        .outbounds[2].targetStrategy == "ForceIPv4" and
+        .outbounds[2].settings.inboundTag == "resolved" and
+        [.routing.rules[].outboundTag] == ["deny","warp","deny","resolve"] and
+        all(.routing.rules[:3][]; .inboundTag == ["resolved"]) and
+        (.routing.rules[0].ip | contains(["10.0.0.0/8","192.0.2.7","2001:db8::7"])) and
+        .routing.rules[1].ip == ["0.0.0.0/0"] and
+        .routing.rules[3].network == "tcp,udp"
+    ' "$tmp/$alpn.json" >/dev/null
 done
 [ "$(jq -c '.outbounds[0].streamSettings.tlsSettings.alpn' "$tmp/h2.json")" = '["h2"]' ]
 [ "$(jq -c '.outbounds[0].streamSettings.tlsSettings.alpn' "$tmp/h3.json")" = null ]
