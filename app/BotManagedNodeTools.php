@@ -16,6 +16,9 @@ trait BotManagedNodeTools
                 || !is_int($r['record'] ?? null) || $r['record']<0 || $r['record']>18432
                 || !is_string($r['name'] ?? null) || !filter_var($r['name'],FILTER_VALIDATE_DOMAIN,FILTER_FLAG_HOSTNAME)) throw new RuntimeException('Invalid probe');
             $raw='New, '.$r['tls'].",\nALPN protocol: ".$r['alpn']."\n<<< TLS RecordHeader\n17 03 03 ".sprintf('%02x %02x',$r['record']>>8,$r['record']&255);
+            $second = $r['second_record'] ?? 0;
+            if (!is_int($second) || $second < 0 || $second > 18432) throw new RuntimeException('Invalid TLS record');
+            if ($second) $raw .= "\n<<< TLS RecordHeader\n17 03 03 ".sprintf('%02x %02x',$second>>8,$second&255);
             $verdict=self::realityMaskVerdict($raw);
             $lines[]='TLS: <b>'.self::esc($r['tls']).'</b> · ALPN: <b>'.self::esc($r['alpn'] ?: '—').'</b>';
             $lines[]='SNI: <code>'.self::esc($r['name']).'</code>';
@@ -26,6 +29,15 @@ trait BotManagedNodeTools
                     'tls12'=>['ru'=>'❌ Сайт согласовал TLS 1.2. Для REALITY нужен TLS 1.3.', 'en'=>'❌ The site negotiated TLS 1.2. REALITY needs TLS 1.3.'],
                     default=>['ru'=>'⚠️ TLS-запись слишком короткая для новых ядер REALITY. Выберите другой сайт и проверьте соединение.', 'en'=>'⚠️ The TLS record is too short for recent REALITY cores. Select another site and test connectivity.'],
                 });
+                if (!$verdict['cert'] || $verdict['status'] !== 'ok') {
+                    $lines[]=$this->t('ℹ️ ML-DSA — совместимость не подтверждена.', 'ℹ️ ML-DSA compatibility is unconfirmed.');
+                } elseif (self::realityMaskMldsaShort($verdict)) {
+                    $lines[]=$this->t('❌ ML-DSA — запись сертификата слишком короткая. Выберите другой сайт.',
+                        '❌ ML-DSA certificate record is too short. Choose another site.');
+                } else {
+                    $lines[]=$this->t('✅ ML-DSA — размер записи подходит. После изменения проверьте трафик.',
+                        '✅ ML-DSA record size is suitable. Check traffic after changes.');
+                }
             }
             $lines[]=$r['alpn']==='h2' ? $this->t('✅ Согласован ALPN h2.', '✅ ALPN h2 negotiated.') : $this->t('ℹ️ В этой проверке h2 не согласован. Настройки транспорта не изменены.', 'ℹ️ h2 was not negotiated in this probe. Transport settings are unchanged.');
         } catch (Throwable $e) {

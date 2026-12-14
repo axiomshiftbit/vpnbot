@@ -162,7 +162,7 @@ class Runtime:
         context.set_alpn_protocols(['h2', 'http/1.1'])
         incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         session = context.wrap_bio(incoming, outgoing, server_hostname=name)
-        pending, total, record = b'', 0, 0
+        pending, total, records = b'', 0, []
         deadline = time.monotonic()+8
         # Connect to the validated literal: DNS is never resolved a second time.
         with socket.create_connection((address, port), timeout=4, source_address=(source, 0) if source else None) as connection:
@@ -176,7 +176,9 @@ class Runtime:
                     # TLS 1.3 can finish locally with Client Finished still
                     # buffered in the BIO. Deliver it before closing the socket.
                     connection.sendall(outgoing.read())
-                    return {'tls': session.version(), 'alpn': session.selected_alpn_protocol() or '', 'record': record}
+                    return {'tls': session.version(), 'alpn': session.selected_alpn_protocol() or '',
+                            'record': records[0] if records else 0,
+                            'second_record': records[1] if len(records) > 1 else 0}
                 except ssl.SSLWantReadError:
                     remaining = deadline-time.monotonic()
                     if remaining <= 0:
@@ -194,8 +196,8 @@ class Runtime:
                             raise ValueError('TLS record exceeds bounds')
                         if len(pending) < size+5:
                             break
-                        if pending[0] == 23 and not record:
-                            record = size
+                        if pending[0] == 23 and len(records) < 2:
+                            records.append(size)
                         pending = pending[size+5:]
                     incoming.write(data)
 

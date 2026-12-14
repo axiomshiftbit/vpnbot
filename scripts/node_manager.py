@@ -184,6 +184,13 @@ def operation(request):
             raise ValueError('invalid WARP account request')
     elif value is not None:
         raise ValueError('operation takes no parameters')
+    if name in ('configure', 'restore'):
+        # Check new input without making previously stored snapshots unreadable.
+        options = value if name == 'configure' else value['options']
+        reality = options.get('xray', {}).get('reality', {})
+        low, high = reality.get('minClientVer'), reality.get('maxClientVer')
+        if low and high and tuple(map(int, low.split('.'))) > tuple(map(int, high.split('.'))):
+            raise ValueError('inverted Reality version range')
     result = {'operation': name, 'value': value}
     if 'generation' in request:
         if not isinstance(request['generation'], str) or not state.GENERATION.fullmatch(request['generation']):

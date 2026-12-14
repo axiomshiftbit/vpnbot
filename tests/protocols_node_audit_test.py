@@ -21,6 +21,16 @@ class RealityBounds(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.reality(**{field: '26.0.256'})
 
+    def test_version_order_checked_for_requested_changes(self):
+        from node_manager import operation
+        def proposal(low, high):
+            xray = {'reality': {'minClientVer':low, 'maxClientVer':high}}
+            return operation({'operation':'configure', 'value':OPTIONS | {'transport':'reality', 'xray':xray}})
+        with self.assertRaises(ValueError):
+            proposal('1.10.0', '1.9.255')
+        for upper in ('1.10.0', '2.0.0', ''):
+            proposal('1.10.0', upper)
+
     def test_spider_path_gets_leading_slash_and_controller_length(self):
         self.assertEqual(self.reality(spiderX='docs')['spiderX'], '/docs')
         self.assertEqual(self.reality(spiderX='/' + 'a' * 255)['spiderX'], '/' + 'a' * 255)

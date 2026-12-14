@@ -27,4 +27,12 @@ foreach(['ru','en'] as $language)foreach(['reality','domains'] as $group){
     $bot->click('/nodeTls aabbccdd '.$group);
     if($bot->events || str_contains(end($bot->screens)[0],'✅'))throw new RuntimeException('Busy node probed or reported success');
 }
+foreach ([[36, 1700, '❌'], [36, 6600, '✅'], [3600, 0, '❌'], [3800, 0, '✅'], [36, null, 'ℹ️']] as [$size,$second,$mark]) {
+    $b = new NodeTlsDispatchFixture();
+    $b->showSetting('reality');
+    $b->reply['record']=$size;
+    if ($second !== null) $b->reply['second_record']=$second;
+    $b->click('/nodeTls aabbccdd reality');
+    if (!str_contains(end($b->screens)[0], $mark.' ML-DSA')) throw new RuntimeException('ML-DSA verdict missing');
+}
 echo "PASS $checks TLS probe buttons, truthful result and menu return\n";

@@ -23618,6 +23618,13 @@ DNS-over-HTTPS with IP:
         return true;
     }
 
+    private static function realityVersionsOrdered(string $low, string $high): bool
+    {
+        if ($low === '' || $high === '') return true;
+        $parts = static fn(string $v) => array_pad(array_map('intval', explode('.', $v)), 3, 0);
+        return $parts($low) <= $parts($high);
+    }
+
     // Пустое значение — spiderX не задан. Иначе тот же формат, что принимают
     // нода (scripts/node_xray.py) и импорт ссылки узла (ExitNodeLink).
     public static function spiderXValid(string $value): bool
@@ -24165,6 +24172,11 @@ DNS-over-HTTPS with IP:
         $refusal = match (true) {
             in_array($field, ['r_minClientVer', 'r_maxClientVer'], true) && !$this->isDefaultValue($val)
                 && !self::realityClientVersionValid($val) => $this->t('Версия клиента — от одного до трёх чисел 0–255 через точку, например 1.8.0.', 'A client version is one to three numbers 0–255 separated by dots, e.g. 1.8.0.'),
+            in_array($field, ['r_minClientVer', 'r_maxClientVer'], true) && !$this->isDefaultValue($val)
+                && !self::realityVersionsOrdered(
+                    $field === 'r_minClientVer' ? $val : (string) ($p['reality']['minClientVer'] ?? ''),
+                    $field === 'r_maxClientVer' ? $val : (string) ($p['reality']['maxClientVer'] ?? '')
+                ) => $this->t('Минимальная версия клиента выше максимальной.', 'Minimum client version exceeds maximum.'),
             $field === 'r_xver' && !$this->isDefaultValue($val) && !preg_match('~^[0-2]$~D', $val) => $this->t('xver — 0, 1 или 2.', 'xver is 0, 1 or 2.'),
             $field === 'r_spiderX' && !self::spiderXValid($this->normalizeSpiderXValue($val)) => $this->t('spiderX — путь из печатных символов ASCII, не длиннее 256 вместе с начальным /.', 'spiderX is a path of printable ASCII characters, at most 256 including the leading /.'),
             in_array($field, ['fragment_packets', 'fragment_length', 'fragment_interval', 'fragment_maxSplit'], true)

@@ -189,7 +189,16 @@ foreach (['r_minClientVer' => ['256.0.0', '1.2.3.4', 'v1.2.3'], 'r_maxClientVer'
         $check($b->p === $before && $b->restarts === $restarts && count($b->sent) === 1, "R4/R5: $field=$value отклоняется с сообщением");
     }
 }
+$b->saveDpi('1.10', 'r_minClientVer');
+$before = $b->p;
+$restarts = $b->restarts;
+$b->saveDpi('1.9.255', 'r_maxClientVer');
+$check($b->p === $before && $b->restarts === $restarts, 'Reject inverted versions before restart');
+$b->saveDpi('1.10.0', 'r_maxClientVer');
+$check($b->p['reality']['maxClientVer'] === '1.10.0', 'Equal padded versions are valid');
+$b->saveDpi('default', 'r_maxClientVer');
 foreach (['r_minClientVer' => '255.255.255', 'r_maxClientVer' => '1.8', 'r_xver' => '2', 'r_spiderX' => 'docs/a b'] as $field => $value) {
+    if ($field === 'r_maxClientVer') $b->saveDpi('default', 'r_minClientVer');
     $b->sent = [];
     $b->saveDpi($value, $field);
     $key = substr($field, 2);

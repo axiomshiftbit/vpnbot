@@ -72,6 +72,7 @@ class NodeTlsProbe(unittest.TestCase):
                             result=Runtime.probe_tls('127.0.0.1',server.getsockname()[1],name)
                             self.assertEqual(result['alpn'],protocols[0] if protocols else '');self.assertEqual(result['tls'],'TLSv1.3' if version==ssl.TLSVersion.TLSv1_3 else 'TLSv1.2')
                             if version==ssl.TLSVersion.TLSv1_3:self.assertGreaterEqual(result['record'],27 if protocols else 17)
+                            if version==ssl.TLSVersion.TLSv1_3:self.assertGreater(result['second_record'], 100)
                         else:
                             with self.assertRaises(ssl.SSLCertVerificationError):Runtime.probe_tls('127.0.0.1',server.getsockname()[1],name)
                     thread.join(timeout=6);self.assertFalse(thread.is_alive())
