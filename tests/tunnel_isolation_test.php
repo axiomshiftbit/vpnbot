@@ -43,4 +43,24 @@ isolationCheck(!str_contains(json_encode($c), '192.0.2.32'), 'Retire previous ad
 $legacy = "http {\n    server {\n        listen 10443 ssl;\n        ssl_certificate_key /certs/local;\n    }\n}\n";
 $prepared = Bot::nginxInternalGuard($legacy);
 isolationCheck(str_contains($prepared,'if ($vpnbot_internal_denied)') && Bot::nginxInternalGuard($prepared) === $prepared, 'Internal TLS access');
+$oldMap = <<<'NGINX'
+        ~^10443\|[^|]+\|/dns-query[0-9a-zA-Z]*(/|$) 0;
+        ~^10443\|[^|]+\|/$ 0;
+NGINX;
+$strictMap = <<<'NGINX'
+        ~^10443\|10\.10\.0\.9\|/dns-query[0-9a-zA-Z]*(/|$) 0;
+        ~^10443\|10\.10\.0\.(22|25)\|/$ 0;
+NGINX;
+isolationCheck(str_contains($prepared, $strictMap), 'Only DNS from Xray, cover page from AnyTLS and ShadowTLS');
+$previous = str_replace($strictMap, $oldMap, $prepared);
+isolationCheck($previous !== $prepared && Bot::nginxInternalGuard($previous) === $prepared, 'Upgrade the previous internal map');
+foreach (['nginx.conf', 'nginx_default.conf'] as $file) {
+    $text = file_get_contents(__DIR__.'/../config/'.$file);
+    isolationCheck(str_contains($text, $strictMap), $file.' internal sources');
+    $deny = 'if ($server_port = 10443) { return 403; }';
+    foreach ([$text, preg_replace('/^    # ?/m', '', $text)] as $variant) {
+        $old = preg_replace('/^[ \t#]*'.preg_quote($deny, '/').'\R/m', '', $variant);
+        isolationCheck($old !== $variant && Bot::nginxInternalGuard($old) === $variant, $file.' TeleMT internal guard');
+    }
+}
 echo "OK\n";

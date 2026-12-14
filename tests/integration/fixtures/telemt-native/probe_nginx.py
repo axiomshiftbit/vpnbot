@@ -18,6 +18,11 @@ for template in ['nginx_default.conf','nginx.conf']:
  config=f'error_log {r}/error.log; pid {r}/nginx.pid; events {{ worker_connections 128; }} http {{ access_log {r}/access.log; map $http_upgrade $connection_upgrade {{default upgrade; "" "";}}\n'
  for name in ['client_body','proxy','fastcgi','uwsgi','scgi']:config+=f'{name}_temp_path {r}/{name};\n'
  (r/'nginx.conf').write_text(config+block+'\n}')
+ # Вставляем в HTTP-контекст ту же карту доступа, что и в полном шаблоне.
+ site=r/'nginx.conf'
+ guard=re.search(r'^    map [^\n]+ \$vpnbot_internal_denied \{.*?^    \}',(SOURCE/'config'/template).read_text(),re.M|re.S).group(0)
+ check(template+'/internal_guard', 'if ($vpnbot_internal_denied) { return 403; }' in block)
+ site.write_text(site.read_text().replace('http {','http {\n'+guard+'\n',1))
  marker='SYNTHETIC_BRIDGE_QUOTA_AUDIT_ONLY'
  def request(method='GET',body=None):
   client=relay.TLSConn(p.HOST,front,timeout=5,context=c.tlscontext)

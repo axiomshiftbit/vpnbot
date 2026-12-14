@@ -444,22 +444,33 @@ NGINX;
         if (!preg_match('~^http[ \t]*\{[ \t]*\r?$~m', $text)) return $text;
         // The internal TLS listener also serves protocol handshakes. Only
         // the control plane can use it for the management and subscription UI.
-        if (!str_contains($text, '$vpnbot_internal_denied {')) {
-            $map = <<<'NGINX'
+        $map = <<<'NGINX'
     map "$server_port|$realip_remote_addr|$uri" $vpnbot_internal_denied {
         default 0;
         ~^10443\|10\.10\.0\.(7|15)\| 0;
-        ~^10443\|[^|]+\|/dns-query[0-9a-zA-Z]*(/|$) 0;
-        ~^10443\|[^|]+\|/$ 0;
+        ~^10443\|10\.10\.0\.9\|/dns-query[0-9a-zA-Z]*(/|$) 0;
+        ~^10443\|10\.10\.0\.(22|25)\|/$ 0;
         ~^10443\| 1;
     }
 
 NGINX;
+        if (str_contains($text, '$vpnbot_internal_denied {')) {
+            // Only migrate the two old wildcard entries. Keep custom rules.
+            $text = str_replace(
+                ['~^10443\|[^|]+\|/dns-query', '~^10443\|[^|]+\|/$ 0;'],
+                ['~^10443\|10\.10\.0\.9\|/dns-query', '~^10443\|10\.10\.0\.(22|25)\|/$ 0;'],
+                $text
+            );
+        } else {
             $after = str_contains($text, 'zone=vpnbot_decoy_total:')
                 ? '~^[ \t]*limit_req_zone .*zone=vpnbot_decoy_total:[^\n]*\n~m'
                 : '~^http[ \t]*\{[ \t]*\r?\n~m';
             $text = (string) preg_replace_callback($after, static fn($m) => $m[0] . $map, $text, 1);
         }
+        // Upgraded TeleMT virtual hosts may have inherited the internal TLS
+        // listener. A DNS path must never be forwarded to the TeleMT backend.
+        $text = (string) preg_replace_callback('~^([ \t#]*location / \{[ \t]*\r?\n)([ \t#]*)(proxy_pass http://telemt_web;)~m',
+            static fn($m) => $m[1] . $m[2] . 'if ($server_port = 10443) { return 403; }' . "\n" . $m[2] . $m[3], $text);
         // Restrict the TLS server as a whole. The map leaves public ports unchanged.
         return (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)ssl_certificate_key [^;\r\n]*;[ \t]*\r?\n(?![ \t#]*if \(\$vpnbot_internal_denied\))~m',
             static fn($m) => $m[0] . $m[1] . 'if ($vpnbot_internal_denied) { return 403; }' . "\n", $text);
