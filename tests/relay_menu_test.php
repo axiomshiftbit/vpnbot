@@ -202,6 +202,18 @@ foreach (['ru', 'en'] as $lang) {
     $before = $bot->naiveSync;
     $bot->setRelayNpAddress('np.alias.example.test', $name);
     rmCheck($bot->conf['relays'][$name]['np_address'] === 'np.alias.example.test' && $bot->naiveSync === $before + 1, "$lang: адрес Naive и маршрут SNI");
+    $bot->conf['domain'] = 'origin.example.test';
+    $bot->conf['naive'] = ['user' => 'fixture', 'pass' => 'fixture'];
+    foreach (['192.0.2.1', 'Origin.Example.Test', 'bad..alias.example.test'] as $host) {
+        $bot->setRelayNpAddress($host, $name);
+        $bot->npRelaySub($name);
+        rmCheck(!str_contains($bot->screen[0], 'https://') && str_contains($bot->screen[0], 'SNI'),
+            "$lang: нет ссылки Naive без маршрута SNI");
+    }
+    $bot->setRelayNpAddress('np.alias.example.test', $name);
+    $bot->npRelaySub($name);
+    rmCheck(str_contains($bot->screen[0], '@np.alias.example.test'), "$lang: маршрут Naive работает");
+    unset($bot->conf['naive'], $bot->conf['domain']);
     $bot->setRelayNpPort('70000', $name);
     rmCheck(!isset($bot->conf['relays'][$name]['np_port']) && str_contains($bot->screen[0], '⚠️'), "$lang: порт Naive вне диапазона отклонён");
     $bot->setRelayNpPort('9443', $name);

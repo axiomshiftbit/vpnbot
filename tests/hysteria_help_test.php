@@ -116,9 +116,9 @@ try {
     $check(!isset($b->conf['hysteria_hop']), 'смена портов выключается ответом 0');
     $b->chHyHop(' 20000-20100 ');
     $check($b->conf['hysteria_hop'] === '20000-20100', 'диапазон по-прежнему принимается');
-    foreach (['00', '0-0', '-', 'off', '70000', '5-1'] as $bad) {
+    foreach (['00', '0-0', '-', 'off', '70000', '5-1', ' ', ',', '123,,456', '123,', ',456'] as $bad) {
         $b->chHyHop($bad);
-        $check($b->conf['hysteria_hop'] === '20000-20100', "«{$bad}» не выключает и не портит смену портов");
+        $check(($b->conf['hysteria_hop'] ?? null) === '20000-20100', "«{$bad}» не выключает и не портит смену портов");
     }
     $b->conf['hysteria_sni'] = 'decoy.example';
     $b->chHySNI('0');

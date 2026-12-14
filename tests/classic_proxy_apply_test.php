@@ -16,9 +16,10 @@ class ClassicApplyBot extends Bot {
     }
     public function menu($type=false,$arg=false,$return=false){$this->menus++;}
     public function dnstt($update=false){$this->menus++;}
-    public function protocolModuleEnabled(string $name):bool{return in_array($name,['ss','proxy','dnstt'],true);}
+    public function protocolModuleEnabled(string $name):bool{return in_array($name,['ss','proxy','dnstt','wp'],true);}
     public function sshHostKeyRememberDnstt():void{}
-    public function warpSocksAllowSS(bool $on):bool{return true;}
+    public bool $warpAllowed=false;
+    public function warpSocksAllowSS(bool $on):bool{$this->warpAllowed=$on;return true;}
     public function warpStatus(){return 'on';}
     public function ssWarpUrl():string{return 'socks5://127.0.0.1:1080';}
     public function getSSLocalConfig(){
@@ -132,6 +133,14 @@ try{
     classicInvoke(fn()=>$b->withShadowsocksLock(fn()=>throw new RuntimeException('synthetic nested failure')));
     $held=classicInvoke(fn()=>$b->withShadowsocksLock(function()use($root){$h=fopen("$root/.lock.shadowsocks",'c');$free=flock($h,LOCK_EX|LOCK_NB);fclose($h);return !$free;}));
     $check($held,'SS exception resets depth and next operation acquires actual lock');
+    foreach([false,true] as $on) foreach(['stop-ssserver','write-server','start-ssserver'] as $fault){
+        $b=$seed();
+        if($on)$check(classicInvoke(fn()=>$b->ssWarp()) && $b->warpAllowed, 'SS WARP enabled before fault');
+        $before=file_get_contents("$root/ssserver.json");
+        $b->fault=$fault;
+        $check(!classicInvoke(fn()=>$b->ssWarp()), "SS WARP $fault rejected");
+        $check($b->warpAllowed===$on && file_get_contents("$root/ssserver.json")===$before, "SS WARP $fault preserves ACL and file");
+    }
     foreach(['ssh','missing-helper','bad-marker','stop-ssserver','stop-sslocal','start-ssserver','start-sslocal','write-server','write-local']as$fault){
         $b=$seed();$b->fault=$fault;$before=[];$inodes=[];foreach(['ssserver','sslocal']as$n){$before[$n]=file_get_contents("$root/$n.json");$inodes[$n]=fileinode("$root/$n.json");}
         $check(!classicInvoke(fn()=>$b->sspwdch('synthetic-new')),"SS $fault returns failure");$check($b->menus===0,"SS $fault does not show success menu");
@@ -177,7 +186,12 @@ try{
         if($backup->getNumberOfParameters()===1)return $backup->invoke($b,$sections);
         $ok=true;foreach($sections as$key=>$value)if(!$backup->invoke($b,$key,$value))$ok=false;return $ok;
     };
+    $configs['ss']['outbound_proxy']=$b->ssWarpUrl();
+    $b->fault='stop-ssserver';
+    $check(!classicInvoke(fn()=>$applyBackup($configs)) && !$b->warpAllowed,'SS backup stop failure revokes newly added ACL');
+    $b->fault='';
     $check(!classicInvoke(fn()=>$applyBackup($configs)),'SS backup rejected second service propagates failure');
+    $check(!$b->warpAllowed,'SS backup rollback revokes newly added ACL');
     foreach($before as$n=>$raw){$check(file_get_contents("$root/$n.json")===$raw,"SS backup pair rollback restores $n");$check(file_get_contents("$root/runtime-$n")===hash('sha256','synthetic-old'),"SS backup explicitly restores old $n generation");}
     foreach(['ss','sl']as$only){$b=$seed();$cfg=json_decode(file_get_contents("$root/".($only==='ss'?'ssserver':'sslocal').'.json'),true);$cfg['password']='synthetic-restored';
         $ok=$backup->getNumberOfParameters()===1?$backup->invoke($b,[$only=>$cfg]):$backup->invoke($b,$only,$cfg);

@@ -79,6 +79,11 @@ trait BotProtocolOptions
             if ($rule[0] === 'object') throw new InvalidArgumentException($this->t('Выберите параметр', 'Choose a parameter'));
             $input = trim((string) $input);
             if (strlen($input) > 16384) throw new InvalidArgumentException($this->t('Слишком большое значение', 'The value is too large'));
+            // Associative decoding collapses {} and numeric-key objects into lists.
+            if ((in_array($rule[0], ['list', 'padding'], true) && !str_starts_with($input, '['))
+                || ($rule[0] === 'hosts' && !str_starts_with($input, '{'))) {
+                throw new InvalidArgumentException(ProtocolOptions::describe($rule));
+            }
             if (in_array($rule[0], ['text', 'duration', 'hostname', 'ip', 'pin', 'hex', 'rotation'], true)) $value = $input;
             else $value = json_decode($input, true, 16, JSON_THROW_ON_ERROR);
             if ($value === null) throw new InvalidArgumentException($this->t('Для удаления используйте кнопку «Сбросить»', 'Use the Reset button to delete'));

@@ -5946,24 +5946,20 @@ class Bot
             && (bool) preg_match('#^[A-Za-z0-9._~!$&\'()*+,;=:@%-]+$#D', $v);
     }
 
-    // Есть ли смысл показывать ссылку naive: пока креды пустые/негодные,
-    // restartNaive пишет в Caddyfile плейсхолдер, а start_np.sh по нему гасит
-    // caddy — ссылка вела бы в никуда. CHANGEME проверяем отдельно: формально
-    // он валиден (naiveCredOk), но это ровно то значение, по которому гард в
-    // start_np.sh не поднимает сервис.
+    // Обе заглушки блокируют запуск в service_daemon.sh.
+    private static function naiveAuthOk($user, $pass): bool
+    {
+        return self::naiveCredOk($user) && self::naiveCredOk($pass)
+            && !($user === 'CHANGEME' && $pass === 'CHANGEME')
+            && !($user === '_' && $pass === '__');
+    }
+
     public static function naiveReady($pac): bool
     {
-        $user = $pac['naive']['user'] ?? null;
-        $pass = $pac['naive']['pass'] ?? null;
-        // Домен обязателен наравне с кредами: клиент naive берёт SNI из хоста
-        // ссылки и проверяет по нему сертификат. Без домена linkNaive() собирал
-        // «https://user:pass@<hash>.» — ссылку, которая не работает нигде, а
-        // проверка кредов её пропускала.
-        if (empty($pac['domain'])) {
-            return false;
-        }
-        return self::naiveCredOk($user) && self::naiveCredOk($pass)
-            && !($user === 'CHANGEME' && $pass === 'CHANGEME');
+        // Без явной метки getHashSubdomain создаёт её при первом обращении.
+        return !empty($pac['domain'])
+            && (!isset($pac['np_domain']) || self::isSubdomainLabel($pac['np_domain']))
+            && self::naiveAuthOk($pac['naive']['user'] ?? null, $pac['naive']['pass'] ?? null);
     }
 
     public static function migrateNaiveAcl(string $conf): string
@@ -6013,8 +6009,7 @@ class Bot
         // Плейсхолдер — то же значение, что в шаблоне config/Caddyfile: пока
         // креды не заданы, caddy не должен подниматься (тот же гард в
         // start_np.sh), иначе сервис работает с угадываемым паролем.
-        $ok = self::naiveCredOk($user) && self::naiveCredOk($pass)
-            && !($user === 'CHANGEME' && $pass === 'CHANGEME');
+        $ok = self::naiveAuthOk($user, $pass) && $this->getHashSubdomain('np') !== '';
         // preg_replace_callback, а не preg_replace: user/pass идут в замену как
         // литералы (иначе `$`/`\` в пароле трактуются как backreference).
         $t = preg_replace_callback(
@@ -6031,7 +6026,7 @@ class Bot
 
             return false;
         }
-        if (!$ok || empty($this->getHashSubdomain('np'))) {
+        if (!$ok) {
             // Пока реквизиты неполные или нет поддомена, Naive выключен: заглушка
             // отзывает прежний пароль (start_np.sh по ней caddy не поднимает), а
             // служба останавливается. null — выключено намеренно, false — отказ.
@@ -6479,10 +6474,7 @@ class Bot
     public function normalizeHyHop(string $s)
     {
         $s = trim($s);
-        if ($s === '') {
-            return '';
-        }
-        $tokens = preg_split('~\s*,\s*~', $s, -1, PREG_SPLIT_NO_EMPTY);
+        $tokens = preg_split('~\s*,\s*~', $s);
         $out    = [];
         foreach ($tokens as $t) {
             if (preg_match('~^(\d{1,5})-(\d{1,5})$~', $t, $m)) {
@@ -6879,9 +6871,14 @@ NFT;
         }
         // No destructive operation until the whole local candidate is valid.
         if (isset($configs['ss']) && self::ssWarpOn($configs['ss']) && !$this->warpSocksAllowSS(true)) return false;
+        $undoWarp = $restorePrevious && isset($configs['ss']) && self::ssWarpOn($configs['ss'])
+            && !self::ssWarpOn((array) json_decode($before[$files['ss']] ?? 'null', true));
         $stopped = true;
         foreach ($services as $container => $binary) if (!$this->controlContainerService($container, $binary, 'stop')) $stopped = false;
-        if (!$stopped) return false;
+        if (!$stopped) {
+            if ($undoWarp && !$this->warpSocksAllowSS(false)) throw new RuntimeException('Shadowsocks ACL rollback failed');
+            return false;
+        }
         try {
             foreach ($bodies as $file => $body) if (!$this->backupWriteInPlace($file, $body)) throw new RuntimeException('Shadowsocks write failed');
             if (isset($configs['ss']) && !self::ssWarpOn($configs['ss']) && $this->protocolModuleEnabled('wp')) {
@@ -6896,6 +6893,7 @@ NFT;
             foreach ($before as $file => $raw) {
                 if (!($raw === null ? (!file_exists($file) || @unlink($file)) : $this->backupWriteInPlace($file, $raw))) $safe = false;
             }
+            if ($undoWarp && !$this->warpSocksAllowSS(false)) $safe = false;
             // Import may restore its previous working generation. Credential
             // rotation never automatically starts the old credentials again.
             if ($restorePrevious && $safe) {
@@ -7480,9 +7478,9 @@ NFT;
 
             return $this->menu('ss');
         }
-        if (self::ssWarpOn($c)) {
+        $wasOn = self::ssWarpOn($c);
+        if ($wasOn) {
             unset($c[self::SS_WARP_KEY]);
-            $this->warpSocksAllowSS(false);
         } else {
             // Проба стоит одного ssh, а цена ошибки — весь TCP через SS: пока
             // прокси не отвечает, ядро не откатывается на direct (см. коммент
@@ -7511,7 +7509,17 @@ NFT;
             }
             $c[self::SS_WARP_KEY] = $this->ssWarpUrl();
         }
-        if (!$this->applyShadowsocksConfigsLocked(['ss' => $c])) {
+        // При отказе служба оставляет прежний файл. Правило доступа WARP
+        // тоже должно соответствовать ему, в том числе при отказе остановки.
+        $applied = false;
+        try {
+            $applied = $this->applyShadowsocksConfigsLocked(['ss' => $c]);
+        } finally {
+            if (!$applied && !$this->warpSocksAllowSS($wasOn)) {
+                throw new RuntimeException($this->t('Не подтверждён возврат правила WARP для Shadowsocks', 'Shadowsocks WARP rule rollback is unconfirmed'));
+            }
+        }
+        if (!$applied) {
             throw new RuntimeException($this->t('Не удалось применить Shadowsocks', 'Could not apply Shadowsocks'));
         }
         $this->menu('ss');
@@ -14350,9 +14358,7 @@ NFT;
         // Адрес принят, но в map не попал (голый IP / основной домен) — молча
         // отдать нерабочую ссылку хуже, чем сказать об этом сразу.
         $notice = '';
-        if ($addr !== ''
-            && !in_array($addr, self::naiveSniHosts($this->getHashSubdomain('np'), $domain, $c), true)
-        ) {
+        if ($addr !== '' && !self::naiveRelayHost($addr, $domain)) {
             $notice = '⚠️ ' . $this->i18n('naive relay sni skipped');
         }
         $this->relayChannel('np', $name, $notice);
@@ -29311,7 +29317,8 @@ DNS-over-HTTPS with IP:
         }
         // Пока креды плейсхолдерные/пустые, caddy не поднят (гард в
         // start_np.sh) — ссылку отдавать нечего.
-        $link = self::naiveReady($pac) ? $this->linkNaive($relay) : '';
+        $routed = self::naiveRelayHost((string) $relay['np_address'], (string) ($pac['domain'] ?? ''));
+        $link = $routed && self::naiveReady($pac) ? $this->linkNaive($relay) : '';
 
         $text[] = "Menu -> NaiveProxy -> " . $this->i18n('relay') . " -> <b>$name</b> ({$relay['np_address']})";
         if (($hl = $this->relayHealthLabel("np:$name", true)) !== '') {
@@ -29323,7 +29330,7 @@ DNS-over-HTTPS with IP:
         $text[] = $this->i18n('naive relay short');
         $text[] = $link !== ''
             ? "\n<code>" . htmlspecialchars($link, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</code>'
-            : "\n" . $this->i18n('naive no link');
+            : "\n" . $this->i18n($routed ? 'naive no link' : 'naive relay sni skipped');
 
         $data[] = $this->menuHelpButton('naive_relay', (string) $name);
         $data[] = [
@@ -37423,21 +37430,27 @@ DNS-over-HTTPS with IP:
     // чтобы её можно было прогнать тестами без инстанса.
     public static function naiveSniHosts(string $sub, string $domain, array $conf): array
     {
+        // Nginx сравнивает строки map без учёта регистра.
         $hosts = [];
         if ($sub !== '' && $domain !== '') {
-            $hosts[] = "$sub.$domain";
+            $hosts[] = strtolower("$sub.$domain");
         }
-        $main = trim((string) ($conf['domain'] ?? ''));
+        $main = trim((string) ($conf['domain'] ?? $domain));
         foreach ($conf['relays'] ?? [] as $r) {
             $h = trim((string) ($r['np_address'] ?? ''));
-            if ($h === '' || $h === $main || filter_var($h, FILTER_VALIDATE_IP)) {
-                continue;
-            }
-            if (preg_match('~^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$~', $h)) {
-                $hosts[] = $h;
+            if (self::naiveRelayHost($h, $main)) {
+                $hosts[] = strtolower($h);
             }
         }
         return array_values(array_unique($hosts));
+    }
+
+    private static function naiveRelayHost(string $host, string $main): bool
+    {
+        return strcasecmp($host, $main) !== 0
+            && !filter_var($host, FILTER_VALIDATE_IP)
+            && filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
+            && !str_ends_with($host, '.');
     }
 
     public function setUpstreamDomainNaive($domain)
@@ -41889,7 +41902,7 @@ DNS-over-HTTPS with IP:
         // Разбираем поблочно. Один ленивый шаблон через весь файл склеивал
         // username одного клиента с password следующего, если в блоке не
         // хватало поля (последствие ручной правки credentials.toml).
-        foreach (preg_split('~^[ \t]*\[\[client\]\][ \t]*$~m', $data) as $block) {
+        foreach (preg_split('~^[ \t]*\[\[client\]\][ \t]*(?:#[^\r\n]*)?\r?$~m', $data) as $block) {
             if (!preg_match('~^[ \t]*username[ \t]*=[ \t]*"((?:[^"\\\\]|\\\\.)*)"~m', $block, $u)) {
                 continue;
             }

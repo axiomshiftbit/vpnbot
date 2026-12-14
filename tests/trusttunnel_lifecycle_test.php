@@ -26,6 +26,13 @@ $root = sys_get_temp_dir() . '/vpnbot-tt-lifecycle-' . bin2hex(random_bytes(6));
 $failures=[]; $check=static function ($ok,$name) use (&$failures) {if (!$ok) $failures[]=$name;};
 try {
     $bot=new TtLifecycleBot($root); touch("$root/vpn.toml"); touch("$root/rules.toml");
+    foreach (["\r", ' # note'] as $suffix) {
+        $bot->writeTtCredentials(['alice'=>'original', 'bob'=>'second']);
+        $path = "$root/credentials.toml";
+        file_put_contents($path, str_replace('[[client]]', '[[client]]' . $suffix, file_get_contents($path)));
+        $bot->chttpass('updated', 'alice');
+        $check($bot->getClientsTt() === ['alice'=>'updated', 'bob'=>'second'], 'Правка сохраняет второго клиента при CRLF или комментарии в заголовке');
+    }
     $bot->writeTtCredentials(['alice'=>'original']); clearstatcache();
     $check((fileperms("$root/credentials.toml") & 0777) === 0600, 'Реквизиты доступны только владельцу');
     $original=file_get_contents("$root/credentials.toml") . "# preserved administrator comment\n";

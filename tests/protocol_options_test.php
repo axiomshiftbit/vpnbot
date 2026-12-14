@@ -158,6 +158,17 @@ try {
             $store->configureOption($path, null);
         }
         if ($protocol === 'masque') continue; // Native MASQUE schema and exports: masque_test.php.
+        $wrongShape = match ($protocol) {
+            'anytls' => ['client.alpn' => '{}', 'server.padding_scheme' => '{"0":"stop=1","1":"0=20-20"}'],
+            'tuic' => ['client.alpn' => '{"0":"h3"}'],
+            'mieru' => ['server.dns.hosts' => '[]', 'client.trafficPattern.nonce.customHexStrings' => '{"0":"01"}'],
+            default => [],
+        };
+        foreach ($wrongShape as $path => $json) {
+            $before = $store->read();
+            $bot->protocolOptionReply($json, $protocol, $path);
+            optCheck($store->read() === $before, "$protocol: неверная форма JSON не меняет $path");
+        }
         $conflicts = match ($protocol) {
             'anytls' => [
                 ['server' => ['tls' => ['min_version' => '1.3']], 'singbox' => ['tls' => ['max_version' => '1.2']]],

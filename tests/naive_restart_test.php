@@ -17,7 +17,8 @@ class NaiveRestartBot extends Bot
         if ($this->slow) { touch("$this->root/old-read"); usleep(300000); }
         return $conf;
     }
-    public function getHashSubdomain($type) { return 'naive'; }
+    public string $sub = 'naive';
+    public function getHashSubdomain($type) { return $this->sub; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) {
         $lock = fopen("$this->root/$name.lock", 'c'); flock($lock, LOCK_EX);
         try { return $fn(); } finally { flock($lock, LOCK_UN); fclose($lock); }
@@ -86,6 +87,15 @@ try {
     try { $b->chnplogin('fresh2'); } catch (RuntimeException $e) { $error = $e; }
     $check($error !== null, 'Неполные реквизиты: неподтверждённая остановка остаётся видимой ошибкой');
     $b->failStop = false;
+
+    $b->setPacConf(['domain' => 'vpn.example.test', 'naive' => ['user' => '_', 'pass' => '__']]);
+    $check($b->restartNaive() === null && !is_file("$root/active"), 'Старая заглушка также останавливает Caddy');
+    $b->setPacConf(['domain' => 'vpn.example.test', 'naive' => ['user' => 'before', 'pass' => 'latest']]);
+    $b->sub = '';
+    $check($b->restartNaive() === null && str_contains(file_get_contents("$root/Caddyfile"), 'basic_auth CHANGEME CHANGEME'),
+        'При пустом поддомене конфиг сохраняет заглушку и после перезапуска контейнера');
+    $b->sub = 'naive';
+
     $b->setPacConf(['domain' => 'vpn.example.test', 'naive' => ['user' => 'before', 'pass' => 'latest']]);
     file_put_contents("$root/Caddyfile", "forward_proxy {\n    hide_ip\n}\n"); $b->commands = [];
     $check($b->restartNaive() === false && !$b->commands,

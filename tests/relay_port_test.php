@@ -170,6 +170,9 @@ $conf = [
         'r4' => ['np_address' => 'example.com'],                // основной домен
         'r5' => ['np_address' => '  np2.alias.com  '],          // хвостовые пробелы
         'r6' => ['np_address' => 'bad host!'],                  // мусор
+        'case' => ['np_address' => 'NP1.ALIAS.COM'],
+        'primary' => ['np_address' => 'ExAmPle.com'],
+        'invalid' => ['np_address' => 'bad..alias.com'],
         'r7' => ['np_address' => 'np1.alias.com'],              // дубль r1
     ],
 ];
@@ -211,6 +214,9 @@ if ($tpl !== false) {
 $np = fn(array $extra) => ['domain' => 'example.com'] + $extra;
 rpAssert(Bot::naiveReady($np(['naive' => ['user' => 'u', 'pass' => 'p']])) === true, 'обычные креды');
 rpAssert(Bot::naiveReady(['naive' => ['user' => 'u', 'pass' => 'p']]) === false, 'без домена ссылки нет');
+rpAssert(!Bot::naiveReady($np(['naive' => ['user' => '_', 'pass' => '__']])), 'старая заглушка не даёт ссылку');
+rpAssert(!Bot::naiveReady($np(['np_domain' => 'bad.name', 'naive' => ['user' => 'u', 'pass' => 'p']])),
+    'ошибочный поддомен отключает ссылку');
 rpAssert(Bot::naiveReady($np([])) === false, 'нет секции naive — ссылки нет');
 rpAssert(Bot::naiveReady($np(['naive' => ['user' => 'u', 'pass' => '']])) === false, 'пустой пароль');
 rpAssert(Bot::naiveReady($np(['naive' => ['user' => 'a b', 'pass' => 'p']])) === false,
