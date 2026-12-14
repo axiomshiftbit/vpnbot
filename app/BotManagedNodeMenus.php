@@ -154,11 +154,12 @@ trait BotManagedNodeMenus
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n\n", $text), $data);
     }
 
-    public function managedNodeField(string $id, string $path): void
+    public function managedNodeField(string $id, string $path, bool $download = false): void
     {
         $node = $this->managedNodes()[$id] ?? null;
         $field = ManagedNodeFields::all()[$path] ?? null;
         if (!$node || !$node['connected'] || !$field || ($path === 'warp_mode' && empty($node['status']['warp_egress']))) return;
+        if ($download && !in_array($path, ['xray.dpi.noise.list', 'xray.finalmask.noise.list'], true)) return;
         if ($node['job']) { $this->managedNodeMenu($id, $this->t('Дождитесь завершения текущего изменения.', 'Wait for the current change to finish.')); return; }
         if ($path === 'vpn_sources') { $this->managedNodeVpnSourcesMenu($id); return; }
         $options = $node['draft'] ?? $node['status']['options'] ?? [];
@@ -181,9 +182,25 @@ trait BotManagedNodeMenus
         if ($path === 'domain') $data[] = [['text' => $this->t('🌐 Домен nip.io по IP ноды', '🌐 nip.io domain from node IP'), 'callback_data' => "/nodeDomain $id auto"]];
         $data[] = [['text' => $this->i18n('back'), 'callback_data' => "/nodeSettings $id {$field[0]}"]];
         $value = ManagedNodeFields::get($options, $path);
-        $display = is_array($value) ? implode("\n", array_map(static fn($v) => is_string($v) ? $v : json_encode($v), $value)) : (string) ($value ?? '—');
-        $this->update($this->input['chat'], $this->input['message_id'], $this->managedNodeFieldTitle($node, $field)
-            . "\n\n<code>" . self::esc(mb_substr($display, 0, 1800)) . '</code>', $data);
+        if ($field[3] === 'json') {
+            $json = json_encode($value ?? [], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($download) {
+                $sent = $this->sendFile($this->input['from'], new CURLStringFile($json, 'udp-noise.json', 'application/json'));
+                if (!empty($sent['ok'])) return;
+                $this->managedNodeSettingsMenu($id, $field[0], $this->t('Не удалось отправить JSON.', 'Could not send JSON.'));
+                return;
+            }
+            // Leave room for the title without cutting a packet or an escape sequence.
+            if (strlen(mb_convert_encoding($json, 'UTF-16LE', 'UTF-8')) > 6400) {
+                array_unshift($data, [['text'=>$this->t('Скачать JSON', 'Download JSON'), 'callback_data'=>"/nodeField $id $path file"]]);
+                $body = $this->t('Список слишком длинный для сообщения. Полный JSON доступен в файле.',
+                    'The list is too long for a message. Download the complete JSON file.');
+            } else $body = '<code>' . self::esc($json) . '</code>';
+        } else {
+            $display = is_array($value) ? implode("\n", $value) : (string) ($value ?? '—');
+            $body = '<code>' . self::esc(mb_substr($display, 0, 1800)) . '</code>';
+        }
+        $this->update($this->input['chat'], $this->input['message_id'], $this->managedNodeFieldTitle($node, $field) . "\n\n" . $body, $data);
     }
 
     public function managedNodeEditPrompt(string $id, string $path): void
@@ -372,7 +389,7 @@ trait BotManagedNodeMenus
             $value = match ($field[3]) {
                 'int' => preg_match('~^[0-9]{1,8}$~D', $text) ? (int) $text : null,
                 'list' => $text === '-' ? [] : preg_split('~\s+~', $text),
-                'json' => json_decode($text, true, 8, JSON_THROW_ON_ERROR),
+                'json' => str_starts_with($text, '[') ? json_decode($text, true, 8, JSON_THROW_ON_ERROR) : null,
                 'string' => $text === '-' ? '' : $text,
                 default => null,
             };
@@ -412,6 +429,13 @@ trait BotManagedNodeMenus
                 return;
             }
             if (in_array($path, ['xray.dpi.noise.list', 'xray.finalmask.noise.list'], true)) {
+                // The node stores editor fields verbatim. Core defaults must not repair incomplete input here.
+                foreach ($value as $packet) {
+                    if (!is_array($packet) || count($packet) !== 3 || empty($packet['type'])
+                        || ($packet['packet'] ?? '') === '' || ($packet['delay'] ?? '') === '') {
+                        throw new InvalidArgumentException('Invalid noise packet');
+                    }
+                }
                 XrayNoise::settings([], $value);
             }
             if (in_array($path, ['xray.reality.minClientVer','xray.reality.maxClientVer'], true)) {

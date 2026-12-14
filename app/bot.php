@@ -1226,8 +1226,8 @@ class Bot
             case preg_match('~^/nodeEdit ([a-f0-9]{8}) ([A-Za-z0-9_.]+)$~D', $this->input['callback'], $m):
                 $this->managedNodeEditPrompt($m[1], $m[2]);
                 break;
-            case preg_match('~^/nodeField ([a-f0-9]{8}) ([A-Za-z0-9_.]+)$~', $this->input['callback'], $m):
-                $this->managedNodeField($m[1], $m[2]);
+            case preg_match('~^/nodeField ([a-f0-9]{8}) ([A-Za-z0-9_.]+)( file)?$~D', $this->input['callback'], $m):
+                $this->managedNodeField($m[1], $m[2], isset($m[3]));
                 break;
             case preg_match('~^/nodeChoice ([a-f0-9]{8}) ([A-Za-z0-9_.]+) ([A-Za-z0-9_.-]+)$~D', $this->input['callback'], $m):
                 $this->managedNodeChoice($m[1], $m[2], $m[3]);

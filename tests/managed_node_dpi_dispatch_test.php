@@ -21,4 +21,45 @@ foreach(['ru','en'] as $lang)foreach(['dpi','finalmask'] as $group)foreach(['fra
   $count++;
  }
 }
+class NodeNoiseFixture extends NodeChoiceDispatchFixture {
+    public ?string $noiseExport = null;
+    public function sendFile($chat, $id_url_cFile, $caption = false, $to = false) {
+        $this->noiseExport = $id_url_cFile->data;
+        return ['ok'=>true];
+    }
+}
+foreach (['dpi','finalmask'] as $group) {
+    $path="xray.$group.noise.list";
+    $item=['type'=>'str','packet'=>'<&>','delay'=>'0'];
+    foreach (['{}','[{}]',json_encode([$item+['extra'=>'x']]),json_encode([array_diff_key($item,['delay'=>1])])] as $bad) {
+        $b=new NodeNoiseFixture();
+        $b->saveManagedNodeField($bad,$id,$path);
+        if (isset($b->pacState['managed_nodes'][$id]['draft'])) throw new RuntimeException('Invalid JSON list saved');
+    }
+    foreach (['type','packet','delay'] as $key) {
+        $b=new NodeNoiseFixture();
+        $b->saveManagedNodeField(json_encode([[$key=>'']+$item]),$id,$path);
+        if (isset($b->pacState['managed_nodes'][$id]['draft'])) throw new RuntimeException('Empty packet field saved');
+    }
+    foreach ([[],[$item],[$item,$item],array_fill(0,8,['packet'=>str_repeat('x',300)]+$item)] as $items) {
+        $b=new NodeNoiseFixture();
+        $b->saveManagedNodeField(json_encode($items),$id,$path);
+        $b->click("/nodeField $id $path");
+        preg_match('~<code>(.*?)</code>~s',end($b->screens)[0],$match);
+        $text=html_entity_decode($match[1]??'',ENT_QUOTES);
+        $copy=new NodeNoiseFixture();
+        $copy->saveManagedNodeField($text,$id,$path);
+        if (ManagedNodeFields::get($copy->pacState['managed_nodes'][$id]['draft']??[],$path)!==$items)
+            throw new RuntimeException('Displayed JSON must be reusable');
+    }
+    $items=array_fill(0,8,['packet'=>str_repeat('x',600)]+$item);
+    $b=new NodeNoiseFixture();
+    $b->saveManagedNodeField(json_encode($items),$id,$path);
+    $b->click("/nodeField $id $path");
+    [$message,$keyboard]=end($b->screens);
+    if (str_contains($message,'<code>') || !in_array("/nodeField $id $path file",array_column(array_merge(...$keyboard),'callback_data'),true))
+        throw new RuntimeException('Long JSON needs a full file instead of a partial preview');
+    $b->click("/nodeField $id $path file");
+    if (json_decode($b->noiseExport??'',true)!==$items) throw new RuntimeException('Incomplete JSON export');
+}
 echo "PASS $count DPI and finalmask template button workflows\n";
