@@ -9,10 +9,10 @@ set_error_handler(static function ($level, $message, $file, $line) { if (error_r
 
 class AdgRestartBot extends Bot
 {
-    public array $events = []; public bool $startFails = true;
+    public array $events = []; public bool $startFails = true, $writeFails = false;
     public function __construct(array $strings) { $this->i18n = $strings; $this->language = 'en'; $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 2, 'callback_id' => 'cb']; }
     public function adguardConf(): ?array { return ['users' => [['name' => 'admin', 'password' => 'x']], 'dns' => ['upstream_dns' => ['https://dns.example/dns-query', 'tls://dns2.example'], 'allowed_clients' => []]]; }
-    public function adguardWrite(array $c): bool { $this->events[] = 'write'; return true; }
+    public function adguardWrite(array $c): bool { $this->events[] = 'write'; return !$this->writeFails; }
     public function stopAd() { $this->events[] = 'stop'; return ''; }
     public function startAd() { $this->events[] = 'start'; if ($this->startFails) throw new RuntimeException('Could not stop or start AdGuard'); return ''; }
     public function menu($type = false, $arg = false, $return = false) { $this->events[] = 'menu:' . $type; }
@@ -34,6 +34,15 @@ $actions = [
     'change password' => fn(AdgRestartBot $b) => $b->chpsswd('new-password-123'),
 ];
 foreach ($actions as $name => $run) {
+    if ($name !== 'change password') {
+        $b = new AdgRestartBot($i);
+        $b->startFails = false;
+        $b->writeFails = true;
+        $error = null;
+        try { $run($b); } catch (RuntimeException $e) { $error = $e; }
+        $check($error !== null && in_array('start', $b->events, true) && end($b->events) === 'menu:adguard',
+            "$name: ошибка записи видна, служба и меню восстановлены");
+    }
     foreach ([true, false] as $fails) {
         $b = new AdgRestartBot($i); $b->startFails = $fails;
         $error = null;

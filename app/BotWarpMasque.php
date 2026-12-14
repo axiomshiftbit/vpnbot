@@ -157,7 +157,11 @@ trait BotWarpMasque
                 // Проба прошла — устройство подтверждено, в том числе оставшееся
                 // неподтверждённым от прошлой оборванной попытки: иначе отметка
                 // жила бы дальше, и чужой откат убрал бы рабочее устройство.
-                $this->warpCommand('sh /warp_masque.sh commit');
+                if (!$this->warpCommand('sh /warp_masque.sh commit')) {
+                    $this->send($chat, $log . '❌ ' . $this->t('Подтверждение устройства MASQUE не получено. Режим не изменён. Повторите переключение.',
+                        'Could not confirm the MASQUE device. The mode is unchanged. Retry switching.'));
+                    return;
+                }
             }
             $this->warpSaveMode($to);
             $this->warpKick();
@@ -252,8 +256,8 @@ trait BotWarpMasque
             $buttons = [];
         } else {
             $buttons = [['text' => ($selected === null ? '✓ ' : '') . ($mode === 'masque' ? $this->t('По умолчанию (443)', 'Default (443)') : $this->t('Авто', 'Auto')),
-                'callback_data' => '/warpPort auto']];
-            foreach (self::WARP_PORTS[$mode] as $port) $buttons[] = ['text' => ($selected === $port ? '✓ ' : '') . $port, 'callback_data' => "/warpPort $port"];
+                'callback_data' => "/warpPort $mode auto"]];
+            foreach (self::WARP_PORTS[$mode] as $port) $buttons[] = ['text' => ($selected === $port ? '✓ ' : '') . $port, 'callback_data' => "/warpPort $mode $port"];
         }
         $data = array_chunk($buttons, 3);
         $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/warp']];
@@ -261,18 +265,20 @@ trait BotWarpMasque
     }
 
     /** Save the port, bring the link up on it; on failure restore the previous port. */
-    public function warpPort(string $choice): void
+    public function warpPort(string $choice, ?string $expectedMode = null): void
     {
-        $this->withLock('warp-control', function () use ($choice) {
+        $this->withLock('warp-control', function () use ($choice, $expectedMode) {
             $chat = $this->input['chat'];
             $p = $this->getPacConf();
             $mode = $this->warpMode($p);
             $h2 = $this->warpMasqueH2($p);
+            if ($expectedMode !== null && $mode !== $expectedMode) return;
             if ($mode === 'masque' && $h2) return;
             $port = $choice === 'auto' ? null : (int) $choice;
-            if ($port !== null && !in_array($port, self::WARP_PORTS[$mode], true)) return;
+            if ($port !== null && ((string) $port !== $choice || !in_array($port, self::WARP_PORTS[$mode], true))) return;
             $key = self::warpPortKey($mode);
             $before = $p[$key] ?? null;
+            if ($before === $port) return;
             $save = function (?int $value) use ($key) {
                 $this->pacConfUpdate(function (&$p) use ($key, $value) {
                     if ($value === null) unset($p[$key]);

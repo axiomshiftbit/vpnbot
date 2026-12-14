@@ -89,10 +89,10 @@ try {
     adgAssert(Bot::adguardPasswordValid('pass<&>word') && Bot::adguardPasswordValid(str_repeat('p', 72)), 'обычный пароль отвергнут');
     foreach (['', 'short', str_repeat('p', 73), "pass\nword1", "pass\0word1"] as $pw) adgAssert(!Bot::adguardPasswordValid($pw), 'пароль принят: ' . json_encode($pw));
     foreach (['1.1.1.1', '2606:4700:4700::1111', 'tls://dns.example', 'https://dns.example/dns-query', 'h3://dns.example/dns-query',
-        'quic://dns.example', 'sdns://AQIAAAAAAAAA', 'dns.example:5353', '[/example.org/]9.9.9.9', '[/a.test/b.test/]tls://dns.example', '[/local/]#'] as $u) {
+        'quic://dns.example', 'sdns://AQIAAAAAAAAA', 'dns.example:5353', '[/example.org/]9.9.9.9', '[/a.test/b.test/]tls://dns.example', '[/local/]#', '[//]192.0.2.1', '[2001:db8::1]:5353', 'tls://[2001:db8::1]:853'] as $u) {
         adgAssert(Bot::adguardUpstreamValid($u), "апстрим отвергнут: $u");
     }
-    foreach (['', '#', 'bogus://x', 'tls://', "1.1.1.1\n8.8.8.8", '1.1.1.1 8.8.8.8', '[/example.org/]', '[/exa mple/]1.1.1.1', 'tls://a"b', '<b>', 'a\\b'] as $u) {
+    foreach (['', '#', ':', '[192.0.2.1', 'dns.example:65536', 'tls://dns.example:99999', '192.0.2.1:0', 'bogus://x', 'tls://', "1.1.1.1\n8.8.8.8", '1.1.1.1 8.8.8.8', '[/example.org/]', '[/exa mple/]1.1.1.1', 'tls://a"b', '<b>', 'a\\b'] as $u) {
         adgAssert(!Bot::adguardUpstreamValid($u), 'апстрим принят: ' . json_encode($u));
     }
 
@@ -211,7 +211,16 @@ try {
     adgAssert(count($yaml()['dns']['upstream_dns']) === 3, 'без ответа AdGuard добавление заблокировано');
     $bot->delupstream(7);
     adgAssert(count($yaml()['dns']['upstream_dns']) === 3, 'удаление по устаревшему номеру что-то удалило');
-    $bot->delupstream(1);
+    $oldButton = '';
+    foreach ($bot->adguardMenu()['data'] as $row) {
+        if (($row[0]['text'] ?? '') === '[/example.org/]9.9.9.9') $oldButton = $row[1]['callback_data'];
+    }
+    adgAssert((bool) preg_match('~^/delupstream 1 [a-f0-9]{12}$~D', $oldButton), 'кнопка удаления привязана к апстриму');
+    $stamp = explode(' ', $oldButton)[2] ?? '';
+    $bot->delupstream(1, $stamp);
+    $stops = $bot->stops;
+    $bot->delupstream(1, $stamp);
+    adgAssert($bot->stops === $stops, 'повтор нажатия не удаляет соседний апстрим');
     adgAssert($yaml()['dns']['upstream_dns'] === ['tls://1.1.1.1', 'tls://8.8.8.8'], 'апстрим не удалён');
 
     // ── Настройки через API: в запрос уходит только предложенное меню ───────

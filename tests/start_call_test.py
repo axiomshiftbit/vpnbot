@@ -47,6 +47,39 @@ def drop_privileges():
         os.setuid(65534)
 
 
+class InactivePlatformTest(unittest.TestCase):
+    def test_removed_device_state_is_cleaned_without_cookies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o755)
+            state = root / 'state'
+            state.mkdir()
+            state.chmod(0o777)
+            script = root / 'start_call.sh'
+            script.write_text(SCRIPT.read_text())
+            conf = root / 'call.json'
+            conf.write_text(json.dumps({'platform': 'vk', 'devices': [{'id': 'aaaa0001'}]}))
+            for item in (script, conf):
+                item.chmod(0o644)
+            for suffix in ('link', 'out'):
+                for device in ('aaaa0001', 'bbbb0002'):
+                    (state / f'{device}.{suffix}').touch()
+            env = dict(os.environ, CALL_DIR=tmp, CALL_STATE=str(state), CALL_TICK='1')
+            proc = subprocess.Popen(['sh', str(script)], env=env, preexec_fn=drop_privileges,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                end = time.monotonic() + 5
+                while not (state / 'call.log').exists() and time.monotonic() < end:
+                    time.sleep(0.05)
+                self.assertTrue((state / 'call.log').exists())
+                for suffix in ('link', 'out'):
+                    self.assertTrue((state / f'aaaa0001.{suffix}').exists())
+                    self.assertFalse((state / f'bbbb0002.{suffix}').exists())
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+
 class StartCallTest(unittest.TestCase):
     def setUp(self):
         # Другие тесты набора ставят umask 077: файлы от root тогда не прочтёт nobody.

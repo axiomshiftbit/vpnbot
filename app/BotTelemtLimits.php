@@ -26,7 +26,10 @@ trait BotTelemtLimits
             $keep = max(0, min(8, $prefix - 8 * $i));
             $packed[$i] = chr(ord($packed[$i]) & (0xff << (8 - $keep)) & 0xff);
         }
-        return inet_ntop($packed) . '/' . $prefix;
+        // inet_ntop может сам добавить точечную часть, которую разбор TOML отвергнет.
+        $network = inet_ntop($packed);
+        if (strlen($packed) === 16 && str_contains($network, '.')) return null;
+        return $network . '/' . $prefix;
     }
 
     public function telemtParseDeny(string $text): array

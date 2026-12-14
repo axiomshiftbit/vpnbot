@@ -53,7 +53,7 @@ class WarpMasqueBot extends Bot
     {
         $this->t_commands[] = $cmd;
         $this->sshFailed = $this->t_transportFailure;
-        if ($this->t_transportFailure) return '';
+        if ($this->t_transportFailure || ($this->t_fail === 'commit' && str_contains($cmd, 'warp_masque.sh commit'))) return '';
         $run = strtr($cmd, [
             '/etc/warp' => "$this->root/warp",
             '/warp_fixup.sh' => realpath(__DIR__ . '/../scripts/warp_fixup.sh'),
@@ -221,6 +221,15 @@ try {
     $check($b->warpMode() === 'masque' && $b->calls('wgcf register') === 1 && $b->device() !== $before && $b->calls('wgcf update') === 1, 'ключ WARP+ сменили после регистрации: устройство перерегистрировано с новым ключом');
 
     // ---- отказы до переключения: работающий режим не затронут ---------------
+    $b = $reset(); $b->t_fail = 'commit';
+    $b->warpSwitchMode();
+    $check($b->warpMode() === 'wireguard' && $b->ran('warp-kick') === 0 && str_contains($b->lastText(), '❌'),
+        'без подтверждения устройства действующий режим сохраняется');
+    $b->t_fail = '';
+    $b->warpSwitchMode();
+    $check($b->warpMode() === 'masque' && $b->calls('wgcf register') === 1 && !file_exists("$root/warp/masque/.pending"),
+        'повтор подтверждает устройство без новой регистрации');
+
     $b = $reset(); $b->t_trace = 'off';
     $b->warpSwitchMode();
     $check($b->warpMode() === 'wireguard' && str_contains($b->lastText(), 'Пробное подключение') && !is_dir("$root/warp/masque"), 'MASQUE с сервера недоступен: режим прежний, новое устройство убрано');
@@ -344,6 +353,11 @@ try {
 
     // ---- маршруты, меню, справка ----------------------------------------------
     $b = $reset('masque', false, true); $b->t_renderMenu = true;
+    $b->route('/warpPort 500');
+    $b->route('/warpPort wireguard 500');
+    $check(!isset($b->getPacConf()['warp_masque_port']) && $b->ran('warp-kick') === 0, 'старые кнопки не меняют порт MASQUE');
+    $b->route('/warpPort masque 500');
+    $check(($b->getPacConf()['warp_masque_port'] ?? null) === 500, 'кнопка выбора порта MASQUE подключена');
     $b->route('/warpMasqueHttp');
     $check($b->warpMasqueH2(), 'кнопка транспорта подключена');
     $b->route('/warpMode');

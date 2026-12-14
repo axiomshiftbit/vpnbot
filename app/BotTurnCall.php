@@ -387,7 +387,7 @@ trait BotTurnCall
             if (is_array($d) && is_string($d['id'] ?? null) && preg_match('~\A[0-9a-f]{8}\z~', $d['id'])
                 && is_string($d['name'] ?? null) && self::callNameValid($d['name'])) $devices[] = ['id' => $d['id'], 'name' => $d['name']];
         }
-        return ['platform' => isset(self::CALL_PLATFORMS[$conf['platform'] ?? '']) ? $conf['platform'] : 'vk',
+        return ['platform' => is_string($conf['platform'] ?? null) && isset(self::CALL_PLATFORMS[$conf['platform']]) ? $conf['platform'] : 'vk',
             'resources' => in_array($conf['resources'] ?? null, self::CALL_RESOURCES, true) ? $conf['resources'] : 'moderate',
             'devices' => array_slice($devices, 0, self::CALL_DEVICES_MAX)];
     }
@@ -522,19 +522,26 @@ trait BotTurnCall
             'Cookies: ' . ($cookies ? '✅ ' . $this->t('загружены', 'uploaded') : '❌ ' . $this->t('нет — звонки не создаются', 'none, calls are not created')),
             $this->t('Ресурсы: ', 'Resources: ') . $conf['resources'],
         ]);
-        $lines = []; $auth = false;
+        $lines = []; $compact = []; $auth = false;
         foreach ($conf['devices'] as $i => $d) {
             $state = $cookies ? $this->callDeviceState($d['id']) : 'no_cookies';
             $auth = $auth || str_starts_with($state, 'auth_');
             $link = $state === 'ready' ? $this->callLink($d['id']) : '';
-            $lines[] = ($i + 1) . '. ' . self::esc($d['name']) . ': ' . ($link !== '' ? '<code>' . self::esc($link) . '</code>' : $this->callStateText($state));
+            $prefix = ($i + 1) . '. ' . self::esc($d['name']) . ': ';
+            $compact[] = $status = $prefix . $this->callStateText($state);
+            $lines[] = $link !== '' ? $prefix . '<code>' . self::esc($link) . '</code>' : $status;
+        }
+        // При 16 длинных ссылках список превышает предел одного сообщения Telegram.
+        if (mb_strlen(implode("\n", $lines)) > 3200) {
+            $lines = $compact;
+            $text[] = $this->t('Откройте устройство, чтобы получить ссылку.', 'Open a device to get its link.');
         }
         $text[] = $lines ? implode("\n", $lines) : $this->t('Устройств нет. Добавьте устройство — сервер создаст для него звонок.', 'No devices. Add a device and the server creates a call for it.');
         if ($auth) $text[] = '⚠️ ' . $this->t('Войдите в аккаунт в десктопном Creator заново, выгрузите cookies (Export Cookies) и загрузите их сюда.', 'Log in again in the desktop Creator, export the cookies (Export Cookies) and upload them here.');
         $buttons = [[]];
         foreach (self::CALL_PLATFORMS as $key => $label) $buttons[0][] = ['text' => ($key === $p ? '✅ ' : '') . $label, 'callback_data' => "/callPlatform $key"];
         $buttons[] = [['text' => $this->t('Загрузить cookies', 'Upload cookies'), 'callback_data' => '/callCookies'],
-            ['text' => $this->t('Удалить cookies ', 'Delete cookies of ') . self::CALL_PLATFORMS[$p], 'callback_data' => '/callCookiesDelete']];
+            ['text' => $this->t('Удалить cookies ', 'Delete cookies of ') . self::CALL_PLATFORMS[$p], 'callback_data' => "/callCookiesDelete $p"]];
         foreach (array_chunk($conf['devices'], 2) as $chunk) {
             $buttons[] = array_map(fn($d) => ['text' => '📱 ' . $d['name'], 'callback_data' => "/callDev {$d['id']}"], $chunk);
         }
@@ -702,11 +709,12 @@ trait BotTurnCall
         $this->callMenu();
     }
 
-    public function callCookiesDelete(): void
+    public function callCookiesDelete(string $platform): void
     {
         if (!$this->turnCallOpen('call')) return;
-        // Только выбранная платформа: сеансы остальных не трогаем.
+        // Старое меню без платформы и кнопки прошлой платформы только обновляют меню.
         $p = $this->callConfig()['platform'];
+        if ($platform !== $p) { $this->callMenu(); return; }
         $file = $this->callDir() . "/cookies-$p.json";
         if (is_file($file) && !@unlink($file)) {
             $this->send($this->input['chat'], '⚠️ ' . $this->t('Не удалось удалить cookies ', 'Could not delete the cookies of ') . self::CALL_PLATFORMS[$p] . '.');

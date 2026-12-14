@@ -264,13 +264,13 @@ $bot->callCookiesUpload('text instead of a file', 'vk');
 $check(str_contains(end($bot->sent), 'не сохранены'), 'a text answer is refused');
 $bot->callCookiesUpload('', '../x');
 $check(!glob("$root/config/call/cookies-..*") && !file_exists("$root/config/x"), 'platform of the upload is validated');
-$bot->callCookiesDelete();
+$bot->callCookiesDelete('vk');
 $check(!glob("$root/config/call/cookies-*.json"), 'cookies deleted');
 
 // ── Call: меню ────────────────────────────────────────────────────────────
 $bot->callMenu();
 $callbacks = array_column($bot->lastButtons(), 'callback_data');
-foreach (['/callPlatform vk', '/callPlatform telemost', '/callPlatform wbstream', '/callCookies', '/callCookiesDelete', '/callDevice', "/callDev $renewed", '/callResources moderate', '/callHelp 0', '/callHelp 3', '/call', '/menu'] as $want) {
+foreach (['/callPlatform vk', '/callPlatform telemost', '/callPlatform wbstream', '/callCookies', '/callCookiesDelete vk', '/callDevice', "/callDev $renewed", '/callResources moderate', '/callHelp 0', '/callHelp 3', '/call', '/menu'] as $want) {
     $check(in_array($want, $callbacks, true), "call menu offers $want");
 }
 $bot->language = 'en'; $bot->callMenu(); $bot->language = 'ru';
@@ -407,10 +407,32 @@ $check($bot->callDeviceState('abcdef01') === 'creating', 'audit 25: a new run wi
 file_put_contents("$root/config/call/state/abcdef01.out", "== start\nSTATUS:AUTH_ERROR:SESSION_EXPIRED\n== exit 1\n== start\n  CALL CREATED\n");
 $check($bot->callDeviceState('abcdef01') === 'ready', 'audit 25: the current run decides, an old error is history');
 
+// Длинные ссылки остаются доступны в карточках, список помещается в одно сообщение.
+$many = [];
+$longLink = 'https://example.test/' . str_repeat('a', 230);
+for ($i = 1; $i <= TurnCallBot::CALL_DEVICES_MAX; $i++) {
+    $id = sprintf('%08x', $i);
+    $many[] = ['id' => $id, 'name' => str_repeat('Я', 32)];
+    file_put_contents("$root/config/call/state/$id.link", $longLink);
+}
+file_put_contents("$root/config/call/call.json", json_encode(['platform'=>'vk', 'devices'=>$many]));
+file_put_contents("$root/config/call/cookies-vk.json", "[]\n");
+$bot->callMenu();
+$check(mb_strlen(strip_tags($bot->lastText())) <= 4096 && substr_count($bot->lastText(), '✅') >= 16, 'long call list fits Telegram and shows device status');
+$bot->callDeviceMenu($id);
+$check(str_contains($bot->lastText(), $longLink), 'device card keeps the complete link');
+file_put_contents("$root/config/call/call.json", json_encode(['platform'=>[], 'devices'=>[]]));
+try { $fallback = $bot->callConfig()['platform']; } catch (TypeError) { $fallback = null; }
+$check($fallback === 'vk', 'invalid platform shape does not break the Call menu');
+
 // № 24: удаление cookies затрагивает только выбранную платформу.
 foreach (['vk', 'telemost'] as $pl) file_put_contents("$root/config/call/cookies-$pl.json", "[]\n");
 file_put_contents("$root/config/call/call.json", json_encode(['platform' => 'vk', 'devices' => []]));
-$bot->callCookiesDelete();
+foreach (['telemost', ''] as $stale) {
+    $bot->callCookiesDelete($stale);
+    $check($bot->callCookiesPresent('vk') && $bot->callCookiesPresent('telemost'), 'stale or legacy delete only refreshes the Call menu');
+}
+$bot->callCookiesDelete('vk');
 $check(!is_file("$root/config/call/cookies-vk.json") && is_file("$root/config/call/cookies-telemost.json"), 'audit 24: only the cookies of the chosen platform are deleted');
 @unlink("$root/config/call/cookies-telemost.json");
 

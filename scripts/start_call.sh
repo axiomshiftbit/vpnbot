@@ -191,6 +191,14 @@ start_all() {
         wbstream) bin=headless-wbstream-creator; flag=--room ;;
         *) return ;;
     esac
+    # Бот пишет устройства объектами {"id", "name"}; имя здесь не нужно.
+    configured=$(jq -r '.devices[]? | (if type == "object" then .id else . end) | select(type == "string" and test("^[0-9a-f]{8}$"))' "$CONFIG" | head -n 16)
+    # Ссылки и вывод удалённых устройств больше не нужны.
+    for file in "$STATE"/*.link "$STATE"/*.out; do
+        [ -e "$file" ] || continue
+        id=$(basename "$file"); id=${id%.*}
+        printf '%s\n' "$configured" | grep -qx "$id" || rm -f "$file"
+    done
     cookies=$CALL_DIR/cookies-$platform.json
     if [ ! -s "$cookies" ]; then
         echo "call: no cookies for $platform"
@@ -199,14 +207,7 @@ start_all() {
     fi
     resources=$(jq -r '.resources // "moderate"' "$CONFIG")
     case "$resources" in default|moderate|unlimited) ;; *) resources=moderate ;; esac
-    # Бот пишет устройства объектами {"id", "name"}; имя здесь не нужно.
-    ids=$(jq -r '.devices[]? | (if type == "object" then .id else . end) | select(type == "string" and test("^[0-9a-f]{8}$"))' "$CONFIG" | head -n 16)
-    # Ссылки и вывод удалённых устройств больше не нужны.
-    for file in "$STATE"/*.link "$STATE"/*.out; do
-        [ -e "$file" ] || continue
-        id=$(basename "$file"); id=${id%.*}
-        printf '%s\n' "$ids" | grep -qx "$id" || rm -f "$file"
-    done
+    ids=$configured
     for id in $ids; do
         run_device "$id" &
         pids="$pids $!"

@@ -238,6 +238,10 @@ try {
               'fe80::1%eth0', '::ffff:198.51.100.1/120', '"198.51.100.1"', implode(' ', array_map(static fn($n) => "198.51.100.$n", range(1, 33)))] as $input) {
         $reject(fn()=>$b->telemtParseDeny($input), 'Некорректный запрет подсетей: ' . substr($input, 0, 30));
     }
+    foreach (['::ffff:c633:6401/120', '::c633:6401/120'] as $input) {
+        $net = Bot::telemtCidr($input);
+        $check($net === null || Bot::telemtCidr($net) === $net, 'Повторный разбор после форматирования IPv6 системой');
+    }
     $fpBob = hash('sha256', $b->conf['telemt_users']['bob']);
     $b->click($b->telemtUserCallback('bob', 0, '', 'limits'));
     $labels = array_column(array_merge(...$b->screen['buttons']), 'text');

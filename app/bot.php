@@ -1010,8 +1010,8 @@ class Bot
             case $this->input['callback'] === '/callCookies':
                 $this->callCookiesPrompt();
                 break;
-            case $this->input['callback'] === '/callCookiesDelete':
-                $this->callCookiesDelete();
+            case preg_match('~^/callCookiesDelete(?: (vk|telemost|wbstream))?$~D', $this->input['callback'], $m):
+                $this->callCookiesDelete($m[1] ?? '');
                 break;
             case $this->input['callback'] === '/turnPort':
                 $this->turnPortPrompt();
@@ -2626,8 +2626,8 @@ class Bot
             case preg_match('~^/qrXray (\d+)(?:_(\d+))?$~', $this->input['callback'], $m):
                 $this->qrXray($m[1], ($m[2] ?? '') ?: false);
                 break;
-            case preg_match('~^/delupstream (\d+)$~', $this->input['callback'], $m):
-                $this->delupstream($m[1]);
+            case preg_match('~^/delupstream (\d+)(?: ([a-f0-9]{12}))?$~D', $this->input['callback'], $m):
+                $this->delupstream($m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/delete (?P<client>\d+)_(?P<page>-?\d+)_(?P<tok>[a-f0-9]{8})$~', $this->input['callback'], $m):
                 $this->deletePeer($m['client'], $m['page'], true, $m['tok']);
@@ -2684,10 +2684,12 @@ class Bot
                 $this->warpPlus();
                 break;
             case preg_match('~^/warpPorts$~', $this->input['callback'], $m):
+            // Старые кнопки не указывали режим, а часть портов общая.
+            case preg_match('~^/warpPort (auto|\d{3,4})$~D', $this->input['callback'], $m):
                 $this->warpPorts();
                 break;
-            case preg_match('~^/warpPort (auto|\d{3,4})$~D', $this->input['callback'], $m):
-                $this->warpPort($m[1]);
+            case preg_match('~^/warpPort (wireguard|masque) (auto|\d{3,4})$~D', $this->input['callback'], $m):
+                $this->warpPort($m[2], $m[1]);
                 break;
             case preg_match('~^/warpReg(Yes)?$~D', $this->input['callback'], $m):
                 $this->warpReregister(($m[1] ?? '') === 'Yes');
@@ -13296,13 +13298,19 @@ NFT;
             $c['tls']['enabled']     = true;
             $c['tls']['server_name'] = $pac['domain'];
         }
+        $this->adguardSaveAndStart($c);
+    }
+
+    private function adguardSaveAndStart(array $c): string
+    {
         try {
             if (!$this->adguardWrite($c)) {
                 throw new RuntimeException($this->t('Не удалось сохранить настройки DNS', 'Could not save DNS settings'));
             }
         } finally {
-            $this->startAd();
+            $status = $this->startAd();
         }
+        return (string) $status;
     }
 
     // Конфиг AdGuardHome массивом; null — файла нет или он не разобрался.
@@ -15161,16 +15169,21 @@ DNS-over-HTTPS with IP:
     // брать общие апстримы».
     public static function adguardUpstreamValid(string $url): bool
     {
-        if (!preg_match('~^(?:\[/[a-z0-9._*\-/]+/\])?(\S+)$~i', $url, $m) || preg_match('~[\x00-\x20"\'<>\\\\]~', $url)) {
+        if (!preg_match('~^(?:\[/[a-z0-9._*\-/]*/\])?(\S+)$~i', $url, $m) || preg_match('~[\x00-\x20"\'<>\\\\]~', $url)) {
             return false;
         }
         $addr = $m[1];
         if ($addr === '#') {
             return $m[0] !== '#'; // «#» допустим только с привязкой к доменам
         }
-        return (bool) preg_match('~^(tcp|udp|tls|https|quic|sdns|h3)://[^\s/]\S*$~i', $addr)
-            || filter_var($addr, FILTER_VALIDATE_IP) !== false
-            || (bool) preg_match('~^\[?[a-zA-Z0-9:.\-]+]?(:\d{1,5})?$~', $addr);
+        if (filter_var($addr, FILTER_VALIDATE_IP)) return true;
+        if (preg_match('~^sdns://[A-Za-z0-9_-]+=*$~iD', $addr)) return true;
+        if (!preg_match('~^(?:(tcp|udp|tls|https|quic|h3)://)?(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?([/?].*)?$~iD', $addr, $parts)) return false;
+        if (isset($parts[4]) && !in_array(strtolower($parts[1]), ['https', 'h3'], true)) return false;
+        if (($parts[3] ?? '') !== '' && ((int) $parts[3] < 1 || (int) $parts[3] > 65535)) return false;
+        return $parts[2][0] === '['
+            ? (bool) filter_var(substr($parts[2], 1, -1), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
+            : (bool) filter_var($parts[2], FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME);
     }
 
     // Проба апстрима самим AdGuardHome. '' — отвечает либо проверить нечем
@@ -15226,8 +15239,7 @@ DNS-over-HTTPS with IP:
             $out[] = $this->stopAd();
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             $c['dns']['upstream_dns'][] = $url;
-            $this->adguardWrite($c);
-            $out[] = $this->startAd();
+            $out[] = $this->adguardSaveAndStart($c);
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             sleep(3);
         } finally {
@@ -15236,11 +15248,12 @@ DNS-over-HTTPS with IP:
         }
     }
 
-    public function delupstream($k)
+    public function delupstream($k, ?string $stamp = null)
     {
         $c = $this->adguardConf();
-        // Номер из старого сообщения мог устареть — удаляем только то, что есть.
-        if ($c === null || !isset($c['dns']['upstream_dns'][(int) $k])) {
+        // Старые кнопки без отпечатка и повторные нажатия только обновляют список.
+        $current = $c['dns']['upstream_dns'][(int) $k] ?? null;
+        if ($current === null || ($stamp !== null && $stamp !== substr(hash('sha256', (string) $current), 0, 12))) {
             return $this->menu('adguard');
         }
         $out[] = 'Restart Adguard Home';
@@ -15249,8 +15262,7 @@ DNS-over-HTTPS with IP:
             $this->stopAd();
             unset($c['dns']['upstream_dns'][(int) $k]);
             $c['dns']['upstream_dns'] = array_values($c['dns']['upstream_dns']);
-            $this->adguardWrite($c);
-            $this->startAd();
+            $this->adguardSaveAndStart($c);
         } finally {
             // A failed restart must not leave the buttonless "Restart Adguard Home" screen.
             $this->menu('adguard');
@@ -38300,7 +38312,7 @@ DNS-over-HTTPS with IP:
                     ],
                     [
                         'text'          => $this->i18n('delete'),
-                        'callback_data' => "/delupstream $k",
+                        'callback_data' => "/delupstream $k " . substr(hash('sha256', (string) $v), 0, 12),
                     ],
                 ];
             }
@@ -38419,8 +38431,7 @@ DNS-over-HTTPS with IP:
             return false;
         }
         $this->stopAd();
-        $this->adguardWrite($c);
-        $this->startAd();
+        $this->adguardSaveAndStart($c);
         return true;
     }
 
@@ -38474,8 +38485,7 @@ DNS-over-HTTPS with IP:
                 $c['dns']['allowed_clients'] = array_values(array_unique(array_filter(
                     $c['dns']['allowed_clients'], static fn($v) => (string) $v !== '')));
             }
-            $this->adguardWrite($c);
-            $this->startAd();
+            $this->adguardSaveAndStart($c);
         } finally {
             // A failed restart must not leave the buttonless "Restart Adguard Home" screen.
             $this->menu('adguard');

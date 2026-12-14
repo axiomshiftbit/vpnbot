@@ -43,10 +43,15 @@ $cb = static fn(WarpPortBot $b) => array_column(array_merge(...end($b->screens)[
 // WireGuard: auto and the official UDP ports.
 $bot = new WarpPortBot();
 $bot->warpPorts();
-$check($cb($bot) === ['/warpPort auto', '/warpPort 2408', '/warpPort 500', '/warpPort 1701', '/warpPort 4500', '/warp'], 'WireGuard port choices');
+$check($cb($bot) === ['/warpPort wireguard auto', '/warpPort wireguard 2408', '/warpPort wireguard 500', '/warpPort wireguard 1701', '/warpPort wireguard 4500', '/warp'], 'WireGuard port choices');
 $bot->warpPort('4500');
 $check(($bot->state['warp_port'] ?? null) === 4500 && str_contains(end($bot->sent), '4500'), 'port saved and applied');
 $check((bool) preg_grep('~warp_fixup\.sh up~', $bot->commands), 'link brought up on the new port');
+$before = $bot->commands;
+$bot->warpPort('4500');
+$bot->warpPort('0500');
+$bot->warpPort('500', 'masque');
+$check($bot->commands === $before && $bot->state['warp_port'] === 4500, 'repeated, invalid and stale choices do not restart WireGuard');
 $bot->up = false;
 $bot->warpPort('500');
 $check(($bot->state['warp_port'] ?? null) === 4500 && str_contains(end($bot->sent), '❌'), 'failed port restores the previous one');
@@ -68,6 +73,12 @@ $check(($bot->state['warp_masque_port'] ?? null) === 8443 && (bool) preg_grep('~
 $bot->await = false;
 $bot->warpPort('4443');
 $check(($bot->state['warp_masque_port'] ?? null) === 8443, 'MASQUE port restored when the proxy does not come up');
+$bot->warpPorts();
+$check(in_array('/warpPort masque 500', $cb($bot), true), 'MASQUE port carries the mode');
+$before = $bot->commands;
+$bot->warpPort('8443');
+$bot->warpPort('auto', 'wireguard');
+$check($bot->commands === $before && $bot->state['warp_masque_port'] === 8443, 'stale auto and repeated choice leave MASQUE running');
 $bot->state['warp_masque_h2'] = 1;
 $bot->warpPorts();
 $check($cb($bot) === ['/warp'], 'HTTP/2 offers no port');
