@@ -24,12 +24,16 @@ def supported():
     value = os.environ.get('VPNBOT_HOST_SERVICES', 'on')
     if value not in ('on', 'off'):
         raise RuntimeError('VPNBOT_HOST_SERVICES допускает только on или off')
-    return value == 'on' and os.geteuid() == 0 and Path('/run/systemd/system').is_dir()
+    if value == 'off':
+        return False
+    if os.geteuid() != 0 or not Path('/run/systemd/system').is_dir():
+        raise RuntimeError('Для запуска с защитой контейнеров требуются root и systemd')
+    return True
 
 
 def prepare(root):
     if not supported():
-        print('[INFO] Автоустановка хостовых служб отключена или недоступна (требуются root и systemd)')
+        print('[INFO] Автоустановка хостовых служб явно отключена')
         return
     if not all(shutil.which(x) for x in ('nft', 'ip', 'nsenter', 'systemctl')):
         raise RuntimeError('Для защиты контейнеров нужны nftables, iproute2, util-linux и systemd')

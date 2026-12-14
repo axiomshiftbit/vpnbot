@@ -19,6 +19,13 @@ class HostServicesTest(unittest.TestCase):
         with patch.dict(os.environ,{'VPNBOT_HOST_SERVICES':'of'}),self.assertRaises(RuntimeError):
             host.supported()
 
+    def test_unavailable_guard_prevents_unprotected_start(self):
+        with patch.dict(os.environ, {'VPNBOT_HOST_SERVICES':'on'}):
+            for uid, systemd in [(1000, True), (0, False)]:
+                with patch.object(os,'geteuid',return_value=uid), patch.object(Path,'is_dir',return_value=systemd):
+                    with self.assertRaises(RuntimeError):
+                        host.prepare(Path('/synthetic'))
+
     def test_failed_guard_prevents_compose_preparation(self):
         with patch.object(host,'supported',return_value=True),patch.object(host.shutil,'which',return_value='/bin/tool'),patch.object(host,'same',return_value=False),patch.object(host,'run',return_value=CompletedProcess([],1)):
             with self.assertRaises(RuntimeError):host.prepare(Path('/synthetic'))

@@ -24,6 +24,7 @@ import node_wg
 import node_awg
 import node_warp
 import node_policy
+import node_counters
 
 
 CONTAINER = 'vpnbot-node-xray'
@@ -130,9 +131,18 @@ class Runtime:
                     networks.add(ipaddress.ip_network(gateway))
                 elif target != 'default':
                     networks.add(ipaddress.ip_network(target, strict=False))
+            # Secondary addresses may belong to a different interface. Even a
+            # WARP exit must never route clients back to these local endpoints.
+            result = command(['ip', '-j', '-'+str(version), 'address', 'show'], required=False)
+            if result.returncode and self.host['public'+str(version)]:
+                raise ValueError('address snapshot unavailable')
+            for link in (json.loads(result.stdout or b'[]') if not result.returncode else []):
+                for address in link.get('addr_info', []):
+                    if address['local'] != self.host['public'+str(version)]:
+                        networks.add(ipaddress.ip_network(address['local']))
         # A very short prefix would be a misconfiguration, not a local segment.
         keep = [str(net) for net in networks if net.is_global and net.prefixlen >= (16 if net.version == 4 else 32)]
-        return self.host | {'onlink': keep}
+        return self.host | {'onlink': sorted(keep)}
 
     def tls_probe(self):
         """Probe only the committed target; never accept an arbitrary URL/IP."""
@@ -364,7 +374,6 @@ class Runtime:
         return info
 
     def peer_counters(self, target=None, sequence=0, *, snapshot=None):
-        import node_counters
         if snapshot is not None and snapshot[0] == self.store.current():
             value = snapshot[1]
         else:
@@ -375,8 +384,7 @@ class Runtime:
             info = self.container()
             if not info or not info['State']['Running']:
                 raise RuntimeError('node core unavailable')
-            mounts = [m.get('Source') for m in info.get('Mounts', []) if m.get('Destination') == '/node']
-            if mounts != [str(self.store.path(self.store.current()) / 'runtime/core')]:
+            if not self.current_mount(info):
                 raise RuntimeError('node core generation changed')
             container = info['Id']
             core = config.CORES[value['options']['core']]
@@ -427,6 +435,7 @@ class Runtime:
                                   options.get('warp_port'), options.get('warp_http', 'h3')) if mode != 'off' else None
         self.stage = 'compile'
         routed = self.routed_host()
+        self.prepared_host = hashlib.sha256(state.encode(routed)).hexdigest()
         body = config.core_config(value['options'], routed, value['identity'], value['peers'], warp)
         self.prepared_rules = config.firewall(value['options'], routed)
         strict = node_warp.isolate_resolver(body, value['identity']['warp_uuid']) if warp is not None else None
@@ -434,7 +443,16 @@ class Runtime:
         geodata = node_policy.compile_policy(body, strict, value)
         if strict:
             self.write_runtime(self.store.path(generation)/'runtime/warp', {'xray.json': state.encode(strict, state.CORE_CONFIG_BYTES)} | geodata)
+        # The API lives exclusively inside the container's private tmpfs.
+        # Keep the handler set stable when the first peer or torrent rule is added.
+        if self.standalone(options):
+            if 'api' not in body:
+                node_counters.enable(body)
+            body['api']['services'].extend(['HandlerService', 'RoutingService'])
+            if not any(out['tag'] == 'block' for out in body['outbounds']):
+                body['outbounds'].append({'tag': 'block', 'protocol': 'blackhole'})
         files = {'xray.json': state.encode(body, state.CORE_CONFIG_BYTES)} | geodata
+        self.prepared_digest = hashlib.sha256(files['xray.json']).hexdigest()
         certificates = {name: base64.b64decode(encoded, validate=True) for name, encoded in value['tls'].items()}
         if value['options'].get('cover'):
             cover = self.store.path(generation)/'runtime/cover'
@@ -512,7 +530,7 @@ class Runtime:
         config.client_link(value['options'], self.host, value['identity'], remark=max(names, key=len))
         self.prepare(generation)
         # Manager.apply validates and then activates the same generation: prepare once.
-        self.prepared = generation
+        self.prepared = None
         self.stage = 'core_test'
         command(['docker', 'run', '--rm', *self.docker_arguments(generation), 'run', '-test', '-c', '/node/xray.json'], timeout=30)
         if self.store.load(generation)['options'].get('warp_mode', 'off') != 'off':
@@ -523,6 +541,7 @@ class Runtime:
             command(['docker', 'run', '--rm', *self.amnezia_arguments(generation), '-n', '-c', '/node/carrier.conf'])
         self.stage = 'firewall'
         command(['nft', '-c', '-f', '-'], data=self.transaction(self.prepared_rules).encode())
+        self.prepared = generation
 
     def probe_renewal(self, generation):
         """Test the candidate TLS path before stopping any live service."""
@@ -647,6 +666,131 @@ exit 1"""
         command(['nft', '-f', '-'], data=transaction.encode())
         self.remember_guard()
 
+    @staticmethod
+    def standalone(options):
+        return not options.get('cover') and options.get('warp_mode', 'off') == 'off' \
+            and not options.get('amnezia', {}).get('enabled')
+
+    def core_epoch(self, info, mount):
+        directory = self.store.path(mount)/'runtime/core'
+        mounts = [m for m in info['Mounts'] if m.get('Destination') == '/node']
+        process = info['State']
+        if len(mounts) != 1 or mounts[0].get('Source') != str(directory) or mounts[0].get('RW') is not False \
+                or not process['Running'] or not process['StartedAt'] or process['Pid'] <= 0 \
+                or not re.fullmatch('[0-9a-f]{64}', info['Id']):
+            raise ValueError('unexpected node runtime')
+        return [info['Id'], process['StartedAt'], process['Pid']]
+
+    def remember_core(self, generation, mount, info):
+        record = dict(generation=generation, mount=mount, epoch=self.core_epoch(info, mount),
+                      digest=self.prepared_digest, host=self.prepared_host)
+        state.atomic(self.store.root/'live-core.json', state.encode(record))
+
+    def warp_egress_current(self, generation):
+        # nft sees only encrypted WARP packets. The strict core must refresh
+        # its post-resolution block list when the host gains a new address.
+        record = self.store.read('live-core.json')
+        return isinstance(record, dict) and record.get('generation') == generation \
+            and record.get('host') == hashlib.sha256(state.encode(self.routed_host())).hexdigest()
+
+    def live_core(self, generation, info):
+        record = self.store.read('live-core.json')
+        if not isinstance(record, dict) or record.get('generation') != generation \
+                or self.core_epoch(info, record['mount']) != record.get('epoch'):
+            raise ValueError('node core generation changed')
+        return record
+
+    def current_mount(self, info):
+        current = self.store.current()
+        mounts = [m.get('Source') for m in info.get('Mounts', []) if m.get('Destination') == '/node']
+        if mounts == [str(self.store.path(current)/'runtime/core')]:
+            return True
+        try:
+            self.live_core(current, info)
+            return True
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+
+    def try_hot_apply(self, generation):
+        """Only a freshly validated, pending configure/peers transaction may call this."""
+        try:
+            current = self.store.current()
+            pending = self.store.pending()
+            if getattr(self, 'prepared', None) != generation or not pending or pending['after'] != generation \
+                    or pending['before'] != current or self.guard.read_text() != self.prepared_rules or not self.firewall_intact():
+                return False
+            previous, target = self.store.load(current), self.store.load(generation)
+            # Sidecars, immutable assets and credentials require coordinated replacement.
+            # A removal/rotation always cuts active sessions via a full restart.
+            def fixed(value):
+                options = dict(value['options'])
+                options.pop('xray', None)
+                return dict(value, options=options, peers=[])
+            options = target['options']
+            if not self.standalone(options) or fixed(previous) != fixed(target) \
+                    or any(p not in target['peers'] for p in previous['peers']):
+                return False
+            info = self.container(strict=True)
+            if not info:
+                return False
+            record = self.live_core(current, info)
+            mount = record['mount']
+            def checked(which, digest):
+                path = self.store.path(which)/'runtime/core/xray.json'
+                state.trusted(path)
+                if not path.is_file() or path.stat().st_size > state.CORE_CONFIG_BYTES:
+                    raise ValueError('invalid node config')
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError('node config changed')
+                return data
+            old = state.decode(checked(mount, record['digest']), state.CORE_CONFIG_BYTES)
+            data = checked(generation, self.prepared_digest)
+            new = state.decode(data, state.CORE_CONFIG_BYTES)
+            # Compare the generated configs, including the private API listener
+            # and all secondary inputs. Only rules and new clients may differ.
+            old_users = old['inbounds'][0]['settings'].pop('clients')
+            users = new['inbounds'][0]['settings'].pop('clients')
+            old_rules = old['routing'].pop('rules')
+            rules = new['routing'].pop('rules')
+            if old != new or any(user not in users for user in old_users):
+                return False
+            additions = [user for user in users if user not in old_users]
+            binary = config.CORES[options['core']]
+            prefix = ['docker', 'exec', '-i', info['Id'], binary]
+            version = command(prefix + ['version'], timeout=3).stdout.split()
+            if version[0] != b'Xray' or version[1] not in (b'26.10.29', b'26.10.31', b'26.11.9', b'26.11.10-1249'):
+                return False
+            def invoke(operation, payload=None):
+                args = prefix + ['api', operation, '--server=unix://' + node_counters.SOCKET, '--timeout=4']
+                if payload is None:
+                    return command(args, timeout=6).stdout
+                return command(args + ['stdin:'], data=state.encode(payload, state.CORE_CONFIG_BYTES), timeout=6).stdout
+            # Interrupted updates leave the original pending rollback intact.
+            (self.store.root/'live-core.json').unlink()
+            if old_rules != rules:
+                invoke('adrules', {'routing': dict(new['routing'], rules=rules)})
+                listed = state.decode(invoke('lsrules'), state.CORE_CONFIG_BYTES)
+                if [r['tag'] for r in listed['rules']] != [r['outboundTag'] for r in rules]:
+                    return False
+            if additions:
+                inbound = new['inbounds'][0]
+                inbound['settings']['clients'] = additions
+                result = invoke('adu', {'inbounds': [inbound]})
+                if not result.splitlines() or result.splitlines()[-1].strip() != f'Added {len(additions)} user(s) in total.'.encode():
+                    return False
+            invoke('statssys')
+            # Persist the validated configuration for an independent Docker restart.
+            # The immutable generation snapshots are never rewritten.
+            self.write_runtime(self.store.path(mount)/'runtime/core', {'xray.json': data})
+            if self.core_epoch(self.container(strict=True), mount) != record['epoch']:
+                return False
+            self.remember_core(generation, mount, info)
+            self.prepared = None
+            return True
+        except (OSError, ValueError, KeyError, IndexError, TypeError, HostOperationError, subprocess.SubprocessError):
+            return False
+
     def apply(self, generation):
         value = self.store.load(generation)
         if getattr(self, 'prepared', None) != generation:
@@ -710,6 +854,8 @@ exit 1"""
                     if check.returncode:
                         time.sleep(.2)
                         continue
+                if info.get('Id') and getattr(self, 'prepared_digest', None):
+                    self.remember_core(generation, generation, info)
                 return
             except OSError:
                 time.sleep(.2)
@@ -803,6 +949,8 @@ exit 1"""
                 return False
         cover = self.container(COVER_CONTAINER) if value['options'].get('cover') else None
         running = bool(info and info.get('State', {}).get('Running'))
+        if running and 'Mounts' in info and not self.current_mount(info):
+            return False
         if value['options'].get('cover'):
             running = running and bool(cover and cover.get('State', {}).get('Running'))
         if value['options'].get('amnezia', {}).get('enabled'):

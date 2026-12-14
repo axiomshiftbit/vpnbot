@@ -215,7 +215,7 @@ class NodeWarp(unittest.TestCase):
 
         with contextlib.ExitStack() as stack:
             directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            host = HOST | {'onlink': ['11.77.0.0/24']}
+            host = HOST | {'sources': ['11.77.78.2'], 'onlink': ['11.77.0.0/24', '11.77.78.10/32']}
             body = node.core_config(OPTIONS4, host, IDENTITY, [PEER], node_warp.wireguard(profile()))
             tcp_ports = {}
             for label in ('direct', 'warp'):
@@ -241,6 +241,7 @@ class NodeWarp(unittest.TestCase):
             for client in inbound['settings']['clients']:
                 client.pop('flow', None)
             body['dns'] = {'hosts': {'global.example.test': '1.1.1.1', 'lan.example.test': '127.0.0.1',
+                                    'controller.example.test': '11.77.78.2', 'secondary.example.test': '11.77.78.10',
                                     'aaaa.example.test': '2001:db8::10', 'dual.example.test': ['2001:db8::10', '1.1.1.1']}, 'servers': ['127.0.0.1']}
             config = directory/'config.json'
             config.write_text(json.dumps(body))
@@ -283,6 +284,7 @@ class NodeWarp(unittest.TestCase):
                 self.assertEqual(request(WARP_ID, 'global.example.test', udp), b'warphello')
                 self.assertEqual(request(WARP_ID, 'dual.example.test', udp), b'warphello')
                 for blocked in ('127.0.0.1', '10.10.0.13', '169.254.169.254', '100.64.0.1', HOST['public4'],
+                                '11.77.78.2', '11.77.78.10', 'controller.example.test', 'secondary.example.test',
                                 '11.77.0.5', 'lan.example.test', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1',
                                 '2606:4700:4700::1001', 'aaaa.example.test'):
                     with self.subTest(destination=blocked, udp=udp):

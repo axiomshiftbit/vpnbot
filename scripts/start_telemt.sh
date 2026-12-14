@@ -13,13 +13,16 @@ cp -p /hostkey/ssh_host_ed25519_key /hostkey/ssh_host_ed25519_key.pub /etc/ssh/ 
 # /telemt — bind-mount конфига (config/telemt). data/ хранит replay-кэш и
 # fake-сертификаты telemt. /logs — для просмотра журнала в боте.
 mkdir -p /telemt/data /logs
-# Журнал читает только root: каталог logs общий для сервисов. Ссылки с
+# Журнал читает только root. Ссылки с
 # секретами, которые прежние версии писали при старте, вычищаем.
 (umask 077; [ -f /logs/telemt ] || : > /logs/telemt)
 chmod 600 /logs/telemt
 if grep -q 'secret=' /logs/telemt; then
-    sed -i -E 's/(secret=)[^&[:space:]]+/\1[redacted]/g' /logs/telemt
-    chmod 600 /logs/telemt
+    # Не меняем inode отдельно примонтированного файла.
+    clean=$(mktemp) || exit 1
+    sed -E 's/(secret=)[^&[:space:]]+/\1[redacted]/g' /logs/telemt > "$clean" &&
+        cat "$clean" > /logs/telemt || { rm -f "$clean"; exit 1; }
+    rm -f "$clean"
 fi
 
 state() { python3 /telemt_state.py "$@" 2>>/logs/telemt; }

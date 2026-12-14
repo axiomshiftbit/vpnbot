@@ -2,11 +2,13 @@
 """Compose entry point and bounded host worker for optional protocol containers."""
 import errno
 import fcntl
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -240,6 +242,8 @@ def validate_upstream(root, candidate, service='up'):
     # Use the exact selected NGINX image and its bind mounts. Static upstream
     # names get dummy addresses solely for syntax validation, without traffic.
     current = settings(root)
+    # docker run -v creates directories for absent files even during nginx -t.
+    prepare_mounts(root)
     result = compose(current, ['config', '--format', 'json'], capture=True)
     result.check_returncode()
     upstream = json.loads(result.stdout)['services'][service]
@@ -319,6 +323,45 @@ def fresh_minimal(root):
 
 def enabled(s, service):
     return s[service] and (service != "ipsec" or s["ikev2"] or s["l2tp"])
+
+
+def prepare_mounts(root):
+    """Give Docker regular files, not auto-created directories for missing log binds."""
+    logs, config = root / 'logs', root / 'config'
+    for directory in (logs, config, logs / 'np', logs / 'core', logs / 'geodata', config / 'adguard'):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise RuntimeError('Unexpected service mount directory')
+
+    def regular(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise RuntimeError('Unexpected service mount file')
+        return True
+
+    # Move only on the first upgrade. Subsequent starts must never roll back
+    # a config edited by AdGuard or a marker already replaced atomically.
+    for directory, target, name in ((logs, 'np', 'caddy'), (logs, 'core', 'xray_core'),
+                                    (config, 'adguard', 'AdGuardHome.yaml')):
+        old, new = directory / name, directory / target / name
+        if not regular(new) and regular(old):
+            old.rename(new)
+
+    compose = root / 'docker-compose.yml'
+    if not regular(config / 'adguard/AdGuardHome.yaml'):
+        raise RuntimeError('Missing AdGuard configuration')
+    # The only writable flat binds are individual logs and service-specific locks.
+    for name in re.findall(r'(?m)^ +- \./logs/([a-zA-Z0-9_.-]+):/logs/[a-zA-Z0-9_.-]+$', compose.read_text()):
+        path = logs / name
+        if not regular(path):
+            try:
+                os.close(os.open(path, os.O_WRONLY | os.O_EXCL | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+            except FileExistsError:
+                if not regular(path):
+                    raise
 
 
 def prepare_dirs(root, service):
@@ -409,6 +452,17 @@ def compose_files(env):
     return bundle.compose_files(Path.cwd(), env)
 
 
+def host_addresses(primary):
+    # The host firewall sees direct connections, but not destinations inside
+    # an encrypted exit tunnel. Supply the same local addresses before routing.
+    links = json.loads(subprocess.check_output(
+        ['ip', '-j', 'address', 'show', 'scope', 'global'], timeout=5))
+    values = {ipaddress.ip_address(a['local']) for link in links for a in link['addr_info']}
+    if primary:
+        values.add(ipaddress.ip_address(primary))
+    return ' '.join(sorted(str(a) for a in values if a.is_global or str(a) == primary))
+
+
 def compose(s, arguments, capture=False, input_data=None, port_overrides=None, extra_files=()):
     env = environment(s)
     for service, port in (port_overrides or {}).items(): env[service.upper() + '_PORT'] = str(port)
@@ -424,6 +478,9 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None, e
     starting = bool(arguments and arguments[0] == 'up')
     host_setup = Path(__file__).with_name('host_services.py')
     if starting:
+        prepare_mounts(Path.cwd())
+        if env.get('VPNBOT_HOST_SERVICES') != 'off':
+            env['VPNBOT_HOST_ADDRS'] = host_addresses(env.get('IP'))
         subprocess.run([sys.executable, str(host_setup), 'prepare', '--bot-dir', str(Path.cwd())], check=True)
         # Каталоги только тех сервисов, что поднимаются: подложенная ссылка у
         # call не должна мешать пересозданию другого контейнера.

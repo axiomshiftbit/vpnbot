@@ -218,8 +218,8 @@ class ProtocolTests(unittest.TestCase):
         compose = (ROOT / 'docker-compose.yml').read_text()
         def block(service):
             return re.search(r'^    ' + service + r':\n(.*?)(?=^    [a-z][a-z0-9_-]*:|\Z)', compose, re.M | re.S).group(1)
-        for service in ['wg', 'wg1', 'wp', 'proxy']:
-            self.assertRegex(block(service), r'- \./logs/?:/logs/?\s')
+        for service, log in [('wg', 'wireguard'), ('wg1', 'wireguard1'), ('wp', 'warp'), ('proxy', 'shadowsocks_proxy')]:
+            self.assertIn(f'- ./logs/{log}:/logs/{log}', block(service))
         upstream = modules.migrate_upstream((ROOT / 'config/upstream.conf').read_text())
         for service, name, port in [('oc', 'ocserv', 443), ('ovpn', 'openvpn', 1194), ('tt', 'trusttunnel', 8443), ('anytls', 'anytls_backend', 8443)]:
             address = re.search(r'ipv4_address: ([0-9.]+)', block(service)).group(1)

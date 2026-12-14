@@ -34,7 +34,13 @@ class LogSourcesTest(unittest.TestCase):
         native = {'anytls', 'mieru', 'tuic', 'masque', 'snolc', 'shadowtls'}
         self.assertEqual(set(services), set(shared) | native | {'turn', 'call'})
         for name, names in shared.items():
-            self.assertRegex(services[name], r'\./logs/?:/logs/?\s')
+            if name in ('php', 'service'):
+                self.assertRegex(services[name], r'\./logs/?:/logs/?\s')
+            elif name == 'np':
+                self.assertIn('./logs/np:/logs', services[name])
+            else:
+                for source in names.split():
+                    self.assertIn(f'./logs/{source}:/logs/{source}', services[name])
             self.assertFalse(set(names.split()) - set(flat), name)
         for name in ('php', 'service'):
             self.assertIn('./config/:/config/', services[name])
@@ -48,7 +54,7 @@ class LogSourcesTest(unittest.TestCase):
             self.assertIn(f'/{folder}/{name}.log', catalog)
         for source in [*ROOT.glob('scripts/start*.sh'), *ROOT.glob('config/nginx*.conf')]:
             files = set(re.findall(r'/logs/([\w.-]+)', source.read_text()))
-            state = {'.lock.ovpn-pki', '.lock.telemt', 'geodata', 'xray_core'}
+            state = {'.lock.ovpn-pki', '.lock.telemt', 'geodata', 'core'}
             self.assertFalse(files - state - set(flat), source.name)
 
     def test_turn_log_and_retarget(self):

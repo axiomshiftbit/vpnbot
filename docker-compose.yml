@@ -36,20 +36,22 @@ services:
                 NGINX_VERSION: ${NGINX_VERSION:-1.30.9}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
-            - ./config/upstream.conf:/etc/nginx/nginx.conf
-            - ./config/deny:/etc/nginx/deny
-            - ./scripts/start_upstream.sh:/start_upstream.sh
+            - ./config/upstream.conf:/etc/nginx/nginx.conf:ro
+            - ./config/deny:/etc/nginx/deny:ro
+            - ./scripts/start_upstream.sh:/start_upstream.sh:ro
             # Только ПУБЛИЧНЫЙ ключ — как у wg/wg1 ниже. Полный /ssh отдаёт
             # приватный ключ, а он даёт root-SSH во все контейнеры сборки:
             # дыра в любом сетевом демоне становилась компрометацией всего.
             # Приватный ключ нужен только php и service (bot.php: ssh()).
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/up:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            - ./logs/:/logs/
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            - ./logs/upstream_access:/logs/upstream_access
+            - ./logs/upstream_error:/logs/upstream_error
         ports:
             - 443:443/tcp
             - 443:443/udp
+        cap_drop: [NET_RAW]
         hostname: upstream
         container_name: upstream-${VER}
         depends_on:
@@ -98,21 +100,35 @@ services:
                 NGINX_VERSION: ${NGINX_VERSION:-1.30.9}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
-            - ./config/nginx.conf:/etc/nginx/nginx.conf
-            - ./config/override.conf:/etc/nginx/override.conf
-            - ./config/location.conf:/etc/nginx/location.conf
-            - ./config/nginx_default.conf:/nginx_default.conf
-            - ./scripts/start_ng.sh:/start_ng.sh
+            - ./config/nginx.conf:/etc/nginx/nginx.conf:ro
+            - ./config/override.conf:/etc/nginx/override.conf:ro
+            - ./config/location.conf:/etc/nginx/location.conf:ro
+            - ./config/nginx_default.conf:/nginx_default.conf:ro
+            - ./scripts/start_ng.sh:/start_ng.sh:ro
             # :ro — в /certs пишет только certbot из php-контейнера.
             - ./certs/:/certs/:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/ng:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            - ./logs/:/logs/
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            - ./logs/nginx_access:/logs/nginx_access
+            - ./logs/nginx_error:/logs/nginx_error
+            - ./logs/nginx_ip_access:/logs/nginx_ip_access
+            - ./logs/nginx_domain_access:/logs/nginx_domain_access
+            - ./logs/nginx_default_access:/logs/nginx_default_access
+            - ./logs/nginx_certbot_access:/logs/nginx_certbot_access
+            - ./logs/nginx_http_access:/logs/nginx_http_access
+            - ./logs/nginx_doh_access:/logs/nginx_doh_access
+            - ./logs/nginx_tlgrm_access:/logs/nginx_tlgrm_access
+            - ./logs/nginx_tgrelay_access:/logs/nginx_tgrelay_access
+            - ./logs/nginx_pac_access:/logs/nginx_pac_access
+            - ./logs/nginx_webapp_access:/logs/nginx_webapp_access
+            - ./logs/nginx_adguard_access:/logs/nginx_adguard_access
+            - ./logs/nginx_v2ray_access:/logs/nginx_v2ray_access
             # Страницы обновляет php; nginx достаточно доступа на чтение.
             - ./app/webapp:/app:ro
         ports:
             - 80:80
+        cap_drop: [NET_RAW]
         hostname: nginx
         container_name: nginx-${VER}
         env_file:
@@ -169,14 +185,14 @@ services:
             - 127.0.0.1:8090:8090
         volumes:
             - ./config/.profile:/root/.ashrc:ro
-            - ./config/php.ini:/etc/php85/php.ini
+            - ./config/php.ini:/etc/php85/php.ini:ro
             - ./config/:/config/
             - ./certs/:/certs/
             - ./ssh:/ssh
             - ./app:/app
             - ./logs/:/logs/
-            - ./scripts/start_php.sh:/start_php.sh
-            - ./scripts/check_file.sh:/check_file.sh
+            - ./scripts/start_php.sh:/start_php.sh:ro
+            - ./scripts/check_file.sh:/check_file.sh:ro
             - ./version:/version
             - ./mirror:/mirror
             - ./.env:/mirror/.env
@@ -192,6 +208,7 @@ services:
             - ./acme/request:/acme/request
             - ./acme/state:/acme/state:ro
         environment:
+            VPNBOT_HOST_ADDRS: ${VPNBOT_HOST_ADDRS:-${IP:-}}
             IP: ${IP}
             VER: ${VER}
         env_file:
@@ -237,7 +254,7 @@ services:
                 MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
-            - ./config/php.ini:/etc/php85/php.ini
+            - ./config/php.ini:/etc/php85/php.ini:ro
             - ./config/:/config/
             - ./certs/:/certs/
             - ./ssh:/ssh
@@ -247,10 +264,11 @@ services:
             - ./version:/version
             - ./update:/update
             - ./.git:/.git
-            - ./scripts/start_service.sh:/start_service.sh
+            - ./scripts/start_service.sh:/start_service.sh:ro
             - ./docker-compose.override.yml:/docker/compose
             - warp:/etc/warp
         environment:
+            VPNBOT_HOST_ADDRS: ${VPNBOT_HOST_ADDRS:-${IP:-}}
             IP: ${IP}
             VER: ${VER}
         env_file:
@@ -330,11 +348,13 @@ services:
         image: ghcr.io/axiomshiftbit/vpnbot-ng:${VPNBOT_TAG:-latest}
         volumes:
             - ./config/dockerproxy.conf:/etc/nginx/dockerproxy.conf:ro
-            - ./logs/:/logs/
+            - ./logs/dockerproxy_access:/logs/dockerproxy_access
+            - ./logs/dockerproxy_error:/logs/dockerproxy_error
             # Без ":ro" сознательно: на операции Docker API он всё равно не
             # влияет, а надпись создавала ложное ощущение ограничения.
             # Ограничивает здесь nginx выше по стеку.
             - /var/run/docker.sock:/var/run/docker.sock
+        cap_drop: [NET_RAW]
         hostname: dockerproxy
         container_name: dockerproxy-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -365,7 +385,8 @@ services:
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
                 XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
         volumes:
-            - ./logs:/logs
+            - ./logs/wireguard:/logs/wireguard
+            - ./logs/block_torrent:/logs/block_torrent
             - ./config/.profile:/root/.ashrc:ro
             - ./config/wg0.conf:/etc/wireguard/wg0.conf
             # :ro — каталог смонтирован ради чтения /config/pac.json (start_wg.sh,
@@ -373,18 +394,18 @@ services:
             # клиентский трафик, имел запись в xray.json, clients.json,
             # ocserv.passwd и credentials.toml. wg0.conf монтируется отдельно.
             - ./config:/config:ro
-            - ./scripts/start_wg.sh:/start_wg.sh
+            - ./scripts/start_wg.sh:/start_wg.sh:ro
             - ./scripts/wg_dns_guard.sh:/wg_dns_guard.sh:ro
-            - ./scripts/reset_wg.sh:/reset_wg.sh
-            - ./scripts/block_torrent.sh:/block_torrent.sh
-            - ./scripts/block_exchange.sh:/block_exchange.sh
+            - ./scripts/reset_wg.sh:/reset_wg.sh:ro
+            - ./scripts/block_torrent.sh:/block_torrent.sh:ro
+            - ./scripts/block_exchange.sh:/block_exchange.sh:ro
             # Только ПУБЛИЧНЫЙ ключ (./ssh/pub кладёт start_php.sh). Полный /ssh
             # содержит и приватный ключ, которым бот заходит root'ом во ВСЕ
             # контейнеры, — а этот контейнер терминирует недоверенный клиентский
             # трафик. start_wg.sh нужен только key.pub для authorized_keys.
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/wg:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
         hostname: wireguard
         container_name: wireguard-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -424,20 +445,21 @@ services:
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
                 XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
         volumes:
-            - ./logs:/logs
+            - ./logs/wireguard1:/logs/wireguard1
+            - ./logs/block_torrent1:/logs/block_torrent
             - ./config/.profile:/root/.ashrc:ro
             - ./config/wg1.conf:/etc/wireguard/wg0.conf
             # :ro — см. комментарий у wg0-сервиса.
             - ./config:/config:ro
-            - ./scripts/start_wg.sh:/start_wg.sh
+            - ./scripts/start_wg.sh:/start_wg.sh:ro
             - ./scripts/wg_dns_guard.sh:/wg_dns_guard.sh:ro
-            - ./scripts/reset_wg.sh:/reset_wg.sh
-            - ./scripts/block_torrent.sh:/block_torrent.sh
-            - ./scripts/block_exchange.sh:/block_exchange.sh
+            - ./scripts/reset_wg.sh:/reset_wg.sh:ro
+            - ./scripts/block_torrent.sh:/block_torrent.sh:ro
+            - ./scripts/block_exchange.sh:/block_exchange.sh:ro
             # Только публичный ключ — см. комментарий у сервиса wg.
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/wg1:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
         hostname: wireguard1
         container_name: wireguard1-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -480,16 +502,12 @@ services:
               source: adguard
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/ad:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            # /config остаётся на ЗАПИСЬ умышленно: AdGuardHome сам
-            # переписывает свой AdGuardHome.yaml (правки через веб-панель,
-            # миграция схемы при обновлении версии), с :ro он падал бы на
-            # старте. Отдельным файловым mount'ом это не лечится: AGH пишет
-            # через tmp+rename, а файловый bind-mount прибит к иноду.
-            - ./config/:/config/
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            # Отдельный каталог для атомарной перезаписи AdGuardHome.yaml.
+            - ./config/adguard:/config
             - ./certs/:/certs/:ro
-            - ./logs/:/logs/
-            - ./scripts/start_ad.sh:/start_ad.sh
+            - ./logs/adguard:/logs/adguard
+            - ./scripts/start_ad.sh:/start_ad.sh:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
         hostname: adguard
@@ -536,11 +554,13 @@ services:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/telemt:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             - ./config/telemt:/telemt
-            - ./scripts/start_telemt.sh:/start_telemt.sh
+            - ./scripts/start_telemt.sh:/start_telemt.sh:ro
             - ./scripts/telemt_state.py:/telemt_state.py:ro
-            - ./logs:/logs
+            - ./logs/telemt:/logs/telemt
+            - ./logs/.lock.telemt:/logs/.lock.telemt
+        cap_drop: [NET_RAW]
         hostname: telemt
         container_name: telemt-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -583,13 +603,13 @@ services:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/xr:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             # :ro — start_xray.sh только читает конфиг (cat + xray run -config),
             # пишет его исключительно бот из php-контейнера. Без :ro
             # компрометация ядра позволяла переписать собственный конфиг, и
             # правка пережила бы рестарт.
             - ./config/xray.json:/xray.json:ro
-            - ./scripts/start_xray.sh:/start_xray.sh
+            - ./scripts/start_xray.sh:/start_xray.sh:ro
             - ./scripts/xray_hot_apply.py:/xray_hot_apply.py:ro
             - ./scripts/exit_failover.py:/exit_failover.py:ro
             - ./scripts/node_warp_probe.py:/node_warp_probe.py:ro
@@ -597,7 +617,12 @@ services:
             - ./scripts/node_awg.py:/node-carrier/node_awg.py:ro
             - ./scripts/node_wg.py:/node-carrier/node_wg.py:ro
             - ./scripts/node_dpi.py:/node-carrier/node_dpi.py:ro
-            - ./logs:/logs
+            - ./logs/xray:/logs/xray
+            - ./logs/xray_stdout:/logs/xray_stdout
+            - ./logs/xray.log:/logs/xray.log
+            - ./logs/geodata:/logs/geodata:ro
+            - ./logs/core:/logs/core:ro
+        cap_drop: [NET_RAW]
         hostname: xray
         container_name: xray-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -633,7 +658,7 @@ services:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/oc:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             # :ro — это не «конфиг ocserv», а весь каталог состояния сборки:
             # xray.json, clients*.json, wg0.conf, unit.json, ipsec/ (PSK и ключи
             # CA), Caddyfile. ocserv читает отсюда ocserv.conf и ocserv.passwd,
@@ -641,8 +666,8 @@ services:
             # готовит бот со стороны php-контейнера.
             - ./config:/etc/ocserv:ro
             - ./certs:/certs:ro
-            - ./logs:/logs
-            - ./scripts/start_oc.sh:/start_oc.sh
+            - ./logs/ocserv.log:/logs/ocserv.log
+            - ./scripts/start_oc.sh:/start_oc.sh:ro
         hostname: ocserv
         container_name: openconnect-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -683,7 +708,7 @@ services:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/np:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             # :ro — caddy только читает /config/Caddyfile (пишет его бот из
             # php-контейнера), свои данные держит в /root/.local/share/caddy.
             - ./config:/config:ro
@@ -691,10 +716,11 @@ services:
             # Нужен для лога caddy (/logs/caddy): его пишет и start_np.sh, и
             # сам caddy блоком `log` из Caddyfile. Без монтирования лог оседал
             # бы в эфемерной ФС контейнера и пропадал при recreate.
-            - ./logs/:/logs/
-            - ./scripts/start_np.sh:/start_np.sh
+            - ./logs/np:/logs
+            - ./scripts/start_np.sh:/start_np.sh:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
+        cap_drop: [NET_RAW]
         hostname: naive
         container_name: naive-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -737,6 +763,8 @@ services:
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
                 XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
+        environment:
+            VPNBOT_HOST_ADDRS: ${VPNBOT_HOST_ADDRS:-${IP:-}}
         cap_add:
             - NET_ADMIN
         sysctls:
@@ -745,17 +773,17 @@ services:
         devices:
             - /dev/net/tun:/dev/net/tun
         volumes:
-            - ./logs:/logs
+            - ./logs/warp:/logs/warp
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/wp:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             # :ro — start_wp.sh только читает: /config/pac.json (ключ warp) и
             # /config/ssserver.json (состояние тумблера «ss через warp»).
             - ./config:/config:ro
-            - ./scripts/start_wp.sh:/start_wp.sh
-            - ./scripts/warp_fixup.sh:/warp_fixup.sh
-            - ./scripts/warp_probe.sh:/warp_probe.sh
+            - ./scripts/start_wp.sh:/start_wp.sh:ro
+            - ./scripts/warp_fixup.sh:/warp_fixup.sh:ro
+            - ./scripts/warp_probe.sh:/warp_probe.sh:ro
             # Второй режим туннеля — WARP через MASQUE. Только чтение: скрипт
             # вызывают и start_wp.sh, и бот по ssh.
             - ./scripts/warp_masque.sh:/warp_masque.sh:ro
@@ -799,15 +827,16 @@ services:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
                 image: ${IMAGE:-alpine:3.25}
         volumes:
-            - ./logs:/logs
+            - ./logs/shadowsocks_proxy:/logs/shadowsocks_proxy
             - ./config/.profile:/root/.ashrc:ro
             - ./config/sslocal.json:/config.json
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/proxy:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            - ./scripts/start_proxy.sh:/start_proxy.sh
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            - ./scripts/start_proxy.sh:/start_proxy.sh:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
+        cap_drop: [NET_RAW]
         hostname: proxy
         container_name: proxy-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -861,11 +890,14 @@ services:
             - ./certs:/certs:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/ss:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            - ./scripts/start_ss.sh:/start_ss.sh
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            - ./scripts/start_ss.sh:/start_ss.sh:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
-            - ./logs/:/logs/
+            - ./logs/shadowsocks:/logs/shadowsocks
+            - ./logs/ck-server.log:/logs/ck-server.log
+            - ./logs/simple-tls.log:/logs/simple-tls.log
+        cap_drop: [NET_RAW]
         hostname: shadowsocks
         container_name: shadowsocks-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -911,10 +943,10 @@ services:
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
-            - ./logs:/logs
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./logs/dnstt:/logs/dnstt
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             - ./config/dnstt:/dnstt
-            - ./scripts/start_dnstt.sh:/start_dnstt.sh
+            - ./scripts/start_dnstt.sh:/start_dnstt.sh:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
         hostname: dnstt
@@ -960,17 +992,20 @@ services:
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./config/openvpn:/etc/openvpn
-            - ./scripts/start_ovpn.sh:/start_ovpn.sh
+            - ./scripts/start_ovpn.sh:/start_ovpn.sh:ro
             - ./scripts/revoke_ovpn_client.sh:/revoke_ovpn_client.sh:ro
             # Миграции server.conf отдельным файлом: их дёргает и стартовый
             # скрипт, и бот после восстановления конфигурации из бэкапа.
-            - ./scripts/ovpn_migrate.sh:/ovpn_migrate.sh
+            - ./scripts/ovpn_migrate.sh:/ovpn_migrate.sh:ro
             - ./scripts/ovpn_firewall.sh:/ovpn_firewall.sh:ro
             - ./scripts/ovpn_traffic.py:/ovpn_traffic.py:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/ovpn:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            - ./logs:/logs
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            - ./logs/openvpn.log:/logs/openvpn.log
+            - ./logs/openvpn-connections.log:/logs/openvpn-connections.log
+            - ./logs/.lock.ovpn-pki:/logs/.lock.ovpn-pki
+            - ./logs/.lock.ovpn-traffic:/logs/.lock.ovpn-traffic
         hostname: openvpn
         container_name: openvpn-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -1013,16 +1048,19 @@ services:
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./config/ipsec:/config/ipsec
-            - ./scripts/start_ipsec.sh:/start_ipsec.sh
+            - ./scripts/start_ipsec.sh:/start_ipsec.sh:ro
             # Миграции swanctl.conf отдельным файлом: их дёргает и стартовый
             # скрипт, и бот после восстановления конфигурации из бэкапа.
-            - ./scripts/ipsec_migrate.sh:/ipsec_migrate.sh
+            - ./scripts/ipsec_migrate.sh:/ipsec_migrate.sh:ro
             - ./scripts/ipsec_credentials.py:/ipsec_credentials.py:ro
             - ./scripts/protocol_modules.py:/protocol_modules.py:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/ipsec:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
-            - ./logs:/logs
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
+            - ./logs/ipsec.log:/logs/ipsec.log
+            - ./logs/ipsec-connections.log:/logs/ipsec-connections.log
+            - ./logs/l2tp.log:/logs/l2tp.log
+            - ./logs/.lock.ipsec-users:/logs/.lock.ipsec-users
         hostname: ipsec
         container_name: ipsec-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -1083,13 +1121,14 @@ services:
             - ./config/.profile:/root/.bashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/tt:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             - ./config/trusttunnel:/trusttunnel_endpoint
             - ./certs:/certs:ro
-            - ./logs:/logs
-            - ./scripts/start_tt.sh:/start_tt.sh
+            - ./logs/trusttunnel.log:/logs/trusttunnel.log
+            - ./scripts/start_tt.sh:/start_tt.sh:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
+        cap_drop: [NET_RAW]
         hostname: trusttunnel
         container_name: trusttunnel-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
@@ -1133,13 +1172,14 @@ services:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
             - ./ssh/hosts/hy:/hostkey:ro
-            - ./config/sshd_config:/etc/ssh/sshd_config
+            - ./config/sshd_config:/etc/ssh/sshd_config:ro
             - ./certs:/certs:ro
-            - ./logs:/logs
+            - ./logs/hysteria:/logs/hysteria
             # :ro — hysteria только читает /config/hysteria.yaml (пишет его бот).
             - ./config:/config:ro
             - ./config/hysteria/runtime:/var/lib/hysteria
-            - ./scripts/start_hysteria.sh:/start_hysteria.sh
+            - ./scripts/start_hysteria.sh:/start_hysteria.sh:ro
+        cap_drop: [NET_RAW]
         hostname: hysteria
         container_name: hysteria-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.

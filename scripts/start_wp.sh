@@ -229,6 +229,14 @@ proxy_firewall() {
         else
             private_nets="::/128 ::1/128 ::ffff:0:0/96 fc00::/7 fe80::/10 ff00::/8"
         fi
+        for addr in ${VPNBOT_HOST_ADDRS:-}; do
+            case "$addr" in
+                *[!a-fA-F0-9.:]*) return 1 ;;
+                *:*) [ "$firewall" = ip6tables ] || continue ;;
+                *) [ "$firewall" = iptables ] || continue ;;
+            esac
+            "$firewall" -A WARP_PROXY_OUT -d "$addr" -j REJECT || return 1
+        done
         for net in $private_nets; do
             "$firewall" -A WARP_PROXY_OUT -d "$net" -j REJECT || return 1
         done

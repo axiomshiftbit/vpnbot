@@ -295,9 +295,9 @@ class WarpMasqueScriptTest(unittest.TestCase):
 
     def test_proxy_config_goes_to_warp_over_masque_and_nowhere_else(self):
         self.run_script('register')
-        config = self.config('1080', 'h3')
+        config = self.config('1080', 'h3', VPNBOT_HOST_ADDRS='192.0.2.7 2001:db8::7')
         self.assertEqual(config['inbounds'], [{'listen': '0.0.0.0', 'port': 1080, 'protocol': 'socks', 'settings': {'auth': 'noauth', 'udp': True}}])
-        self.assertEqual(len(config['outbounds']), 1, 'единственный выход — туннель: запасного прямого нет')
+        self.assertEqual([o['protocol'] for o in config['outbounds']], ['masque', 'blackhole', 'loopback'])
         outbound = config['outbounds'][0]
         self.assertEqual((outbound['protocol'], outbound['settings']), ('masque', {'address': '162.159.198.2', 'port': 443, 'remoteDNS': ['1.1.1.1', '1.0.0.1']}))
         stream = outbound['streamSettings']
@@ -308,7 +308,10 @@ class WarpMasqueScriptTest(unittest.TestCase):
         self.assertEqual(warp['publicKey'], (self.root / 'endpoint.pub.pem').read_text().strip())
         self.assertEqual(warp['address'], ['172.16.0.2/32'], 'внутри туннеля только IPv4, как и в режиме WireGuard')
         self.assertEqual(stream['masqueSettings']['headers'], {'User-Agent': ''}, 'без User-Agent, как официальный клиент WARP')
-        self.assertNotIn('routing', config)
+        rules = config['routing']['rules']
+        self.assertEqual([r['outboundTag'] for r in rules], ['deny', 'warp', 'deny', 'resolve'])
+        self.assertTrue({'192.0.2.7', '2001:db8::7', '10.0.0.0/8'} <= set(rules[0]['ip']))
+        self.assertEqual(config['outbounds'][2]['targetStrategy'], 'ForceIPv4')
 
     def test_http2_transport_fwmark_and_listen_address(self):
         self.run_script('register')

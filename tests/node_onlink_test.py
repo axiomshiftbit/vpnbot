@@ -66,6 +66,49 @@ class OnLink(unittest.TestCase):
         self.assertFalse([net for net in onlink if net.endswith('/8')])
         self.assertFalse([net for net in onlink if net.startswith(('10.', 'fe80'))])
 
+    def test_controller_and_secondary_addresses_blocked_after_direct_and_warp_resolution(self):
+        import node_warp
+        sources = ['11.77.78.2', '2606:4700:4700::1111']
+        aliases = ['11.77.78.10', '2001:4860:4860::8888']
+        def snapshot(args, **kwargs):
+            if 'address' not in args:
+                return fake_routes(args)
+            self.assertNotIn('dev', args)
+            alias = aliases[args[2] == '-6']
+            return SimpleNamespace(returncode=0, stdout=json.dumps([{'addr_info': [{'local': alias}]}]).encode())
+        with patch.object(node_runtime, 'command', snapshot):
+            host = node_runtime.Runtime(None, HOST | {'sources': sources}).routed_host()
+        for family, mode in [(4, 'wireguard'), (4, 'masque'), (6, 'off')]:
+            options = OPTIONS | {'family': family, 'warp_mode': mode, 'vpn_sources': ['11.77.78.53']}
+            keys = KEYS | {'warp_uuid': '22222222-2222-4222-8222-222222222222'}
+            main = node_config.core_config(options, host, keys, warp_outbound={'protocol': mode})
+            direct = main['outbounds'][0]['settings']['finalRules'][0]
+            self.assertEqual(direct['action'], 'block')
+            if mode != 'off':
+                strict = node_warp.isolate_resolver(main, keys['warp_uuid'])
+                rules = [r for r in strict['routing']['rules'] if r.get('inboundTag') == ['warp-resolved']]
+                self.assertEqual((rules[0]['outboundTag'], rules[1]['outboundTag']), ('block', 'warp'))
+                self.assertEqual(rules[0]['ip'], direct['ip'])
+            firewall = node_config.firewall(options, host)
+            core = firewall.split(' chain core_egress {')[1]
+            for address in sources + aliases:
+                self.assertIn(address, core)
+                self.assertLess(core.index('ct direction reply ct state established accept'), core.index(address))
+                self.assertLess(core.index(address), core.index('oifname "eth0"'))
+                suffix = '/128' if ':' in address else '/32'
+                self.assertIn(address+suffix if address in aliases else address, direct['ip'])
+            self.assertNotIn('11.77.78.53', direct['ip'])
+            self.assertIn('11.77.78.53', firewall)
+            self.assertNotIn('11.77.78.53', core)
+
+    def test_failed_address_snapshot_cannot_silently_remove_local_aliases(self):
+        def snapshot(args, **kwargs):
+            if 'address' in args:
+                return SimpleNamespace(returncode=1, stdout=b'')
+            return fake_routes(args)
+        with patch.object(node_runtime, 'command', snapshot), self.assertRaisesRegex(ValueError, 'address snapshot'):
+            node_runtime.Runtime(None, HOST).routed_host()
+
     def test_route_failure_stops_instead_of_dropping_the_segment(self):
         # Audit 26.11.2026 (C04): an empty answer for a used family silently dropped the
         # neighbours and the gateway from both the Xray and the nft blocks.

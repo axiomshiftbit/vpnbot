@@ -87,6 +87,32 @@ class WatchGuard(unittest.TestCase):
             self.watch(runtime)
             self.assertEqual((load.call_count, sample.call_count), (1, 1))
 
+    def test_warp_refreshes_destination_rules_only_when_local_addresses_change(self):
+        value = self.store.load()
+        value['options']['warp_mode'] = 'wireguard'
+        value['identity']['warp_uuid'] = '22222222-2222-4222-8222-222222222222'
+        value['images']['wg'] = value['images']['xr'].replace('-xr@', '-wg@')
+        generation = self.store.create(value)
+        self.store.activate(generation)
+        runtime = Runtime(self.store, HOST)
+        info = dict(Id='d'*64, State=dict(Running=True, StartedAt='a', Pid=123),
+                    Mounts=[dict(Source=str(self.store.path(generation)/'runtime/core'), Destination='/node', RW=False)])
+        with patch.object(runtime, 'routed_host', return_value=dict(HOST, onlink=[])) as routes, \
+                patch.object(runtime, 'container', return_value=info), patch.object(runtime, 'firewall_intact', return_value=True), \
+                patch.object(runtime, 'write_runtime'), patch('node_warp.outbound', return_value={'protocol':'wireguard'}), \
+                patch.object(runtime, 'peer_counters') as counters, patch.object(runtime, 'apply') as apply, \
+                patch.object(runtime, 'validate') as validate:
+            runtime.prepare(generation)
+            runtime.remember_core(generation, generation, info)
+            self.watch(runtime)
+            apply.assert_not_called()
+            counters.reset_mock()
+            routes.return_value = dict(HOST, onlink=['11.77.78.10/32'])
+            self.watch(runtime)
+            validate.assert_called_once_with(generation)
+            apply.assert_called_once_with(generation)
+            self.assertEqual(counters.call_count, 2)
+
     def test_broken_snapshot_does_not_skip_firewall_or_reuse_previous_peers(self):
         runtime = Runtime(self.store, HOST)
         with patch.object(runtime, 'container', return_value={'State': {'Running': True}}), \

@@ -1,3 +1,4 @@
+/config/adguard/
 /app/config.php
 /certs/*
 !/certs/.gitkeep

@@ -144,6 +144,11 @@ ip6tables() { echo "ip6tables $*" >> "$LOG"; }
         result = self.shell(chain + assign + 'proxy_firewall\necho "exit=$?"\n')
         return result.stdout.strip()
 
+    def test_host_addresses_precede_the_warp_tunnel(self):
+        self.assertEqual(self.firewall(MODE='wireguard', VPNBOT_HOST_ADDRS="'192.0.2.7 2001:db8::7'"), 'exit=0')
+        for fw, addr in [('iptables', '192.0.2.7'), ('ip6tables', '2001:db8::7')]:
+            self.assertIn('-A WARP_PROXY_OUT -d '+addr+' -j REJECT', self.rules(fw)[:-2])
+
     def test_wireguard_mode_lets_the_proxy_out_only_through_the_tunnel_interface(self):
         self.assertEqual(self.firewall(MODE='wireguard'), 'exit=0')
         for family in ('iptables', 'ip6tables'):

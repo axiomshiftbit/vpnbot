@@ -51,9 +51,14 @@ if ($dohPath === "/dns-query$hash" || str_starts_with($dohPath, "/dns-query$hash
     exit;
 }
 
+$requestPath = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
+$method = $_SERVER['REQUEST_METHOD'];
+// Через публичный редактор доступны только три формата клиентских шаблонов.
+$templateTypes = ['v2ray', 'sing', 'clash'];
+
 // Проверка initData вынесена в Bot::webappAuth(): подпись + окно жизни
 // auth_date + сверка user.id со списком админов. Подробности — там же.
-$webOwner = !empty($_GET['hash']) ? AdminAccess::owner(AdminAccess::read(__DIR__ . '/config.php')) : null;
+$webOwner = str_starts_with($requestPath, "/webapp$hash/") && !empty($_GET['hash']) ? AdminAccess::owner(AdminAccess::read(__DIR__ . '/config.php')) : null;
 $webapp = $webOwner !== null && $bot->webappAuth($_GET, $c['key'], [$webOwner]);
 
 switch (true) {
@@ -72,7 +77,7 @@ switch (true) {
 
     // Одноразовая ссылка администратора для стороннего браузера (кнопка в
     // меню AdGuard при включённом «сторонний браузер»).
-    case parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) === "/webapp$hash/adg":
+    case $requestPath === "/webapp$hash/adg" && $method === 'GET':
         header('Cache-Control: no-store');
         header('Referrer-Policy: no-referrer');
         $token = is_string($_GET['t'] ?? null) ? $_GET['t'] : '';
@@ -87,38 +92,36 @@ switch (true) {
         exit;
 
     // tlgrm
-    case 'POST' == $_SERVER['REQUEST_METHOD'] && preg_match('~^/tlgrm~', $_SERVER['REQUEST_URI']) && hash_equals($c['key'], (string) ($_GET['k'] ?? '')):
+    case str_starts_with($requestPath, '/tlgrm'):
+        if ($requestPath !== '/tlgrm' || $method !== 'POST' || !is_string($c['key'] ?? null) || $c['key'] === ''
+            || !is_string($_GET['k'] ?? null) || !hash_equals($c['key'], $_GET['k'])) {
+            http_response_code(403);
+            exit;
+        }
         $bot->input();
         break;
 
     // save template
-    // $type уходит в путь /config/<type>.json (saveTemplate при name=origin) и
-    // в ключ конфига — та же проверка, что на load ниже. Гейт $webapp тут уже
-    // стоит, так что это защита от собственной опечатки, а не от чужака, но
-    // цена ошибки — затёртый pac.json мимо setPacConf.
-    case preg_match('~^' . preg_quote("/webapp$hash/save") . '~', $_SERVER['REQUEST_URI']) && $webapp && !empty($_POST['json']):
+    case $requestPath === "/webapp$hash/save" && $method === 'POST' && $webapp:
         header('Content-Type: application/json');
-        if (!preg_match('~^\w+$~', (string) ($_POST['type'] ?? ''))) {
+        if (!in_array($_POST['type'] ?? null, $templateTypes, true)) {
             echo json_encode(['status' => false, 'message' => 'bad type']);
             break;
         }
-        echo json_encode($bot->saveTemplate($_POST['name'], $_POST['type'], $_POST['json']));
+        echo json_encode($bot->saveTemplate($_POST['name'] ?? '', $_POST['type'], $_POST['json'] ?? ''));
         break;
 
     // load template — содержимое редактора отдаём ТОЛЬКО по подписанному
     // initData. Параметры кладём в POST-тело, а не в query: HMAC считается по
     // всем $_GET, и лишний параметр в строке запроса сломал бы проверку.
-    case preg_match('~^' . preg_quote("/webapp$hash/load") . '~', $_SERVER['REQUEST_URI']) && $webapp:
+    case $requestPath === "/webapp$hash/load" && $method === 'POST' && $webapp:
         header('Content-Type: application/json');
-        // is_string ДО preg_match: «ty[]=x» приходит массивом, а preg_match с
-        // массивом во втором аргументе — TypeError, то есть фатал вместо ответа
-        // (та же находка, что уже закрыта в webappAuth для параметров подписи).
-        $ty = (is_string($_POST['ty'] ?? null) && preg_match('~^\w+$~', $_POST['ty'])) ? $_POST['ty'] : '';
-        if ($ty === '') {
+        $ty = $_POST['ty'] ?? null;
+        $te = $_POST['te'] ?? '';
+        if (!in_array($ty, $templateTypes, true) || !is_string($te)) {
             echo json_encode(['status' => false]);
             break;
         }
-        $te = (string) ($_POST['te'] ?? '');
         $t  = $te !== ''
             ? ($bot->getPacConf()["{$ty}templates"][$te] ?? null)
             : json_decode((string) @file_get_contents("/config/$ty.json"), true);
@@ -128,17 +131,8 @@ switch (true) {
         ]);
         break;
 
-    // Любой /webapp$hash/*, не прошедший гейт, до этой ветки проваливался в
-    // default и отвечал 500 — неотличимо от настоящей поломки, а в редакторе
-    // виден одинаковый «error». Причина отказа уходит в лог из webappAuth().
-    case preg_match('~^' . preg_quote("/webapp$hash/") . '~', $_SERVER['REQUEST_URI']) && !$webapp:
-        http_response_code(403);
-        header('Content-Type: application/json');
-        echo json_encode(['status' => false]);
-        break;
-
     // adguard cookie
-    case preg_match('~^' . preg_quote("/webapp$hash/check") . '~', $_SERVER['REQUEST_URI']) && $webapp:
+    case $requestPath === "/webapp$hash/check" && $method === 'GET' && $webapp:
         // Сюда попадает только администратор: initData подписан Telegram и
         // сверен со списком админов ($webapp). httponly, samesite и secure
         // ставит adguardSetGateCookie (secure — только на HTTPS: без
@@ -151,6 +145,13 @@ switch (true) {
             break;
         }
         echo "/adguard$hash/";
+        break;
+
+    // Неподписанный запрос, неверный путь или метод не должны попадать в default (500).
+    case str_starts_with($requestPath, "/webapp$hash/"):
+        http_response_code(403);
+        header('Content-Type: application/json');
+        echo json_encode(['status' => false]);
         break;
 
     case str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), "/pac$hash/happ-geo/"):
@@ -233,12 +234,9 @@ switch (true) {
                 exit;
 
             case 'te':
-                // $_GET['ty'] попадает в путь /config/<ty>.json и ключ конфига —
-                // ограничиваем словом (\w), иначе `ty=../..` читает произвольный .json.
-                // is_string обязателен: «?t=te&ty[]=x» доступен любому владельцу
-                // ссылки подписки и без него давал TypeError → 500 вместо 404.
-                $ty = (is_string($_GET['ty'] ?? null) && preg_match('~^\w+$~', $_GET['ty'])) ? $_GET['ty'] : '';
-                if ($ty === '') {
+                $ty = $_GET['ty'] ?? null;
+                $te = $_GET['te'] ?? '';
+                if (!in_array($ty, $templateTypes, true) || !is_string($te)) {
                     http_response_code(404);
                     break;
                 }
@@ -250,7 +248,6 @@ switch (true) {
                 // забирает JSON отдельным подписанным POST /webapp$hash/load —
                 // тем же способом, что уже используется для save.
                 header('Content-Type: text/html');
-                $te   = (string) ($_GET['te'] ?? '');
                 $name = $te ?: 'origin';
                 // Имена уходят в JS-литералы: кавычка в ?te= давала XSS.
                 $jsName = json_encode($name, JSON_UNESCAPED_UNICODE);

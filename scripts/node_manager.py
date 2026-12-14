@@ -237,7 +237,7 @@ class Manager:
             raise
         (self.store.root/'renewal-failed.json').unlink(missing_ok=True)
 
-    def apply(self, value, bundle=None, *, scheduled=False):
+    def apply(self, value, bundle=None, *, scheduled=False, hot=False):
         if bundle is None:
             from node_upgrade import matching_bundle
             bundle = matching_bundle(self.store, value['images'])
@@ -249,7 +249,9 @@ class Manager:
             self.checkpoint_peer_usage()
         pending = self.store.begin(generation)
         try:
-            self.runtime.apply(generation)
+            attempt = getattr(self.runtime, 'try_hot_apply', None)
+            if not (hot and attempt and attempt(generation)):
+                self.runtime.apply(generation)
             self.store.activate(generation)
         except Exception:
             # Keep pending until rollback is applied. Boot/watch can retry recovery.
@@ -383,7 +385,7 @@ class Manager:
         self.runtime.pull(value['images']['xr'])
         if certificate_result and value['tls']:
             certificate_result['certificate_fingerprint'] = hashlib.sha256(base64.b64decode(value['tls']['fullchain.pem'], validate=True)).hexdigest()
-        return self.apply(value, bundle, scheduled=scheduled) | certificate_result
+        return self.apply(value, bundle, scheduled=scheduled, hot=name in ('configure', 'peers')) | certificate_result
 
     def certificate(self, options, force=False):
         self.runtime.stage = 'certificate'
@@ -486,6 +488,10 @@ class Manager:
                 if self.runtime.running(value):
                     # Reuse the validated immutable generation only inside this locked pass.
                     snapshot = (generation, value)
+                    if value['options'].get('warp_mode', 'off') != 'off' and not self.runtime.warp_egress_current(generation):
+                        self.runtime.validate(generation)
+                        self.checkpoint_peer_usage(snapshot)
+                        self.runtime.apply(generation)
                 else:
                     self.runtime.apply(generation)
         except Exception as error:

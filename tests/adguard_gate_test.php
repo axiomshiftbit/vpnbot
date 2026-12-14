@@ -126,7 +126,7 @@ agCheck(str_contains($hashed, 'auth_request /adguardabcd1234-gate;') && str_cont
     && str_contains($hashed, 'return 302 /webappabcd1234;') && !str_contains($hashed, '@adguardabcd1234'), 'пути после подстановки hash');
 $idx = (string) file_get_contents(__DIR__ . '/../app/index.php');
 agCheck(str_contains($idx, '=== "/adguard$hash-gate"') && str_contains($idx, "adguardGateCheck(is_string(\$_COOKIE['adg'] ?? null)"), 'index.php отвечает на подзапрос по cookie adg');
-agCheck(strpos($idx, '"/adguard$hash-gate"') < strpos($idx, '// tlgrm') && strpos($idx, '"/webapp$hash/adg"') < strpos($idx, 'preg_quote("/webapp$hash/")'),
+agCheck(strpos($idx, '"/adguard$hash-gate"') < strpos($idx, '// tlgrm') && strpos($idx, '"/webapp$hash/adg"') < strrpos($idx, 'str_starts_with($requestPath, "/webapp$hash/")'),
     'маршруты пропуска стоят раньше общего отказа /webapp<hash>/');
 agCheck(str_contains($idx, '$bot->adguardExchangeLink($token)') && str_contains($idx, '$bot->adguardSetGateCookie($hash, $cookie)'), 'браузер получает только проверенный пропуск');
 $tmp->clock = 1900000000;

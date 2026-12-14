@@ -316,6 +316,7 @@ trait BotFullDns
 
     public static function nginxDohPeer(string $text): string
     {
+        $text = self::nginxInternalGuard($text);
         if (!str_contains($text, '$vpnbot_doh_peer {')) {
             $block = <<<'NGINX'
     # DoH: an internal peer is a relaying container, not a client. AdGuard allows internal
@@ -436,5 +437,31 @@ NGINX;
                 '    proxy_pass http://php;', '}'];
             return $prefix . implode("\n" . $prefix, $named) . "\n" . $m[0] . $prefix . implode("\n" . $prefix, $backup) . "\n";
         }, $text);
+    }
+
+    public static function nginxInternalGuard(string $text): string
+    {
+        if (!preg_match('~^http[ \t]*\{[ \t]*\r?$~m', $text)) return $text;
+        // The internal TLS listener also serves protocol handshakes. Only
+        // the control plane can use it for the management and subscription UI.
+        if (!str_contains($text, '$vpnbot_internal_denied {')) {
+            $map = <<<'NGINX'
+    map "$server_port|$realip_remote_addr|$uri" $vpnbot_internal_denied {
+        default 0;
+        ~^10443\|10\.10\.0\.(7|15)\| 0;
+        ~^10443\|[^|]+\|/dns-query[0-9a-zA-Z]*(/|$) 0;
+        ~^10443\|[^|]+\|/$ 0;
+        ~^10443\| 1;
+    }
+
+NGINX;
+            $after = str_contains($text, 'zone=vpnbot_decoy_total:')
+                ? '~^[ \t]*limit_req_zone .*zone=vpnbot_decoy_total:[^\n]*\n~m'
+                : '~^http[ \t]*\{[ \t]*\r?\n~m';
+            $text = (string) preg_replace_callback($after, static fn($m) => $m[0] . $map, $text, 1);
+        }
+        // Restrict the TLS server as a whole. The map leaves public ports unchanged.
+        return (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)ssl_certificate_key [^;\r\n]*;[ \t]*\r?\n(?![ \t#]*if \(\$vpnbot_internal_denied\))~m',
+            static fn($m) => $m[0] . $m[1] . 'if ($vpnbot_internal_denied) { return 403; }' . "\n", $text);
     }
 }

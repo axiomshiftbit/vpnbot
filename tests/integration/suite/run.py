@@ -151,7 +151,7 @@ def verify_images(expected,group):
 
 run('prepare-fixtures',[sys.executable,str(Path(__file__).with_name('prepare_fixture.py'))],timeout=120,environ=baseenv)
 def core_logs():
- names={'php_error','requests_error','unit_error','upstream_error','nginx_error','xray','xray_stdout','telemt','adguard','caddy','shadowsocks','shadowsocks_proxy','wireguard','wireguard1','warp','hysteria'}
+ names={'php_error','requests_error','unit_error','upstream_error','nginx_error','xray','xray_stdout','telemt','adguard','caddy','np/caddy','shadowsocks','shadowsocks_proxy','wireguard','wireguard1','warp','hysteria'}
  return [p for p in (B/'logs').rglob('*') if p.is_file() and not p.is_symlink() and (p.suffix=='.log' or str(p.relative_to(B/'logs')) in names)]
 
 before=containers();baseline={s:d['Image'] for s,d in before.items()}

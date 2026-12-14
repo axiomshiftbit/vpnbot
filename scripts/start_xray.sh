@@ -14,11 +14,11 @@ cp -p /hostkey/ssh_host_ed25519_key /hostkey/ssh_host_ed25519_key.pub /etc/ssh/ 
 mkdir -p /logs/geodata
 export XRAY_LOCATION_ASSET=/logs/geodata
 # Активное ядро: три версии XTLS и форк со sing-mux. Выбор бот пишет
-# в /logs/xray_core (общий с php том),
+# в /logs/core/xray_core (общий с php том),
 # а сюда оно приезжает симлинком — так все вызовы `xray …` (бот, статистика,
 # ручной ssh) сами попадают в нужный бинарь. Симлинк живёт в слое контейнера и
 # пропадает при пересоздании, поэтому восстанавливаем его на каждом старте.
-case "$(cat /logs/xray_core 2>/dev/null)" in
+case "$(cat /logs/core/xray_core 2>/dev/null)" in
     origin2) bin=/usr/bin/xray-2 ;;
     origin3) bin=/usr/bin/xray-3 ;;
     fork) bin=/usr/bin/xray-smux ;;

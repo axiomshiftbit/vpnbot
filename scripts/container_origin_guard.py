@@ -125,6 +125,88 @@ def mac_linklocal(mac):
     return str(ipaddress.IPv6Address(int(ipaddress.IPv6Address('fe80::')) | int.from_bytes(iid, 'big')))
 
 
+# Service identities are bound to the verified bridge endpoints above. No
+# Docker environment, application configuration or keys enter these rules.
+def service_policy(bridges, endpoints):
+    names = ', '.join(interface(x) for x in sorted(set(bridges)))
+    # Use the actual Compose addresses, including overrides. Fixed assignments
+    # also describe the boot policy before Docker has reported its endpoints.
+    roles = 'ng proxy wg ad ss php dockerproxy xr up oc np wp wg1 service dnstt hy tt ovpn telemt ipsec anytls mieru tuic shadowtls snolc masque turn call'.split()
+    address = {role: {f'10.10.0.{n}'} for n, role in enumerate(roles, 2)}
+    address['ng'].add('10.10.1.2')
+    address['xr'].add('10.10.1.9')
+    if any('service' in e for e in endpoints):
+        address = {role: set() for role in roles}
+        for ep in endpoints:
+            address[ep['service']].update(str(ipaddress.IPv4Address(ip)) for ip in ep['ipv4'])
+
+    def ips(keys):
+        return ', '.join(sorted(set().union(*(address[k] for k in keys.split()))))
+
+    rules = [' chain peer_filter {', '  type filter hook forward priority 5; policy accept;',
+             f'  meta ibrname {{ {names} }} ether type ip6 counter drop',
+             f'  meta ibrname {{ {names} }} ether type ip jump peers', ' }',
+             ' chain peers {', '  ct direction reply ct state { established, related } return']
+
+    def allow(sources, targets, ports, proto='tcp'):
+        src, dst = ips(sources), ips(targets)
+        if src and dst:
+            rules.append(f'  ip saddr {{ {src} }} ip daddr {{ {dst} }} {proto} dport {{ {ports} }} return')
+
+    # The DNS exception also serves routed, non-masqueraded VPN subnets.
+    dns = ips('ad')
+    if dns:
+        excluded = ips('turn call')
+        if excluded:
+            rules.append(f'  ip saddr {{ {excluded} }} ip daddr {{ {dns} }} counter drop')
+        rules.append(f'  ip daddr {{ {dns} }} meta l4proto {{ tcp, udp }} th dport 53 return')
+    allow('php service', 'dockerproxy', '2375')
+    allow('php service', 'up ng wg wg1 ad telemt xr oc np wp proxy ss dnstt ovpn ipsec tt hy', '22')
+    allow('php service', 'ad', '80, 3000')
+    allow('php service', 'ng up xr', '80, 443')
+    allow('php service ng', 'telemt', '8080')
+    allow('php service', 'ng', '10443')
+    allow('proxy', 'up', '443')
+    allow('ng', 'php', '80')
+    allow('ng', 'ad', '80, 443')
+    allow('ng', 'ss', '8388')
+    allow('ng up', 'xr', '443')
+    allow('up', 'ng oc np', '443')
+    allow('up', 'anytls', '8443')
+    allow('up', 'oc', '443', 'udp')
+    for proto in ('tcp', 'udp'):
+        allow('proxy', 'ss', '8388', proto)
+        allow('up', 'tt', '8443', proto)
+        allow('up', 'ovpn', '1194', proto)
+    allow('xr', 'ng', '443')
+    allow('xr shadowtls anytls masque', 'ng', '10443')
+    allow('wg wg1', 'xr', '10808')
+    allow('telemt', 'up', '443')
+    allow('telemt', 'ad', '853')
+    allow('turn', 'wg wg1', '51820', 'udp')
+    warp = 'xr ss anytls mieru tuic shadowtls masque'
+    allow(warp, 'wp', '1080')
+    allow(warp, 'wp', '20000-29999', 'udp')
+    rules += ['  counter drop', ' }']
+
+    # Before Docker/host DNAT, including for aliases added while running.
+    # Replies to an inbound VPN connection must not be treated as client dials.
+    host = [f'add table inet {TABLE}', f'delete table inet {TABLE}', f'table inet {TABLE} {{',
+            ' chain pre {', '  type filter hook prerouting priority -110; policy accept;',
+            f'  iifname {{ {names} }} jump protected', ' }',
+            ' chain protected {', '  ct direction reply ct state { established, related } return',
+            '  icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 return']
+    admins = ips('php service')
+    if admins:
+        host += [f'  ip saddr {{ {admins} }} ip daddr 10.10.0.1 tcp dport 10890 return',
+                 f'  ip saddr {{ {admins} }} tcp dport {{ 80, 443 }} return']
+    host += ['  fib daddr type local counter drop', ' }',
+             ' chain routed {', '  type filter hook forward priority 5; policy accept;',
+             *(f'  iifname {interface(b)} oifname {interface(b)} return' for b in sorted(set(bridges))),
+             f'  iifname {{ {names} }} oifname {{ {names} }} counter drop', ' }', '}']
+    return rules, host
+
+
 def render(bridges, endpoints, prefixes=PREFIXES):
     """Весь ruleset одной таблицы; не трогает NAT, GeoIP и чужие таблицы."""
     names = ', '.join(interface(x) for x in sorted(set(bridges)))
@@ -180,7 +262,8 @@ def render(bridges, endpoints, prefixes=PREFIXES):
                   f'  ether type ip6 ip6 saddr :: ip6 hoplimit 255 icmpv6 type nd-neighbor-solicit icmpv6 code 0 @th,64,128 {{ {targets6} }} accept',
                   f'  ether type ip6 ip6 saddr {{ {addresses6} }} accept',
                   '  jump denied', ' }']
-    lines += [' chain dispatch {', *jumps, '  jump denied', ' }', '}']
+    peers, host = service_policy(bridges, endpoints)
+    lines += [' chain dispatch {', *jumps, '  jump denied', ' }', *peers, '}', *host]
     return '\n'.join(lines) + '\n'
 
 
@@ -252,7 +335,7 @@ def inventory(cfg, pending=None):
                 pending.append(c['id'])
                 continue
             h = candidates[0]
-            endpoints.append({'container': c['id'], 'host': h['ifname'], 'index': h['ifindex'], 'bridge': bridge,
+            endpoints.append({'container': c['id'], 'service': c['service'], 'host': h['ifname'], 'index': h['ifindex'], 'bridge': bridge,
                               'mac': ep['MacAddress'], 'ipv4': [ep['IPAddress']] if ep['IPAddress'] else [],
                               'ipv6': [ep['GlobalIPv6Address']] if ep['GlobalIPv6Address'] else [],
                               'networks': [x['Subnet'] for x in meta['ipam']],
@@ -288,8 +371,14 @@ def shape(document):
     return [clean(item) for item in document.get('nftables', []) if 'metainfo' not in item]
 
 
+def live_shape(bridge):
+    # Both tables are replaced in one transaction. Check both for drift.
+    host = run(['nft', '-j', 'list', 'table', 'inet', TABLE])
+    return shape(bridge) + shape(json.loads(host))
+
+
 def remember(listing):
-    write(RUNTIME / 'active.json', json.dumps(shape(json.loads(listing)), sort_keys=True))
+    write(RUNTIME / 'active.json', json.dumps(live_shape(json.loads(listing)), sort_keys=True))
 
 
 def applied(transaction, bridges, prefixes):
@@ -313,7 +402,10 @@ def applied(transaction, bridges, prefixes):
     except (OSError, ValueError):
         return False
     # Оба документа уже из JSON. Порядок ключей словаря не важен, порядок правил важен.
-    return shape(document) == expected
+    try:
+        return live_shape(document) == expected
+    except (Refuse, subprocess.SubprocessError, ValueError):
+        return False
 
 
 def sync(cfg, locked=False, report=None):
@@ -488,7 +580,7 @@ def install(root, nft_config):
             if run(['systemctl', 'show', '-p', 'DropInPaths', '--value', unit]).strip():
                 raise Refuse('Сначала проверьте нестандартные drop-in службы ' + unit)
         paths = [CONFIG, BASE, PROGRAM, UNIT, Path('/etc/systemd/system/' + units[1]),
-                 RUNTIME / 'active.nft', Path(nft_config), Path(str(nft_config) + '.before-vpnbot-origin')]
+                 RUNTIME / 'active.nft', RUNTIME / 'active.json', Path(nft_config), Path(str(nft_config) + '.before-vpnbot-origin')]
         with lock():
             snapshots = {}
             for path in paths:
@@ -497,7 +589,8 @@ def install(root, nft_config):
                     snapshots[path] = (path.read_text(), stat.S_IMODE(path.stat().st_mode))
                 else:
                     snapshots[path] = None
-            previous = subprocess.run(['nft', 'list', 'table', 'bridge', TABLE], capture_output=True, text=True)
+            previous = {family: subprocess.run(['nft', 'list', 'table', family, TABLE], capture_output=True, text=True)
+                        for family in ('bridge', 'inet')}
             # Check every destination before stopping a healthy watcher. A bad
             # symlink/owner must not leave the old installation unsupervised.
             if active:
@@ -519,10 +612,11 @@ def install(root, nft_config):
                         path.unlink(missing_ok=True)
                     else:
                         write(path, *saved)
-                exists = subprocess.run(['nft', 'list', 'table', 'bridge', TABLE], capture_output=True).returncode == 0
-                restore = (f'delete table bridge {TABLE}\n' if exists else '')
-                if previous.returncode == 0:
-                    restore += previous.stdout
+                restore = ''
+                for family, saved in previous.items():
+                    restore += f'add table {family} {TABLE}\ndelete table {family} {TABLE}\n'
+                    if saved.returncode == 0:
+                        restore += saved.stdout + '\n'
                 if restore:
                     run(['nft', '-f', '-'], restore)
                 run(['systemctl', 'daemon-reload'])
@@ -554,8 +648,10 @@ def main():
             raise Refuse('Защита принадлежит другой установке')
         if not any(x in trusted(cfg['nft_config']).read_text().splitlines() for x in INCLUDES):
             raise Refuse('В основном firewall отсутствует include защиты')
-        bridges, endpoints = inventory(cfg)
-        run(['nft', '-c', '-f', '-'], f'delete table bridge {TABLE}\n' + render(bridges, endpoints, cfg.get('prefixes', PREFIXES)))
+        report = {}
+        sync(cfg, report=report)
+        if not applied(*report['check']):
+            raise Refuse('Не подтверждены активные правила защиты контейнеров')
         print('Конфигурация и соответствия интерфейсов проверены')
 
 

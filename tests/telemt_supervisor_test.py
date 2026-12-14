@@ -64,6 +64,7 @@ class TelemtSupervisorTest(unittest.TestCase):
                     time.sleep(.05)
                 self.fail('Супервизор не достиг ожидаемого состояния')
 
+            inode = log.stat().st_ino
             with (root / 'logs/.lock.telemt').open('w') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 process = subprocess.Popen(['sh', '-c', script], start_new_session=True,
@@ -72,6 +73,7 @@ class TelemtSupervisorTest(unittest.TestCase):
                     time.sleep(1.2)
                     self.assertEqual([], pids(), 'Запуск ждёт блокировку Bot::restartTelemt')
                     self.assertEqual(0o600, log.stat().st_mode & 0o777, 'Журнал закрыт для остальных')
+                    self.assertEqual(inode, log.stat().st_ino, 'Очистка сохраняет inode примонтированного журнала')
                     self.assertNotIn(secret, log.read_text(), 'Секрет из старых строк журнала вычищен')
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     wait_for(lambda: len(pids()) == 1)  # Старый конфиг без нового флага.

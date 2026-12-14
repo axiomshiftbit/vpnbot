@@ -124,8 +124,8 @@ def deployment(value):
         raise ValueError('invalid deployment fields')
     result = dict(value)
     if 'onlink' in value:
-        # Read from the host's routes at apply time, never stored or remotely set.
-        if not isinstance(value['onlink'], list) or len(value['onlink']) > 64:
+        # Read from local routes and addresses at apply time, never remotely set.
+        if not isinstance(value['onlink'], list) or len(value['onlink']) > 512:
             raise ValueError('invalid on-link networks')
         result['onlink'] = sorted({str(ipaddress.ip_network(net)) for net in value['onlink']})
     if 'cover_uid' in value and (type(value['cover_uid']) is not int or not 100 <= value['cover_uid'] <= 60000 or value['cover_uid'] == value['uid']):
@@ -252,7 +252,8 @@ def core_config(options, host, keys, external=None, warp_outbound=None):
     # Xray normalizes IPv4-mapped addresses to IPv4 before evaluating IP rules;
     # its CIDR parser rejects the mapped /96. NFTables keeps that range below.
     denied = PRIVATE4 + [ip for ip in PRIVATE6 if ip != '::ffff:0:0/96'] + [ip for ip in (host['public4'], host['public6']) if ip]
-    denied += host.get('onlink', [])
+    # The enrolled controller may be outside the node's local segment.
+    denied += host['sources'] + host.get('onlink', [])
     denied.append('::/0' if family == 4 else '0.0.0.0/0')
     transport = options['transport']
     trojan = transport == 'trojan-grpc'
@@ -565,7 +566,7 @@ def firewall(options, host):
     for version, ranges in [(4, PRIVATE4), (6, PRIVATE6)]:
         proto = 'ip' if version == 4 else 'ip6'
         denied = ranges + ([host['public4' if version == 4 else 'public6']] if host['public4' if version == 4 else 'public6'] else [])
-        denied += [net for net in host.get('onlink', []) if ipaddress.ip_network(net).version == version]
+        denied += [net for net in host['sources'] + host.get('onlink', []) if ipaddress.ip_network(net).version == version]
         # An on-link network contains the node's address; nft rejects overlaps.
         networks = ipaddress.collapse_addresses(map(ipaddress.ip_network, denied))
         lines.append(f'  {proto} daddr {{ ' + ', '.join(map(str, networks)) + ' } counter drop')

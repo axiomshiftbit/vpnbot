@@ -26,6 +26,17 @@ class OriginTest(unittest.TestCase):
         self.assertIn('counter drop', rules)
         self.assertNotIn('ct state established', rules)
 
+    def test_service_rules_follow_actual_addresses_and_host_aliases(self):
+        php = self.endpoint(service='php', ipv4=['10.10.0.117'])
+        proxy = self.endpoint(service='dockerproxy', index=43, host='veth43',
+                              mac='02:00:00:00:00:08', ipv4=['10.10.0.118'])
+        rules = origin.render(origin.BRIDGES, [php, proxy])
+        self.assertIn('10.10.0.117 } ip daddr { 10.10.0.118 } tcp dport { 2375 } return', rules)
+        self.assertNotIn('10.10.0.8 } tcp dport', rules)
+        self.assertIn('fib daddr type local counter drop', rules)
+        self.assertIn('type filter hook prerouting priority -110', rules)
+        self.assertIn('jump peers', rules)
+
     def test_identity_is_bound_to_bridge_ifindex_name_and_mac(self):
         rules = origin.render(origin.BRIDGES, [self.endpoint()])
         self.assertIn('meta ibrname "br-vpnbot0" meta iif 42 iifname "veth42" jump endpoint0', rules)
@@ -126,10 +137,14 @@ class OriginTest(unittest.TestCase):
                     subprocess.CompletedProcess([], 0, json.dumps(doc))):
             origin.BASE.write_text(origin.baseline(bridges, prefixes))
             (Path(work)/'active.nft').write_text(transaction)
-            (Path(work)/'active.json').write_text(json.dumps(origin.shape(doc)))
+            (Path(work)/'active.json').write_text(json.dumps(origin.shape(doc) * 2))
             rule['handle'] = 77
             rule['expr'][0]['counter']['bytes'] += 10
             self.assertTrue(origin.applied(transaction, bridges, prefixes))
+            with patch.object(origin, 'run', return_value='{"nftables": []}'):
+                self.assertFalse(origin.applied(transaction, bridges, prefixes))
+            with patch.object(origin, 'run', side_effect=origin.Refuse('missing')):
+                self.assertFalse(origin.applied(transaction, bridges, prefixes))
             rule['expr'].reverse()
             self.assertFalse(origin.applied(transaction, bridges, prefixes))
             rule['expr'] = [{'counter': {}}, {'accept': None}]

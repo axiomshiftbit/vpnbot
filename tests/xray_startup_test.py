@@ -17,7 +17,8 @@ class XrayStartupTest(unittest.TestCase):
             (root / 'config.json').write_text(config if config is not None else json.dumps({'inbounds': [{'settings': {
                 'clients': [{'id': 'test-client'}] if clients else []}}]}))
             if marker is not None:
-                (root / 'logs/xray_core').write_text(marker + '\n')
+                (root / 'logs/core').mkdir()
+                (root / 'logs/core/xray_core').write_text(marker + '\n')
             def executable(name, body):
                 path = root / 'bin' / name
                 path.write_text(body)

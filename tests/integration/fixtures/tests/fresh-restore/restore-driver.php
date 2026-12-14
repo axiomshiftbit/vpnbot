@@ -294,7 +294,7 @@ switch ($action) {
         $result=['explained'=>str_contains($text,$b->i18n('warp backup found')),'buttons'=>count($b->transport->keyboards)];
         break;
     case 'ad-export':
-        $p=$b->getPacConf();$xr=$b->getXray();$ad=yaml_parse_file('/config/AdGuardHome.yaml');
+        $p=$b->getPacConf();$xr=$b->getXray();$ad=yaml_parse_file($b->adguard);
         file_put_contents('/logs/audit-ad.json',json_encode(['password'=>$p['adpswd'],'hash'=>$b->getHashBot(),'domain'=>$p['domain'],'doh_id'=>$b->dohClientId($xr['inbounds'][0]['settings']['clients'][0]['id']),'tls'=>$ad['tls'],'dns'=>$ad['dns'],
             'gate'=>$b->adguardGateToken('cookie',Bot::ADGUARD_GATE_TTL),'expired_gate'=>$b->adguardGateToken('cookie',-60),'link_gate'=>$b->adguardGateToken('link',Bot::ADGUARD_LINK_TTL)]));
         break;
@@ -340,7 +340,7 @@ switch ($action) {
             'upstreams'=>array_values((array)($conf['dns']['upstream_dns'] ?? [])),
             'users'=>array_column((array)($b->getXray()['inbounds'][0]['settings']['clients'] ?? []),'email'),
             'doh_ids'=>array_map(fn($v)=>$b->dohClientId((string)$v['id']),(array)($b->getXray()['inbounds'][0]['settings']['clients'] ?? [])),
-            'key'=>(string)($b->getPacConf()['adguardkey'] ?? ''),'mode_bits'=>is_file('/config/AdGuardHome.yaml') ? fileperms('/config/AdGuardHome.yaml')&0777 : 0,
+            'key'=>(string)($b->getPacConf()['adguardkey'] ?? ''),'mode_bits'=>is_file($b->adguard) ? fileperms($b->adguard)&0777 : 0,
             'menu'=>$menu['text'] ?? '','menu_buttons'=>json_encode($menu['data'] ?? [],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)];
         break;
     case 'naive-rotate':

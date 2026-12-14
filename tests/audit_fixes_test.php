@@ -65,6 +65,13 @@ auditAssert(
 );
 $edge = $sign(['auth_date' => $now - 86400, 'user' => json_encode(['id' => 111])]);
 auditAssert($edge && $bot->webappAuth($edge, $key, $admins, 86400, $now), 'ровно граница окна ещё валидна');
+foreach ([$now + 600, "$now-invalid", true] as $date) {
+    $badDate = $sign(['auth_date' => $date, 'user' => json_encode(['id' => 111])]);
+    auditAssert(!$bot->webappAuth($badDate, $key, $admins, 86400, $now), 'неверная дата или время из будущего');
+}
+$near = $sign(['auth_date' => (string) ($now + 1), 'user' => json_encode(['id' => 111])]);
+auditAssert($bot->webappAuth($near, $key, $admins, 86400, $now), 'небольшая разница часов допустима');
+
 
 $noDate = $sign(['user' => json_encode(['id' => 111])]);
 auditAssert(!$bot->webappAuth($noDate, $key, $admins, 86400, $now), 'initData без auth_date не должен проходить');
@@ -98,6 +105,13 @@ auditAssert(
 $userArr         = $valid;
 $userArr['user'] = ['id' => 111];
 auditAssert(!$bot->webappAuth($userArr, $key, $admins, 86400, $now), 'user массивом не должен проходить');
+foreach ([true, [1], 1.0] as $id) {
+    $invalidUser = $sign(['auth_date' => $now, 'user' => json_encode(['id' => $id], JSON_PRESERVE_ZERO_FRACTION)]);
+    auditAssert(!$bot->webappAuth($invalidUser, $key, [1], 86400, $now), 'некорректный тип Telegram ID не даёт доступ');
+}
+$emptyKey = ['auth_date' => $now, 'user' => json_encode(['id' => 111])];
+$emptyKey['hash'] = hash_hmac('sha256', "auth_date=$now\nuser=" . $emptyKey['user'], hash_hmac('sha256', '', 'WebAppData', true));
+auditAssert(!$bot->webappAuth($emptyKey, '', $admins, 86400, $now), 'при пустом ключе доступ запрещён');
 restore_error_handler();
 
 // ── callIpReturn(): whitelist динамического вызова ───────────────────────────
@@ -300,7 +314,7 @@ foreach ([
     'pac'      => '/config/pac.json',
     'clients'  => '/config/clients.json',
     'clients1' => '/config/clients1.json',
-    'adguard'  => '/config/AdGuardHome.yaml',
+    'adguard'  => '/config/adguard/AdGuardHome.yaml',
     'update'   => '/update/json',
     'hwid'     => '/config/hwid.json',
 ] as $prop => $path) {

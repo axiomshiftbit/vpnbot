@@ -225,6 +225,15 @@ class Store:
         pending = self.pending()
         if pending:
             protected.update((pending['before'], pending['after']))
+        # Following a live update Docker still mounts the first generation's
+        # runtime directory. Its immutable snapshot remains a rollback target.
+        try:
+            live = self.read('live-core.json')
+            if isinstance(live, dict) and live.get('generation') == self.current() \
+                    and isinstance(live.get('mount'), str) and GENERATION.fullmatch(live['mount']):
+                protected.add(live['mount'])
+        except (OSError, ValueError):
+            pass  # A broken receipt must not prevent the next cold start.
         for generation in protected - {None}:
             self.path(generation)
         generations = []

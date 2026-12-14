@@ -14,6 +14,7 @@ class LogMenuTestBot extends Bot
     public array $answers = [];
     public array $pacFake = [];
     public bool $rotated = false;
+    public function useLocalLocks(): void { $this->lockDir = "$this->dir/"; }
     protected function logDirectory(): string { return $this->dir; }
     protected function logPaths(): array {
         $paths = parent::logPaths();
@@ -52,6 +53,7 @@ $b->input = ['from' => 1, 'chat' => 1, 'message_id' => 2, 'callback_id' => 'test
 try {
     logCheck($b->logFiles() === [], 'Отсутствующий каталог безопасен');
     mkdir($b->dir);
+    $b->useLocalLocks();
     $protected = ['reality_mask.json' => '{}', 'export.conf' => 'keep', 'other.log' => 'hidden', 'xray_core' => '3', 'menu_status.json' => '{}', 'menu_versions.json' => '{}', 'sub_ratelimit.json' => '{"requests":9}', '.lock.telemt' => 'lock'];
     foreach ($protected as $name => $data) file_put_contents("$b->dir/$name", $data);
     mkdir("$b->dir/geodata");
@@ -125,6 +127,13 @@ try {
     $b->delLog('telemt');
     fwrite($writer, "after legacy delete\n"); fclose($writer);
     logCheck(fileinode("$b->dir/telemt") === $inode && file_get_contents("$b->dir/telemt") === "after legacy delete\n", 'Старая кнопка удаления не теряет inode демона');
+    mkdir("$b->dir/np");
+    file_put_contents("$b->dir/np/caddy", "keep\n192.0.2.8\nother\n192x0x2x8\n192.0.2.8");
+    $writer = fopen("$b->dir/np/caddy", 'ab');
+    $b->logs = ['caddy'];
+    $b->cleanLogs('192.0.2.8', true);
+    fwrite($writer, "tail\n"); fclose($writer);
+    logCheck(file_get_contents("$b->dir/np/caddy") === "keep\nother\n192x0x2x8\ntail\n", 'Фильтр адреса сохраняет inode и ищет адрес буквально');
     $b->cleanLog();
     logCheck(file_get_contents("$root/call/state/abcdef01.out") === "state\n" && file_get_contents("$root/call/state/abcdef01.link") === "keep\n"
         && file_get_contents("$root/turn/target") === 'wg1', 'Очистка не меняет состояние Call и выбор TURN');

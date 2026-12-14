@@ -133,6 +133,7 @@ config() {
     # IPv4-адрес внутри туннеля: IPv6 не передаём, как и в режиме WireGuard
     # (warp_fixup.sh вырезает его из профиля).
     jq -n \
+        --arg hosts "${VPNBOT_HOST_ADDRS:-}" \
         --arg listen "$listen" --argjson port "$port" --arg address "$address" \
         --rawfile key "$DIR/key.pem" --arg public "$(jq -r '.endpoint_public_key' "$DIR/device.json")" \
         --arg local4 "$local4" --arg alpn "$alpn" --arg mark "$mark" --arg sni "$SNI" --argjson remote "$remote" '
@@ -143,7 +144,7 @@ config() {
                 settings: {auth: "noauth", udp: true}
             }],
             outbounds: [{
-                protocol: "masque",
+                tag: "warp", protocol: "masque",
                 settings: {address: $address, port: $remote, remoteDNS: ["1.1.1.1", "1.0.0.1"]},
                 streamSettings: ({
                     method: "masque",
@@ -154,7 +155,17 @@ config() {
                     security: "tls",
                     tlsSettings: ({serverName: $sni} + (if $alpn == "h2" then {alpn: ["h2"]} else {} end))
                 } + (if $mark != "" then {sockopt: {mark: ($mark | tonumber)}} else {} end))
-            }]
+            }, {tag:"deny", protocol:"blackhole"},
+               {tag:"resolve", protocol:"loopback", targetStrategy:"ForceIPv4", settings:{inboundTag:"resolved"}}],
+            routing:{rules:[
+                {type:"field", inboundTag:["resolved"], ip:(
+                    ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16",
+                     "172.16.0.0/12","192.168.0.0/16","198.18.0.0/15","224.0.0.0/3","::/0"]
+                     + ($hosts | split(" ") | map(select(length>0)))), outboundTag:"deny"},
+                {type:"field", inboundTag:["resolved"], ip:["0.0.0.0/0"], outboundTag:"warp"},
+                {type:"field", inboundTag:["resolved"], outboundTag:"deny"},
+                {type:"field", network:"tcp,udp", outboundTag:"resolve"}
+            ]}
         }'
 }
 

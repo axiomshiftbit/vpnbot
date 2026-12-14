@@ -365,14 +365,21 @@ class ProtocolModulesTests(unittest.TestCase):
         self.assertEqual([], list(outside.iterdir()))
         self.assertEqual(0o700, outside.stat().st_mode & 0o777)
 
-    def test_compose_prepares_directories_only_of_the_services_it_starts(self):
+    def test_addresses_for_encrypted_exits(self):
+        links = [{'addr_info': [{'local': addr} for addr in ('10.0.0.1', '2001:4860:4860::8888', '1.1.1.1')]}]
+        with patch.object(modules.subprocess, 'check_output', return_value=json.dumps(links)):
+            self.assertEqual('1.1.1.1 192.0.2.5 2001:4860:4860::8888', modules.host_addresses('192.0.2.5'))
+
+    @patch.object(modules, 'host_addresses', return_value='192.0.2.5')
+    def test_compose_prepares_directories_only_of_the_services_it_starts(self, _addresses):
         import os
         previous = os.getcwd(); os.chdir(self.root); self.addCleanup(os.chdir, previous)
         current = modules.DEFAULTS | {'turn': True, 'call': True}
         done = subprocess.CompletedProcess([], 0)
         with patch.object(modules.subprocess, 'run', return_value=done), patch.object(modules, 'prepare_dirs') as prepare, \
-                patch.dict(os.environ, {'VER': 'test'}):
+                patch.object(modules, 'prepare_mounts') as mounts, patch.dict(os.environ, {'VER': 'test'}):
             modules.compose(current, ['up', '-d', '--no-deps', 'oc'])
+            mounts.assert_called_once_with(self.root)
             self.assertEqual([], [c.args[1] for c in prepare.call_args_list if c.args[1] in ('turn', 'call')])
             prepare.reset_mock()
             modules.compose(current, ['up', '-d', '--no-deps', 'turn'])
@@ -384,8 +391,10 @@ class ProtocolModulesTests(unittest.TestCase):
             modules.compose(current | {'call': False}, ['up', '-d'])
             self.assertNotIn('call', [c.args[1] for c in prepare.call_args_list])
             prepare.reset_mock()
+            mounts.reset_mock()
             modules.compose(current, ['ps', '-q', 'call'])
             prepare.assert_not_called()
+            mounts.assert_not_called()
 
     def test_failed_stop_or_remove_is_reported_and_retried(self):
         for failed_action in ('stop', 'rm'):

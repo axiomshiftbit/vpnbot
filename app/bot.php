@@ -194,7 +194,7 @@ class Bot
     public string $dnsttHostKey = '/config/dnstt/ssh_host_ed25519_key.pub';
     // Тот же случай, плюс тесты DoH подменяют путь присваиванием на временный
     // файл — с дефолтом на свойстве это продолжает работать как раньше.
-    public $adguard = '/config/AdGuardHome.yaml';
+    public $adguard = '/config/adguard/AdGuardHome.yaml';
     // Файл, куда pinBackup() кладёт полный экспорт перед обновлением бота.
     // Дефолт на свойстве — по той же причине, что у $pac/$clients ниже.
     public $update = '/update/json';
@@ -517,7 +517,7 @@ class Bot
     {
         // Массив в hash (?hash[]=x) прошёл бы empty() и упёрся в (string) на
         // массиве — «Array to string conversion» и сравнение со строкой «Array».
-        if (empty($get['hash']) || !is_string($get['hash'])) {
+        if ($key === '' || empty($get['hash']) || !is_string($get['hash'])) {
             return false;
         }
         $t = $get;
@@ -537,9 +537,14 @@ class Bot
             return $this->webappReject('bad signature');
         }
 
-        $authDate = (int) ($get['auth_date'] ?? 0);
+        $rawDate = $get['auth_date'] ?? null;
+        if ((!is_int($rawDate) && !is_string($rawDate)) || !preg_match('~^[1-9][0-9]{0,9}$~D', (string) $rawDate)) {
+            return $this->webappReject('invalid auth_date');
+        }
+        $authDate = (int) $rawDate;
         $now      = $now ?? time();
-        if ($authDate <= 0 || $now - $authDate > $maxAge) {
+        // Допускаем до минуты расхождения часов с Telegram.
+        if ($authDate > $now + 60 || $now - $authDate > $maxAge) {
             return $this->webappReject('stale auth_date');
         }
 
@@ -549,11 +554,12 @@ class Bot
             return $this->webappReject('no admins configured');
         }
         $wu = is_string($get['user'] ?? null) ? json_decode($get['user'], true) : null;
-        if (empty($wu['id'])) {
+        $id = AdminAccess::id($wu['id'] ?? null);
+        if ($id === null) {
             return $this->webappReject('no user.id');
         }
 
-        if (!in_array((string) $wu['id'], array_map('strval', $admins), true)) {
+        if (!in_array($id, array_map('strval', $admins), true)) {
             // Штатно сюда попадает чужой, но сюда же попадёт и САМ владелец,
             // если бот присвоен каналом/группой: там auth() кладёт в admin
             // chat.id канала, а initData несёт личный user.id нажавшего. Без
@@ -4558,6 +4564,12 @@ class Bot
     // голове списка тут только мешало бы читать конфиг.
     public const GUARD_EXEMPT_TAGS = ['api'];
 
+    private function tunnelHostAddresses(): array
+    {
+        $ips = [$this->ip, $this->exitIpv6Network()['public'] ?? null, ...explode(' ', (string) getenv('VPNBOT_HOST_ADDRS'))];
+        return array_values(array_unique(array_filter($ips, static fn($ip) => filter_var($ip, FILTER_VALIDATE_IP))));
+    }
+
     // Клиенты wg/awg входят в xray через socks-inbound 'wg-in' (tun2socks в
     // wg-контейнерах), а `ip rule from $ADDRESS table 100` в start_wg.sh уводит
     // туда ВЕСЬ их трафик — включая назначения внутри docker-сети. Отдельного
@@ -4619,7 +4631,7 @@ class Bot
         $rules = [];
         $unavailable = [];
         foreach (($c['routing']['rules'] ?? []) as $r) {
-            if (in_array($r['ruleTag'] ?? '', ['vpnbot:ipv6:relay-guard', 'vpnbot:exit:full-guard'], true)
+            if (in_array($r['ruleTag'] ?? '', ['vpnbot:ipv6:relay-guard', 'vpnbot:exit:full-guard', 'vpnbot:host-ip', 'vpnbot:host-name'], true)
                 || str_starts_with((string) ($r['ruleTag'] ?? ''), self::FULL_DNS_RULE)) continue;
             if (str_starts_with($r['ruleTag'] ?? '', self::EXIT_UNAVAILABLE)) { $unavailable[] = $r; continue; }
             $in  = (array) ($r['inboundTag'] ?? []);
@@ -4684,6 +4696,23 @@ class Bot
                 'user' => $fullUsers, 'ip' => [self::DOCKER_NET], 'outboundTag' => 'block'];
             $warpTags = array_diff($warpTags, $clientTags);
         }
+        // Before user/balancer routes, including a remote exit. The dedicated
+        // full DNS redirect above terminates on the filtered local TLS listener.
+        $addresses = $this->tunnelHostAddresses();
+        if ($addresses) {
+            $guards[] = ['type' => 'field', 'ruleTag' => 'vpnbot:host-ip', 'inboundTag' => $tags,
+                'ip' => $addresses, 'outboundTag' => 'block'];
+        }
+        $pac = $this->getPacConf();
+        $names = [];
+        foreach (array_merge($this->dnsDomains($pac), [$pac['linkdomain'] ?? '']) as $name) {
+            $name = $this->hostCanon((string) $name);
+            if ($name !== '' && !filter_var($name, FILTER_VALIDATE_IP) && filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+                $names[] = 'full:' . $name;
+            }
+        }
+        if ($names) $guards[] = ['type' => 'field', 'ruleTag' => 'vpnbot:host-name', 'inboundTag' => $tags,
+            'domain' => array_values(array_unique($names)), 'outboundTag' => 'block'];
         array_push($guards, ...self::warpClientRules($warpTags, $warpSocksIp));
         $guards[] = [
                 'type'        => 'field',
@@ -5044,6 +5073,14 @@ class Bot
                 'ff00::/8',
             ]],
         ];
+        // A domain route can match before Xray resolves it. Enforce the host
+        // block again at the last hop, after DNS, on every freedom outbound.
+        $addresses = $this->tunnelHostAddresses();
+        $previous = [];
+        foreach ($c['routing']['rules'] ?? [] as $rule) {
+            if (($rule['ruleTag'] ?? '') === 'vpnbot:host-ip') $previous = $rule['ip'] ?? [];
+        }
+        $hostRule = static fn($ips) => ['action' => 'block', 'network' => 'tcp,udp', 'ip' => $ips, 'blockDelay' => 0];
         foreach ($c['outbounds'] as &$ob) {
             if (($ob['protocol'] ?? '') !== 'freedom') {
                 continue;
@@ -5052,18 +5089,21 @@ class Bot
                 $ob['settings'] = [];
             }
             $current = $ob['settings']['finalRules'] ?? null;
-            if ($current === null) {
-                $ob['settings']['finalRules'] = $finalRules;
-                continue;
-            }
+            if ($current === null) $current = $finalRules;
+            if (!is_array($current)) continue;
             // Прежняя пара по умолчанию (allow 10.10.0.0/16 + тот же запрет)
             // заменяется на месте: запрет ::/0 узлов IPv6 и собственные правила
             // администратора остаются, где были.
-            $at = is_array($current) ? array_search(self::FREEDOM_LEGACY_INTERNAL[0], $current, true) : false;
+            $at = array_search(self::FREEDOM_LEGACY_INTERNAL[0], $current, true);
             if ($at !== false && ($current[$at + 1] ?? null) === $finalRules[3]) {
                 array_splice($current, $at, 2, $finalRules);
-                $ob['settings']['finalRules'] = $current;
             }
+            if ($previous || $addresses) {
+                $current = array_values(array_filter($current, static fn($rule) =>
+                    $rule !== $hostRule($previous) && $rule !== $hostRule($addresses)));
+                if ($addresses) array_unshift($current, $hostRule($addresses));
+            }
+            $ob['settings']['finalRules'] = $current;
         }
         unset($ob);
     }
@@ -8667,10 +8707,7 @@ NFT;
     // Пароль генерирует adguardSync(); зовём его ровно один раз — когда пусто.
     public function ensureAdguardPassword(): bool
     {
-        if (!is_file($this->adguard)) {
-            return false;
-        }
-        $c = @yaml_parse_file($this->adguard);
+        $c = $this->adguardConf();
         if (!is_array($c) || !empty($c['users'][0]['password'])) {
             return false;
         }
@@ -9059,7 +9096,7 @@ NFT;
         $conf = [
             'wg'  => $wg,
             'wg1' => $wg1,
-            'ad'  => yaml_parse_file($this->adguard),
+            'ad'  => $this->adguardConf() ?? false,
             // acme_requested — пометка запроса к службе acme-window ЭТОГО сервера:
             // в копию не идёт, на другом сервере она ничего не значит.
             'pac' => $this->withoutPanelGrants(array_diff_key($telemtBackup['pac'], ['acme_requested' => true])),
@@ -13272,6 +13309,11 @@ NFT;
 
     public function adguardSync()
     {
+        $this->adguardApplyConfig();
+    }
+
+    private function adguardApplyConfig(?array $c = null): void
+    {
         if (!$this->protocolModuleEnabled('ad')) return;
         // md5(time()) выводится из момента установки: окно сужается по notBefore
         // TLS-сертификата до десятков тысяч кандидатов и подбирается офлайн, а
@@ -13287,7 +13329,8 @@ NFT;
             return $pac;
         });
         $ssl = $this->nginxGetTypeCert();
-        if (($c = $this->adguardConf()) === null) {
+        $c ??= $this->adguardConf();
+        if ($c === null) {
             throw new RuntimeException($this->t('Настройки AdGuard недоступны; применение не выполнено', 'AdGuard settings are unavailable; changes were not applied'));
         }
         $this->stopAd();
@@ -13320,7 +13363,7 @@ NFT;
     // вместе с апстримами, клиентами, фильтрами и списком разрешённых.
     public function adguardConf(): ?array
     {
-        $c = is_file($this->adguard) ? @yaml_parse_file($this->adguard) : false;
+        $c = !is_link($this->adguard) && is_file($this->adguard) ? @yaml_parse_file($this->adguard) : false;
         return is_array($c) && $c ? $c : null;
     }
 
@@ -14729,8 +14772,14 @@ NFT;
         }
         $out[] = 'Restart Adguard Home';
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-        exec('git -C / checkout config/AdGuardHome.yaml');
-        $this->adguardSync();
+        $template = shell_exec('git -C / show HEAD:config/AdGuardHome.yaml 2>/dev/null');
+        $config = $template ? @yaml_parse($template) : false;
+        if (!is_array($config) || !$config) {
+            $this->send($this->input['from'], $this->t('Не удалось сбросить настройки AdGuard.', 'Could not reset AdGuard settings.'));
+            return;
+        }
+        // Сначала подставляем пароль, чтобы на диск не попадал пустой пароль шаблона.
+        $this->adguardApplyConfig($config);
         $this->cloakNginx();
         sleep(3);
         $this->menu('adguard');
@@ -27354,8 +27403,9 @@ DNS-over-HTTPS with IP:
     public function searchIp($ip)
     {
         $res = [];
+        $paths = $this->logPaths();
         foreach ($this->logs as $v) {
-            if ($r = @fopen("/logs/$v", 'r')) {
+            if (isset($paths[$v]) && ($r = self::openLog($paths[$v]))) {
                 while (feof($r) === false) {
                     $l = fgets($r);
                     // Делимитер в preg_quote обязателен: «~» во вводе иначе
@@ -27620,10 +27670,27 @@ DNS-over-HTTPS with IP:
 
     public function cleanLogs($ip, $nodelete = false)
     {
+        // Файлы примонтированы по одному. Сохраняем inode, чтобы записи
+        // работающего демона по-прежнему попадали в видимый боту журнал.
+        $paths = $this->logPaths();
         foreach ($this->logs as $v) {
-            // Экранируем и sed-делимитер (/), и shell (одиночная кавычка/$() в $ip).
-            $pattern = str_replace('/', '\/', $ip);
-            exec('sed -i ' . escapeshellarg("/$pattern/d") . ' ' . escapeshellarg("/logs/$v"));
+            if (!isset($paths[$v]) || !($file = self::openLog($paths[$v], true))) continue;
+            try {
+                if (!flock($file, LOCK_EX | LOCK_NB)) continue;
+                $write = 0;
+                while (($line = fgets($file)) !== false) {
+                    if (str_contains($line, (string) $ip)) continue;
+                    $read = ftell($file);
+                    if ($write + strlen($line) !== $read) {
+                        if (fseek($file, $write) !== 0 || fwrite($file, $line) !== strlen($line)
+                            || fseek($file, $read) !== 0) continue 2;
+                    }
+                    $write += strlen($line);
+                }
+                if (feof($file) && $write < ftell($file)) ftruncate($file, $write);
+            } finally {
+                fclose($file);
+            }
         }
         if (empty($nodelete)) {
             $this->delete($this->input['from'], $this->input['message_id']);
@@ -31309,10 +31376,10 @@ DNS-over-HTTPS with IP:
     // ---- Выбор ядра Xray ----------------------------------------------------
     // В образе xr лежат до трёх версий XTLS и форк Jolymmiles со sing-mux.
     // Активное ядро — симлинк /usr/local/bin/xray (в PATH alpine он раньше
-    // /usr/bin), желаемое — маркер /logs/xray_core, который переживает
+    // /usr/bin), желаемое — маркер /logs/core/xray_core, который переживает
     // пересоздание контейнера и читается start_xray.sh при каждом старте.
 
-    public const XRAY_CORE_MARKER = '/logs/xray_core';
+    public const XRAY_CORE_MARKER = '/logs/core/xray_core';
     public const XRAY_BIN_ORIGIN  = '/usr/bin/xray';
     public const XRAY_BIN_FORK    = '/usr/bin/xray-smux';
     public const XRAY_BINARIES = [
@@ -31693,7 +31760,7 @@ DNS-over-HTTPS with IP:
 
     // Маркер желаемого ядра. Отдельным методом, потому что писать его нужно из
     // трёх мест (переключение, откат, починка) и всем трём одинаково важно не
-    // потерять запись молча: /logs — общий том с контейнером xr, и если она не
+    // потерять запись молча: /logs/core — общий том с контейнером xr, и если она не
     // прошла, следующее пересоздание контейнера уведёт ядро мимо настройки.
     public function writeCoreMarker(string $core): bool
     {
@@ -38135,7 +38202,7 @@ DNS-over-HTTPS with IP:
     // (startAd/stopAd), так что новых точек отказа не появляется.
     //
     // Не через HTTP API /control/status: порт веб-панели живёт в
-    // /config/AdGuardHome.yaml и меняется пользователем, плюс нужен basic-auth —
+    // /config/adguard/AdGuardHome.yaml и меняется пользователем, плюс нужен basic-auth —
     // две лишние причины не получить версию там, где хватает одной команды.
     //
     // Фолбэк — build-пин ADGUARD_VERSION из .env (контейнер не отвечает); он
@@ -39588,7 +39655,7 @@ DNS-over-HTTPS with IP:
         'nginx_pac_access', 'nginx_webapp_access', 'nginx_adguard_access', 'nginx_v2ray_access',
         'upstream_access', 'upstream_error', 'dockerproxy_access', 'dockerproxy_error',
         'unit_access', 'unit_error', 'requests', 'requests_error', 'php_error', 'debug',
-        'xray', 'xray_stdout', 'xray.log', 'block_torrent', 'wireguard', 'wireguard1',
+        'xray', 'xray_stdout', 'xray.log', 'block_torrent', 'block_torrent1', 'wireguard', 'wireguard1',
         'adguard', 'telemt', 'warp', 'ocserv.log', 'caddy', 'shadowsocks', 'shadowsocks_proxy',
         'ck-server.log', 'simple-tls.log', 'dnstt', 'openvpn.log', 'openvpn-connections.log',
         'ipsec.log', 'ipsec-connections.log', 'l2tp.log', 'trusttunnel.log', 'hysteria',
@@ -39609,6 +39676,7 @@ DNS-over-HTTPS with IP:
         $dir = $this->logDirectory();
         $out = [];
         foreach (self::FLAT_LOGS as $name) $out[$name] = "$dir/$name";
+        if (is_dir("$dir/np")) $out['caddy'] = "$dir/np/caddy";
         foreach (['hysteria', 'anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque'] as $protocol) {
             $root = $protocol === 'hysteria' ? $this->hysteriaUsersRoot : "$this->protocolRoot/$protocol";
             foreach (['core.log', 'core.previous.log'] as $name) {

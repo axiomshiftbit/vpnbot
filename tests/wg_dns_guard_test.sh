@@ -18,6 +18,10 @@ unshare -n sh -eu -c '
         sh "$1/scripts/block_exchange.sh" off
         sh "$tmp/torrent.sh" on
         sh "$tmp/torrent.sh" off
+        for fw in iptables ip6tables; do
+            "$fw" -C INPUT -i wg0 -j DROP
+            [ "$("$fw" -S INPUT | grep -c -- "-i wg0 -j DROP")" -eq 1 ]
+        done
         iptables -C FORWARD -i wg0 -d 10.10.0.0/16 -j VPNBOT_WG_DOCKER
         if iptables -C FORWARD -s "$subnet" -d 10.10.0.5 -j ACCEPT 2>/dev/null; then exit 1; fi
         if iptables -S FORWARD | grep -qE -- "(--bit|--string|--hex-string)"; then exit 1; fi
