@@ -24357,7 +24357,7 @@ DNS-over-HTTPS with IP:
                     $text[] = $this->i18n('smux frame old');
                 }
             }
-            if ($this->brutalAvailable()) {
+            if ($this->brutalAvailable() || !empty($s['brutal']['enabled'])) {
                 $data[] = [[
                     'text'          => 'Brutal: ' . $on($s['brutal']['enabled']),
                     'callback_data' => '/smuxToggle brutal',
@@ -24470,6 +24470,10 @@ DNS-over-HTTPS with IP:
         $s = $this->smuxSettings($p);
         switch ($what) {
             case 'enabled':
+                if (empty($s['enabled']) && !empty($s['brutal']['enabled']) && !$this->brutalAvailable()) {
+                    $this->answer($this->input['callback_id'], $this->i18n('smux brutal warn'), true);
+                    return;
+                }
                 $s['enabled'] = empty($s['enabled']) ? 1 : 0;
                 break;
             case 'padding':

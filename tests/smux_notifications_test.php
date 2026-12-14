@@ -75,6 +75,13 @@ function muxNotice(SmuxNoticeBot $b, string $text): void
     muxNoticeAssert($b->callback === true && $b->menus === 1, 'callback отмечен отвеченным, меню обновлено');
 }
 
+$b = new SmuxNoticeBot($i);
+$b->settings['smux'] = ['enabled'=>0, 'brutal'=>['enabled'=>1]];
+$b->smuxToggle('enabled');
+muxNoticeAssert(empty($b->settings['smux']['enabled']) && !$b->restarts, 'Do not reactivate unsupported Brutal');
+$b->smuxToggle('brutal');
+muxNoticeAssert(empty($b->settings['smux']['brutal']['enabled']), 'Can disable Brutal after losing support');
+
 foreach (['ru', 'en'] as $lang) {
     foreach ([0, 1] as $enabled) {
         $b = new SmuxNoticeBot($i); $b->language = $lang;

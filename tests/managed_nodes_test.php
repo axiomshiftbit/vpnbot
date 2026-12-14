@@ -31,6 +31,7 @@ class ManagedFixtureBot extends Bot
         $this->pacState['managed_nodes']['aabbccdd'] = ['name' => 'node', 'connected' => true, 'status' => $this->remoteStatus,
             'job' => ['id' => str_repeat('c', 32), 'before' => ['link' => $old], 'phase' => 'waiting', 'started' => time()]];
     }
+    public function xrayCoreProbe(bool $fresh = false): array { return ['ok'=>false]; }
     public function getPacConf() { return $this->pacState; }
     public function setPacConf(array $conf) { $this->pacState = $conf; return true; }
     public function getXray() { return $this->xrayState; }

@@ -199,7 +199,7 @@ def operation(request):
     return result
 
 
-FAILURE_STAGES = ('warp', 'compile', 'core_test', 'firewall', 'start', 'warp_register', 'certificate')
+FAILURE_STAGES = ('warp', 'compile', 'core_test', 'firewall', 'start', 'warp_register', 'certificate', 'brutal')
 
 
 def failure_reason(error, stage):

@@ -40,6 +40,13 @@ HOST_PROGRAMS = {'docker', 'sysctl', 'systemctl', 'nft', 'ip', 'ss', 'sshd',
                  'useradd', 'usermod', 'openssl', 'certbot', 'ssh-keygen', 'visudo'}
 
 
+def brutal_available(path=Path('/proc/sys/net/ipv4/tcp_available_congestion_control')):
+    try:
+        return 'brutal' in path.read_text().split()
+    except OSError:
+        return None
+
+
 def host_program(value):
     # Never expose a command line, a path or an unknown executable name.
     return value if isinstance(value, str) and value in HOST_PROGRAMS else 'системная команда'
@@ -495,6 +502,10 @@ class Runtime:
                 '--entrypoint', '/usr/sbin/nginx', value['images']['ng'], '-e', 'stderr']
 
     def validate(self, generation):
+        smux = self.store.load(generation)['options'].get('xray', {}).get('smux', {})
+        if smux.get('enabled') and smux.get('brutal', {}).get('enabled') and brutal_available() is False:
+            self.stage = 'brutal'
+            raise ValueError('TCP Brutal unavailable')
         self.prepare(generation)
         # Manager.apply validates and then activates the same generation: prepare once.
         self.prepared = generation
@@ -811,7 +822,7 @@ exit 1"""
         # Expanded lists reach megabytes: the per-minute status carries their digests.
         if isinstance(options.get('policy'), dict):
             options['policy'] = node_policy.summary(options['policy'])
-        return {'running': running,
+        return {'running': running, 'brutal_available': brutal_available(),
                 'options': options, 'public4': self.host['public4'], 'public6': self.host['public6'],
                 'sources': self.host['sources'], 'peers': value['peers'], 'generation': self.store.current(),
                 'pending': self.store.pending(), 'cores': self.core_versions(info),

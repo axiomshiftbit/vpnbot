@@ -287,6 +287,8 @@ trait BotManagedNodes
         if ($options !== null && ((($options['warp_mode'] ?? 'off') !== 'off') !== isset($profile['warp_uuid']))) return 'exit stale';
         $pac = $this->getPacConf();
         $parsed = ManagedNodeProfile::parse($profile, (string) ($pac['xray_core'] ?? 'origin'));
+        if (!empty($parsed['managed_outbound']['smux']['brutal-opts']['enabled'])
+            && $this->managedNodeBrutalBlocked($this->managedNodes()[$id] ?? [], true)) return 'exit stale';
         if (array_key_exists('warp_uuid', $profile)) {
             $warp = ManagedNodeProfile::warpOutbound($parsed['managed_outbound'], $profile['warp_uuid']);
             if (isset($profile['warp_probe_uuid'])) {
@@ -378,6 +380,10 @@ trait BotManagedNodes
     {
         $node = $this->managedNodes()[$id] ?? null;
         if (!$node || !$node['connected'] || $node['job']) throw new RuntimeException('Node is not ready');
+        if ($operation === 'configure' && !empty($value['xray']['smux']['enabled'])
+            && !empty($value['xray']['smux']['brutal']['enabled']) && $this->managedNodeBrutalBlocked($node, true)) {
+            throw new DomainException('brutal_unavailable');
+        }
         // Lists of unknown origin are kept by every other change: an absent local list is not an empty one.
         if ($operation === 'configure' && $applyLists && !$replaceLists && $this->nodeRoutesForeign($node)) $applyLists = false;
         // A node that reports digests keeps its running lists when a request names them by digest.
@@ -615,6 +621,7 @@ trait BotManagedNodes
             'warp_register' => $this->t('регистрация WARP не удалась: Cloudflare не ответил или ключ WARP+ не принят. Прежний аккаунт оставлен',
                 'WARP registration failed: Cloudflare did not answer or the WARP+ key was rejected. The previous account stays'),
             'compile' => $this->t('нода не собрала конфигурацию из этих настроек', 'the node could not build a configuration from these settings'),
+            'brutal' => $this->t('нода не поддерживает TCP Brutal. Отключите Brutal в SMUX', 'TCP Brutal is unavailable on the node. Disable Brutal in SMUX'),
             'core_test' => $this->t('ядро Xray отклонило новую конфигурацию', 'the Xray core rejected the new configuration'),
             'firewall' => $this->t('правила nftables ноды не прошли проверку', 'the node nftables rules failed the check'),
             'start' => $this->t('ядро не запустилось с новой конфигурацией', 'the core did not start with the new configuration'),

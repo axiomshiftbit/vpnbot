@@ -13,6 +13,19 @@ trait BotManagedNodeMenus
         });
     }
 
+    private function managedNodeBrutalBlocked(array $node, bool $fresh = false): bool
+    {
+        if (($node['status']['brutal_available'] ?? null) === false) return true;
+        $probe = $this->xrayCoreProbe($fresh);
+        return !empty($probe['ok']) && ($probe['brutal'] ?? null) === false;
+    }
+
+    private function managedNodeBrutalWarning(): string
+    {
+        return $this->t('Brutal недоступен. Нужна поддержка на основном сервере и ноде. Отключите Brutal в SMUX.',
+            'Brutal requires support on both the main server and the node. Disable Brutal in SMUX.');
+    }
+
     public function managedNodeSettingsMenu(string $id, string $group = 'root', string $notice = ''): void
     {
         $node = $this->managedNodes()[$id] ?? null;
@@ -120,6 +133,15 @@ trait BotManagedNodeMenus
             'ML-DSA needs a suitable camouflage site certificate. The fingerprint belongs to the client: the main bot.');
         if ($group === 'reserve') $text[] = $this->t('WireGuard работает внутри Xray; AmneziaWG использует отдельный минимальный контейнер и передаёт VLESS или Trojan с выбранным транспортом и шифрованием. Сначала разрешите канал, затем выберите его для связи основного бота. Одновременно активен один канал. UDP/51820 и UDP/51821 доступны только из MyServer. Переключение подтверждается проверкой трафика. Протокол каждого внешнего подключения выбирается отдельно.',
             'WireGuard runs inside Xray; AmneziaWG uses a separate minimal container and carries VLESS or Trojan with the selected transport and encryption. Enable a channel, then select it for the main bot link. One channel can be active. UDP/51820 and UDP/51821 are restricted to MyServer. A traffic test confirms the switch. Each external peer selects its own protocol.');
+        if ($group === 'smux') {
+            $probe = $this->xrayCoreProbe();
+            $label = fn($state) => match ($state) {
+                true => $this->t('доступен', 'available'), false => $this->t('недоступен', 'unavailable'),
+                default => $this->t('нет данных', 'unknown'),
+            };
+            $text[] = 'Brutal · '.$this->t('бот — ', 'bot — ').$label(!empty($probe['ok']) ? ($probe['brutal'] ?? null) : null)
+                .$this->t(', нода — ', ', node — ').$label($node['status']['brutal_available'] ?? null);
+        }
         if ($group === 'smux') $text[] = $this->t('SMUX требует fork на ноде и основном боте. При maxStreams > 0 maxConnections и minStreams не используются. Для h2mux половинное закрытие должно быть off.',
             'SMUX requires the fork on both servers. maxStreams > 0 disables maxConnections and minStreams. h2mux requires half-close off.');
         if ($notice !== '') $text[] = self::esc($notice);
@@ -359,11 +381,21 @@ trait BotManagedNodeMenus
 
     private function managedNodeDraft(string $id, string $path, $value): void
     {
-        $this->managedNodeDraftWrite($id, static function (&$node) use ($path, $value) {
+        $warning = '';
+        $this->managedNodeDraftWrite($id, function (&$node) use ($path, $value, &$warning) {
             if (!$node || empty($node['connected']) || !empty($node['job'])) throw new RuntimeException('Node unavailable');
+            $options = $node['draft'] ?? $node['status']['options'] ?? [];
+            if ($value === true && ($path === 'xray.smux.brutal.enabled'
+                || ($path === 'xray.smux.enabled' && !empty($options['xray']['smux']['brutal']['enabled'])))
+                && $this->managedNodeBrutalBlocked($node)) {
+                $warning = $this->managedNodeBrutalWarning();
+                return;
+            }
+            $draft = ManagedNodeFields::change($options, $path, $value);
             if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
-            $node['draft'] = ManagedNodeFields::change($node['draft'] ?? $node['status']['options'] ?? [], $path, $value);
+            $node['draft'] = $draft;
         });
+        if ($warning !== '') { $this->managedNodeSettingsMenu($id, 'smux', $warning); return; }
         if ($path === 'vpn_sources') { $this->managedNodeVpnSourcesMenu($id); return; }
         $this->managedNodeSettingsMenu($id, ManagedNodeFields::all()[$path][0]);
     }
@@ -413,7 +445,12 @@ trait BotManagedNodeMenus
             if ($problem !== '') { $this->managedNodeSettingsMenu($id,'network',$problem); return; }
             $this->managedNodeSubmitDraft($id);
             $this->managedNodeMenu($id);
-        } catch (Throwable $error) { $this->managedNodeSettingsMenu($id, 'root', ($this->nodeRoutesError($error) ?: $this->t('Изменение не принято. Проверьте совместимость настроек и доступность SSH.',
+        } catch (Throwable $error) {
+            if ($error instanceof DomainException && $error->getMessage() === 'brutal_unavailable') {
+                $this->managedNodeSettingsMenu($id, 'smux', $this->managedNodeBrutalWarning());
+                return;
+            }
+            $this->managedNodeSettingsMenu($id, 'root', ($this->nodeRoutesError($error) ?: $this->t('Изменение не принято. Проверьте совместимость настроек и доступность SSH.',
             'The change was not accepted. Check option compatibility and SSH availability.')) . $this->t(' Черновик сохранён.', ' The draft is kept.')); }
     }
 

@@ -15,6 +15,21 @@ from node_config_test import HOST, OPTIONS, KEYS
 
 
 class MetadataTest(unittest.TestCase):
+    def test_brutal_capability_is_exact_and_missing_is_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'algorithms'
+            self.assertIsNone(node_runtime.brutal_available(path))
+            path.write_text('reno cubic notbrutal')
+            self.assertFalse(node_runtime.brutal_available(path))
+            path.write_text('reno brutal cubic')
+            self.assertTrue(node_runtime.brutal_available(path))
+        from types import SimpleNamespace
+        options = OPTIONS | {'core':'fork', 'xray':{'smux':{'enabled':True, 'brutal':{'enabled':True}}}}
+        runtime = node_runtime.Runtime(SimpleNamespace(load=lambda g:{'options':options}), HOST)
+        with patch.object(node_runtime, 'brutal_available', return_value=False), self.assertRaisesRegex(ValueError, 'Brutal'):
+            runtime.validate('fixture')
+        self.assertEqual(runtime.stage, 'brutal')
+
     def test_public_status_has_versions_certificate_without_private_material(self):
         value = {'options': copy.deepcopy(OPTIONS), 'identity': KEYS,
                  'images': {'xr': 'fixture-image'}, 'peers': [],
