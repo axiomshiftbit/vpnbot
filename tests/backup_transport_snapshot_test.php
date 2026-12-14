@@ -10,7 +10,7 @@ $code = str_replace('__DIR__', var_export($source . '/app', true), $code);
 $code = str_replace("'/config/", "'" . $root . '/', $code);
 $adapter = tempnam($root, 'source-'); file_put_contents($adapter, $code);
 require $adapter;
-if (!function_exists('yaml_parse_file')) { function yaml_parse_file($path) { return []; } }
+if (!function_exists('yaml_parse_file')) { function yaml_parse_file($path) { return json_decode(file_get_contents($path),true); } }
 class TransportSnapshotBot extends Bot {
     public string $fault = '';
     public bool $moduleEnabled = true;
@@ -111,7 +111,7 @@ function transportSeed(string $root): TransportSnapshotBot {
     }
     file_put_contents("$root/xray.json",'{"inbounds":[{"settings":{"clients":[]}}]}');
     file_put_contents("$root/xray.stats",'{"_schema":1,"global":{"upload":0,"download":0},"session":{"upload":0,"download":0},"users":[]}'); file_put_contents("$root/hwid.json",'{}');
-    file_put_contents("$root/adguard.yaml",'{}'); file_put_contents("$root/hysteria.yaml",'{}');
+    file_put_contents("$root/adguard.yaml",'{"dns":{"port":53}}'); file_put_contents("$root/hysteria.yaml",'{}');
     file_put_contents("$root/runtime",'on');
     return new TransportSnapshotBot($root);
 }
@@ -167,6 +167,7 @@ try {
     $check($failed===['simple-tls'] && $b->getStlsConfig()['ServerName']==='before.example.test','late full restore reports service failure without early write');
     $b=transportSeed($root); file_put_contents("$root/ckserver.json",'{"Enabled":1}'); file_put_contents("$root/stlsserver.json",'{"Enabled":0}'); $b->race='ss-export';
     $dump=json_decode((new ReflectionMethod(Bot::class,'exportBackup'))->invoke($b),true,512,JSON_THROW_ON_ERROR);
+    $check(($dump['ad']['dns']['port']??null)===53,'AdGuard settings are present in the transport snapshot');
     $stls=json_decode(base64_decode($dump['extra_files']['stlsserver.json']),true);
     $check(!empty($dump['cloak']['Enabled']) && empty($stls['Enabled']),'export preserves one SS Cloak STLS generation');
     $check(empty($b->getCloakConfig()['Enabled']) && !empty($b->getStlsConfig()['Enabled']),'export race control actual concurrent transport toggle completed');

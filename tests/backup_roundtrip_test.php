@@ -1,7 +1,7 @@
 <?php
 // Полный export/import на изолированных файлах; перезапуски служб подменены.
 $root=sys_get_temp_dir().'/vpnbot-roundtrip-'.bin2hex(random_bytes(6));mkdir($root,0700);
-foreach (['app','config','certs','logs','webapp','warp','config/telemt/data','config/trusttunnel','config/hysteria/runtime','config/dnstt'] as $d) mkdir("$root/$d",0700,true);
+foreach (['app','config','certs','logs','webapp','warp','config/adguard','config/telemt/data','config/trusttunnel','config/hysteria/runtime','config/dnstt'] as $d) mkdir("$root/$d",0700,true);
 foreach (['sing','clash'] as $type) {
  mkdir("$root/config/templates/$type",0700,true);
  foreach (glob(__DIR__."/../config/templates/$type/*.json") as $template) copy($template,"$root/config/templates/$type/".basename($template));
@@ -129,6 +129,8 @@ try{
   'xray.json'=>json_encode(['inbounds'=>[['settings'=>['clients'=>[['id'=>'00000000-0000-4000-8000-000000000002','email'=>'user','exit'=>['a1b2c3d4']],
    ['id'=>'00000000-0000-4000-8000-000000000003','email'=>'main-server','subtoken'=>str_repeat('a',32),'exit_relay'=>1,'exit_ipv6'=>1,'exit_transport_ipv6'=>1]]]]],'outbounds'=>[],'routing'=>['rules'=>[]]]),
   'xray.stats'=>'{"users":[]}','hwid.json'=>'{}'] as $name=>$body)file_put_contents("$root/config/$name",$body);
+ // После миграции шаблон остаётся в config, а рабочие данные находятся в отдельном каталоге.
+ file_put_contents("$root/config/adguard/AdGuardHome.yaml","dns: {port: 53}\n");
  $b->restoreBackupExtraFiles(['stlsserver.json'=>base64_encode('{"Enabled":1}'),'telemt/decoy/index.html'=>base64_encode('Custom decoy'),
  'warp/wgcf-profile.conf'=>base64_encode('synthetic-profile'),'sing.json'=>base64_encode('{"outbounds":[]}'),
  'warp/masque/device.json'=>base64_encode('{"id":"synthetic"}'),'warp/masque/key.pem'=>base64_encode('synthetic-key'),'warp/masque/license.sha256'=>base64_encode('mark')]);
@@ -249,7 +251,11 @@ try{
  foreach (array_keys($nodeFiles) as $n) unlink("$root/nodes/c0ffee00/$n");
  rmdir("$root/nodes/c0ffee00");
  file_put_contents("$root/config/turn/target","wg\n");unlink("$root/config/call/call.json");
+ rtCheck(($snapshot['ad']['dns']['port']??null)===53,'В копию попали рабочие настройки AdGuard');
+ file_put_contents("$root/config/adguard/AdGuardHome.yaml","dns: {port: 5353}\n");
  rtCheck($b->importFile($b->update)===true,'Полное восстановление возвращает успех');
+ rtCheck($b->adguardConf()===$snapshot['ad'],'Восстановлены настройки AdGuard в отдельном каталоге');
+ rtCheck(file_get_contents("$root/config/AdGuardHome.yaml")==="dns: {}\n",'Восстановление не перезаписало шаблон AdGuard');
  if (isset($sr)) {
   rtCheck($sr->files()===$live && $sr->draft() && $sr->files(0)===$draft,'Рабочие файлы и незавершённый черновик восстановлены отдельно');
   rtCheck($sr->authenticate($profilePath,$signingKey)===$issued && $sr->authenticate($listPath,$signingKey)===$issued
