@@ -333,6 +333,9 @@ trait BotManagedNodeMenus
 
     private function managedNodeNetworkProblem(array $options, array $node): string
     {
+        if (($options['warp_mode'] ?? 'off') === 'masque' && !self::managedNodeCoreSupports($node, $options, '26.10.10')) {
+            return $this->managedNodeMasqueWarning();
+        }
         if (($options['warp_mode'] ?? 'off') !== 'off' && (($options['family'] ?? 4) !== 4 || !empty($options['wireguard']['active']))) {
             return $this->t('Для WARP выберите выход IPv4 и канал VLESS, Trojan или AmneziaWG.', 'WARP requires IPv4 egress and a VLESS, Trojan or AmneziaWG uplink.');
         }

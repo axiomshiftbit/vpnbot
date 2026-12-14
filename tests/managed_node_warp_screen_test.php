@@ -99,4 +99,38 @@ $bot = $fresh();
 unset($bot->pacState['managed_nodes'][$id]['status']['warp_account']);
 $bot->managedNodeWarp($id);
 $check(!in_array("/nwKey $id", $cb($bot), true) && !in_array("/nwPorts $id", $cb($bot), true) && !in_array('warp_info', $bot->events, true), 'older nodes keep the basic screen');
+$bot->managedNodeWarpPort($id, '500');
+$bot->managedNodeWarpHttp($id, 'h2');
+$check(!$bot->submitted, 'stale account controls refused');
+foreach (['h2','off','same','current','old','old-draft'] as $case) {
+    $bot=$fresh();
+    $status=&$bot->pacState['managed_nodes'][$id]['status'];
+    if ($case==='h2') {
+        $status['options']['warp_mode']='masque';
+        $status['options']['warp_http']='h2';
+        $bot->managedNodeWarpPort($id,'8443');
+    } elseif ($case==='off') {
+        $status['options']['warp_mode']='off';
+        $bot->managedNodeWarpPort($id,'default');
+    } elseif ($case==='same') $bot->managedNodeWarpMode($id,'wireguard');
+    elseif ($case==='current') {
+        $status['options']['warp_port']=500;
+        $bot->managedNodeWarpPort($id,'500');
+    } else {
+        $status['cores']=['origin'=>'26.11.9','origin3'=>'26.7.28'];
+        if ($case==='old') {
+            $status['options']['core']='origin3';
+            $bot->managedNodeWarp($id);
+            $check(!in_array("/nwMode $id masque",$cb($bot),true),'unsupported MASQUE hidden');
+            $bot->managedNodeWarpMode($id,'masque');
+        } else {
+            $status['options']['warp_mode']='masque';
+            $bot->managedNodeChoice($id,'core','origin3');
+            $bot->managedNodeApply($id);
+        }
+        $check(str_contains(end($bot->screens)[0],'26.10.10'),'version explained');
+    }
+    $check(!$bot->submitted,'invalid or unchanged WARP must not queue '.$case);
+    unset($status);
+}
 echo "PASS node WARP screen\n";

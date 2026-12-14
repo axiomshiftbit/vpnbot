@@ -37,6 +37,12 @@ trait BotManagedNodeWarp
         };
     }
 
+    private function managedNodeMasqueWarning(): string
+    {
+        return $this->t('Для MASQUE выберите на ноде Xray 26.10.10 или новее.',
+            'Select Xray 26.10.10 or later on the node for MASQUE.');
+    }
+
     /** $back: the card, or the settings hub when opened from Xray and connection. */
     public function managedNodeWarp(string $id, string $notice = '', string $back = ''): void
     {
@@ -94,7 +100,12 @@ trait BotManagedNodeWarp
         $busy = (bool) $node['job'];
         if (!$busy) {
             $modes = [];
-            foreach (['off', 'wireguard', 'masque'] as $choice) if ($choice !== $mode) $modes[] = ['text' => $this->managedNodeWarpModeName($choice, 'h3'), 'callback_data' => "/nwMode $id $choice"];
+            $masque = self::managedNodeCoreSupports($node, $options, '26.10.10');
+            if (!$masque) $text[] = $this->managedNodeMasqueWarning();
+            foreach (['off', 'wireguard', 'masque'] as $choice) {
+                if ($choice === $mode || ($choice === 'masque' && !$masque)) continue;
+                $modes[] = ['text' => $this->managedNodeWarpModeName($choice, 'h3'), 'callback_data' => "/nwMode $id $choice"];
+            }
             $data[] = $modes;
             // Ports, the MASQUE transport and accounts need node code that knows them.
             if ($mode !== 'off' && $accounts) {
@@ -120,7 +131,7 @@ trait BotManagedNodeWarp
         if (!$node || empty($node['connected']) || empty($node['status']['warp_egress'])) { $this->managedNodesMenu(); return; }
         $options = $node['draft'] ?? $node['status']['options'] ?? [];
         $mode = (string) ($options['warp_mode'] ?? 'off');
-        if (!isset(self::NODE_WARP_PORTS[$mode])) { $this->managedNodeWarp($id); return; }
+        if (!isset(self::NODE_WARP_PORTS[$mode]) || empty($node['status']['warp_account'])) { $this->managedNodeWarp($id); return; }
         $h2 = ($options['warp_http'] ?? 'h3') === 'h2';
         $current = $options['warp_port'] ?? null;
         $text = [$this->t('Ноды → ', 'Nodes → ') . self::esc($node['name']) . ' → WARP → ' . $this->t('Порт', 'Port'),
@@ -135,18 +146,21 @@ trait BotManagedNodeWarp
     }
 
     /** Mode, port and transport go through the usual configure job with the current lists. */
-    private function managedNodeWarpConfigure(string $id, callable $edit): void
+    private function managedNodeWarpConfigure(string $id, callable $edit, bool $requiresAccount = false): void
     {
         try {
             $draft = false;
             // Checked under the node lock: a draft saved meanwhile is neither sent nor discarded.
-            $this->managedNodeLocked($id, function () use ($id, $edit, &$draft) {
+            $this->managedNodeLocked($id, function () use ($id, $edit, $requiresAccount, &$draft) {
                 $node = $this->managedNodes()[$id] ?? null;
                 if (!$node || empty($node['connected']) || $node['job'] || empty($node['status']['warp_egress'])) throw new RuntimeException('Node is not ready');
                 // A settings draft must not ride along with a WARP change.
                 if (isset($node['draft'])) { $draft = true; return; }
                 $options = $node['status']['options'];
+                if ($requiresAccount && (empty($node['status']['warp_account']) || ($options['warp_mode'] ?? 'off') === 'off')) return;
                 $edit($options);
+                if ($options === $node['status']['options']) return;
+                if (($options['warp_mode'] ?? 'off') === 'masque' && !self::managedNodeCoreSupports($node, $options, '26.10.10')) return;
                 if (($options['warp_mode'] ?? 'off') === 'off') unset($options['warp_port'], $options['warp_http']);
                 if (($options['warp_http'] ?? 'h3') === 'h3') unset($options['warp_http']);
                 $this->managedNodeSubmitLocked($id, 'configure', $options);
@@ -168,7 +182,8 @@ trait BotManagedNodeWarp
         if (!in_array($mode, ['off', 'wireguard', 'masque'], true)) return;
         $this->managedNodeWarpConfigure($id, static function (array &$options) use ($mode) {
             // A port belongs to its mode: the other mode starts from its default.
-            if (($options['warp_mode'] ?? 'off') !== $mode) unset($options['warp_port'], $options['warp_http']);
+            if (($options['warp_mode'] ?? 'off') === $mode) return;
+            unset($options['warp_port'], $options['warp_http']);
             $options['warp_mode'] = $mode;
         });
     }
@@ -178,20 +193,21 @@ trait BotManagedNodeWarp
         $this->managedNodeWarpConfigure($id, static function (array &$options) use ($port) {
             $mode = (string) ($options['warp_mode'] ?? 'off');
             if ($port === 'default') { unset($options['warp_port']); return; }
-            if (!in_array((int) $port, self::NODE_WARP_PORTS[$mode] ?? [], true)) throw new InvalidArgumentException('Not an official WARP port');
+            if (($options['warp_http'] ?? 'h3') === 'h2'
+                || !in_array($port, array_map('strval', self::NODE_WARP_PORTS[$mode] ?? []), true)) return;
             $options['warp_port'] = (int) $port;
-        });
+        }, true);
     }
 
     public function managedNodeWarpHttp(string $id, string $http): void
     {
         if (!in_array($http, ['h3', 'h2'], true)) return;
         $this->managedNodeWarpConfigure($id, static function (array &$options) use ($http) {
-            if (($options['warp_mode'] ?? 'off') !== 'masque') throw new InvalidArgumentException('HTTP/2 needs MASQUE');
+            if (($options['warp_mode'] ?? 'off') !== 'masque' || ($options['warp_http'] ?? 'h3') === $http) return;
             $options['warp_http'] = $http;
             // HTTP/2 runs over TCP 443 only.
             if ($http === 'h2') unset($options['warp_port']);
-        });
+        }, true);
     }
 
     public function managedNodeWarpKeyPrompt(string $id): void
