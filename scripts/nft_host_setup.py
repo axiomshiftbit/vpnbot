@@ -140,8 +140,31 @@ def node_fields(text):
     return text
 
 
+def remove_legacy_client_access(text):
+    # Only the stock profile with both terminal drops. Leave administrator
+    # interfaces, host SSH, service exceptions and custom rules untouched.
+    prefix = 'iifname != $WAN ip saddr '
+    drops = [prefix + group + ' counter drop' for group in ('@docker_nets', '@vpn_clients')]
+    if not all(line in text for line in drops):
+        return text
+    table, end = block(text, r'^\s*table\s+ip\s+filter\s*\{')
+    start, stop = block(text[table:end], r'^\s*chain\s+input\s*\{')
+    start, stop = table + start, table + stop
+    lines = text[start:stop].splitlines(keepends=True)
+    if not set(drops) <= {line.strip() for line in lines}:
+        return text
+    old = {prefix + '@docker_nets ' + proto + ' dport 53 counter accept' for proto in ('udp', 'tcp')}
+    for group in ('@docker_nets', '@vpn_clients'):
+        old.add(prefix + group + ' ip protocol icmp icmp type echo-request counter accept')
+    for source, label in (('$WG_IP', 'WG-CNTR'), ('@vpn_clients', 'VPN')):
+        ssh = prefix + source + ' tcp dport $SSH_PORT '
+        old.add(ssh + 'counter accept')
+        old.add(ssh + f'limit rate 10/second log prefix "INPUT-{label}-SSH: " level info')
+    return text[:start] + ''.join(line for line in lines if line.strip() not in old) + text[stop:]
+
+
 def render(text, host, mode):
-    """Only addresses, WAN/SSH bindings and installer-owned sets are changed."""
+    """Update installer bindings and retire legacy VPN allowances."""
     node = '# VPNBOT_MANAGED_NODE_HOST' in text.splitlines()
     if mode == 'node' and not node or mode == 'full' and node:
         raise ValueError('Firewall profile does not match installation mode')
@@ -150,6 +173,7 @@ def render(text, host, mode):
         raise ValueError('Invalid interface')
     text = sets.prepare(text)
     if node: text = node_fields(text)
+    else: text = remove_legacy_client_access(text)
     addresses = {v: public(host['public'+str(v)], v) if host.get('public'+str(v)) else '' for v in (4, 6)}
     defines = list(re.finditer(r'(?m)^(\s*define PUBLIC_IP\s*=\s*)([^\s;#]+)', text))
     if len(defines) > 1: raise ValueError('Ambiguous public IPv4')

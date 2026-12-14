@@ -103,6 +103,26 @@ class HostFirewallTest(unittest.TestCase):
                 self.assertIn('@node'+str(version)+'_'+name+' tcp dport $SERVER_SSH_PORTS', out)
         self.assertEqual(out, nft.render(out, HOST | {'ssh_ports': [7384]}, 'node'))
 
+    def test_upgrade_removes_only_profile_client_access_to_host(self):
+        old = [
+            'iifname != $WAN ip saddr $WG_IP tcp dport $SSH_PORT counter accept',
+            'iifname != $WAN ip saddr @vpn_clients tcp dport $SSH_PORT counter accept',
+            'iifname != $WAN ip saddr @vpn_clients ip protocol icmp icmp type echo-request counter accept',
+            'iifname != $WAN ip saddr @docker_nets udp dport 53 counter accept',
+        ]
+        keep = ['iifname "br-vpnbot0" ip saddr { $PHP_IP, $SERVICE_IP } ip daddr 10.10.0.1 tcp dport 10890 counter accept',
+                'iifname != $WAN ip saddr @docker_nets counter drop',
+                'iifname != $WAN ip saddr @vpn_clients counter drop',
+                'iifname "admin0" tcp dport $SSH_PORT counter accept']
+        profile = FULL.replace('policy drop;', 'policy drop;\n' + '\n'.join(old + keep), 1)
+        result = nft.render(profile, HOST, 'full')
+        for rule in old: self.assertNotIn(rule, result)
+        for rule in keep: self.assertIn(rule, result)
+        self.assertEqual(result, nft.render(result, HOST, 'full'))
+        template = (Path(__file__).resolve().parents[1] / 'nftables/nftables.conf').read_text()
+        for rule in old: self.assertNotIn(rule, template)
+        self.assertIn(keep[0], template)
+
     def test_full_addresses_keep_trust_and_no_public_ingress(self):
         out = nft.render(FULL, HOST, 'full')
         self.assertIn('define PUBLIC_IP = 11.77.0.4', out)
