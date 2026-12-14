@@ -123,7 +123,8 @@ def settings(value, core, transport):
             raise ValueError('fingerprint incompatible with Reality ML-KEM requirements')
     for field in ('finalmask', 'dpi'):
         node_dpi.mask(result[field])
-        if core == 'origin3' and result[field]['noise']['enabled'] and any(p['type'] == 'exp' for p in result[field]['noise']['list']):
+        # The node only loads the server mask. The controller checks its own core for DPI.
+        if field == 'finalmask' and core == 'origin3' and result[field]['noise']['enabled'] and any(p['type'] == 'exp' for p in result[field]['noise']['list']):
             raise ValueError('noise expressions require Xray 26.9.30 or newer')
     node_dpi.sniffing(result['sniffing'], result['block_torrent'])
     return result

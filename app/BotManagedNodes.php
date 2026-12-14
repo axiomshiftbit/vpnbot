@@ -287,6 +287,8 @@ trait BotManagedNodes
         if ($options !== null && ((($options['warp_mode'] ?? 'off') !== 'off') !== isset($profile['warp_uuid']))) return 'exit stale';
         $pac = $this->getPacConf();
         $parsed = ManagedNodeProfile::parse($profile, (string) ($pac['xray_core'] ?? 'origin'));
+        if (XrayNoise::configUsesExpressions(['outbounds'=>[$parsed['managed_outbound']]])
+            && !$this->xrayCoreSupportsNoiseExp($this->xrayCoreSelection($pac))) return 'exit stale';
         if (!empty($parsed['managed_outbound']['smux']['brutal-opts']['enabled'])
             && $this->managedNodeBrutalBlocked($this->managedNodes()[$id] ?? [], true)) return 'exit stale';
         if (array_key_exists('warp_uuid', $profile)) {
@@ -382,6 +384,16 @@ trait BotManagedNodes
         if (!$node || !$node['connected'] || $node['job']) throw new RuntimeException('Node is not ready');
         if ($operation === 'configure' && !empty($value['xray']['block_torrent']) && !self::managedNodePayloadSniffing($value)) {
             throw new DomainException('torrent_sniffing');
+        }
+        if ($operation === 'configure') {
+            foreach (['dpi','finalmask'] as $side) {
+                $noise = $value['xray'][$side]['noise'] ?? [];
+                if (empty($noise['enabled']) || !in_array('exp', array_column($noise['list'] ?? [], 'type'), true)) continue;
+                if ($side === 'dpi' && !empty($value['wireguard']['active'])) continue;
+                $supported = $side === 'dpi' ? $this->xrayCoreSupportsNoiseExp($this->xrayCoreSelection())
+                    : self::managedNodeCoreSupports($node, $value, '26.9.30');
+                if (!$supported) throw new DomainException($side . '_exp');
+            }
         }
         if ($operation === 'configure' && !empty($value['xray']['smux']['enabled'])
             && !empty($value['xray']['smux']['brutal']['enabled']) && $this->managedNodeBrutalBlocked($node, true)) {

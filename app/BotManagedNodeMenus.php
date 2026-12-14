@@ -121,6 +121,8 @@ trait BotManagedNodeMenus
             ['text'=>$this->t('📋 Шаблоны Fragment','📋 Fragment templates'), 'callback_data'=>"/nodePreset $id {$group}_fragment"],
             ['text'=>$this->t('📋 Шаблоны UDP noise','📋 UDP noise templates'), 'callback_data'=>"/nodePreset $id {$group}_noise"]];
         if ($group === 'dpi') $text[]=$this->t('Те же шаблоны, что в VLESS → Маскировка DPI основного бота. Они изменяют исходящее соединение основного бота с нодой. Начните с умеренного шаблона и проверьте задержку и скорость; для прямого WireGuard эти параметры VLESS не применяются.', 'The same templates as the main bot’s VLESS → DPI masking. They affect the outbound bot–node connection. Start with a moderate template and test latency and speed; these VLESS settings do not affect direct WireGuard.');
+        if ($group === 'dpi') $text[] = $this->t('UDP noise действует только на внешний UDP-транспорт. Передача UDP внутри TCP-туннеля шум не включает.',
+            'UDP noise requires an outer UDP transport. Carrying UDP inside a TCP tunnel does not enable it.');
         if ($group === 'basic' && self::managedNodeFingerprintRejected($options, (string) ($options['xray']['fingerprint'] ?? 'chrome'))) {
             $text[] = $this->t('⚠ Клиент с этим отпечатком не подключится при выбранных транспорте и ядре, и нода не примет такие настройки. Варианты с ⚠ в списке отпечатков несовместимы.',
                 '⚠ A client with this fingerprint cannot connect with the selected transport and core, so the node rejects these settings. Options marked ⚠ in the fingerprint list are incompatible.');
@@ -267,6 +269,15 @@ trait BotManagedNodeMenus
     {
         $sniffing = $options['xray']['sniffing'] ?? [];
         return ($sniffing['enabled'] ?? true) && empty($sniffing['metadataOnly']);
+    }
+
+    private static function managedNodeCoreSupports(array $node, array $options, string $minimum): bool
+    {
+        $core = $options['core'] ?? 'origin';
+        $version = self::managedNodeCoreVersion($node, $core);
+        // Older agents may lack the inventory. Keep the node's own check authoritative.
+        if (!preg_match('~^[0-9]+\.[0-9]+\.[0-9]+~', $version, $match)) return $core !== 'origin3';
+        return version_compare($match[0], $minimum, '>=');
     }
 
     private function managedNodeTorrentWarning(): string
@@ -570,6 +581,15 @@ trait BotManagedNodeMenus
             $this->managedNodeSubmitDraft($id);
             $this->managedNodeMenu($id);
         } catch (Throwable $error) {
+            if ($error instanceof DomainException && in_array($error->getMessage(), ['dpi_exp','finalmask_exp'], true)) {
+                $client = $error->getMessage() === 'dpi_exp';
+                $this->managedNodeSettingsMenu($id, $client ? 'dpi' : 'finalmask', $client
+                    ? $this->t('Для UDP noise exp нужен Xray 26.9.30 или новее на основном боте. Проверьте его ядро.',
+                        'UDP noise exp requires Xray 26.9.30 or later on the main bot. Check its core.')
+                    : $this->t('Для UDP noise exp выберите на ноде Xray 26.9.30 или новее.',
+                        'Select Xray 26.9.30 or later on the node for UDP noise exp.'));
+                return;
+            }
             if ($error instanceof DomainException && $error->getMessage() === 'torrent_sniffing') {
                 $this->managedNodeSettingsMenu($id, 'sniffing');
                 return;

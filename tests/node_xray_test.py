@@ -192,10 +192,16 @@ class NodeXray(unittest.TestCase):
         config.core_config(options, HOST, KEYS)
         with self.assertRaises(ValueError):
             config.settings(options | {'core': 'origin3'})
+        # Only the controller consumes client-side masks.
+        client = options | {'core': 'origin3', 'xray': {'dpi': options['xray']['finalmask']}}
+        self.assertNotIn('finalmask', config.core_config(client, HOST, KEYS)['inbounds'][0]['streamSettings'])
+        self.assertIn('udp', config.client_outbound(client, HOST, KEYS)['streamSettings']['finalmask'])
         for packet in ('<exec id>', '<r 1400><r 1>', 'text<t>', '<b a>', '<r 20-1>'):
             options['xray']['finalmask']['noise']['list'][0]['packet'] = packet
             with self.subTest(packet=packet), self.assertRaises(ValueError):
                 config.settings(options)
+            with self.assertRaises(ValueError):
+                config.settings(client)
 
     def test_snapshot_preserves_advanced_options_and_crypto(self):
         import node_state

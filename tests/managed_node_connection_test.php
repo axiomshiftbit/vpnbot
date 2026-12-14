@@ -4,6 +4,10 @@ ob_start(); require __DIR__.'/managed_node_choice_dispatch_test.php'; ob_end_cle
 class NodeConnectionFixture extends NodeChoiceDispatchFixture
 {
     public bool $supported = true;
+    public function xrayCoreInventory(): array
+    {
+        return ['origin'=>'26.11.9', 'origin3'=>'26.7.28'];
+    }
     public function xrayCoreProbe(bool $fresh = false): array
     {
         return ['ok'=>true, 'active'=>'fork', 'brutal'=>$this->supported];
@@ -115,4 +119,24 @@ foreach (['ru','en'] as $lang) {
         if (!str_contains(end($b->screens)[0],$b->i18n($key))) throw new RuntimeException('Node torrent hint disagrees with selected core');
     }
 }
+$packet=['type'=>'exp','packet'=>'<r 3>','delay'=>'1'];
+foreach (['dpi','finalmask'] as $group) foreach (['origin','origin3'] as $main) foreach (['origin','origin3'] as $remote) {
+    $b=new NodeConnectionFixture();
+    $b->pacState['xray_core']=$main;
+    $b->pacState['managed_nodes'][$id]['status']['cores']=$b->xrayCoreInventory();
+    $b->click("/nodeChoice $id core $remote");
+    $b->saveManagedNodeField(json_encode([$packet]),$id,"xray.$group.noise.list");
+    $b->click("/nodeField $id xray.$group.noise.enabled");
+    $b->click("/nodeApply $id");
+    $allowed=($group==='dpi'?$main:$remote)==='origin';
+    if (in_array('submit',$b->events,true)!==$allowed) throw new RuntimeException('Wrong core checked for '.$group);
+    if (!$allowed && (!isset($b->pacState['managed_nodes'][$id]['draft']) || !str_contains(end($b->screens)[0],'26.9.30')))
+        throw new RuntimeException('Missing version warning or lost draft');
+}
+$b=new NodeConnectionFixture();
+$b->pacState['xray_core']='origin3';
+$profile=$b->profile;
+$profile['outbound']['streamSettings']['finalmask']=['udp'=>[['type'=>'noise','settings'=>['reset'=>'5-10','noise'=>[$packet]]]]];
+$before=$b->pacState;
+if ($b->managedNodeUseProfile($id,$profile)==='' || $before!==$b->pacState) throw new RuntimeException('Old controller accepted exp profile');
 echo "PASS connection capabilities and draft checks\n";
