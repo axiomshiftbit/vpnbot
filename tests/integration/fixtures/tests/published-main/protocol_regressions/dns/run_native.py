@@ -13,7 +13,7 @@ def main():
  if not all((source/f).is_file() for f in required) or (source/'app/config.php').exists() or (source/'.env').exists():p.error('нужен code-only source со статическими необходимыми файлами')
  root.mkdir(parents=True,exist_ok=True,mode=0o700);token=uuid.uuid4().hex[:8]
  work=root/('run-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+token);work.mkdir(mode=0o700)
- for d in ['config','certs','logs','ssh','runtime']: (work/d).mkdir(mode=0o700)
+ for d in ['config','config/adguard','certs','logs','ssh','runtime']: (work/d).mkdir(mode=0o700)
  (work/'marker').write_text('SYNTHETIC-ONLY\n')
  result={'host':a.host_tag,'source_variant':source.name,'token':token,'images':IMAGES,'created_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),
   'source_sha256':{f:hashlib.sha256((source/f).read_bytes()).hexdigest() for f in required},'cases':{},'infrastructure_errors':[]}
@@ -31,10 +31,12 @@ def main():
   if shutil.disk_usage(root).free<2*1024**3:raise Infra('insufficient_disk')
  def create(service,ip,cmd,extra=()):
   idle();n=name(service)
+  # Как в Compose, PHP пишет config/adguard/AdGuardHome.yaml, а AdGuard видит только этот каталог.
+  config=work/('config/adguard' if service=='ad' else 'config')
   args=['create','--init','--name',n,'--label',label,'--network',net,'--network-alias',service,'--ip',ip,'--memory','384m','--pids-limit','160',
    '-e','PYTHONDONTWRITEBYTECODE=1','-e','TZ=UTC','-e','HTTP_PROXY=','-e','HTTPS_PROXY=','-e','ALL_PROXY=',
    '-v',str(source)+':/src:ro','-v',str(harness)+':/fixture:ro','-v',str(work/'runtime')+':/work:rw',
-   '-v',str(work/'config')+':/config:rw','-v',str(work/'certs')+':/certs:rw','-v',str(work/'logs')+':/logs:rw',
+   '-v',str(config)+':/config:rw','-v',str(work/'certs')+':/certs:rw','-v',str(work/'logs')+':/logs:rw',
    '-v',str(work/'ssh')+':/ssh:rw','-v',str(work/'marker')+':/run/vpnbot-synthetic-audit:ro',*extra,
    '--entrypoint',cmd[0],IMAGES[service],*cmd[1:]]
   docker(*args);owned.append(n);docker('start',n);return n

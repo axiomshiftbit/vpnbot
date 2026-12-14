@@ -14,7 +14,7 @@ class ExitToolsBot extends Bot
     public ?Closure $sshHook = null;
     public array $status = [];
     public ?string $download = null;
-    public string $traceRoot = '';
+    public string $sshInput = '';
     public function __construct()
     {
         $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 5, 'callback_id' => 'cb', 'username' => 'admin'];
@@ -65,7 +65,11 @@ class ExitToolsBot extends Bot
     public function notifyAdmins(string $text): void { $this->notified[] = $text; }
     public function xrayStatCounters(): ?array { return []; }
     protected function exitImportDownload(): ?string { return $this->download; }
-    protected function exitTraceRoot(): string { return $this->traceRoot; }
+    protected function sshInputCommand(string $cmd, string $input, string $service): string
+    {
+        $this->sshInput = $input;
+        return $this->ssh($cmd, $service);
+    }
     protected function xdriveResolve(string $host): array { return ['203.0.113.7']; }
     public function last(): array { return end($this->screens) ?: ['', []]; }
     public function callbacks(): array { $all = []; foreach ($this->last()[1] as $row) foreach ($row as $b) $all[$b['callback_data'] ?? ''] = $b['text']; return $all; }
@@ -283,23 +287,23 @@ $check($exitRule !== null && ($byTag["r$exitRule"]['inboundTag'] ?? null) === ['
 $check($cfg['outbounds'][0]['tag'] === 'r-default' && $cfg['dns']['tag'] === 'trace-dns' && $cfg['routing']['rules'][0]['inboundTag'] === ['trace-dns'] && $cfg['routing']['domainStrategy'] === 'IPIfNonMatch', 'конфиг: выход по умолчанию, DNS мимо проверки');
 $check($cfg['inbounds'][1]['port'] === 41001 && $cfg['inbounds'][1]['listen'] === '127.0.0.1', 'конфиг: входы на 127.0.0.1');
 
-// Запуск: подменённый ssh пишет журнал доступа, как его пишет ядро.
+// Запуск через stdin SSH, без общего каталога. Из xr приходят только метки маршрута.
 $root = sys_get_temp_dir() . '/exit-trace-test-' . getmypid();
 @mkdir($root, 0700);
-$bot->traceRoot = $root;
 $blockN = array_search('vpnbot:routes:block:domain', array_map(static fn($r) => $r['ruleTag'] ?? '', $x['routing']['rules']), true);
-$bot->sshHook = function (string $cmd) use ($exitRule): string {
-    preg_match("~-c '([^']+)/config\.json'~", $cmd, $m);
-    $config = json_decode(file_get_contents($m[1] . '/config.json'), true);
+$bot->sshHook = function (string $cmd) use ($exitRule, $bot, $check): string {
+    $config = json_decode($bot->sshInput, true);
+    if (!$config) return '';
+    $check(str_contains($cmd, 'head -c ' . strlen($bot->sshInput)) && !str_contains($cmd, 'domain:youtube.com'), 'куда: конфигурация только в stdin');
+    $check($config['log']['access'] === './access.log' && $config['log']['error'] === './error.log', 'куда: журналы внутри временного каталога');
     // Вход, которому временный конфиг отдаёт правило узла, идёт через узел.
     $log = '';
     foreach ($config['inbounds'] as $in) {
         $toNode = false;
         foreach ($config['routing']['rules'] as $r) if ($r['outboundTag'] === "r$exitRule" && in_array($in['tag'], $r['inboundTag'], true)) $toNode = true;
-        $log .= "2026/10/20 from tcp:127.0.0.1:1 accepted tcp:www.youtube.com:443 [{$in['tag']} " . ($toNode ? "-> r$exitRule" : '>> r-default') . "]\n";
+        $log .= "[{$in['tag']} " . ($toNode ? "-> r$exitRule" : '>> r-default') . "]\n";
     }
-    file_put_contents($m[1] . '/access.log', $log);
-    return 'TRACE_STARTED';
+    return "TRACE_STARTED\n" . $log;
 };
 $bot->exitWherePrompt();
 $check(($bot->prompt['callback'] ?? '') === 'saveExitWhere', 'куда: запрос');
@@ -308,7 +312,9 @@ $screen = $bot->last()[0];
 $check(str_contains($screen, '<code>www.youtube.com</code>') && str_contains($screen, 'пользователь без узлов</b>:' . "\n➡️ напрямую") && str_contains($screen, 'ни одно правило не подошло'), 'куда: без узлов — напрямую по умолчанию');
 $check(str_contains($screen, 'через узел <b>FI</b>') && str_contains($screen, 'маршруты узла, запись <code>domain:youtube.com</code>') && str_contains($screen, 'QUIC'), 'куда: пользователь узла — через узел, запись');
 $check(str_contains(end($bot->ssh)[1], "'/usr/bin/xray'") || str_contains(end($bot->ssh)[1], 'xray'), 'куда: выбранное ядро');
-$check(glob("$root/.exit-trace-*") === [], 'куда: временные файлы удалены');
+[$service, $cmd] = end($bot->ssh);
+$check($service === 'xr' && str_contains($cmd, 'mktemp -d /tmp/') && str_contains($cmd, 'trap ') && str_contains($cmd, 'rm -rf "$d"'), 'куда: xr создаёт и удаляет закрытый временный каталог');
+$check(!str_contains($cmd, '/logs/.exit-trace-') && str_contains($cmd, 'grep -oE'), 'куда: выборка меток без доступа к общему журналу');
 $check(isset($bot->callbacks()['/exitWhere']) && isset($bot->callbacks()['/exits']), 'куда: кнопки');
 $bot->status = [$id => ['time' => time(), 'ok' => false, 'error' => 'no answer']];
 $bot->saveExitWhere('youtube.com alice');

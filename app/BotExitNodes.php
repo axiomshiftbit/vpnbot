@@ -3457,40 +3457,31 @@ AWK;
             'dns' => $dns, 'inbounds' => $inbounds, 'outbounds' => $outbounds, 'routing' => $routing];
     }
 
-    // /logs общий с xr: ядро читает конфиг и пишет журналы туда. В тестах подменяется.
-    protected function exitTraceRoot(): string
-    {
-        return '/logs';
-    }
-
     /** k => номер сработавшего правила xray.json, -1 — выход по умолчанию, null — ответа ядра нет; null целиком — ядро не запустилось. */
     public function exitTrace(string $target, array $cases, string $network = 'tcp', int $port = 443, ?array $x = null): ?array
     {
         $x ??= $this->getXray();
         if (!is_array($x) || !$cases) return null;
         $base = random_int(41000, 48000);
-        $dir = $this->exitTraceRoot() . '/.exit-trace-' . bin2hex(random_bytes(6));
-        if (!@mkdir($dir, 0700)) return null;
-        try {
-            $json = json_encode($this->exitTraceConfig($x, $cases, $base, $dir, $network, $port), JSON_UNESCAPED_SLASHES);
-            if ($json === false || @file_put_contents("$dir/config.json", $json) === false) return null;
-            $host = str_contains($target, ':') ? "[$target]" : $target;
-            $curl = '';
-            foreach (array_keys($cases) as $k) $curl .= 'curl -s -o /dev/null --max-time 5 --socks5-hostname 127.0.0.1:' . ($base + $k) . ' ' . escapeshellarg("https://$host/") . '; ';
-            $bin = self::XRAY_BINARIES[$this->xrayCoreSelection()];
-            $out = (string) $this->ssh('XRAY_LOCATION_ASSET=/logs/geodata timeout 60 ' . escapeshellarg($bin) . ' run -c ' . escapeshellarg("$dir/config.json")
-                . ' >/dev/null 2>&1 & p=$!; i=0; while [ $i -lt 300 ] && ! grep -q " started" ' . escapeshellarg("$dir/error.log") . ' 2>/dev/null; do sleep 0.1; i=$((i+1)); done; '
-                . 'grep -q " started" ' . escapeshellarg("$dir/error.log") . ' 2>/dev/null && printf TRACE_STARTED; ' . $curl
-                . 'sleep 0.5; kill $p 2>/dev/null; wait $p 2>/dev/null; true', 'xr');
-            if ($this->sshFailed || !str_contains($out, 'TRACE_STARTED')) return null;
-            $result = array_fill_keys(array_keys($cases), null);
-            preg_match_all('~\[w(\d+) (?:->|>>) r(-default|\d+)\]~', (string) @file_get_contents("$dir/access.log"), $m, PREG_SET_ORDER);
-            foreach ($m as [, $k, $rule]) if (array_key_exists((int) $k, $result) && $result[(int) $k] === null) $result[(int) $k] = $rule === '-default' ? -1 : (int) $rule;
-            return $result;
-        } finally {
-            foreach (glob("$dir/*") ?: [] as $file) @unlink($file);
-            @rmdir($dir);
-        }
+        // PHP и xr не делят /logs. Правила передаём через stdin, из xr возвращаем только метки.
+        $json = json_encode($this->exitTraceConfig($x, $cases, $base, '.', $network, $port), JSON_UNESCAPED_SLASHES);
+        if ($json === false) return null;
+        $host = str_contains($target, ':') ? "[$target]" : $target;
+        $curl = '';
+        foreach (array_keys($cases) as $k) $curl .= 'curl -q -s -o /dev/null --max-time 5 --noproxy "" --socks5-hostname 127.0.0.1:' . ($base + $k) . ' ' . escapeshellarg("https://$host/") . '; ';
+        $bin = self::XRAY_BINARIES[$this->xrayCoreSelection()];
+        $cmd = 'umask 077; d=$(mktemp -d /tmp/vpnbot-exit-trace.XXXXXX) || exit 1; p=; '
+            . 'trap \'if [ -n "$p" ]; then kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; fi; rm -rf "$d"\' EXIT; '
+            . 'trap "exit 1" HUP INT TERM; cd "$d" || exit 1; head -c ' . strlen($json) . ' >config.json || exit 1; '
+            . 'XRAY_LOCATION_ASSET=/logs/geodata timeout 60 ' . escapeshellarg($bin) . ' run -c config.json >/dev/null 2>&1 & p=$!; '
+            . 'i=0; while ! grep -q " started" error.log 2>/dev/null; do kill -0 "$p" 2>/dev/null && [ "$i" -lt 300 ] || exit 1; sleep 0.1; i=$((i+1)); done; '
+            . 'echo TRACE_STARTED; ' . $curl . 'sleep 0.5; grep -oE "\[w[0-9]+ (->|>>) r(-default|[0-9]+)\]" access.log || true';
+        $out = $this->sshInputCommand($cmd, $json, 'xr');
+        if ($this->sshFailed || !str_contains($out, 'TRACE_STARTED')) return null;
+        $result = array_fill_keys(array_keys($cases), null);
+        preg_match_all('~\[w(\d+) (?:->|>>) r(-default|\d+)\]~', $out, $m, PREG_SET_ORDER);
+        foreach ($m as [, $k, $rule]) if (array_key_exists((int) $k, $result) && $result[(int) $k] === null) $result[(int) $k] = $rule === '-default' ? -1 : (int) $rule;
+        return $result;
     }
 
     /** Запись списка, которой подходит домен или адрес: ['entry' => …, 'exact' => bool] или null. */
