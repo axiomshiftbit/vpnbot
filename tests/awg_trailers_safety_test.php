@@ -59,3 +59,21 @@ if (!Bot::awgRandomTrailersSafe($b->state['amnezia_keys']) || $b->state['amnezia
 $b->resetAwg3();
 if (isset($b->state['amnezia_keys']['RandomTrailers'])) throw new RuntimeException('reset retained 3.1 option');
 echo 'PASS '.($checks+2)." template/version/rotation/reset trailer transitions\n";
+
+// Оба набора валидны по отдельности. При переносе нового S3 старый S2
+// даёт совпадение размеров ответа и cookie (92 + 20 = 64 + 48).
+class AwgSizeFixture extends TrailersMutationFixture {
+    public function generateAmneziaKeys($template = 'standard_2', ?callable $hpk = null) {
+        return ['S1'=>30, 'S2'=>25, 'S3'=>48, 'S4'=>18];
+    }
+}
+$bot = new AwgSizeFixture();
+$old = ['S1'=>30, 'S2'=>20];
+$upgraded = $bot->amneziaKeysForVersion($old, 2, 'standard_2');
+$bot->state = ['amnezia'=>1, 'amnezia_tpl'=>'standard_2', 'amnezia_keys'=>$old+['S3'=>21,'S4'=>18]];
+$bot->rotateAmneziaJunk(true);
+foreach ([$upgraded, $bot->state['amnezia_keys']] as $merged) {
+    if ($merged['S1'] !== 30 || $merged['S2'] !== 20 || $merged['S4'] !== 18 || !Bot::awgPacketSizesOk($merged)) {
+        throw new RuntimeException('Incompatible packet sizes after merging AmneziaWG parameters');
+    }
+}

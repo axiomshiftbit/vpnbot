@@ -170,7 +170,12 @@ trait BotOvpn
     public function saveOvpnRoutes($value)
     {
         $value = trim((string) $value);
-        [$routes, $bad] = in_array($value, ['-', '0'], true) ? [[], ''] : self::ovpnParseRoutes($value);
+        $clear = in_array($value, ['-', '0'], true);
+        [$routes, $bad] = $clear ? [[], ''] : self::ovpnParseRoutes($value);
+        if (!$clear && !$routes && $bad === '') {
+            $this->send($this->input['chat'], $this->i18n('ovpn routes bad'));
+            return $this->menu('ovpn');
+        }
         if ($bad !== '') {
             $this->send($this->input['chat'], $this->i18n('ovpn routes bad') . ': <code>' . htmlspecialchars($bad, ENT_QUOTES) . '</code>');
             return $this->menu('ovpn');

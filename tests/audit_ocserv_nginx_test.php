@@ -99,6 +99,13 @@ foreach (explode("\n", trim($t)) as $line) {
 ocAssert(str_contains($t, "tcp-port = 443\n"), 'остальные директивы целы');
 ocAssert(!str_contains($t, 'route = default'), 'default снят, раз подсети заданы');
 
+$commands = "route-add-cmd = /bin/true\nroute-del-cmd = /bin/true\n";
+$hosts = "  [vhost:vpn.example.org]\nroute = 192.168.0.0/16\n[vhost:other.example.org]\nroute = default\n";
+$updated = Bot::ocservRouteConf($commands . "  route=default\n" . $hosts, ['10.0.0.0/24']);
+ocAssert($updated === $commands . "route = 10.0.0.0/24\n" . $hosts,
+    'изменение общих маршрутов сохраняет команды и маршруты отдельных виртуальных хостов');
+ocAssert(Bot::ocservRouteConf($updated, ['10.0.0.0/24']) === $updated, 'повторная запись маршрутов не меняет конфиг');
+
 // Мусор в списке подсетей в конфиг не уезжает.
 foreach (['10.0.0.0/24 foo', '999.1.1.1/24', '10.0.0.0/33', 'вообще не подсеть'] as $bad) {
     $t = Bot::ocservRouteConf($base, [$bad]);

@@ -229,7 +229,11 @@ ipsecAssert(
         && $lm[3] === 'alice' && $lm[2] === 'UP',
     'строка updown-хука разбирается общим парсером журнала'
 );
-file_put_contents($dir . '/conn.log', $line . "\n");
+$l2tp = '2026-08-02 19:25:00 DOWN alice                l2tp 10.9.1.2 rx=0 tx=0';
+file_put_contents($dir . '/conn.log', $l2tp . "\n" . $line . "\n");
+ipsecAssert(($box->ipsecLastSeen('alice', 'l2tp')['dir'] ?? '') === 'DOWN', 'L2TP не берёт последнее событие IKEv2');
+ipsecAssert($box->ovpnLogTail($dir . '/conn.log', 15, 3500, 'alice', 'ikev2') === $line, 'История IKEv2 не содержит события L2TP');
+ipsecAssert($box->ovpnLogTail($dir . '/conn.log', 15, 3500, 'alice', 'l2tp') === $l2tp, 'История L2TP не содержит события IKEv2');
 $seen = $box->ipsecLastSeen('alice');
 ipsecAssert(($seen['dir'] ?? '') === 'UP' && ($seen['ts'] ?? '') === '2026-08-02 19:30:00', 'ipsecLastSeen находит событие IKEv2');
 

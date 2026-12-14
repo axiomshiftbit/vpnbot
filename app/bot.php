@@ -5861,9 +5861,12 @@ class Bot
             return [];
         }
 
+        // В таблице occtl имя идёт сразу после числового ID. В других столбцах
+        // встречаются значения, совпадающие с именами отдельных клиентов.
+        preg_match_all('~^[ \t]*[0-9]+[ \t]+(\S+)~m', $out, $rows);
         $online = [];
         foreach ($clients as $user) {
-            if (preg_match('~(?<![A-Za-z0-9._-])' . preg_quote($user, '~') . '(?![A-Za-z0-9._-])~', $out)) {
+            if (in_array((string) $user, $rows[1], true)) {
                 $online[$user] = true;
             }
         }
@@ -10229,7 +10232,13 @@ NFT;
                 return 3;
             }
         }
-        return isset($keys['I1']) && $keys['I1'] !== '' ? 2 : 1;
+        // I1 можно очистить отдельно, сохранив остальные поля 2.0.
+        foreach (self::AWG_KEYS_2 as $k) {
+            if (isset($keys[$k]) && $keys[$k] !== '') {
+                return 2;
+            }
+        }
+        return 1;
     }
 
     // Инвариант amneziawg-go: при непустом HeaderProtectionKey каждый из S1..S4
@@ -10723,6 +10732,16 @@ NFT;
         $this->switchAmnezia($page, false, false, 1);
     }
 
+    // При добавлении нового S3 сохраняем S2 прежнего профиля. Если размеры
+    // совпали, S3 не меньше 28. Уменьшение на один не заденет S4 (до 32).
+    private static function awgAlignGeneratedPadding(array &$keys): void
+    {
+        if (isset($keys['S2'], $keys['S3']) &&
+            self::AWG_PACKET_BASE['S2'] + (int) $keys['S2'] === self::AWG_PACKET_BASE['S3'] + (int) $keys['S3']) {
+            $keys['S3'] = (int) $keys['S3'] - 1;
+        }
+    }
+
     /** Shared version migration for the full bot and managed nodes. */
     public function amneziaKeysForVersion(array $keys, int $ver, string $template, ?callable $hpk = null): array
     {
@@ -10732,10 +10751,12 @@ NFT;
         for ($v=$ver+1;$v<=3;$v++) foreach(self::awgKeyNames($v) as $name) unset($keys[$name]);
         if ($ver<3) foreach(self::AWG_KEYS_31 as $name) unset($keys[$name]);
         if ($ver>=2) {
+            $newS3 = !isset($keys['S3']);
             $fresh=$this->generateAmneziaKeys($template,$hpk);
             for ($v=2;$v<=$ver;$v++) foreach(self::awgKeyNames($v) as $name) {
                 if (!isset($keys[$name]) && isset($fresh[$name])) $keys[$name]=$fresh[$name];
             }
+            if ($newS3) self::awgAlignGeneratedPadding($keys);
         }
         if ($ver===3) $keys=self::enforceHeaderProtection($keys);
         if ($ver===1) $keys=self::awgHeadersToV1($keys);
@@ -11723,7 +11744,7 @@ NFT;
         $cur     = $c[$this->getInstanceWG(1) . 'amnezia_keys']['I1'] ?? '—';
         $presets = $this->cpsPresets();
         $lines   = [
-            $this->t("@{$this->input['username']} введите строку I1 (CPS) или 0 — отключить цепочку 2.0.", "@{$this->input['username']} enter the I1 (CPS) string, or 0 to disable the 2.0 chain."),
+            $this->t("@{$this->input['username']} введите строку I1 (CPS) или 0 — убрать только I1. Остальные пакеты сохранятся.", "@{$this->input['username']} enter the I1 (CPS) string, or 0 to remove only I1. Other packets are kept."),
             '',
             $this->t('Текущее: <code>', 'Current: <code>') . htmlspecialchars($cur) . '</code>',
             '',
@@ -12293,6 +12314,7 @@ NFT;
                         unset($c[$prefix . 'amnezia_keys'][$k]);
                     }
                 }
+                self::awgAlignGeneratedPadding($c[$prefix . 'amnezia_keys']);
                 // Свежие S3/S4 из 2.0-шаблона могут выпасть меньше 12 — при живом
                 // header protection это тихо уронит интерфейс после ротации.
                 if (!empty($c[$prefix . 'amnezia_keys']['HeaderProtectionKey'])) {
@@ -18513,7 +18535,9 @@ DNS-over-HTTPS with IP:
     {
         // Вместе со строкой убираем и её перевод строки, иначе на месте
         // маршрутов копятся пустые строки.
-        $t      = preg_replace('~^route[^\n]*\n?~m', '', $conf);
+        // У каждого vhost свой список. Меняем только route в общей секции.
+        [$global, $hosts] = array_pad(preg_split('~(?=^[ \t]*\[vhost:)~im', $conf, 2), 2, '');
+        $t = preg_replace('~^[ \t]*route[ \t]*=[^\n]*\n?~mi', '', $global);
         $routes = [];
         foreach ($subnets as $v) {
             $v = trim((string) $v);
@@ -18529,7 +18553,7 @@ DNS-over-HTTPS with IP:
             $routes[] = $v;
         }
         return rtrim((string) $t, "\n") . "\n"
-            . implode("\n", array_map(fn($r) => "route = $r", $routes ?: ['default'])) . "\n";
+            . implode("\n", array_map(fn($r) => "route = $r", $routes ?: ['default'])) . "\n" . $hosts;
     }
 
     public function ocservRoute()
@@ -18774,7 +18798,7 @@ DNS-over-HTTPS with IP:
         // Сами 3.0-поля клиент читает из last_config безусловно, по тем же
         // именам ключей, что и в wg0.conf (configKeys.h) — отдельная версия
         // контейнера для них не нужна.
-        $protoVer      = array_key_exists('I1', $amneziaKeys) ? "2" : "1";
+        $protoVer      = self::amneziaProtoVer($amneziaKeys) >= 2 ? "2" : "1";
         $containerName = $protoVer === "2" ? "amnezia-awg2" : "amnezia-awg";
         $c             = [
             "containers" => [
@@ -40631,7 +40655,7 @@ DNS-over-HTTPS with IP:
     // Templates for AmneziaWG key generation. Ranges follow official docs
     // (docs.amnezia.org/documentation/amnezia-wg): Jc 0–10, Jmin/Jmax 64–1024,
     // S1/S2/S3 0–64, S4 0–32. Constraints: S1+56 ≠ S2 and S1 ≠ S2.
-    // I1 presence ⇒ 2.0; I1 absent ⇒ 1.x. CPS tags supported by amneziawg-go:
+    // S3, S4 and I1–I5 belong to 2.0. CPS tags supported by amneziawg-go:
     // <b HEX>, <r N>, <rc N>, <rd N>, <t>. (<c> removed upstream — not used.)
     // H1–H4 format:
     //   1.x: distinct non-zero 32-bit integers.
@@ -43350,7 +43374,7 @@ DNS-over-HTTPS with IP:
     // конца, пока влезают; 3500 оставляет запас на заголовок и <pre>-теги.
     // $filterCn — оставить только события этого CN (журнал подключений).
     // Возвращает УЖЕ экранированный текст — второй htmlspecialchars не нужен.
-    public function ovpnLogTail($path, $maxLines = 40, $budget = 3500, $filterCn = null)
+    public function ovpnLogTail($path, $maxLines = 40, $budget = 3500, $filterCn = null, $protocol = null)
     {
         if (!file_exists($path)) {
             return '';
@@ -43359,8 +43383,8 @@ DNS-over-HTTPS with IP:
         if ($filterCn !== null) {
             $lines = array_values(array_filter(
                 $lines,
-                fn($l) => preg_match('~^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (UP|DOWN)\s+(\S+)\s~', $l, $m)
-                    && $m[2] === $filterCn
+                fn($l) => preg_match('~^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (UP|DOWN)\s+(\S+)\s+(\S*)~', $l, $m)
+                    && $m[2] === $filterCn && ($protocol === null || $m[3] === $protocol)
             ));
         }
         $lines = array_slice($lines, -$maxLines);
@@ -44040,7 +44064,7 @@ DNS-over-HTTPS with IP:
     public function getL2tpOnline()
     {
         $raw = $this->ssh(
-            'for f in /var/run/l2tp-sessions/*; do [ -f "$f" ] || continue; '
+            'for f in /var/run/l2tp-sessions/* /var/run/l2tp-sessions/.*; do [ -f "$f" ] || continue; '
                 . 'read ip pid user < "$f"; case "$pid" in ""|*[!0-9]*) continue;; esac; '
                 . '[ "$(cat /proc/$pid/comm 2>/dev/null)" = pppd ] || continue; '
                 . 'printf \'%s %s\n\' "$(basename "$f")" "$(cat "$f")"; done 2>/dev/null',
@@ -44403,7 +44427,7 @@ XML;
         $text[] = 'Menu -> L2TP/IPsec -> <code>' . htmlspecialchars($user, ENT_QUOTES) . '</code>';
         $text[] = $this->i18n('status') . ': ' . $status;
         if (!$isDis && !$s) {
-            $seen   = $this->ipsecLastSeen($user);
+            $seen   = $this->ipsecLastSeen($user, 'l2tp');
             $text[] = $this->i18n('last seen') . ': '
                 . ($seen ? "{$seen['ts']} ({$seen['dir']})" : $this->i18n('never'));
         }
@@ -44450,7 +44474,7 @@ XML;
 
     // Последнее событие юзера в /logs/ipsec-connections.log (пишут
     // ip-up/ip-down хуки pppd; формат тот же, что у ovpn connect.sh).
-    public function ipsecLastSeen($user)
+    public function ipsecLastSeen($user, $protocol = null)
     {
         static $lines = null;
         if ($lines === null) {
@@ -44460,8 +44484,8 @@ XML;
                 : [];
         }
         for ($i = count($lines) - 1; $i >= 0; $i--) {
-            if (preg_match('~^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (UP|DOWN)\s+(\S+)\s~', $lines[$i], $m)
-                && $m[3] === $user) {
+            if (preg_match('~^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (UP|DOWN)\s+(\S+)\s+(\S*)~', $lines[$i], $m)
+                && $m[3] === $user && ($protocol === null || $m[4] === $protocol)) {
                 return ['ts' => $m[1], 'dir' => $m[2]];
             }
         }
@@ -44475,7 +44499,7 @@ XML;
             return $this->menu('l2tp');
         }
         $p    = $this->ipsecPaths();
-        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user);
+        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user, 'l2tp');
         $text = 'Menu -> L2TP/IPsec -> <code>'
             . htmlspecialchars($user, ENT_QUOTES) . '</code> -> ' . $this->i18n('history') . "\n"
             . '<pre>' . ($tail !== '' ? $tail : '(empty)') . '</pre>';
@@ -45164,7 +45188,7 @@ XML;
         // События пишет updown-хук charon (см. start_ipsec.sh) — тот же
         // журнал, что у L2TP, поэтому читается тем же ipsecLastSeen().
         if (!$isDis && !$s) {
-            $seen   = $this->ipsecLastSeen($user);
+            $seen   = $this->ipsecLastSeen($user, 'ikev2');
             $text[] = $this->i18n('last seen') . ': '
                 . ($seen ? "{$seen['ts']} ({$seen['dir']})" : $this->i18n('never'));
         }
@@ -45226,7 +45250,7 @@ XML;
             return $this->menu('ikev2');
         }
         $p    = $this->ipsecPaths();
-        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user);
+        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user, 'ikev2');
         $text = 'Menu -> IKEv2 -> <code>'
             . htmlspecialchars($user, ENT_QUOTES) . '</code> -> ' . $this->i18n('history') . "\n"
             . '<pre>' . ($tail !== '' ? $tail : '(empty)') . '</pre>';

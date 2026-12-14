@@ -66,6 +66,11 @@ try {
     $check((bool) array_filter($b->sent, fn($t) => str_contains((string) $t, 'OpenConnect') && str_contains((string) $t, 'bob')), 'отказ отключения активной сессии сообщается');
     $source = file_get_contents(__DIR__ . '/../app/bot.php');
     $check(str_contains($source, '"/deloc {$i}_" . $this->ocClientToken($clients[$i])'), 'кнопка меню несёт метку пользователя');
+
+    $b = $seed();
+    $b->online = ['bob   vpn.example.org 192.0.2.1'];
+    $online = (new ReflectionMethod($b, 'getOcOnlineUsers'))->invoke($b, ['id', 'user', '1', 'bob', 'vpn.example.org', '192.0.2.1']);
+    $check($online === ['bob' => true], 'статус определяется по имени, без совпадений с заголовком, ID, vhost и адресом');
 } finally {
     exec('rm -rf ' . escapeshellarg($root));
 }

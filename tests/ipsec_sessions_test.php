@@ -59,6 +59,11 @@ $real = new class($tmp) extends Bot {
     }
 };
 $check(($real->getL2tpOnline()['alice']['pids'] ?? []) === [111], 'Умершие PPP и повторно использованные PID не считаются активными');
+foreach (['.alice', '..name'] as $name) {
+    file_put_contents("$tmp/sessions/$name.111", "10.9.1.2 111 $name\n");
+    $check(($real->getL2tpOnline()[$name]['pids'] ?? []) === [111], 'PPP с начальной точкой видна при отзыве сеанса');
+    unlink("$tmp/sessions/$name.111");
+}
 foreach (glob("$tmp/sessions/*") as $file) unlink($file);
 foreach (glob("$tmp/proc/*") as $dir) { unlink("$dir/comm"); rmdir($dir); }
 rmdir("$tmp/sessions"); rmdir("$tmp/proc"); rmdir($tmp);

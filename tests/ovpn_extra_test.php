@@ -138,6 +138,10 @@ check($bot->t_restarts === 2, 'a different order is a change');
 $bot->saveOvpnRoutes('198.51.100.7/32 203.0.113.77/24');
 check($bot->t_restarts === 2, 'the same list does not restart the server');
 $before = $bot->conf();
+foreach (['', " \t\n", ', ; ,'] as $blank) {
+    $bot->saveOvpnRoutes($blank);
+    check($bot->conf() === $before && $bot->t_restarts === 2, 'empty input or separators alone cannot clear routes');
+}
 $bot->saveOvpnRoutes('203.0.113.0/24 nonsense');
 check($bot->conf() === $before && $bot->t_restarts === 2 && str_contains($bot->text(), 'nonsense'), 'a bad entry changes nothing and is named');
 $bot->saveOvpnRoutes(implode(' ', array_map(static fn($n) => "10.0.$n.0/24", range(0, 40))));
