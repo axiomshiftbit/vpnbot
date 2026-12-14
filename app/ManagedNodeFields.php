@@ -104,6 +104,13 @@ final class ManagedNodeFields
     {
         $field = self::all()[$path] ?? null;
         if (!$field || !self::groupActive($options, $field[0])) return false;
+        if (str_starts_with($path, 'amnezia.parameters.')) {
+            $version = $options['amnezia']['version'] ?? '3.1';
+            $name = substr($path, strlen('amnezia.parameters.'));
+            if ($version === '1.5' && in_array($name, ['S3','S4'], true)) return false;
+            if (!str_starts_with($version, '3.') && in_array($name, ['ContentPaddingAddition','RekeyAfterTime',
+                'RekeyTimeout','RejectAfterTime','KeepaliveTimeout','MaxHandshakeAttempts'], true)) return false;
+        }
         return !str_starts_with($path, 'xray.reality.') || ($options['transport'] ?? 'reality') === 'reality';
     }
 

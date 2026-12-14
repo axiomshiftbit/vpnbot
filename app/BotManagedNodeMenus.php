@@ -60,12 +60,6 @@ trait BotManagedNodeMenus
             if ($path === 'warp_mode' && empty($node['status']['warp_egress'])) continue;
             if ($field[0] !== $group || !ManagedNodeFields::fieldActive($options, $path)) continue;
             if ($group === 'network' && in_array($path, ['family', 'connect_family'], true)) continue;
-            $awgVersion=$options['amnezia']['version'] ?? '3.1';
-            if (str_starts_with($path,'amnezia.parameters.')) {
-                $name=substr($path,strlen('amnezia.parameters.'));
-                if ($awgVersion==='1.5' && in_array($name,['S3','S4'],true)) continue;
-                if (!str_starts_with($awgVersion,'3.') && in_array($name,['ContentPaddingAddition','RekeyAfterTime','RekeyTimeout','RejectAfterTime','KeepaliveTimeout','MaxHandshakeAttempts'],true)) continue;
-            }
             $value = ManagedNodeFields::get($options, $path);
             $display = $this->managedNodeValueLabel($id, $path, $value);
             $buttons[] = ['text' => $this->t($field[1], $field[2]) . ': ' . mb_substr($display, 0, 28), 'callback_data' => "/nodeField $id $path"];
@@ -359,12 +353,11 @@ trait BotManagedNodeMenus
                 }
                 $options['amnezia']['parameters']=$params;
                 $options['amnezia']['template']=$template;
-                $options['amnezia']['enabled']=true;
                 if (!str_starts_with($value,'3.')) $options['amnezia']['keepalive']=(string)(int)($options['amnezia']['keepalive']??25);
                 $node['draft']=$options;
             });
-            $this->managedNodeSettingsMenu($id,'amnezia',$this->t('Версия и совместимый шаблон подготовлены. Ключи сохраняются; нажмите «Применить» для переключения обоих концов канала.',
-                'Version and compatible template prepared. Keys stay unchanged; Apply switches both ends.'));
+            $this->managedNodeSettingsMenu($id,'amnezia',$this->t('Версия и шаблон подготовлены. Ключи и состояние канала сохраняются. Нажмите «Применить».',
+                'Version and template prepared. Keys and channel state stay unchanged. Choose Apply.'));
             return;
         }
         foreach ($field[4] as $choice) if ((string) $choice === $value) { $this->managedNodeDraft($id, $path, $choice); return; }

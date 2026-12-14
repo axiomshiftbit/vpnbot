@@ -16,9 +16,32 @@ $ready=static function (): NodePresetFixture {
     $b->pacState['exits']['aabbccdd']['link']=$b->profile['link'];
     return $b;
 };
+foreach (['version','template','generate'] as $action) {
+    $b=$ready();
+    $b->pacState['managed_nodes']['aabbccdd']['status']['options']['amnezia']=['enabled'=>false,'active'=>false];
+    if ($action==='version') $b->managedNodeChoice('aabbccdd','amnezia.version','2.0');
+    else $b->managedNodePresets('aabbccdd','amnezia',$action==='template'?'standard_3':'generate');
+    $awg=$b->pacState['managed_nodes']['aabbccdd']['draft']['amnezia'];
+    $check(!$awg['enabled'] && !$awg['active'] && !empty($awg['parameters']),'editing preserves a paused channel');
+    $b->managedNodeChannel('aabbccdd','amnezia');
+    $check($b->pacState['managed_nodes']['aabbccdd']['draft']['amnezia']['enabled'],'explicit channel selection enables it');
+}
+foreach (['1.5'=>['S3','S4','RekeyTimeout'],'2.0'=>['ContentPaddingAddition','RekeyAfterTime','RejectAfterTime','KeepaliveTimeout','MaxHandshakeAttempts']] as $v=>$hidden) {
+    $b=$ready();
+    $b->managedNodeChoice('aabbccdd','amnezia.version','3.1');
+    $b->managedNodeChoice('aabbccdd','amnezia.version',$v);
+    $draft=$b->pacState['managed_nodes']['aabbccdd']['draft'];
+    foreach ($hidden as $field) {
+        $path='amnezia.parameters.'.$field;
+        $check(!ManagedNodeFields::fieldActive($draft,$path),'legacy protocol hides incompatible fields');
+        $b->saveManagedNodeField('15','aabbccdd',$path);
+        $check($b->pacState['managed_nodes']['aabbccdd']['draft']===$draft,'stale reply preserves the current draft');
+    }
+}
 $profiles=[];
 foreach (['3.1','3.0','2.0','1.5'] as $version) foreach (Bot::amneziaTemplateList((int)$version) as $tpl) {
-    $b=$ready(); $b->managedNodeChoice('aabbccdd','amnezia.version',$version);
+    $b=$ready(); $b->managedNodeChannel('aabbccdd','amnezia');
+    $b->managedNodeChoice('aabbccdd','amnezia.version',$version);
     $b->managedNodePresets('aabbccdd','amnezia',$tpl);
     $draft=$b->pacState['managed_nodes']['aabbccdd']['draft'];
     $check($draft['amnezia']['version']===$version && $draft['amnezia']['template']===$tpl && $draft['amnezia']['enabled'],'version and compatible template prepared');

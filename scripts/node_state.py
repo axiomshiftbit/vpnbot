@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 
+import node_awg
 from node_config import settings, identity, peers, needs_certificate
 
 MAX_BYTES = 65536
@@ -203,6 +204,11 @@ class Store:
 
     def create(self, value, bundle=None):
         value = snapshot(value)
+        # Status expands retained parameters even while the carrier is paused.
+        # Check new generations here so an old snapshot can still be read for recovery.
+        if 'amnezia' in value['identity']:
+            options = node_awg.settings(value['options'].get('amnezia', {}))
+            node_awg.effective(options, value['identity']['amnezia'])
         data = encode(value, policy_size(value))
         self.prune()
         generation = secrets.token_hex(16)

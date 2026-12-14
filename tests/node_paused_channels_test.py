@@ -43,6 +43,20 @@ def paused_node(directory):
 
 
 class PausedChannels(unittest.TestCase):
+    def test_paused_parameters_checked_before_creating_configure_or_restore_generation(self):
+        for patch in ({'S1': 20, 'S2': 20}, {'Jmin': 950, 'Jmax': 900}, {'H1': '1-7', 'H2': '7-9'}):
+            with self.subTest(fields=list(patch)), tempfile.TemporaryDirectory() as directory:
+                store, service, _ = paused_node(directory)
+                before = store.current()
+                saved = store.load()
+                saved['options']['amnezia']['parameters'] = patch
+                for operation, value in [('configure', saved['options']), ('restore', saved)]:
+                    with self.assertRaises(ValueError):
+                        service.execute({'operation': operation, 'value': value})
+                    self.assertEqual(store.current(), before)
+                    self.assertIsNone(store.pending())
+                    self.assertEqual(service.runtime.applied, [])
+
     def test_other_edits_and_explicit_activation(self):
         with tempfile.TemporaryDirectory() as directory:
             store,service,peers=paused_node(directory)

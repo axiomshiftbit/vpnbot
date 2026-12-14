@@ -15,7 +15,6 @@ trait BotManagedNodePresets
         $options['amnezia']['parameters'] = $params;
         $options['amnezia']['template'] = $template;
         $options['amnezia']['generated_at'] = time();
-        $options['amnezia']['enabled'] = true;
         return $options;
     }
 
