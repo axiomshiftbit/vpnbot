@@ -4793,8 +4793,12 @@ class Bot
     {
         $probe = $this->xrayCoreProbe();
         $core  = !empty($probe['ok']) ? (string) ($probe['active'] ?? '') : $this->xrayCore($p);
-        $fork  = $core === 'fork';
-        $v     = $this->getXrayVersion();
+        return self::torrentHintForCore($core, (string) $this->getXrayVersion());
+    }
+
+    private static function torrentHintForCore(string $core, string $v): string
+    {
+        $fork = $core === 'fork';
         if ($v !== '' && version_compare($v, $fork ? '26.8.21' : '26.9.8', '<')) {
             return $fork ? 'torrent xray hint fork old' : 'torrent xray hint origin old';
         }

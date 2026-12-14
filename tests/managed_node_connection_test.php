@@ -64,4 +64,55 @@ foreach (['dpi','finalmask'] as $group) {
     $b->saveManagedNodeField('[{"type":"base64","packet":"YR==","delay":"1"}]', $id, "xray.$group.noise.list");
     if ($b->pacState !== $before) throw new RuntimeException('Noncanonical noise saved');
 }
+foreach (['wireguard.mtu'=>['1279','1421'], 'amnezia.mtu'=>['0','1421'],
+          'wireguard.keepalive'=>['65536'], 'amnezia.keepalive'=>['65536','25-10'],
+          'xray.sniffing.ipsExcluded'=>['invalid','2001:db8::/129','192.0.2.0/33'],
+          'xray.sniffing.destOverride'=>['udp','http tls quic tls'],
+          'xray.sniffing.domainsExcluded'=>[str_repeat('x',254)]] as $path=>$inputs) {
+    foreach ($inputs as $input) {
+        $b=new NodeConnectionFixture();
+        $b->saveManagedNodeField($input,$id,$path);
+        if (isset($b->pacState['managed_nodes'][$id]['draft'])) throw new RuntimeException('Invalid value saved for '.$path);
+    }
+}
+foreach (['dpi','finalmask'] as $group) {
+    foreach (['fragment.packets'=>'0','fragment.length'=>'0','fragment.delay'=>'1001','fragment.maxSplit'=>'4097','noise.reset'=>'86401'] as $suffix=>$bad) {
+        $b=new NodeConnectionFixture();
+        $b->saveManagedNodeField($bad,$id,"xray.$group.$suffix");
+        if (isset($b->pacState['managed_nodes'][$id]['draft'])) throw new RuntimeException('Invalid mask range saved');
+    }
+}
+$b=new NodeConnectionFixture();
+foreach (['wireguard.mtu'=>'1280','amnezia.mtu'=>'1420','wireguard.keepalive'=>'65535','amnezia.keepalive'=>'0-65535',
+    'xray.dpi.fragment.packets'=>'tlshello','xray.finalmask.fragment.length'=>'1-16384','xray.dpi.fragment.delay'=>'0',
+    'xray.dpi.fragment.maxSplit'=>'-','xray.finalmask.noise.reset'=>'86400',
+    'xray.sniffing.ipsExcluded'=>'192.0.2.1 2001:db8::/32','xray.sniffing.destOverride'=>'http tls quic'] as $path=>$input) {
+    $b->saveManagedNodeField($input,$id,$path);
+    if (ManagedNodeFields::get($b->pacState['managed_nodes'][$id]['draft']??[],$path)===null)
+        throw new RuntimeException('Valid value refused for '.$path);
+}
+$b->click("/nodeChoice $id amnezia.version 2.0");
+$before=$b->pacState;
+$b->saveManagedNodeField('10-20',$id,'amnezia.keepalive');
+if ($b->pacState!==$before) throw new RuntimeException('Legacy keepalive must be fixed');
+foreach (['enabled','metadataOnly'] as $name) {
+    $b=new NodeConnectionFixture();
+    $b->pacState['managed_nodes'][$id]['status']['options']['xray']['sniffing']=['enabled'=>true,'metadataOnly'=>false];
+    $b->click("/nodeField $id xray.block_torrent");
+    $b->click("/nodeField $id xray.sniffing.$name");
+    $before=$b->pacState;
+    $b->click("/nodeApply $id");
+    if ($b->pacState!==$before || $b->events || !str_contains(end($b->screens)[0],'BitTorrent'))
+        throw new RuntimeException('Conflicting torrent draft should stay editable without submission');
+}
+foreach (['ru','en'] as $lang) {
+    foreach ([['origin','26.11.9','torrent xray hint origin'],['origin3','26.7.28','torrent xray hint origin old'],
+        ['fork','26.11.10-1249','torrent xray hint'],['fork','26.8.20','torrent xray hint fork old']] as [$core,$version,$key]) {
+        $b=new NodeConnectionFixture(); $b->language=$lang;
+        $b->pacState['managed_nodes'][$id]['status']['cores'][$core]=$version;
+        $b->click("/nodeChoice $id core $core");
+        $b->click("/nodeSettings $id torrent");
+        if (!str_contains(end($b->screens)[0],$b->i18n($key))) throw new RuntimeException('Node torrent hint disagrees with selected core');
+    }
+}
 echo "PASS connection capabilities and draft checks\n";

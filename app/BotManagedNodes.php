@@ -380,6 +380,9 @@ trait BotManagedNodes
     {
         $node = $this->managedNodes()[$id] ?? null;
         if (!$node || !$node['connected'] || $node['job']) throw new RuntimeException('Node is not ready');
+        if ($operation === 'configure' && !empty($value['xray']['block_torrent']) && !self::managedNodePayloadSniffing($value)) {
+            throw new DomainException('torrent_sniffing');
+        }
         if ($operation === 'configure' && !empty($value['xray']['smux']['enabled'])
             && !empty($value['xray']['smux']['brutal']['enabled']) && $this->managedNodeBrutalBlocked($node, true)) {
             throw new DomainException('brutal_unavailable');

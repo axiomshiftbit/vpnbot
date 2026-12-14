@@ -86,6 +86,18 @@ trait BotManagedNodeMenus
             $text[] = $this->t('Для IPv6 нужны настроенные адреса и разрешённый источник в firewall. При недоступности нового пути нода автоматически вернёт прежние настройки.',
                 'IPv6 needs configured addresses and an allowed source in the firewall. If the new path fails, the node automatically restores the previous settings.');
         }
+        if ($group === 'torrent') {
+            $core = $options['core'] ?? 'origin';
+            $version = self::managedNodeCoreVersion($node, $core);
+            $text[] = $this->managedNodeValueLabel($id, 'core', $core);
+            $text[] = $version === '' ? $this->t('Покрытие BitTorrent зависит от версии ядра ноды. Обновите состояние.',
+                'BitTorrent detection depends on the node core version. Refresh the status.')
+                : $this->i18n(self::torrentHintForCore($core, $version));
+            $data[] = [['text'=>'Sniffing', 'callback_data'=>"/nodeSettings $id sniffing"]];
+        }
+        if (in_array($group, ['torrent','sniffing'], true) && !self::managedNodePayloadSniffing($options)) {
+            $text[] = $this->managedNodeTorrentWarning();
+        }
         if ($group === 'reserve') {
             $selected = !empty($options['amnezia']['active']) ? 'amnezia' : (!empty($options['wireguard']['active']) ? 'wireguard' : 'direct');
             foreach (['direct'=>self::managedNodeDirectLabel($options), 'wireguard'=>'WireGuard', 'amnezia'=>'AmneziaWG'] as $channel=>$label) {
@@ -245,12 +257,30 @@ trait BotManagedNodeMenus
             . $this->t(...ManagedNodeFields::GROUPS[$field[0]]) . ' → ' . $this->t($field[1], $field[2]);
     }
 
+    private static function managedNodeCoreVersion(array $node, string $core): string
+    {
+        $version = $node['status']['cores'][$core] ?? '';
+        return is_string($version) && preg_match('~^[0-9][A-Za-z0-9.+_-]{0,47}$~D', $version) ? $version : '';
+    }
+
+    private static function managedNodePayloadSniffing(array $options): bool
+    {
+        $sniffing = $options['xray']['sniffing'] ?? [];
+        return ($sniffing['enabled'] ?? true) && empty($sniffing['metadataOnly']);
+    }
+
+    private function managedNodeTorrentWarning(): string
+    {
+        return $this->t('Для блокировки BitTorrent включите Sniffing и выключите «Только метаданные».',
+            'To block BitTorrent, enable Sniffing and turn off Metadata only.');
+    }
+
     private function managedNodeValueLabel(string $id, string $path, $value): string
     {
         if ($path === 'amnezia.version') return $value ?? '3.1';
         if ($path === 'core') {
-            $version = $this->managedNodes()[$id]['status']['cores'][$value] ?? '';
-            if (!is_string($version) || !preg_match('~^[0-9][A-Za-z0-9.+_-]{0,47}$~D', $version)) $version = $this->t('версия неизвестна — обновите состояние', 'version unknown — refresh status');
+            $version = self::managedNodeCoreVersion($this->managedNodes()[$id] ?? [], $value);
+            if ($version === '') $version = $this->t('версия неизвестна — обновите состояние', 'version unknown — refresh status');
             return ($value === 'fork' ? 'fork (SMUX) ' : 'XTLS ') . $version;
         }
         if (in_array($path, ['family', 'connect_family'], true)) return 'IPv' . $value;
@@ -404,6 +434,42 @@ trait BotManagedNodeMenus
         }
     }
 
+    private static function validateNodeChannelField(array $options, string $path, $value): void
+    {
+        if (preg_match('~^xray\.(?:dpi|finalmask)\.(.+)$~D', $path, $match)) {
+            $limits = match ($match[1]) {
+                'fragment.packets' => $value === 'tlshello' ? null : [1,65535],
+                'fragment.length' => [1,16384],
+                'fragment.delay' => [0,1000],
+                'fragment.maxSplit' => $value === '' ? null : [1,4096],
+                'noise.reset' => [1,86400],
+                default => null,
+            };
+            if ($limits) XrayNoise::range($value, ...$limits);
+        }
+        if ($path === 'amnezia.keepalive') {
+            XrayNoise::range($value, 0, 65535);
+            if (!str_starts_with($options['amnezia']['version'] ?? '3.1', '3.') && str_contains($value, '-')) {
+                throw new InvalidArgumentException('Legacy keepalive must be fixed');
+            }
+        }
+        if (in_array($path, ['wireguard.mtu','amnezia.mtu'], true) && ($value < 1280 || $value > 1420)
+            || $path === 'wireguard.keepalive' && $value > 65535) {
+            throw new InvalidArgumentException('Invalid channel setting');
+        }
+        if ($path === 'xray.sniffing.destOverride' && (count($value) > 3 || array_diff($value, ['http','tls','quic']))) {
+            throw new InvalidArgumentException('Invalid sniffing protocol');
+        }
+        if (in_array($path, ['xray.sniffing.ipsExcluded','xray.sniffing.domainsExcluded'], true)) {
+            foreach ($value as $item) {
+                if ($item === '' || mb_strlen($item) > 253 || preg_match('~[\x00-\x1f]~', $item)
+                    || $path === 'xray.sniffing.ipsExcluded' && !self::ipOrCidr($item)) {
+                    throw new InvalidArgumentException('Invalid sniffing exclusion');
+                }
+            }
+        }
+    }
+
     private function managedNodeDraft(string $id, string $path, $value): void
     {
         $warning = '';
@@ -424,6 +490,7 @@ trait BotManagedNodeMenus
                 return;
             }
             $draft = ManagedNodeFields::change($options, $path, $value);
+            self::validateNodeChannelField($draft, $path, $value);
             if (in_array($path, ['mask', 'cover'], true) && ($warning = $this->managedNodeMaskProblem($draft)) !== '') {
                 $group = 'reality';
                 return;
@@ -503,6 +570,10 @@ trait BotManagedNodeMenus
             $this->managedNodeSubmitDraft($id);
             $this->managedNodeMenu($id);
         } catch (Throwable $error) {
+            if ($error instanceof DomainException && $error->getMessage() === 'torrent_sniffing') {
+                $this->managedNodeSettingsMenu($id, 'sniffing');
+                return;
+            }
             if ($error instanceof DomainException && $error->getMessage() === 'brutal_unavailable') {
                 $this->managedNodeSettingsMenu($id, 'smux', $this->managedNodeBrutalWarning());
                 return;
