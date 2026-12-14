@@ -105,6 +105,8 @@ class HostFirewallTest(unittest.TestCase):
 
     def test_upgrade_removes_only_profile_client_access_to_host(self):
         old = [
+            'iifname != $WAN ip saddr $WG_IP tcp dport $SSH_PORT limit rate 10/second log prefix "INPUT-WG-CNTR-SSH: " level info',
+            'iifname != $WAN ip saddr @vpn_clients tcp dport $SSH_PORT limit rate 10/second log prefix "INPUT-VPN-SSH: " level info',
             'iifname != $WAN ip saddr $WG_IP tcp dport $SSH_PORT counter accept',
             'iifname != $WAN ip saddr @vpn_clients tcp dport $SSH_PORT counter accept',
             'iifname != $WAN ip saddr @vpn_clients ip protocol icmp icmp type echo-request counter accept',

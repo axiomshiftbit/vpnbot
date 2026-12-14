@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Журналирование nftables соответствует профилям nftables/: каждый префикс — в свой журнал."""
 import re
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -20,9 +19,9 @@ def groups():
 
 def prefixes():
     sources = [ROOT / 'nftables/nftables.conf', ROOT / 'nftables/noda.conf']
-    listed = subprocess.run(['git', '-C', str(ROOT), 'grep', '-l', 'log prefix', '--', 'scripts'],
-                            capture_output=True, text=True).stdout.split()
-    sources += [ROOT / f for f in listed]
+    # Архив установки и проверка под другим UID не требуют доступа к индексу Git.
+    sources += sorted(p for p in (ROOT / 'scripts').rglob('*')
+                      if p.suffix in {'.py', '.sh'} and not p.is_symlink() and p.is_file())
     found = {}
     for path in sources:
         for value in re.findall(r'log prefix \\?"([^"\\]+?)\\?"', path.read_text()):
@@ -36,6 +35,7 @@ class LoggingProfile(unittest.TestCase):
         self.assertGreaterEqual(len(rules), 6)
         found = prefixes()
         self.assertGreater(len(found), 50)
+        self.assertIn('BR-ORIGIN-DROP: ', found)
         for value, source in found.items():
             with self.subTest(prefix=value, source=source):
                 m = EXTRACT.search(' ' + value if value.endswith(' ') else ' ' + value + ' ')

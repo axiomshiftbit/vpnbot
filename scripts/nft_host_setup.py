@@ -156,10 +156,11 @@ def remove_legacy_client_access(text):
     old = {prefix + '@docker_nets ' + proto + ' dport 53 counter accept' for proto in ('udp', 'tcp')}
     for group in ('@docker_nets', '@vpn_clients'):
         old.add(prefix + group + ' ip protocol icmp icmp type echo-request counter accept')
-    for source, label in (('$WG_IP', 'WG-CNTR'), ('@vpn_clients', 'VPN')):
+    for source, log in (('$WG_IP', 'log prefix "INPUT-WG-CNTR-SSH: "'),
+                        ('@vpn_clients', 'log prefix "INPUT-VPN-SSH: "')):
         ssh = prefix + source + ' tcp dport $SSH_PORT '
         old.add(ssh + 'counter accept')
-        old.add(ssh + f'limit rate 10/second log prefix "INPUT-{label}-SSH: " level info')
+        old.add(ssh + 'limit rate 10/second ' + log + ' level info')
     return text[:start] + ''.join(line for line in lines if line.strip() not in old) + text[stop:]
 
 
