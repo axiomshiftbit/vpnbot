@@ -33,6 +33,44 @@ class CertificateResultTest(unittest.TestCase):
         self.assertTrue(result.get('pending'))
         self.assertEqual(result['pending']['before'], generation)
 
+    def test_scheduled_renewal_requires_traffic_before_switch(self):
+        value, current = self.certificate_state()
+        self.backend.certificate = lambda *args: value['tls'] | {
+            'fullchain.pem': base64.b64encode(b'-----BEGIN CERTIFICATE-----new').decode()}
+        def reject(generation):
+            self.assertEqual(self.store.current(), current)
+            self.assertNotEqual(generation, current)
+            raise RuntimeError('probe')
+        self.backend.probe_renewal = reject
+        with self.assertRaisesRegex(RuntimeError, 'probe'):
+            self.manager.renew_automatically()
+        self.assertEqual(self.store.current(), current)
+        self.assertEqual(self.backend.applied, [])
+        self.assertIsNone(self.store.pending())
+        self.assertEqual(self.store.read('renewal-failed.json'), current)
+        probes = []
+        self.backend.probe_renewal = probes.append
+        self.manager.renew_automatically()
+        self.assertEqual(probes, [self.store.current()])
+        self.assertNotEqual(current, self.store.current())
+        self.assertIsNone(self.store.pending())
+        self.assertIsNone(self.store.read('renewal-failed.json'))
+
+    def test_reactivate_checks_retained_certificate(self):
+        value, _ = self.certificate_state()
+        previous = value['options'] | {'transport': 'reality', 'cover': False}
+        trial = self.manager.execute({'operation': 'configure', 'value': previous})
+        self.store.confirm(trial['pending']['nonce'])
+        import time
+        for names, ttl, renew in [([], 7200, True), ([previous['domain']], 0, True),
+                                  ([previous['domain']], 7200, False)]:
+            calls = []
+            self.backend.certificate_summary = lambda tls: {'domains': names, 'expires': time.time()+ttl}
+            self.backend.certificate = lambda *args: calls.append(True) or value['tls']
+            self.manager.execute({'operation': 'configure', 'value': value['options']})
+            self.assertEqual(bool(calls), renew)
+            self.manager.recover()
+
     def test_ca_failure_keeps_current_generation(self):
         _, generation = self.certificate_state()
         def failed(*a): raise RuntimeError('synthetic CA failure')

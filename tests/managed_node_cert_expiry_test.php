@@ -44,6 +44,15 @@ foreach ([['healthy', time() + 40 * 86400], ['no certificate', null]] as [$label
     $poll($b);
     $check($b->alerts === [], "no alert: $label");
 }
+$b = $fixture(time() + 25 * 86400);
+$b->remoteStatus['renewal_failed'] = true;
+$poll($b);
+$poll($b);
+$check(count($b->alerts) === 1 && str_contains($b->alerts[0], 'node'), 'early renewal failure warns once');
+$b->remoteStatus['renewal_failed'] = false;
+$poll($b);
+$check(!isset($b->pacState['managed_nodes']['aabbccdd']['renewal_alert']), 'successful renewal clears failure');
+
 $b = $fixture(time() - 3600);
 $poll($b);
 $check(count($b->alerts) === 1 && str_contains($b->alerts[0], '❌'), 'expired certificate is reported as expired');

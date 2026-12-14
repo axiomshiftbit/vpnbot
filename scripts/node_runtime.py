@@ -507,6 +507,60 @@ class Runtime:
         self.stage = 'firewall'
         command(['nft', '-c', '-f', '-'], data=self.transaction(self.prepared_rules).encode())
 
+    def probe_renewal(self, generation):
+        """Test the candidate TLS path before stopping any live service."""
+        value = self.store.load(generation)
+        options = value['options']
+        # Use the prepared listener, including the real transport, SNI and signature.
+        # Only the isolated test server replies locally, with a fixed HTTP 403.
+        path = self.store.path(generation)/'runtime/core/xray.json'
+        inbound = state.decode(path.read_bytes(), state.CORE_CONFIG_BYTES)['inbounds'][0]
+        inbound['listen'] = '127.0.0.1'
+        client = config.client_outbound(options, self.host, value['identity'], 'client')
+        client['settings'].update(address='127.0.0.1', port=8443)
+        probe = {
+            'log': {'loglevel': 'none'},
+            'inbounds': [inbound, {'tag': 'probe', 'listen': '127.0.0.1', 'port': 1080, 'protocol': 'socks'}],
+            'outbounds': [{'tag': 'reply', 'protocol': 'blackhole', 'settings': {'response': {'type': 'http'}}}, client],
+            'routing': {'rules': [{'type': 'field', 'inboundTag': ['probe'], 'outboundTag': 'client'}]},
+        }
+        # Share only a disposable loopback. Both processes expire even if the timer dies.
+        flags = ['--rm', '--log-driver', 'none', '--read-only', '--cap-drop', 'ALL',
+                 '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '384m',
+                 '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=8m', '--entrypoint', '/usr/bin/timeout']
+        network, cover = 'none', None
+        directory = self.store.path(generation)/'runtime'
+        try:
+            if options.get('cover'):
+                result = command(['docker', 'run', '-d', *flags, '--network', 'none',
+                                  '--user', f"{self.host['cover_uid']}:{self.host['gid']}",
+                                  '--mount', f'type=bind,src={directory}/cover,dst=/node,readonly',
+                                  value['images']['ng'], '60', '/usr/sbin/nginx', '-e', 'stderr',
+                                  '-c', '/node/nginx.conf', '-g', 'daemon off;'])
+                cid = result.stdout.decode('ascii').strip()
+                if not re.fullmatch('[a-f0-9]{64}', cid):
+                    raise RuntimeError('invalid probe container')
+                cover, network = cid, 'container:'+cid
+            # Only stdin carries the temporary profile. No secrets in argv or Docker logs.
+            check = """set -eu
+umask 077
+cat >/tmp/test.json
+"$1" run -c /tmp/test.json &
+for attempt in 1 2 3; do
+    sleep 1
+    code=$(curl -q -s --max-time 12 --socks5 127.0.0.1:1080 -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/) || continue
+    [ "$code" = 403 ] && exit 0
+done
+exit 1"""
+            command(['docker', 'run', '-i', *flags, '--network', network,
+                     '--user', f"{self.host['uid']}:{self.host['gid']}", '--env', 'GODEBUG=multipathtcp=0',
+                     '--mount', f'type=bind,src={directory}/core,dst=/node,readonly',
+                     value['images']['xr'], '44', '/bin/sh', '-c', check, 'probe', config.CORES[options['core']]],
+                    data=state.encode(probe, state.CORE_CONFIG_BYTES), timeout=50)
+        finally:
+            if cover:
+                command(['docker', 'rm', '-f', cover], required=False)
+
     def transaction(self, rules):
         exists = command(['nft', 'list', 'table', 'inet', 'vpnbot_node'], required=False).returncode == 0
         return ('delete table inet vpnbot_node\n' if exists else '') + rules

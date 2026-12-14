@@ -277,8 +277,10 @@ class ManagerUpgrade(unittest.TestCase):
         self.store.activate(self.store.create(current))
         runtime = Runtime(self.store, HOST | {'cover_uid': 997})
         service = manager.Manager(self.store, runtime)
-        with patch.object(runtime, 'pull'), patch.object(runtime, 'apply'), patch.object(runtime, 'validate'):
+        with patch.object(runtime, 'pull'), patch.object(runtime, 'apply'), patch.object(runtime, 'validate'), \
+                patch.object(runtime, 'certificate', return_value=current['tls']) as issue:
             enable = service.execute({'operation': 'configure', 'value': current['options'] | {'cover': True}})
+            issue.assert_called_once_with(current['options']['domain'])
             self.store.confirm(enable['pending']['nonce'])
             self.assertEqual(self.store.load()['images']['ng'], manifest['images']['ng'])
             disable = service.execute({'operation': 'configure', 'value': current['options']})

@@ -16,6 +16,9 @@ class CertificateBundleBot extends Bot
     public bool $ttOk = true;
     public function __construct(string $root) { $this->protocolCertRoot = $root; $this->pac = "$root/pac.json"; }
     public function getPacConf() { return $this->conf; }
+    public function getXray() {
+        return ['inbounds' => [['streamSettings' => ['realitySettings' => ['target'=>'10.10.0.2:443']]]]];
+    }
     public function setPacConf(array $conf) { if ($this->failSettings) return false; $this->conf = $conf; return true; }
     public function writePrivateKey(string $path, string $data): bool {
         if (str_contains($path, '/.restore-') && basename($path) === $this->failFile) return false;
@@ -69,6 +72,17 @@ foreach ([
     }
     $checks++;
 }
+$bot->conf += ['transport' => 'Reality', 'reality' => ['destination'=>'10.10.1.2:443', 'mldsa'=>true,
+    'mldsa65Seed'=>str_repeat('A',43), 'mldsa65Verify'=>str_repeat('A',2603)]];
+foreach (['10.10.1.2:443', '10.10.0.2:443', ''] as $target) {
+    $bot->conf['reality']['destination'] = $target;
+    if ($bot->applyCertificateBundle($key . $certificate, $bot->conf)
+        || file_get_contents("$root/cert_public") !== $oldCertificate || $bot->reloads !== 0) {
+        throw new RuntimeException('Short local REALITY chain replaced the working certificate');
+    }
+    $checks++;
+}
+unset($bot->conf['transport'], $bot->conf['reality']);
 foreach (['settings', 'cert_private', 'cert_public', 'rename'] as $failure) {
     $bot->failSettings = $failure === 'settings';
     $bot->failFile = $failure;

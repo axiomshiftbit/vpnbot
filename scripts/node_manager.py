@@ -205,12 +205,30 @@ class Manager:
     def __init__(self, store, runtime):
         self.store, self.runtime = store, runtime
 
-    def apply(self, value, bundle=None):
+    def renew_automatically(self):
+        current = self.store.current()
+        if not config.needs_certificate(self.store.load()['options']) or self.store.pending():
+            return
+        try:
+            result = self.execute({'operation': 'renew', 'value': None}, scheduled=True)
+            if result.get('pending'):
+                self.store.confirm(result['pending']['nonce'])
+        except Exception:
+            # Limit the alert to the affected generation. Never persist command output.
+            state.atomic(self.store.root/'renewal-failed.json', state.encode(current))
+            if self.store.pending():
+                self.recover()
+            raise
+        (self.store.root/'renewal-failed.json').unlink(missing_ok=True)
+
+    def apply(self, value, bundle=None, *, scheduled=False):
         if bundle is None:
             from node_upgrade import matching_bundle
             bundle = matching_bundle(self.store, value['images'])
         generation = self.store.create(value, bundle)
         self.runtime.validate(generation)
+        if scheduled:
+            self.runtime.probe_renewal(generation)
         if self.store.current():
             self.checkpoint_peer_usage()
         pending = self.store.begin(generation)
@@ -231,7 +249,7 @@ class Manager:
             self.store.rollback()
         return pending is not None
 
-    def execute(self, request):
+    def execute(self, request, *, scheduled=False):
         request = operation(request)
         if 'generation' in request and request['generation'] != self.store.current():
             raise ValueError('node generation changed')
@@ -251,8 +269,15 @@ class Manager:
                 # Older snapshots retained an inactive cover's stale image.
                 value['images'].pop('ng', None)
             value['options'] = data
-            if config.needs_certificate(data) and (not value['tls'] or previous['domain'] != data['domain']
-                    or previous.get('domain_aliases', []) != data.get('domain_aliases', [])):
+            needs_tls = config.needs_certificate(data)
+            issue = not value['tls'] or previous['domain'] != data['domain'] or (
+                previous.get('domain_aliases', []) != data.get('domain_aliases', []))
+            if needs_tls and not issue and not config.needs_certificate(previous):
+                # Options may have changed while the retained certificate was inactive.
+                cert = self.runtime.certificate_summary(value['tls'])
+                names = {data['domain'], *data.get('domain_aliases', [])}
+                issue = cert.get('expires', 0) <= time.time()+3600 or not names.issubset(cert.get('domains', []))
+            if needs_tls and issue:
                 value['tls'] = self.certificate(data)
                 certificate_result = {'certificate_result': 'issued'}
             if 'xray' in data or data.get('cover') or data.get('warp_mode', 'off') != 'off' or any(data.get(channel, {}).get('enabled') for channel in ('wireguard', 'amnezia')):
@@ -342,7 +367,7 @@ class Manager:
         self.runtime.pull(value['images']['xr'])
         if certificate_result and value['tls']:
             certificate_result['certificate_fingerprint'] = hashlib.sha256(base64.b64decode(value['tls']['fullchain.pem'], validate=True)).hexdigest()
-        return self.apply(value, bundle) | certificate_result
+        return self.apply(value, bundle, scheduled=scheduled) | certificate_result
 
     def certificate(self, options, force=False):
         self.runtime.stage = 'certificate'
@@ -480,6 +505,7 @@ class Manager:
             generation = self.store.current()
             value = self.store.load(generation)
             status = self.runtime.status(value)
+            status['renewal_failed'] = self.store.read('renewal-failed.json') == generation
             # 'upgrade': this node accepts the full code and image update.
             code = node_upgrade.code_status(self.store) | {'images': node_upgrade.images_source(self.store, value['images'])}
             try:
@@ -599,11 +625,7 @@ def main():
         elif mode == 'stop':
             manager.runtime.stop()
         elif mode == 'renew':
-            if config.needs_certificate(store.load()['options']):
-                result = manager.execute({'operation': 'renew', 'value': None})
-                # The certificate job does not change routing, users or transport.
-                if result.get('pending'):
-                    store.confirm(result['pending']['nonce'])
+            manager.renew_automatically()
     finally:
         os.close(descriptor)
 

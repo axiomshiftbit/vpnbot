@@ -1000,13 +1000,22 @@ trait BotManagedNodes
             // daily attempts have failed for about two weeks.
             $expires = $status['certificate']['expires'] ?? null;
             $expiring = is_int($expires) && $expires > 0 && $expires - time() < 14*86400;
-            $alert = null;
-            $this->managedNodeWrite($id, static function (&$node) use ($status, $expiring, &$alert) {
+            $alert = $failed = null;
+            $this->managedNodeWrite($id, static function (&$node) use ($status, $expiring, &$alert, &$failed) {
+                if (($status['renewal_failed'] ?? false) !== true) unset($node['renewal_alert']);
+                elseif (!$expiring && time() - (int) ($node['renewal_alert'] ?? 0) >= 86400) {
+                    $node['renewal_alert'] = time();
+                    $failed = (string) $node['name'];
+                }
                 $node['status']=$status; $node['checked']=time(); unset($node['status_error']);
                 if (!$expiring) unset($node['cert_alert']);
                 elseif (time() - (int) ($node['cert_alert'] ?? 0) >= 86400) { $node['cert_alert'] = time(); $alert = (string) $node['name']; }
             });
             if ($alert !== null) $this->notifyAdmins($this->managedNodeCertificateAlert($alert, $expires));
+            if ($failed !== null) $this->notifyAdmins('⚠️ '.self::esc($failed).' · '.$this->t(
+                'Автопродление не подтверждено. Проверьте домены, сертификат и совместимость REALITY с ML-DSA.',
+                'Automatic renewal is unconfirmed. Check the domains, certificate and REALITY compatibility with ML-DSA.')
+                . (is_int($expires) ? ' · '.date('Y-m-d H:i', $expires) : ''));
             if (!empty($this->managedNodes()[$id]['peer_resets'])) $this->deliverPeerResets($id);
         } catch (Throwable $error) {
             $this->managedNodeWrite($id, static function (&$node) { $node['status_error']=true; });

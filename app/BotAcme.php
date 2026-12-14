@@ -456,6 +456,20 @@ trait BotAcme
         return @openssl_x509_check_private_key($certificates[0][0], $private);
     }
 
+    // Local Nginx sends Certificate separately. Count TLS 1.3 framing, the
+    // authentication tag and each DER entry with its empty extension vector.
+    private static function localRealityChainFits(string $public): bool
+    {
+        preg_match_all('~-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----~s', $public, $matches);
+        $length = 25;
+        foreach ($matches[1] as $pem) {
+            $der = base64_decode($pem, true);
+            if ($der === false) return false;
+            $length += 5 + strlen($der);
+        }
+        return $length >= self::REALITY_MLDSA_MIN_CERT;
+    }
+
     // Бандл ключа и цепочки → /certs и службы, которые читают сертификат.
     public function applyCertificateBundle(string $bundle, array $conf): bool
     {
@@ -465,8 +479,13 @@ trait BotAcme
         $public = preg_replace('~[^\s]+BEGIN PRIVATE KEY.+?END PRIVATE KEY[^\s]+~s', '', $bundle);
         if (!self::certificatePairValid($public, $m[0])) return false;
         return $this->withBackupLock(function () use ($conf, $m, $public) {
-            $previous = $this->pacConfUpdate(function (&$current) use ($conf) {
+            $previous = $this->pacConfUpdate(function (&$current) use ($conf, $public) {
                 foreach (['domain', 'domain_aliases'] as $key) if (($current[$key] ?? null) !== ($conf[$key] ?? null)) return false;
+                if (($current['transport'] ?? '') === 'Reality' && $this->mldsaReady($current)) {
+                    $target = $current['reality']['destination'] ?? '';
+                    if ($target === '') $target = self::realityDest($this->getXray()['inbounds'][0]['streamSettings']['realitySettings'] ?? []);
+                    if (in_array($target, ['10.10.1.2:443', '10.10.0.2:443'], true) && !self::localRealityChainFits($public)) return false;
+                }
                 $previous = $current;
                 foreach (['letsencrypt', 'acme_requested'] as $key) {
                     if (array_key_exists($key, $conf)) $current[$key] = $conf[$key]; else unset($current[$key]);
