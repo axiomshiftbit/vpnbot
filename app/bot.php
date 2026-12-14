@@ -13593,7 +13593,7 @@ NFT;
         // Поэтому в сообщении — формат, примеры и текущее значение.
         $p       = $this->getPacConf();
         $current = !empty($p['ip_limit'])
-            ? $p['ip_limit'] . ':' . max(1, (int) ($p['ip_count'] ?: 1))
+            ? $p['ip_limit'] . ':' . max(1, (int) ($p['ip_count'] ?? 1))
             : $this->i18n('off');
 
         $text = "@{$this->input['username']} " . $this->i18n('ip limit') . "\n\n"
@@ -24850,22 +24850,23 @@ DNS-over-HTTPS with IP:
 
     public function switchIpLimit($limit)
     {
-        // Разбираем ввод свободно: «300:2», «300 2», «300,2» и просто «300».
-        // Прежний explode(':') на вводе без разделителя падал в
-        // «Undefined array key 1», а мусорные символы уезжали в (int).
-        $raw     = trim((string) $limit);
-        $parts   = preg_split('~[^0-9]+~', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-        // Минус в начале — те же «выключить», что и 0 (иначе «-5» стало бы 5).
-        $seconds = str_starts_with($raw, '-') ? 0 : (int) ($parts[0] ?? 0);
-        $count   = (int) ($parts[1] ?? 0);
+        // Только явный 0 выключает лимит. При опечатке оставляем прежнее значение.
+        if (!preg_match('~^([0-9]+)(?:(?:[ \t]*[:,][ \t]*|[ \t]+)([0-9]+))?$~D', trim((string) $limit), $m)) {
+            return $this->setIpLimit();
+        }
+        $seconds = filter_var(ltrim($m[1], '0') ?: '0', FILTER_VALIDATE_INT);
+        $count   = filter_var(ltrim($m[2] ?? '1', '0'), FILTER_VALIDATE_INT);
+        if ($seconds === false || $count === false || ($seconds === 0 && isset($m[2]))) {
+            return $this->setIpLimit();
+        }
 
         $this->pacConfUpdate(function (&$c) use ($seconds, $count) {
-            if ($seconds <= 0) {
+            if ($seconds === 0) {
                 unset($c['ip_limit']);
                 unset($c['ip_count']);
             } else {
                 $c['ip_limit'] = $seconds;
-                $c['ip_count'] = max(1, $count);
+                $c['ip_count'] = $count;
             }
         });
         $this->xray();
@@ -30144,11 +30145,16 @@ DNS-over-HTTPS with IP:
         // Локально, а не `openssl rand` в xr: вывод ssh не проверялся, и сбой
         // или лишний текст попадали в shortId сервера и всех ссылок.
         $shortId = self::newShortId();
-        $keys    = $this->ssh('xray x25519', 'xr');
-        preg_match('~^PrivateKey:\s([^\s]+)~m', $keys, $m);
-        $private = trim($m[1] ?? '');
-        preg_match('~^Password(?:\s*\(PublicKey\))?:\s([^\s]+)~m', $keys, $m);
-        $public  = trim($m[1] ?? '');
+        $keys = (string) $this->ssh('xray x25519', 'xr');
+        if ($this->sshFailed || !preg_match('~^Private\h?[Kk]ey:\h+([A-Za-z0-9_-]{43})\h*\r?$~m', $keys, $priv)
+            || !preg_match('~^(?:Password(?:\h*\(PublicKey\))?|Public\h?[Kk]ey):\h+([A-Za-z0-9_-]{43})\h*\r?$~m', $keys, $pub)) {
+            return [];
+        }
+        $private = $priv[1];
+        $public = $pub[1];
+        if (VlessEncryption::halvesMatch('x25519', base64_decode(strtr($private, '-_', '+/')), base64_decode(strtr($public, '-_', '+/'))) === false) {
+            return [];
+        }
         return ['private' => $private, 'public' => $public, 'shortId' => $shortId];
     }
 
@@ -31241,8 +31247,12 @@ DNS-over-HTTPS with IP:
                 }
                 $s['enabled'] = $auth !== 'off';
                 $p['vless_encryption'] = $s;
+                $oldXray = $x;
                 if (!VlessEncryption::applyServer($x, $p) || !$this->validateXrayConfig($x)) {
                     return 'vless encryption check failed';
+                }
+                if (!$rotate && $p === $old && $x === $oldXray) {
+                    return '';
                 }
                 if ($this->setPacConf($p) === false) {
                     return 'vless encryption save failed';
@@ -32627,6 +32637,47 @@ DNS-over-HTTPS with IP:
         return trim($m[1] ?? '') ?: 'off';
     }
 
+    // После truncate файл может успеть вырасти до прежней длины между опросами.
+    // Сверяем отпечаток последних прочитанных байтов перед продолжением чтения.
+    private static function ipLimitLogAnchor($r): string
+    {
+        $pos = ftell($r);
+        if (!$pos || fseek($r, max(0, $pos - 128)) !== 0) return '';
+        $data = fread($r, min(128, $pos));
+        fseek($r, $pos);
+        return $data === false ? '' : hash('sha256', $data);
+    }
+
+    private function readIpLimitLog(&$r, array $pac, string &$anchor): void
+    {
+        clearstatcache(true, $this->xrayLog);
+        $file = @stat($this->xrayLog);
+        $open = fstat($r);
+        if (!$file || !$open) {
+            return;
+        }
+        if ($file['dev'] !== $open['dev'] || $file['ino'] !== $open['ino']) {
+            $next = @fopen($this->xrayLog, 'r');
+            if (!$next) {
+                return;
+            }
+            fclose($r);
+            $r = $next;
+        } else {
+            $pos = ftell($r);
+            if ($pos === false) return;
+            $reset = $file['size'] < $pos || ($anchor !== '' && self::ipLimitLogAnchor($r) !== $anchor);
+            if (!$reset && $file['size'] === $pos) return;
+            if (fseek($r, $reset ? 0 : $pos) !== 0) {
+                return;
+            }
+        }
+        while (($line = fgets($r)) !== false) {
+            $this->frequencyAnalyze($line, $pac);
+        }
+        $anchor = self::ipLimitLogAnchor($r);
+    }
+
     public function analyzeXray()
     {
         // iplimit.php запущен в фоне (`php iplimit.php &`): если этот while(true)
@@ -32638,31 +32689,20 @@ DNS-over-HTTPS with IP:
             try {
                 if (!empty($this->getPacConf()['ip_limit'])) {
                     $this->pool = [];
-                    $log = '/logs/xray';
-                    $r   = fopen($log, 'r');
+                    $r = fopen($this->xrayLog, 'r');
                     if ($r === false) {
                         sleep(10);
                         continue;
                     }
                     fseek($r, 0, SEEK_END);
+                    $anchor = self::ipLimitLogAnchor($r);
                     while (true) {
                         $pac = $this->getPacConf();
                         if (empty($pac['ip_limit'])) {
                             break;
                         }
                         try {
-                            $currentPosition = ftell($r);
-                            clearstatcache();
-                            $fileSize = filesize($log);
-                            if ($fileSize > $currentPosition) {
-                                fseek($r, $currentPosition); // сброс флага feof
-                                while (!feof($r)) {
-                                    $line = fgets($r);
-                                    if ($line !== false) {
-                                        $this->frequencyAnalyze($line, $pac);
-                                    }
-                                }
-                            }
+                            $this->readIpLimitLog($r, $pac, $anchor);
                         } catch (\Throwable $e) {
                             error_log('analyzeXray: ' . $e->getMessage());
                         }
@@ -32695,14 +32735,22 @@ DNS-over-HTTPS with IP:
         if ($packed === false || $email === '') {
             return;
         }
+        // Разные формы одного IPv4 и локальное плечо XDrive не добавляют адресов.
+        if (str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+            $packed = substr($packed, 12);
+        }
+        if ((strlen($packed) === 4 && ord($packed[0]) === 127) || $packed === inet_pton('::1')) {
+            return;
+        }
         $now    = time();
         $window = max(1, (int) $pac['ip_limit']);
         $limit  = max(1, (int) (($pac['ip_count'] ?? 0) ?: 1));
         $ips    = $this->pool[$email]['ips'] ?? [];
         $ips[inet_ntop($packed)] = $now;
-        $ips = array_filter($ips, fn($seen) => $seen + $window >= $now);
+        $ips = array_filter($ips, fn($seen) => $now - $seen <= $window);
         $this->pool[$email]['ips'] = $ips;
-        if (count($ips) <= $limit || ($this->pool[$email]['alerted'] ?? 0) + $window > $now) {
+        $alerted = $this->pool[$email]['alerted'] ?? null;
+        if (count($ips) <= $limit || ($alerted !== null && $now - $alerted < $window)) {
             return;
         }
         $xr = $this->getXray();
@@ -34526,11 +34574,8 @@ DNS-over-HTTPS with IP:
         if (!preg_match('~^(\d+)\s?(([KMGT])?([bB])ps)?$~', trim((string) $v), $m)) {
             return null;
         }
-        $rate = (int) $m[1];
-        if (($m[2] ?? '') === '') {
-            return intdiv($rate * 1000000, 8);
-        }
-        $mult = match ($m[3] ?? '') {
+        $rate = filter_var(ltrim($m[1], '0') ?: '0', FILTER_VALIDATE_INT);
+        $mult = match ($m[3] ?? 'M') {
             'K' => 1000,
             'M' => 1000000,
             'G' => 1000000000,
@@ -34538,7 +34583,10 @@ DNS-over-HTTPS with IP:
             default => 1,
         };
 
-        return $m[4] === 'b' ? intdiv($rate * $mult, 8) : $rate * $mult;
+        if ($rate === false || $rate > intdiv(PHP_INT_MAX, $mult)) {
+            return null;
+        }
+        return ($m[4] ?? 'b') === 'b' ? intdiv($rate * $mult, 8) : $rate * $mult;
     }
 
     // Полки Brutal, приведённые к грамматике форка. Мусор и слишком низкие
@@ -40047,6 +40095,9 @@ DNS-over-HTTPS with IP:
 
     private function changeTransportLocked($transport)
     {
+        if (!in_array($transport, ['Reality', 'Websocket', 'xhttp', 'trojan-grpc'], true)) {
+            return $this->xray();
+        }
         $p = $this->getPacConf();
         $x = $this->getXray();
         $previousPac = $p;
@@ -40076,15 +40127,14 @@ DNS-over-HTTPS with IP:
         }
 
         if (empty($p['xray'])) {
-            $shortId = self::newShortId();
-            $keys    = $this->ssh('xray x25519', 'xr');
-            preg_match('~^PrivateKey:\s([^\s]+)~m', $keys, $m);
-            $private = trim($m[1]);
-            preg_match('~^Password(?:\s*\(PublicKey\))?:\s([^\s]+)~m', $keys, $m);
-            $public = trim($m[1]);
-            $p['xray'] = $public;
-            $p['reality']['shortId']    = $shortId;
-            $p['reality']['privateKey'] = $private;
+            $keys = $this->genRealityKeys();
+            if (empty($keys['private']) || empty($keys['public']) || empty($keys['shortId'])) {
+                $this->answer($this->input['callback_id'], $this->t('Не удалось создать ключи REALITY. Транспорт не изменён.', 'Could not generate REALITY keys. Transport unchanged.'), true);
+                return $this->xray();
+            }
+            $p['xray'] = $keys['public'];
+            $p['reality']['shortId']    = $keys['shortId'];
+            $p['reality']['privateKey'] = $keys['private'];
         }
 
 

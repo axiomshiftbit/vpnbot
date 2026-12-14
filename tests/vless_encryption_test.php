@@ -161,6 +161,9 @@ foreach ($pairs as $auth => $settings) {
         $bot = new VlessEncryptionTestBot();
         $bot->generated = $output;
         veAssert($bot->applyVlessEncryption($auth, $mode) === '', 'Пресет применяется');
+        veAssert($bot->applyVlessEncryption($auth, $mode) === '' && $bot->restarts === 1 && $bot->generations === 1, 'Повторный выбор не прерывает соединения');
+        $bot->x['inbounds'][0]['settings']['decryption'] = 'none';
+        veAssert($bot->applyVlessEncryption($auth, $mode) === '' && $bot->restarts === 2 && $bot->generations === 1, 'Расхождение с настройками сервера исправлено');
         $pair = VlessEncryption::pair($bot->p['vless_encryption']);
         veAssert($bot->x['inbounds'][0]['settings']['decryption'] === $pair['decryption'], 'Сервер получает decryption');
         veAssert(str_contains($pair['encryption'], ".$mode.0rtt."), 'Режим клиента совпадает с сервером');
@@ -196,6 +199,7 @@ foreach ($pairs as $auth => $settings) {
         veAssert($bot->linkXray(0, 2) === '', 'Несовместимый sing-box не получает ссылку импорта');
         $saved = $bot->p['vless_encryption'];
         veAssert($bot->applyVlessEncryption('off', 'native') === '', 'Выключение работает');
+        veAssert($bot->applyVlessEncryption('off', 'native') === '' && $bot->restarts === 3, 'Повторное отключение не перезапускает ядро');
         veAssert($bot->x['inbounds'][0]['settings']['decryption'] === 'none', 'Сервер возвращается к none');
         veAssert($bot->subscription(true) !== '', 'После выключения sing-box снова доступен на старом REALITY');
         veAssert($bot->applyVlessEncryption($auth, $mode) === '', 'Повторное включение работает');

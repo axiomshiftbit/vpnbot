@@ -73,6 +73,72 @@ ipCheck($b->feed(['198.51.100.3'], 'alice', $pac2) === 1 && $b->alerts[0][0] ===
 $b = new IpLimitBot();
 ipCheck($b->feed(['198.51.100.1', '198.51.100.2'], 'alice', ['ip_limit' => 300, 'ip_count' => 0]) === 1, 'пустое количество — как 1');
 
+class IpLimitSettingsBot extends IpLimitBot
+{
+    public array $settings = ['ip_limit' => 300, 'ip_count' => 2];
+    public string $prompt = '';
+    public function getPacConf() { return $this->settings; }
+    public function pacConfUpdate(callable $fn) { $fn($this->settings); }
+    public function xray($page = 0) {}
+    public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false)
+    {
+        $this->prompt = $text;
+    }
+    public function stashReply($r, array $state) {}
+}
+
+$b = new IpLimitSettingsBot();
+$b->input = ['chat' => 1, 'message_id' => 2, 'username' => 'alice'];
+foreach (['', 'abc', '-5', '300:0', '0:2', '300.5', '300::2', '300:2:3', 'abc300', str_repeat('9', 40)] as $raw) {
+    $b->prompt = '';
+    $b->switchIpLimit($raw);
+    ipCheck($b->settings === $pac2 && str_contains($b->prompt, '300:2'), 'опечатка сохраняет лимит и повторяет запрос');
+}
+foreach (['0600 : 03', '600,3', '600 3', '600'] as $raw) {
+    $b->switchIpLimit($raw);
+    ipCheck($b->settings === ['ip_limit' => 600, 'ip_count' => $raw === '600' ? 1 : 3], 'форматы лимита по подсказке');
+}
+unset($b->settings['ip_count']);
+$b->setIpLimit();
+ipCheck(str_contains($b->prompt, '600:1'), 'прежние настройки без количества');
+$b->switchIpLimit('0');
+ipCheck(!$b->settings, 'явный ноль отключает лимит');
+
+$b = new IpLimitBot();
+ipCheck($b->feed(['127.0.0.1', '127.0.0.2', '::1', '::ffff:127.0.0.1', '198.51.100.1', '::ffff:198.51.100.1']) === 0, 'локальные и дублированные адреса');
+ipCheck($b->feed(['198.51.100.2']) === 1, 'другой внешний адрес учитывается');
+
+$b = new IpLimitBot();
+ipCheck($b->feed($alternate, 'alice', ['ip_limit' => PHP_INT_MAX]) === 1, 'первое уведомление при большом окне');
+$b = new IpLimitBot();
+$read = new ReflectionMethod(Bot::class, 'readIpLimitLog');
+$b->xrayLog = tempnam(sys_get_temp_dir(), 'iplimit-');
+$next = $b->xrayLog . '.next';
+try {
+    file_put_contents($b->xrayLog, str_repeat(' ', 4096));
+    $r = fopen($b->xrayLog, 'r');
+    $anchor = '';
+    fseek($r, 0, SEEK_END);
+    $line = "time from 198.51.100.1:1234 accepted tcp:example.com:443 email: alice\n";
+    file_put_contents($b->xrayLog, $line);
+    $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
+    ipCheck(isset($b->pool['alice']['ips']['198.51.100.1']), 'чтение после обнуления журнала');
+    file_put_contents($next, str_replace('100.1', '100.2', $line));
+    rename($next, $b->xrayLog);
+    $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
+    ipCheck(count($b->pool['alice']['ips']) === 2, 'новый файл того же размера, сохранение окна');
+    file_put_contents($b->xrayLog, str_replace('100.1', '100.3', $line), FILE_APPEND);
+    $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
+    ipCheck(count($b->alerts) === 1, 'дозапись после замены журнала');
+    file_put_contents($b->xrayLog, str_replace('100.1', '100.4', $line . $line));
+    $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
+    ipCheck(isset($b->pool['alice']['ips']['198.51.100.4']), 'обнуление и запись до прежнего размера');
+} finally {
+    if (isset($r) && is_resource($r)) fclose($r);
+    if (is_file($next)) unlink($next);
+    unlink($b->xrayLog);
+}
+
 // ── 3. IPv6 и запись адреса ─────────────────────────────────────────────────
 $b = new IpLimitBot();
 ipCheck($b->feed(array_merge(...array_fill(0, 5, ['2001:db8::1', '2001:db8::2']))) === 1, 'IPv6 учитывается');

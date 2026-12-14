@@ -110,6 +110,10 @@ try {
     $b->validateBackup(['ssl'=>['private'=>$pair['key'], 'public'=>$pair['server'].$pair['ca']]]);
     // Аудит 09.12 № 31: пустой список routes как false допустим, строка или число вместо списка — нет.
     $b->validateBackup(['pac'=>['packagelist'=>false, 'blocklist'=>[]]]);
+    $b->validateBackup(['pac'=>['xdrive'=>['service'=>'gdrive', 'secrets'=>['', '']]]]);
+    foreach ([false, ['service'=>[]], ['service'=>'unknown'], ['secrets'=>[[]]], ['secrets'=>[1=>'']]] as $drive) {
+        try { $b->validateBackup(['pac'=>['xdrive'=>$drive]]); $failed[]='pac.xdrive'; } catch (InvalidArgumentException) {}
+    }
     foreach (['packagelist'=>'abc', 'warplist'=>5, 'tunpackage'=>true] as $key=>$value) {
         try { $b->validateBackup(['pac'=>[$key=>$value]]); $failed[]="pac.$key"; } catch (InvalidArgumentException) {}
     }

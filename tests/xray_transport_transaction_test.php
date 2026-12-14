@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../app/bot.php';
+require_once __DIR__ . '/vless_keys_fixture.php';
 
 class TransportTransactionBot extends Bot
 {
@@ -36,6 +37,12 @@ class TransportTransactionBot extends Bot
     public function setUpstreamDomain($domain) { $this->upstreams[] = $domain; return $this->fail !== 'upstream'; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->answers[] = $textNotify; }
     public function xray($page = 0) {}
+    public string $reply = '';
+    public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null')
+    {
+        if ($cmd !== 'xray x25519') throw new RuntimeException('Неожиданная команда');
+        return $this->reply;
+    }
 }
 
 foreach (['Websocket', 'trojan-grpc', 'xhttp'] as $transport) {
@@ -53,4 +60,37 @@ foreach (['Websocket', 'trojan-grpc', 'xhttp'] as $transport) {
         }
     }
 }
-echo "xray_transport_transaction: 12 сценариев OK\n";
+
+foreach ([false, 'removed-transport'] as $transport) {
+    $bot = new TransportTransactionBot();
+    $before = [$bot->settings, $bot->server];
+    $bot->changeTransport($transport);
+    if ($before !== [$bot->settings, $bot->server] || $bot->starts || $bot->upstreams) {
+        throw new RuntimeException('Неизвестный транспорт изменил настройки');
+    }
+}
+
+[$secret, $public] = vlessTestKeys('x25519');
+$pair = "PrivateKey: $secret\nPassword: $public\n";
+foreach (['', "PrivateKey: $secret\n", "PrivateKey: bad\nPassword: bad\n",
+    "PrivateKey: $secret\nPassword: " . vlessTestKeys('x25519')[1], $pair] as $reply) {
+    $bot = new TransportTransactionBot();
+    $bot->settings['xray'] = '';
+    $bot->reply = $reply;
+    $bot->sshFailed = $reply === $pair;
+    $before = [$bot->settings, $bot->server];
+    $bot->changeTransport('xhttp');
+    if ($before !== [$bot->settings, $bot->server] || $bot->starts || $bot->upstreams || !$bot->answers) {
+        throw new RuntimeException('Ошибка генератора REALITY должна отменять переключение до записи');
+    }
+}
+foreach ([$pair, "Private key: $secret\nPublic key: $public\n", "PrivateKey: $secret\nPublicKey: $public\n", "PrivateKey:  $secret\r\nPassword (PublicKey): $public\r\n"] as $reply) {
+    $bot = new TransportTransactionBot();
+    $bot->settings['xray'] = '';
+    $bot->reply = $reply;
+    $bot->changeTransport('xhttp');
+    if ($bot->settings['xray'] !== $public || $bot->settings['reality']['privateKey'] !== $secret || $bot->starts !== 1) {
+        throw new RuntimeException('Корректная пара REALITY не применена');
+    }
+}
+echo "xray_transport_transaction: 23 сценария OK\n";

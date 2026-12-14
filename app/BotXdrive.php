@@ -46,7 +46,7 @@ trait BotXdrive
     {
         $s = ($p ?? $this->getPacConf())['xdrive'] ?? [];
         $s = (is_array($s) ? $s : []) + self::xdriveDefaults();
-        if (!isset(self::XDRIVE_SERVICES[$s['service']])) $s['service'] = 'webdav';
+        if (!is_string($s['service']) || !isset(self::XDRIVE_SERVICES[$s['service']])) $s['service'] = 'webdav';
         $s['secrets'] = array_values(array_map('strval', is_array($s['secrets']) ? $s['secrets'] : []));
         $s['poll'] = max(self::XDRIVE_POLL[0], min(self::XDRIVE_POLL[1], (int) $s['poll']));
         foreach (['url', 'folder', 'template', 'bucket', 'region'] as $field) $s[$field] = is_string($s[$field]) ? $s[$field] : '';
@@ -379,8 +379,17 @@ trait BotXdrive
             [$code] = $this->xdriveHttp('GET', 'https://www.googleapis.com/drive/v3/files?' . http_build_query([
                 'q' => "'" . $s['folder'] . "' in parents and trashed = false", 'pageSize' => 1, 'fields' => 'files(id)']),
                 ['Authorization: Bearer ' . $token]);
-            return match (true) { $code === 200 => '', $code === 0 => 'xdrive probe unreachable',
-                $code === 404 => 'xdrive probe folder', default => 'xdrive probe denied' };
+            // Пустой список не доказывает, что папка существует и доступна для записи.
+            if ($code === 200) {
+                [$code, $answer] = $this->xdriveHttp('GET', 'https://www.googleapis.com/drive/v3/files/' . rawurlencode($s['folder'])
+                    . '?fields=mimeType,trashed,capabilities(canListChildren,canAddChildren)', ['Authorization: Bearer ' . $token]);
+            }
+            if ($code === 0) return 'xdrive probe unreachable';
+            if ($code === 404) return 'xdrive probe folder';
+            if ($code !== 200) return 'xdrive probe denied';
+            $folder = json_decode($answer, true);
+            if (($folder['mimeType'] ?? null) !== 'application/vnd.google-apps.folder' || !empty($folder['trashed'])) return 'xdrive probe folder';
+            return !empty($folder['capabilities']['canListChildren']) && !empty($folder['capabilities']['canAddChildren']) ? '' : 'xdrive probe denied';
         }
         if ($s['service'] === 's3') return $this->xdriveProbeS3($s);
         if ($s['service'] !== 'webdav') return 'xdrive probe template';
@@ -397,8 +406,9 @@ trait BotXdrive
         [$code] = $this->xdriveHttp('PUT', $base . $name, [...$auth, 'Content-Type: application/octet-stream'], $data);
         if ($code < 200 || $code >= 300) return 'xdrive probe write';
         [$code, $read] = $this->xdriveHttp('GET', $base . $name, $auth);
-        [, $listing] = $this->xdriveHttp('PROPFIND', $base, [...$auth, 'Depth: 1']);
-        $listed = preg_match_all('~' . self::XDRIVE_WEBDAV_NAMES . '~', $listing, $m) && in_array($name, array_map('rawurldecode', $m[1]), true);
+        [$listCode, $listing] = $this->xdriveHttp('PROPFIND', $base, [...$auth, 'Depth: 1']);
+        $listed = $listCode >= 200 && $listCode < 300
+            && preg_match_all('~' . self::XDRIVE_WEBDAV_NAMES . '~', $listing, $m) && in_array($name, array_map('rawurldecode', $m[1]), true);
         [$deleted] = $this->xdriveHttp('DELETE', $base . $name, $auth);
         if ($code !== 200 || !hash_equals($data, $read)) return 'xdrive probe read';
         if (!$listed) return 'xdrive probe list';
@@ -471,8 +481,8 @@ trait BotXdrive
         [$code, $read] = $call('GET', $prefix . $name);
         // Префикс — сам пробный объект: в рабочей папке ядра может быть больше 1000 файлов,
         // и первая страница списка его не содержала бы.
-        [, $listing] = $call('GET', '', ['prefix' => $prefix . $name] + $list);
-        $listed = str_contains($listing, '<Key>' . htmlspecialchars($prefix . $name, ENT_XML1) . '</Key>');
+        [$listCode, $listing] = $call('GET', '', ['prefix' => $prefix . $name] + $list);
+        $listed = $listCode === 200 && str_contains($listing, '<Key>' . htmlspecialchars($prefix . $name, ENT_XML1) . '</Key>');
         [$deleted] = $call('DELETE', $prefix . $name);
         if ($code !== 200 || !hash_equals($data, $read)) return 'xdrive probe read';
         if (!$listed) return 'xdrive probe list';
@@ -480,13 +490,15 @@ trait BotXdrive
     }
 
     // Сохраняет настройки и перезапускает ядро. Возвращает ключ отказа либо ''.
-    public function applyXdrive(array $s, bool $rotate = false): string
+    public function applyXdrive(array $s, bool $rotate = false, ?array $expected = null): string
     {
-        return $this->withLock('xray', function () use ($s, $rotate) {
-            return $this->withLock('pac', function () use ($s, $rotate) {
+        return $this->withLock('xray', function () use ($s, $rotate, $expected) {
+            return $this->withLock('pac', function () use ($s, $rotate, $expected) {
                 $p = $this->getPacConf();
                 $x = $this->getXray();
                 if (!is_array($p) || !is_array($x)) return 'xdrive save failed';
+                // Пока ждали блокировки, другой администратор мог сменить хранилище.
+                if ($expected !== null && $this->xdriveSettings($p) !== $expected) return 'xdrive save failed';
                 $old = $p;
                 $s = $this->xdriveSettings(['xdrive' => $s]);
                 if (!empty($s['enabled'])) {
@@ -589,15 +601,17 @@ trait BotXdrive
 
     public function xdriveToggle(): void
     {
-        $s = $this->xdriveSettings();
+        $before = $this->xdriveSettings();
+        $s = $before;
         $s['enabled'] = empty($s['enabled']) ? 1 : 0;
-        $error = $this->applyXdrive($s);
+        $error = $this->applyXdrive($s, false, $before);
         $this->xdriveMenu($error !== '' ? $error : ($s['enabled'] ? 'xdrive enabled' : 'xdrive disabled'));
     }
 
     public function xdriveService(string $service): void
     {
-        $s = $this->xdriveSettings();
+        $before = $this->xdriveSettings();
+        $s = $before;
         if (!isset(self::XDRIVE_SERVICES[$service]) || $service === $s['service']) {
             $this->xdriveMenu();
             return;
@@ -606,7 +620,7 @@ trait BotXdrive
         // выключается, чтобы не остаться с наполовину заполненными настройками.
         $s = ['service' => $service, 'enabled' => 0, 'url' => '', 'folder' => '', 'secrets' => [], 'template' => '',
             'bucket' => '', 'region' => '', 'path_style' => 1] + $s;
-        $error = $this->applyXdrive($s);
+        $error = $this->applyXdrive($s, false, $before);
         $this->xdriveMenu($error);
     }
 
@@ -617,14 +631,15 @@ trait BotXdrive
             $this->xdriveMenu('xdrive rotate off');
             return;
         }
-        $error = $this->applyXdrive($s, true);
+        $error = $this->applyXdrive($s, true, $s);
         $this->xdriveMenu($error !== '' ? $error : 'xdrive rotated');
     }
 
     // Адресация бакета: через путь (endpoint/bucket) или через имя узла (bucket.endpoint).
     public function xdrivePathStyle(): void
     {
-        $s = $this->xdriveSettings();
+        $before = $this->xdriveSettings();
+        $s = $before;
         if ($s['service'] !== 's3') {
             $this->xdriveMenu();
             return;
@@ -632,7 +647,7 @@ trait BotXdrive
         $s['path_style'] = empty($s['path_style']) ? 1 : 0;
         $s = $this->xdriveSettings(['xdrive' => $s]);
         if (!empty($s['enabled']) && array_diff($this->xdriveProblems($s), ['xdrive unresolved'])) $s['enabled'] = 0;
-        $this->xdriveMenu($this->applyXdrive($s));
+        $this->xdriveMenu($this->applyXdrive($s, false, $before));
     }
 
     public function xdriveProbeMenu(): void
@@ -645,20 +660,25 @@ trait BotXdrive
     {
         if (!preg_match('~^(url|folder|template|secrets|poll|bucket|region|secret[0-2])$~D', $field)) return;
         $hint = 'xdrive hint ' . preg_replace('~\d$~', '', $field);
-        if ($this->xdriveSettings()['service'] === 's3' && in_array($field, ['url', 'folder', 'secret0', 'secret1'], true)) {
+        $service = $this->xdriveSettings()['service'];
+        if ($service === 's3' && in_array($field, ['url', 'folder', 'secret0', 'secret1'], true)) {
             $hint = 'xdrive hint s3 ' . $field;
         }
         $r = $this->send($this->input['chat'], "@{$this->input['username']} " . $this->i18n('enter value') . "\n\n" . $this->i18n($hint),
             $this->input['message_id'], reply: $this->i18n('enter value'));
         $this->stashReply($r, ['start_message' => $this->input['message_id'], 'start_callback' => $this->input['callback_id'],
-            'callback' => 'saveXdrive', 'args' => [$field]]);
+            'callback' => 'saveXdrive', 'args' => [$field, $service]]);
     }
 
     // Ответ администратора с доступом к хранилищу удаляет reply(): в чате он не остаётся.
-    public function saveXdrive($value, $field): void
+    public function saveXdrive($value, $field, ?string $service = null): void
     {
         $value = trim((string) $value);
         $s = $this->xdriveSettings();
+        if ($s['service'] !== $service) {
+            $this->xdriveMenu();
+            return;
+        }
         $before = $s;
         if (preg_match('~^secret([0-2])$~D', (string) $field, $m)) {
             $count = $s['service'] === 'gdrive' ? 3 : 2;
@@ -684,7 +704,7 @@ trait BotXdrive
         $s = $this->xdriveSettings(['xdrive' => $s]);
         // Сбой DNS — не повод выключать работающий вход при правке другого поля.
         if (!empty($s['enabled']) && array_diff($this->xdriveProblems($s), ['xdrive unresolved'])) $s['enabled'] = 0;
-        $error = $s === $before ? '' : $this->applyXdrive($s);
+        $error = $s === $before ? '' : $this->applyXdrive($s, false, $before);
         $this->xdriveMenu($error !== '' ? $error : ($field === 'url' && $s['url'] === '' && $value !== '' ? ($s['service'] === 's3' ? 'xdrive need s3 url' : 'xdrive need url') : ''));
     }
 
@@ -734,9 +754,12 @@ trait BotXdrive
         $name = preg_replace('~[^A-Za-z0-9._-]+~', '_', (string) ($found['email'] ?? '')) ?: 'user';
         $json = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         try {
-            $this->sendFile($this->input['chat'], new CURLStringFile($json . "\n", "xdrive-$name.json", 'application/json'),
+            $sent = $this->sendFile($this->input['chat'], new CURLStringFile($json . "\n", "xdrive-$name.json", 'application/json'),
                 $this->i18n('xdrive profile caption'));
         } catch (Throwable $error) {
+            $sent = null;
+        }
+        if (empty($sent['ok'])) {
             $this->answer($this->input['callback_id'], $this->i18n('xdrive profile unavailable'), true);
             return;
         }

@@ -251,6 +251,11 @@ foreach (['100 Mbps', '1 Gbps', '50Mbps', '1000', '512 KBps', '1 Kbps', '8 bps']
     smAssert(Bot::smuxRateBytes($r) === smRateBytes($r), "парсер ставки «{$r}» совпадает с эталоном");
 }
 smAssert(Bot::smuxRateBytes('fast') === null, 'мусор не разбирается в число');
+foreach (['99999999999999', '99999999999999 Tbps', '99999999999999 TBps', str_repeat('9', 40) . ' Bps'] as $bad) {
+    smAssert(Bot::smuxRateBytes($bad) === null, 'переполнение ставки отклоняется');
+    smAssert(Bot::smuxRate($bad) === '100 Mbps', 'при переполнении применяется штатная ставка');
+}
+smAssert(Bot::smuxRateBytes('000001 Gbps') === 125000000 && Bot::smuxRateBytes('8 bps') === 1, 'ведущие нули и биты в секунду');
 
 $pacBrutal = smPac('fork', ['brutal' => ['enabled' => 1, 'up' => '200 Mbps', 'down' => 'мусор']]);
 $conf = ['proxies' => [['name' => 'proxy']]];

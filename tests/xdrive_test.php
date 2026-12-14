@@ -15,6 +15,7 @@ function xdVlessenc(): string
 // Хранилище WebDAV в памяти: те же четыре действия, что выполняет ядро.
 class XdStorage
 {
+    public bool $listError = false;
     public array $files = [];
     public array $deny = [];
     public string $prefix = 'd';
@@ -32,7 +33,7 @@ class XdStorage
         if ($method === 'PROPFIND') {
             $items = "<$this->prefix:response><$this->prefix:href>$path</$this->prefix:href></$this->prefix:response>";
             foreach (array_keys($this->files) as $name) $items .= "<$this->prefix:response><$this->prefix:href>$path" . rawurlencode($name) . "</$this->prefix:href></$this->prefix:response>";
-            return [207, "<?xml version=\"1.0\"?><$this->prefix:multistatus>$items</$this->prefix:multistatus>"];
+            return [$this->listError && count($this->log) > 1 ? 500 : 207, "<?xml version=\"1.0\"?><$this->prefix:multistatus>$items</$this->prefix:multistatus>"];
         }
         $name = rawurldecode(basename($path));
         if ($method === 'PUT') { $this->files[$name] = (string) $body; return [201, '']; }
@@ -64,7 +65,7 @@ class XdS3Storage extends XdStorage
             parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
             $items = '';
             foreach (array_keys($this->files) as $name) if (str_starts_with($name, $query['prefix'] ?? '')) $items .= '<Contents><Key>' . htmlspecialchars($name, ENT_XML1) . '</Key></Contents>';
-            return [200, "<?xml version=\"1.0\"?><ListBucketResult><IsTruncated>false</IsTruncated>$items</ListBucketResult>"];
+            return [$this->listError && count($this->log) > 1 ? 500 : 200, "<?xml version=\"1.0\"?><ListBucketResult><IsTruncated>false</IsTruncated>$items</ListBucketResult>"];
         }
         if ($method === 'PUT') { $this->files[$key] = (string) $body; return [200, '']; }
         if ($method === 'GET') return isset($this->files[$key]) ? [200, $this->files[$key]] : [404, ''];
@@ -119,18 +120,35 @@ class XdBot extends Bot
         $this->keygens++;
         return $this->sshOk ? xdVlessenc() : '';
     }
-    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
+    public bool $concurrentEdit = false;
+    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null)
+    {
+        if ($name === 'pac' && $this->concurrentEdit) {
+            $this->confPac['xdrive'] = ['service' => 's3'];
+            $this->concurrentEdit = false;
+        }
+        return $fn();
+    }
     protected function xdriveResolve(string $host): array { return $this->resolved[$host] ?? []; }
     protected function xdriveHttp(string $method, string $url, array $headers = [], ?string $body = null): array
     {
-        if (str_contains($url, 'googleapis.com')) { $this->google[] = [$method, $url, $body]; return array_shift($this->googleAnswers) ?? [0, '']; }
+        if (str_contains($url, 'googleapis.com')) {
+            $this->google[] = [$method, $url, $body];
+            if (!$this->googleAnswers && str_contains($url, '/drive/v3/files/')) {
+                return [200, json_encode(self::GOOGLE_FOLDER)];
+            }
+            return array_shift($this->googleAnswers) ?? [0, ''];
+        }
         return $this->storage ? $this->storage->handle($method, $url, $headers, $body) : [0, ''];
     }
+    public const GOOGLE_FOLDER = ['mimeType' => 'application/vnd.google-apps.folder', 'trashed' => false,
+        'capabilities' => ['canListChildren' => true, 'canAddChildren' => true]];
     public array $googleAnswers = [];
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->messages[] = $text; $this->buttons = is_array($button) ? $button : []; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->messages[] = $text; return ['result' => ['message_id' => 9]]; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->answers[] = $textNotify; }
-    public function sendFile($chat, $id_url_cFile, $caption = false, $to = false) { $this->files[] = [$id_url_cFile, $caption]; return ['ok' => true]; }
+    public bool $fileOk = true;
+    public function sendFile($chat, $id_url_cFile, $caption = false, $to = false) { $this->files[] = [$id_url_cFile, $caption]; return ['ok' => $this->fileOk]; }
     public function stashReply($r, array $state) { $this->prompt = $state; }
     public function callbacks(): array { $all = []; foreach ($this->buttons as $row) foreach ($row as $button) $all[$button['callback_data']] = $button['text']; return $all; }
 }
@@ -326,6 +344,7 @@ foreach ([
     'xdrive probe write' => static function (XdStorage $s) { $s->deny = ['PUT']; },
     'xdrive probe delete' => static function (XdStorage $s) { $s->deny = ['DELETE']; },
     'xdrive probe denied' => static function (XdStorage $s) { $s->deny = ['PROPFIND']; },
+    'xdrive probe list' => static function (XdStorage $s) { $s->listError = true; },
 ] as $expected => $prepare) {
     $check($probe($prepare)[0] === ($expected === 'xdrive probe denied' ? 'xdrive probe auth' : $expected), "проверка хранилища: $expected");
 }
@@ -342,13 +361,27 @@ foreach (['xdrive probe auth' => [[400, '{"error":"invalid_grant"}']], 'xdrive p
     $check($b->xdriveProbe($google) === $expected, "Google Drive: $expected");
 }
 
+$emptyFolder = [[200, json_encode(['access_token' => xdKey(8)])], [200, '{"files":[]}']];
+foreach ([
+    [200, [], ''],
+    [404, [], 'xdrive probe folder'],
+    [200, ['trashed' => true], 'xdrive probe folder'],
+    [200, ['mimeType' => 'text/plain'], 'xdrive probe folder'],
+    [200, ['capabilities' => ['canListChildren' => true, 'canAddChildren' => false]], 'xdrive probe denied'],
+    [200, ['capabilities' => ['canListChildren' => false, 'canAddChildren' => true]], 'xdrive probe denied'],
+] as [$status, $override, $expected]) {
+    $b = new XdBot(); $b->googleAnswers = [...$emptyFolder, [$status, json_encode($override + XdBot::GOOGLE_FOLDER)]];
+    $check($b->xdriveProbe($google) === $expected, "Google Drive проверяет права и тип папки после пустого списка ($expected)");
+    $check(str_contains($b->google[2][1] ?? '', '/drive/v3/files/' . $google['folder'] . '?fields='), 'Google Drive проверяет выбранную папку');
+}
+
 // --- Меню ------------------------------------------------------------------
 $bot = new XdBot();
 $bot->xdriveMenu();
 $text = end($bot->messages);
 $check(str_contains($text, 'XDRIVE') && isset($bot->callbacks()['/xdriveToggle'], $bot->callbacks()['/xdriveSet url'], $bot->callbacks()['/xdriveProbe'], $bot->callbacks()['/menuhelp xdrive 0'], $bot->callbacks()['/xray']), 'меню: переключатель, поля, проверка, справка, назад');
 $check(!isset($bot->callbacks()['/xdriveUsers 0']), 'профили недоступны, пока XDRIVE выключен');
-$enter = static function (XdBot $b, string $field, string $value): void { $b->xdriveSet($field); $b->saveXdrive($value, $b->prompt['args'][0]); };
+$enter = static function (XdBot $b, string $field, string $value): void { $b->xdriveSet($field); $b->saveXdrive($value, ...$b->prompt['args']); };
 $enter($bot, 'url', 'https://webdav.example-disk.net/');
 $enter($bot, 'folder', '/vpnbot-xdrive/');
 $enter($bot, 'secret0', ' disk-user ');
@@ -391,11 +424,23 @@ $check($file->postname === 'xdrive-bob_.._x.json' && $file->mime === 'applicatio
 $bot->xdriveProfile('0000000000000000');
 $bot->xdriveProfile(Bot::xdriveClientKey(['id' => 'удалённый']));
 $check(count($bot->files) === 1 && str_contains((string) end($bot->answers), 'недоступен'), 'несуществующий или удалённый пользователь: файла нет');
+$bot->fileOk = false;
+$bot->xdriveProfile($keyBob);
+$check(str_contains((string) end($bot->answers), 'недоступен'), 'отказ Telegram при отправке профиля не скрывается');
 // Смена хранилища сбрасывает доступы и выключает вход, ключи шифрования остаются.
 $keys = $bot->confPac['xdrive']['enc'];
+$bot->xdriveSet('secret0');
+$previousArgs = $bot->prompt['args'];
 $bot->xdriveService('gdrive');
+$before = $bot->confPac;
+$bot->saveXdrive('stale-user', ...$previousArgs);
+$check($bot->confPac === $before, 'ответ от прошлого хранилища не меняет новое');
 $check($bot->confPac['xdrive']['service'] === 'gdrive' && $bot->confPac['xdrive']['secrets'] === [] && $bot->confPac['xdrive']['url'] === '' && empty($bot->confPac['xdrive']['enabled'])
     && $tag($bot->confXray) === [] && $bot->confPac['xdrive']['enc'] === $keys, 'смена хранилища: прежние доступы не переносятся');
+$race = clone $bot;
+$race->concurrentEdit = true;
+$enter($race, 'secret0', 'stale-user');
+$check($race->confPac['xdrive'] === ['service' => 's3'], 'смена сервиса до захвата блокировки сохраняется');
 $enter($bot, 'secret2', 'refresh');
 $check($bot->confPac['xdrive']['secrets'] === ['', '', 'refresh'], 'ключи Google заполняются в любом порядке');
 $bot->xdriveService('template');
@@ -508,6 +553,8 @@ $check(str_contains($b->storage->log[0], 'GET https://s3.example-disk.net/vpnbot
 $check(count(array_filter($b->storage->log, static fn($l) => str_starts_with($l, 'PUT https://s3.example-disk.net/vpnbot-bucket/vpnbot-xdrive/vpnbot-check~'))) === 1, 'S3: пробный объект пишется в папку');
 $b->storage = new XdS3Storage(); $b->storage->access = 'OTHER';
 $check($b->xdriveProbe($b->xdriveSettings()) === 'xdrive probe auth', 'S3: чужой ключ — отказ доступа');
+$b->storage = new XdS3Storage(); $b->storage->listError = true;
+$check($b->xdriveProbe($b->xdriveSettings()) === 'xdrive probe list' && $b->storage->files === [], 'S3 проверяет статус повторного списка и удаляет пробный файл');
 $b->storage = new XdS3Storage(); $b->storage->bucket = 'other';
 $check($b->xdriveProbe($b->xdriveSettings()) === 'xdrive probe bucket', 'S3: нет бакета');
 $b->storage = new XdS3Storage(); $b->storage->listReply = [400, '<Error><Code>AuthorizationHeaderMalformed</Code><Region>eu-west-1</Region></Error>'];

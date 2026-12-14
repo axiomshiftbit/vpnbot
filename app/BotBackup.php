@@ -508,6 +508,15 @@ trait BotBackup
         foreach (['domain_aliases', 'naive', 'reality', 'datlist', 'telemt_users', 'ocserv_users'] as $key) {
             if (isset($pac[$key]) && !is_array($pac[$key])) throw new InvalidArgumentException($this->t('Неверные настройки бота', 'Invalid bot settings'));
         }
+        if (array_key_exists('xdrive', $pac)) {
+            $drive = $pac['xdrive'];
+            if (!is_array($drive)
+                || (array_key_exists('service', $drive) && (!is_string($drive['service']) || !isset(self::XDRIVE_SERVICES[$drive['service']])))
+                || (array_key_exists('secrets', $drive) && (!is_array($drive['secrets']) || !array_is_list($drive['secrets'])
+                    || array_filter($drive['secrets'], static fn($v) => !is_string($v))))) {
+                throw new InvalidArgumentException($this->t('Неверные настройки XDRIVE', 'Invalid XDRIVE settings'));
+            }
+        }
         foreach ($pac['domain_aliases'] ?? [] as $domain) if (!ManagedProtocol::hostname($domain)) throw new InvalidArgumentException($this->t('Неверный домен', 'Invalid domain'));
         // Списки routes: прежние версии могли хранить пустой список как false или null —
         // это допустимое пустое значение; иное значение не списком отвергается до записи.
