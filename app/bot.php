@@ -23718,6 +23718,7 @@ DNS-over-HTTPS with IP:
     private function dpiToggleLocked($what)
     {
         $p = $this->getPacConf();
+        if (in_array($what, ['mldsa', 'requireMlkem'], true) && ($p['transport'] ?? '') !== 'Reality') return $this->dpiMenu();
         switch ($what) {
             case 'fragment':
                 $p['dpi']['fragment']['enabled'] = empty($p['dpi']['fragment']['enabled']) ? 1 : 0;
@@ -24012,6 +24013,7 @@ DNS-over-HTTPS with IP:
     private function dpiGenSpiderXLocked()
     {
         $p = $this->getPacConf();
+        if (($p['transport'] ?? '') !== 'Reality') return $this->dpiMenu();
         $p['reality']['spiderX'] = $this->genSpiderX();
         $this->patchPacFields($p, ['reality']);
         $this->dpiMenu();
@@ -24030,7 +24032,9 @@ DNS-over-HTTPS with IP:
 
     private function dpiGenMldsaLocked()
     {
-        if (($refuse = $this->mldsaMaskRefusal($this->getPacConf())) !== '') {
+        $current = $this->getPacConf();
+        if (($current['transport'] ?? '') !== 'Reality') return $this->dpiMenu();
+        if (($refuse = $this->mldsaMaskRefusal($current)) !== '') {
             return $this->answer($this->input['callback_id'], $refuse, true);
         }
         $mk = $this->genMldsaKeys();
@@ -24078,6 +24082,7 @@ DNS-over-HTTPS with IP:
     private function dpiDefaultLocked($field)
     {
         $p = $this->getPacConf();
+        if (str_starts_with($field, 'r_') && ($p['transport'] ?? '') !== 'Reality') return $this->dpiMenu();
         $liveReality = false;
         $liveSniffing = false;
         switch ($field) {
@@ -24136,6 +24141,7 @@ DNS-over-HTTPS with IP:
     {
         $val = trim((string) $val);
         $p   = $this->getPacConf();
+        if (str_starts_with($field, 'r_') && ($p['transport'] ?? '') !== 'Reality') return $this->dpiMenu();
         $liveReality = false;
         $liveSniffing = false;
         // Индексированный noise-пакет (noise{i}_type|packet|delay): пишем в список,

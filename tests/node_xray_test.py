@@ -130,6 +130,15 @@ class NodeXray(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config.settings(OPTIONS | {'xray': {'block_torrent': True, 'sniffing': sniffing}})
 
+    def test_own_server_name_requires_cover(self):
+        from node_manager import operation
+        options = OPTIONS | {'domain': 'node.example.test', 'domain_aliases': ['alias.example.test']}
+        for name in ['NODE.example.test', 'alias.example.test']:
+            value = options | {'mask': name}
+            with self.assertRaises(ValueError):
+                operation({'operation': 'configure', 'value': value})
+            operation({'operation': 'configure', 'value': value | {'cover': True}})
+
     def test_bounded_noise_expressions_and_packet_sizes(self):
         options = OPTIONS | {'xray': {'finalmask': {'noise': {'enabled': True, 'list': [
             {'type': 'exp', 'packet': '<b 0d0a><t><c><n><rc 20-40><rd 4-8>', 'delay': '1-3'}]}}}}

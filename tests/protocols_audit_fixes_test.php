@@ -207,6 +207,14 @@ foreach (['r_minClientVer' => '255.255.255', 'r_maxClientVer' => '1.8', 'r_xver'
 $b->saveDpi('default', 'r_xver');
 $check($b->p['reality']['xver'] === 0, 'R5: xver «default» — 0');
 
+$b->changeTransport('Websocket');
+$before = $b->p;
+$restarts = $b->restarts;
+$b->saveDpi('1.9.0', 'r_minClientVer');
+$b->dpiDefault('r_maxClientVer');
+$b->dpiToggle('mldsa');
+$check($b->p === $before && $b->restarts === $restarts, 'Stale REALITY actions must not change WS settings');
+
 // ── W1: TLS в экспорте Mihomo и sing-box не зависит от шаблона ──────────
 foreach (['Websocket', 'Reality', 'trojan-grpc'] as $transport) {
     $b = new ProtocolAuditBot();

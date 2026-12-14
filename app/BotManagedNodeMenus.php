@@ -13,6 +13,16 @@ trait BotManagedNodeMenus
         });
     }
 
+    private function managedNodeMaskProblem(array $options): string
+    {
+        if (($options['transport'] ?? '') !== 'reality' || !empty($options['cover'])) return '';
+        $mask = strtolower((string) ($options['mask'] ?? ''));
+        $own = array_map('strtolower', [$options['domain'] ?? '', ...($options['domain_aliases'] ?? [])]);
+        if ($mask !== '' && !in_array($mask, $own, true)) return '';
+        return $this->t('Укажите внешний сайт в поле «Домен REALITY». Заглушка выключится при смене домена.',
+            'Enter an external site in REALITY domain. This will turn off the cover.');
+    }
+
     private function managedNodeBrutalBlocked(array $node, bool $fresh = false): bool
     {
         if (($node['status']['brutal_available'] ?? null) === false) return true;
@@ -187,6 +197,10 @@ trait BotManagedNodeMenus
         $node = $this->managedNodes()[$id] ?? null;
         $field = ManagedNodeFields::all()[$path] ?? null;
         if (!$node || !$field || $node['job'] || in_array($field[3], ['choice', 'bool'], true)) return;
+        if (!ManagedNodeFields::fieldActive($node['draft'] ?? $node['status']['options'] ?? [], $path)) {
+            $this->managedNodeSettingsMenu($id);
+            return;
+        }
         $hint = match ($field[3]) {
             'int' => $this->t('целое неотрицательное число', 'a non-negative integer'),
             'list' => $path === 'vpn_sources'
@@ -310,8 +324,9 @@ trait BotManagedNodeMenus
             if (empty($options['domain'])) { $this->managedNodeSettingsMenu($id, 'domains', $this->t('Сначала задайте собственный домен ноды.', 'Set the node’s own domain first.')); return; }
             $this->managedNodeDraftWrite($id, static function (&$node) {
                 if (!$node || empty($node['connected']) || !empty($node['job'])) throw new RuntimeException('Node unavailable');
-                if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
                 $options = $node['draft'] ?? $node['status']['options'];
+                if (!ManagedNodeFields::fieldActive($options, 'mask') || empty($options['domain'])) return;
+                if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
                 $options['mask'] = $options['domain']; $options['cover'] = true;
                 $node['draft'] = $options;
             });
@@ -382,9 +397,16 @@ trait BotManagedNodeMenus
     private function managedNodeDraft(string $id, string $path, $value): void
     {
         $warning = '';
-        $this->managedNodeDraftWrite($id, function (&$node) use ($path, $value, &$warning) {
+        $group = ManagedNodeFields::all()[$path][0];
+        $this->managedNodeDraftWrite($id, function (&$node) use ($path, $value, &$warning, &$group) {
             if (!$node || empty($node['connected']) || !empty($node['job'])) throw new RuntimeException('Node unavailable');
             $options = $node['draft'] ?? $node['status']['options'] ?? [];
+            // A reply or button can arrive after the transport has changed.
+            if (!ManagedNodeFields::fieldActive($options, $path)) {
+                $group = 'root';
+                $warning = $this->t('Поле больше не активно. Черновик сохранён без изменений.', 'Inactive field. Draft unchanged.');
+                return;
+            }
             if ($value === true && ($path === 'xray.smux.brutal.enabled'
                 || ($path === 'xray.smux.enabled' && !empty($options['xray']['smux']['brutal']['enabled'])))
                 && $this->managedNodeBrutalBlocked($node)) {
@@ -392,12 +414,25 @@ trait BotManagedNodeMenus
                 return;
             }
             $draft = ManagedNodeFields::change($options, $path, $value);
+            if (in_array($path, ['mask', 'cover'], true) && ($warning = $this->managedNodeMaskProblem($draft)) !== '') {
+                $group = 'reality';
+                return;
+            }
+            if (in_array($path, ['xray.reality.minClientVer','xray.reality.maxClientVer'], true)) {
+                $r = $draft['xray']['reality'];
+                if (($value !== '' && (!self::realityClientVersionValid($value) || substr_count($value, '.') !== 2))
+                    || !self::realityVersionsOrdered($r['minClientVer'] ?? '', $r['maxClientVer'] ?? '')) {
+                    $warning = $this->t('Нужна версия вида 1.8.0. Минимум не должен превышать максимум.',
+                        'Use a version such as 1.8.0. Minimum must not exceed maximum.');
+                    return;
+                }
+            }
             if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
             $node['draft'] = $draft;
         });
-        if ($warning !== '') { $this->managedNodeSettingsMenu($id, 'smux', $warning); return; }
+        if ($warning !== '') { $this->managedNodeSettingsMenu($id, $group, $warning); return; }
         if ($path === 'vpn_sources') { $this->managedNodeVpnSourcesMenu($id); return; }
-        $this->managedNodeSettingsMenu($id, ManagedNodeFields::all()[$path][0]);
+        $this->managedNodeSettingsMenu($id, $group);
     }
 
     public function managedNodeDiscard(string $id, string $screen = ''): void
@@ -441,6 +476,8 @@ trait BotManagedNodeMenus
         try {
             $node = $this->managedNodes()[$id] ?? null;
             if (!$node || !isset($node['draft'])) return;
+            $problem = $this->managedNodeMaskProblem($node['draft']);
+            if ($problem !== '') { $this->managedNodeSettingsMenu($id, 'reality', $problem); return; }
             $problem=$this->managedNodeNetworkProblem($node['draft'],$node);
             if ($problem !== '') { $this->managedNodeSettingsMenu($id,'network',$problem); return; }
             $this->managedNodeSubmitDraft($id);

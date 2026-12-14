@@ -25,7 +25,7 @@ trait BotManagedNodeTools
             $lines[]=$this->t('Проверка выполнена с ноды. Сертификат и имя проверены. Проверяется применённая конфигурация, не черновик.', 'Checked from the node. Certificate and name verified. This probes applied settings, not a draft.');
             if (($r['transport'] ?? '')==='reality') {
                 $lines[]=$this->t(...match($verdict['status']) {
-                    'ok'=>['ru'=>'✅ Сайт отвечает по TLS 1.3; размер TLS-записи подходит для REALITY.', 'en'=>'✅ TLS 1.3 and a suitable REALITY record size confirmed.'],
+                    'ok'=>['ru'=>'✅ TLS 1.3 и размер первой записи подходят для базового REALITY.', 'en'=>'✅ TLS 1.3 and first record size support basic REALITY.'],
                     'tls12'=>['ru'=>'❌ Сайт согласовал TLS 1.2. Для REALITY нужен TLS 1.3.', 'en'=>'❌ The site negotiated TLS 1.2. REALITY needs TLS 1.3.'],
                     default=>['ru'=>'⚠️ TLS-запись слишком короткая для новых ядер REALITY. Выберите другой сайт и проверьте соединение.', 'en'=>'⚠️ The TLS record is too short for recent REALITY cores. Select another site and test connectivity.'],
                 });

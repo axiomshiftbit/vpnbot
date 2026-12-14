@@ -187,6 +187,9 @@ def operation(request):
     if name in ('configure', 'restore'):
         # Check new input without making previously stored snapshots unreadable.
         options = value if name == 'configure' else value['options']
+        if options['transport'] == 'reality' and not options.get('cover') and options['mask'] in (
+                options['domain'], *options.get('domain_aliases', [])):
+            raise ValueError('external Reality target matches a node domain')
         reality = options.get('xray', {}).get('reality', {})
         low, high = reality.get('minClientVer'), reality.get('maxClientVer')
         if low and high and tuple(map(int, low.split('.'))) > tuple(map(int, high.split('.'))):
