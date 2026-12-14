@@ -20,6 +20,25 @@ final class ExitNodeLink
     private const FINGERPRINTS = ['chrome', 'firefox', 'safari', 'ios', 'android', 'edge', '360', 'qq', 'random', 'randomized'];
     private const XHTTP_MODES = ['auto', 'packet-up', 'stream-up', 'stream-one'];
 
+    /** Preserve packet bytes when percent encoding would exceed the import limit. */
+    public static function withMasks(string $link, array $masks): string
+    {
+        $encode = static fn(array $value) => rawurlencode(json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        $field = $encode($masks);
+        if (strlen($link) + 4 + strlen($field) > self::MAX_LENGTH) {
+            foreach ($masks['udp'][0]['settings']['noise'] ?? [] as $i => $item) {
+                if (!in_array($item['type'] ?? '', ['str', 'hex'], true)) continue;
+                $packet = $item['type'] === 'hex' ? hex2bin($item['packet']) : $item['packet'];
+                $compact = ['type'=>'base64', 'packet'=>base64_encode($packet)] + $item;
+                if (strlen($encode($compact)) < strlen($encode($item))) {
+                    $masks['udp'][0]['settings']['noise'][$i] = $compact;
+                }
+            }
+            $field = $encode($masks);
+        }
+        return substr_replace($link, '&fm='.$field, strrpos($link, '#'), 0);
+    }
+
     /**
      * @return array{protocol:string,address:string,port:int,remark:string,outbound:array}
      * @throws InvalidArgumentException с понятной причиной

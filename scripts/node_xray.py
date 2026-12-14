@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import re
+from urllib.parse import quote_plus
 import node_dpi
 
 
@@ -357,6 +358,21 @@ def apply_client(outbound, options, keys):
         # (applyClientSmux), включённый SMUX важнее.
         if advanced['xhttp']['mux'] and not advanced['smux']['enabled']:
             outbound['mux'] = {'enabled': True, 'concurrency': 8, 'xudpConcurrency': 16, 'xudpProxyUDP443': 'allow'}
+
+
+def compact_mask(encoded):
+    """A literal packet may use fewer URI bytes as Base64. Leave the JSON profile intact."""
+    mask = json.loads(encoded)
+    for layer in mask.get('udp', []):
+        for item in layer['settings']['noise']:
+            if item.get('type') not in ('hex', 'str'):
+                continue
+            packet = item['packet']
+            raw = bytes.fromhex(packet) if item['type'] == 'hex' else packet.encode()
+            candidate = base64.b64encode(raw).decode()
+            if len(quote_plus(candidate)) + 3 < len(quote_plus(json.dumps(packet)[1:-1])):
+                item.update(type='base64', packet=candidate)
+    return json.dumps(mask, separators=(',', ':'))
 
 
 def link_parameters(options, keys):

@@ -343,7 +343,15 @@ def core_config(options, host, keys, external=None, warp_outbound=None):
     return result
 
 
-def client_link(options, host, keys):
+# Keep the wire limit aligned with ExitNodeLink::MAX_LENGTH, including the remark.
+LINK_BYTES = 6000
+
+
+class ProfileTooLong(ValueError):
+    pass
+
+
+def client_link(options, host, keys, *, remark=''):
     options, host, keys = settings(options), deployment(host), identity(keys)
     address = endpoint(options, host)
     if ':' in address:
@@ -363,7 +371,15 @@ def client_link(options, host, keys):
     params.update(node_xray.link_parameters(options, keys))
     if transport == 'trojan-grpc':
         params.pop('encryption')
-    return ('trojan://' if transport == 'trojan-grpc' else 'vless://') + keys['uuid'] + '@' + address + ':443?' + urlencode(params)
+    prefix = ('trojan://' if transport == 'trojan-grpc' else 'vless://') + keys['uuid'] + '@' + address + ':443?'
+    suffix = '#' + remark if remark else ''
+    link = prefix + urlencode(params) + suffix
+    if len(link) > LINK_BYTES and 'fm' in params:
+        params['fm'] = node_xray.compact_mask(params['fm'])
+        link = prefix + urlencode(params) + suffix
+    if len(link) > LINK_BYTES:
+        raise ProfileTooLong('encoded profile too long')
+    return link
 
 
 def network(transport):
@@ -418,7 +434,7 @@ def export_profile(options, host, keys, peer=None):
         if not peer['enabled'] or peer['id'] == keys['uuid']:
             raise ValueError('peer is disabled or conflicts with controller')
         keys['uuid'], name = peer['id'], peer['name']
-    link = client_link(options, host, keys) + '#' + name
+    link = client_link(options, host, keys, remark=name)
     result = {'link': link, 'outbound': client_outbound(options, host, keys, name),
               'subscription': base64.b64encode((link + '\n').encode()).decode()}
     channel = peer.get('channel', 'vless') if peer else ('wireguard' if options.get('wireguard', {}).get('active') else 'amnezia' if options.get('amnezia', {}).get('active') else 'vless')

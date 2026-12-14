@@ -35,6 +35,20 @@ nodeProfileReject($wrong, 'SMUX conflicting limits rejected');
 $mask = ['tcp' => [['type' => 'fragment', 'settings' => ['packets' => 'tlshello', 'length' => '100-200', 'delay' => '10-20']]],
     'udp' => [['type' => 'noise', 'settings' => ['reset' => '5-10', 'noise' => [
         ['type' => 'exp', 'packet' => '<b 0102><r 10-20>', 'delay' => '1-2']]]]]];
+foreach ([5999, 6000, 6001] as $limit) {
+    $sized = $base;
+    $sized['link'] .= '#' . str_repeat('x', $limit - strlen($base['link']) - 1);
+    if ($limit <= 6000) nodeProfileCheck(ManagedNodeProfile::parse($sized, 'origin')['port'] === 443, 'Link boundary');
+    else nodeProfileReject($sized, 'Oversized external link rejected');
+}
+$noisy = ['udp'=>[['type'=>'noise','settings'=>['reset'=>'5-10','noise'=>[
+    ['type'=>'str','packet'=>str_repeat('+',1050),'delay'=>'2'],
+    ['type'=>'str','packet'=>str_repeat('+',1050),'delay'=>'3']]]]]];
+$link = ExitNodeLink::withMasks($base['link'].'#node', $noisy);
+$decoded = ExitNodeLink::parse($link)['outbound']['streamSettings']['finalmask'];
+foreach ($decoded['udp'][0]['settings']['noise'] as $packet) {
+    nodeProfileCheck($packet['type'] === 'base64' && base64_decode($packet['packet'],true) === str_repeat('+',1050), 'Compact lossless noise');
+}
 $profile = $base; $profile['outbound']['streamSettings']['finalmask'] = $mask;
 nodeProfileCheck(ManagedNodeProfile::parse($profile, 'origin')['managed_outbound']['streamSettings']['finalmask'] === $mask, 'shared noise expression validation');
 $wrong = $profile; $wrong['outbound']['streamSettings']['finalmask']['udp'][0]['settings']['noise'][0]['packet'] = '<r 99999>';

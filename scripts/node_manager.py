@@ -194,6 +194,10 @@ def operation(request):
         low, high = reality.get('minClientVer'), reality.get('maxClientVer')
         if low and high and tuple(map(int, low.split('.'))) > tuple(map(int, high.split('.'))):
             raise ValueError('inverted Reality version range')
+        for group in ('dpi', 'finalmask'):
+            for item in options.get('xray', {}).get(group, {}).get('noise', {}).get('list', []):
+                if item['type'] == 'base64' and base64.b64encode(base64.b64decode(item['packet'], validate=True)).decode() != item['packet']:
+                    raise ValueError('noncanonical noise packet')
     result = {'operation': name, 'value': value}
     if 'generation' in request:
         if not isinstance(request['generation'], str) or not state.GENERATION.fullmatch(request['generation']):
@@ -206,6 +210,8 @@ FAILURE_STAGES = ('warp', 'compile', 'core_test', 'firewall', 'start', 'warp_reg
 
 
 def failure_reason(error, stage):
+    if isinstance(error, config.ProfileTooLong):
+        return 'profile_too_long'
     if isinstance(error, ValueError) and str(error) in ('snapshot exceeds size limit', 'compiled destination policy too large'):
         return 'config_too_large'
     return stage if stage in FAILURE_STAGES else 'unexpected'

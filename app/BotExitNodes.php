@@ -3717,6 +3717,10 @@ AWK;
         // Карточка с длинной ссылкой (ML-KEM вместе с ML-DSA) превышала лимит
         // сообщения, и URI оказывался разрезан (аудит 07.12.2026, E05).
         $long = mb_strlen($link) > self::EXIT_RELAY_CARD_LINK_MAX;
+        if (strlen($link) > ExitNodeLink::MAX_LENGTH) {
+            $text[] = $this->t('⚠️ Ссылка превышает 6000 байт. До импорта на основном сервере уменьшите пакеты UDP noise в DPI клиента.',
+                '⚠️ The link exceeds 6000 bytes. Reduce UDP noise packets in Client DPI before importing on the main server.');
+        }
         $text[] = $link === '' ? $this->t('Ссылку не выдать: текущий транспорт Xray её не поддерживает.', 'No link: the current Xray transport does not support it.')
             : ($long ? $this->t('Ссылка для основного сервера (Xray → Узлы выхода → «Добавить узел») длиннее сообщения Telegram (', 'The link for the main server (Xray → Exit nodes → Add node) is longer than a Telegram message (')
                 . mb_strlen($link) . $this->t(' символов): получите её файлом кнопкой ниже или используйте подписку.', ' characters): get it as a file with the button below or use the subscription.')

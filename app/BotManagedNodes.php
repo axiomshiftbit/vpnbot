@@ -614,6 +614,8 @@ trait BotManagedNodes
         $what = match (($node['error'] ?? '') === 'probe_failed' ? 'probe_failed' : (string) ($node['error_reason'] ?? '')) {
             'probe_failed' => $this->t('нода применила изменение, но проверка трафика через неё не прошла. Нода сама возвращается к прежним настройкам',
                 'the node applied the change, but the traffic check through it failed. The node returns to its previous settings by itself'),
+            'profile_too_long' => $this->t('ссылка профиля превышает 6000 байт. Уменьшите пакеты UDP noise в разделе «DPI клиента»',
+                'the profile link exceeds 6000 bytes. Reduce the UDP noise packets in Client DPI'),
             'config_too_large' => $this->t('конфигурация ядра получилась больше лимита ноды. Уменьшите списки «Блокировка» и WARP',
                 'the core configuration exceeds the node limit. Make the Block and WARP lists smaller'),
             'warp' => $this->t('нода не получила профиль WARP: Cloudflare не ответил или порт закрыт. Попробуйте другой порт в «🌐 WARP»',

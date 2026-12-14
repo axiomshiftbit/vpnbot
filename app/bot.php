@@ -27787,10 +27787,11 @@ DNS-over-HTTPS with IP:
                 // fm — FinalMask клиента по стандарту ссылок XTLS (Xray 26.3.27+):
                 // те же маски DPI, что в JSON-профиле (applyDpiFragment()).
                 // Формат freedom в ссылку не переносится: у неё нет такого поля.
-                if (($masks = $this->clientFinalmask($pac)) !== null) {
-                    $link = substr_replace($link, '&fm=' . rawurlencode(json_encode($masks, JSON_UNESCAPED_SLASHES)), strrpos($link, '#'), 0);
+                $link = $this->exitRelayEndpoint($link, $c['inbounds'][0]['settings']['clients'][$i], $pac);
+                if ($link !== '' && ($masks = $this->clientFinalmask($pac)) !== null) {
+                    $link = ExitNodeLink::withMasks($link, $masks);
                 }
-                return $this->exitRelayEndpoint($link, $c['inbounds'][0]['settings']['clients'][$i], $pac);
+                return $link;
 
         }
     }

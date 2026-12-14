@@ -130,6 +130,43 @@ class NodeXray(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config.settings(OPTIONS | {'xray': {'block_torrent': True, 'sniffing': sniffing}})
 
+    def test_link_budget_preserves_noise_bytes_and_rejects_oversize(self):
+        import json
+        from urllib.parse import parse_qs, urlsplit
+        packets = [{'type': 'hex', 'packet': '01'*900, 'delay':'2'}]
+        options = OPTIONS | {'xray': {'encryption': {'auth':'mlkem768'}, 'reality': {'mldsa':True},
+                                      'dpi': {'noise': {'enabled':True, 'list':packets}}}}
+        keys = KEYS | {'encryption': encryption('mlkem768'), 'mldsa': {'seed': raw(32), 'verify': raw(1952)}}
+        profile = config.export_profile(options, HOST, keys)
+        self.assertLessEqual(len(profile['link']), 6000)
+        fm = json.loads(parse_qs(urlsplit(profile['link']).query)['fm'][0])
+        item = fm['udp'][0]['settings']['noise'][0]
+        self.assertEqual(item['type'], 'base64')
+        self.assertEqual(base64.b64decode(item['packet'], validate=True), bytes.fromhex('01'*900))
+        self.assertEqual(profile['outbound']['streamSettings']['finalmask']['udp'][0]['settings']['noise'], packets)
+        packets.extend([{'type':'str', 'packet':'z'*1400, 'delay':'3'}]*3)
+        with self.assertRaisesRegex(ValueError, 'profile too long'):
+            config.export_profile(options, HOST, keys)
+
+    def test_link_budget_includes_longest_enabled_peer_before_prepare(self):
+        from unittest.mock import Mock
+        from node_runtime import Runtime
+        from node_manager import failure_reason
+        packets = [{'type': 'str', 'packet': 'a'*1400, 'delay': '1'} for _ in range(4)]
+        options = OPTIONS | {'xray': {'dpi': {'noise': {'enabled': True, 'list': packets}}}}
+        packets[-1]['packet'] = 'a'*500
+        delta = config.LINK_BYTES - len(config.client_link(options, HOST, KEYS, remark='node'))
+        packets[-1]['packet'] += 'a'*delta
+        self.assertEqual(len(config.export_profile(options, HOST, KEYS)['link']), config.LINK_BYTES)
+        store = Mock()
+        store.load.return_value = {'options': options, 'identity': KEYS, 'peers': [{'name': 'a'*40, 'enabled': True}]}
+        runtime = Runtime(store, HOST)
+        runtime.prepare = Mock()
+        with self.assertRaises(config.ProfileTooLong) as error:
+            runtime.validate('candidate')
+        runtime.prepare.assert_not_called()
+        self.assertEqual(failure_reason(error.exception, 'compile'), 'profile_too_long')
+
     def test_own_server_name_requires_cover(self):
         from node_manager import operation
         options = OPTIONS | {'domain': 'node.example.test', 'domain_aliases': ['alias.example.test']}
@@ -138,6 +175,16 @@ class NodeXray(unittest.TestCase):
             with self.assertRaises(ValueError):
                 operation({'operation': 'configure', 'value': value})
             operation({'operation': 'configure', 'value': value | {'cover': True}})
+
+    def test_noise_base64_has_one_wire_encoding(self):
+        from node_manager import operation
+        for group in ['dpi', 'finalmask']:
+            packet = {'type':'base64', 'packet':'YR==', 'delay':'2'}
+            options = OPTIONS | {'xray': {group: {'noise': {'enabled':True, 'list':[packet]}}}}
+            with self.assertRaises(ValueError):
+                operation({'operation':'configure', 'value':options})
+            packet['packet'] = 'YQ=='
+            operation({'operation':'configure', 'value':options})
 
     def test_bounded_noise_expressions_and_packet_sizes(self):
         options = OPTIONS | {'xray': {'finalmask': {'noise': {'enabled': True, 'list': [

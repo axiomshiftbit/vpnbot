@@ -502,10 +502,14 @@ class Runtime:
                 '--entrypoint', '/usr/sbin/nginx', value['images']['ng'], '-e', 'stderr']
 
     def validate(self, generation):
-        smux = self.store.load(generation)['options'].get('xray', {}).get('smux', {})
+        value = self.store.load(generation)
+        smux = value['options'].get('xray', {}).get('smux', {})
         if smux.get('enabled') and smux.get('brutal', {}).get('enabled') and brutal_available() is False:
             self.stage = 'brutal'
             raise ValueError('TCP Brutal unavailable')
+        # Every account uses a fixed-width UUID and the same link parameters.
+        names = ['node'] + [peer['name'] for peer in value['peers'] if peer['enabled']]
+        config.client_link(value['options'], self.host, value['identity'], remark=max(names, key=len))
         self.prepare(generation)
         # Manager.apply validates and then activates the same generation: prepare once.
         self.prepared = generation

@@ -67,6 +67,8 @@ def noise(options):
                 body = bytes.fromhex(packet)
             elif kind == 'base64':
                 body = base64.b64decode(packet, validate=True)
+                # Older snapshots may have non-zero padding bits. Preserve their bytes.
+                packet = base64.b64encode(body).decode()
             else:
                 raise ValueError('unsupported noise packet')
             if not 1 <= len(body) <= 1400:

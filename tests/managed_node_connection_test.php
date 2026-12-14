@@ -59,4 +59,9 @@ $b->saveManagedNodeField('27.0.0', $id, 'xray.reality.minClientVer');
 $before = $b->pacState;
 $b->saveManagedNodeField('26.0.0', $id, 'xray.reality.maxClientVer');
 if ($b->pacState !== $before) throw new RuntimeException('Inverted versions saved to draft');
+foreach (['dpi','finalmask'] as $group) {
+    $before = $b->pacState;
+    $b->saveManagedNodeField('[{"type":"base64","packet":"YR==","delay":"1"}]', $id, "xray.$group.noise.list");
+    if ($b->pacState !== $before) throw new RuntimeException('Noncanonical noise saved');
+}
 echo "PASS connection capabilities and draft checks\n";

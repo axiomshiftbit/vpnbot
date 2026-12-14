@@ -418,6 +418,9 @@ trait BotManagedNodeMenus
                 $group = 'reality';
                 return;
             }
+            if (in_array($path, ['xray.dpi.noise.list', 'xray.finalmask.noise.list'], true)) {
+                XrayNoise::settings([], $value);
+            }
             if (in_array($path, ['xray.reality.minClientVer','xray.reality.maxClientVer'], true)) {
                 $r = $draft['xray']['reality'];
                 if (($value !== '' && (!self::realityClientVersionValid($value) || substr_count($value, '.') !== 2))
