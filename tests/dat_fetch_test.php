@@ -36,8 +36,11 @@ mkdir("$root/dat", 0700);
 $failures = [];
 try {
     $key = openssl_pkey_new(['private_key_bits' => 2048]);
-    $csr = openssl_csr_new(['commonName' => 'audit.example.test'], $key);
-    $cert = openssl_csr_sign($csr, null, $key, 1);
+    // Имя HTTPS-стенда должно быть в SAN. cURL проверяет его даже при доверенном CA.
+    file_put_contents("$root/openssl.cnf", "[req]\ndistinguished_name=dn\n[dn]\n[ext]\nsubjectAltName=DNS:audit.example.test\n");
+    $options = ['config' => "$root/openssl.cnf", 'x509_extensions' => 'ext', 'digest_alg' => 'sha256'];
+    $csr = openssl_csr_new(['commonName' => 'audit.example.test'], $key, $options);
+    $cert = openssl_csr_sign($csr, null, $key, 1, $options, 1);
     openssl_x509_export($cert, $public);
     openssl_pkey_export($key, $private);
     file_put_contents("$root/cert.pem", $public);
@@ -56,6 +59,7 @@ try {
             stream_set_timeout($connection, 3);
             $request = '';
             while (($line = fgets($connection)) !== false && trim($line) !== '') $request .= $line;
+            if (!str_starts_with($request, 'GET /list.dat HTTP/')) exit(2);
             $body = in_array($scenario, ['empty', 'not-modified'], true) ? '' : ($scenario === 'http-error' ? 'nope' : $big);
             $length = strlen($body) + ($scenario === 'truncated' ? 1000 : 0);
             $code = ['not-modified' => '304 Not Modified', 'http-error' => '503 Unavailable', 'redirect-private' => '302 Found'][$scenario] ?? '200 OK';
@@ -82,7 +86,7 @@ try {
         $code = proc_close($process);
         pcntl_waitpid($pid, $status);
         $r = json_decode($out, true) ?: [];
-        $ok = $code === 0 && $error === '' && ($r['left'] ?? null) === [];
+        $ok = pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0 && $code === 0 && $error === '' && ($r['left'] ?? null) === [];
         if (in_array($scenario, ['complete', 'env-proxy'], true)) {
             // Тело целиком в файле, вне памяти процесса: лимит 64 МБ при теле в 24 МБ.
             $ok = $ok && !empty($r['ok']) && ($r['size'] ?? 0) === strlen($big) && ($r['sha'] ?? '') === hash('sha256', $big)

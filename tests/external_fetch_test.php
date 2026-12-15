@@ -20,8 +20,12 @@ $root=sys_get_temp_dir().'/vpnbot-ext-fetch-'.bin2hex(random_bytes(6));mkdir($ro
 $failures=[];
 try {
     $key=openssl_pkey_new(['private_key_bits'=>2048]);
-    $csr=openssl_csr_new(['commonName'=>'audit.example.test'],$key);
-    $cert=openssl_csr_sign($csr,null,$key,1);openssl_x509_export($cert,$public);openssl_pkey_export($key,$private);
+    // Имя HTTPS-стенда должно быть в SAN. cURL проверяет его даже при доверенном CA.
+    file_put_contents("$root/openssl.cnf", "[req]\ndistinguished_name=dn\n[dn]\n[ext]\nsubjectAltName=DNS:audit.example.test\n");
+    $options = ['config' => "$root/openssl.cnf", 'x509_extensions' => 'ext', 'digest_alg' => 'sha256'];
+    $csr = openssl_csr_new(['commonName' => 'audit.example.test'], $key, $options);
+    $cert = openssl_csr_sign($csr, null, $key, 1, $options, 1);
+    openssl_x509_export($cert,$public);openssl_pkey_export($key,$private);
     file_put_contents("$root/cert.pem",$public);file_put_contents("$root/key.pem",$private);chmod("$root/key.pem",0600);
     $context=stream_context_create(['ssl'=>['local_cert'=>"$root/cert.pem",'local_pk'=>"$root/key.pem",'verify_peer'=>false]]);
     $node='vless://11111111-2222-4333-8444-555555555555@vpn.example:443?security=tls#test';
