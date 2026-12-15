@@ -266,6 +266,9 @@ try:
     run(['ip','link','set','br-vpnbot0','up'])
     run(['ip','address','add','10.10.0.1/24','dev','br-vpnbot0'])
     good=peer('v-good','br-vpnbot0'); bad=peer('v-bad','br-vpnbot0')
+    # Присоединение порта может сменить MAC моста. Читаем его после всех veth.
+    telemt=peer('v-telemt','br-vpnbot0')
+    masque=peer('v-masque','br-vpnbot0')
     bridge_mac=json.loads(run(['ip','-j','link','show','br-vpnbot0']))[0]['address']
     for x in range(2,30):
         run(['ip','neigh','replace','10.10.0.'+str(x),'lladdr',bad['mac'] if x==6 else good['mac'],'nud','permanent','dev','br-vpnbot0'])
@@ -466,7 +469,14 @@ try:
     check('main-without-origin-spoof-control',bad,'10.10.0.7','10.10.0.8',2375,expected=True,dmac=good['mac'])
     origin=importlib.import_module('container_origin_guard')
     endpoints=[dict(bridge='br-vpnbot0',host=e['host'],index=e['index'],mac=e['mac'],ipv4=ips,ipv6=[],routed=[]) for e,ips in [(good,['10.10.0.7']),(bad,['10.10.0.6'])]]
+    for e,ip in [(telemt,'10.10.0.20'),(masque,'10.10.0.27')]:
+        endpoints.append(dict(bridge='br-vpnbot0',host=e['host'],index=e['index'],mac=e['mac'],ipv4=[ip],ipv6=[],routed=[]))
     nft(origin.render(['br-vpnbot0'],endpoints))
+    for port in (8081,8082,8090,22):
+        check('main-origin-telemt-host-'+str(port),telemt,'10.10.0.20','10.10.0.1',port,expected=port==8081,dmac=bridge_mac)
+    check('main-origin-telemt-host-udp',telemt,'10.10.0.20','10.10.0.1',8081,'udp',dmac=bridge_mac)
+    check('main-origin-other-decoy',bad,'10.10.0.6','10.10.0.1',8081,dmac=bridge_mac)
+    check('main-origin-masque-no-internal-tls',masque,'10.10.0.27','10.10.0.2',10443,dmac=good['mac'])
     check('main-origin-source-spoof-block',bad,'10.10.0.7','10.10.0.8',2375,dmac=good['mac'])
     check('main-origin-mac-spoof-block',bad,'10.10.0.7','10.10.0.8',2375,dmac=good['mac'],smac=good['mac'])
     check('main-origin-valid-php-allow',good,'10.10.0.7','10.10.0.8',2375,expected=True,dmac=bad['mac'])

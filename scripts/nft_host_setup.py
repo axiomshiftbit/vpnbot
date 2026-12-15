@@ -164,6 +164,38 @@ def remove_legacy_client_access(text):
     return text[:start] + ''.join(line for line in lines if line.strip() not in old) + text[stop:]
 
 
+SOCKS_RULE = 'iifname "br-vpnbot0" ip saddr { $PHP_IP, $SERVICE_IP } ip daddr 10.10.0.1 tcp dport 10890 counter accept'
+DECOY_RULE = 'iifname "br-vpnbot0" ip saddr $TELEMT_IP ip daddr 10.10.0.1 tcp dport 8081 counter accept'
+
+
+def allow_telemt_decoy(text):
+    # Свой сайт-приманка TeleMT на хосте: только шлюз и порт 8081, сразу после
+    # закрытого SOCKS. Профили без этого якоря или без TELEMT_IP не меняются.
+    if SOCKS_RULE not in text or not re.search(r'(?m)^\s*define TELEMT_IP\s*=', text):
+        return text
+    try:
+        table, end = block(text, r'^\s*table\s+ip\s+filter\s*\{')
+        start, stop = block(text[table:end], r'^\s*chain\s+input\s*\{')
+    except ValueError:
+        return text
+    start, stop = table + start, table + stop
+    lines = text[start:stop].splitlines(keepends=True)
+    anchors = [i for i, line in enumerate(lines) if line.strip() == SOCKS_RULE]
+    if len(anchors) != 1 or any(line.strip() == DECOY_RULE for line in lines):
+        return text
+    line = lines[anchors[0]]
+    lines.insert(anchors[0] + 1, line[:len(line) - len(line.lstrip())] + DECOY_RULE + '\n')
+    return text[:start] + ''.join(lines) + text[stop:]
+
+
+def legacy_access(text):
+    """Categories of legacy VPN-to-host access the next render removes."""
+    after = set(remove_legacy_client_access(text).splitlines())
+    removed = [line for line in text.splitlines() if line not in after]
+    names = [('SSH', '$SSH_PORT'), ('DNS', 'dport 53'), ('ICMP', 'icmp')]
+    return [name for name, marker in names if any(marker in line for line in removed)]
+
+
 def render(text, host, mode):
     """Update installer bindings and retire legacy VPN allowances."""
     node = '# VPNBOT_MANAGED_NODE_HOST' in text.splitlines()
@@ -174,7 +206,7 @@ def render(text, host, mode):
         raise ValueError('Invalid interface')
     text = sets.prepare(text)
     if node: text = node_fields(text)
-    else: text = remove_legacy_client_access(text)
+    else: text = allow_telemt_decoy(remove_legacy_client_access(text))
     addresses = {v: public(host['public'+str(v)], v) if host.get('public'+str(v)) else '' for v in (4, 6)}
     defines = list(re.finditer(r'(?m)^(\s*define PUBLIC_IP\s*=\s*)([^\s;#]+)', text))
     if len(defines) > 1: raise ValueError('Ambiguous public IPv4')
@@ -428,6 +460,7 @@ def ensure(path, host, mode, check=False):
         raise ValueError('A regular root-owned /etc/nftables.conf is required')
     before = path.read_text()
     after = render(before, host, mode)
+    legacy = [] if mode == 'node' else legacy_access(sets.prepare(before))
     candidate = profile_rules(compile_rules(after), after)
     live = json.loads(run(['nft', '-j', 'list', 'ruleset']))
     try:
@@ -441,7 +474,16 @@ def ensure(path, host, mode, check=False):
     change, reverse = delta(original, candidate, live)
     if not change['nftables'] and before == after: return False
     run(['nft', '-j', '-c', '-f', '-'], json.dumps(change))
-    if check: return True
+    def warn_legacy():
+        if not legacy: return
+        # Только после успешной проверки или применения, без адресов.
+        print('[WARNING] nftables: ' + ('будут сняты' if check else 'сняты') + ' прежние разрешения VPN-клиентам к хосту ('
+              + ', '.join(legacy) + '). Через VPN эти службы хоста недоступны.'
+              + (' Подключайтесь по SSH через внешний адрес сервера.' if 'SSH' in legacy else ''))
+
+    if check:
+        warn_legacy()
+        return True
     permissions = path.stat().st_mode & 0o777
     backup = path.with_name(path.name+'.before-vpnbot-setup')
     sets.trusted(backup)
@@ -467,6 +509,7 @@ def ensure(path, host, mode, check=False):
         if settled: os.write(watcher, b'1')
         os.close(watcher)
         os.waitpid(child, 0)
+    warn_legacy()
     return True
 
 

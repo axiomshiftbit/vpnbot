@@ -125,6 +125,39 @@ class HostFirewallTest(unittest.TestCase):
         for rule in old: self.assertNotIn(rule, template)
         self.assertIn(keep[0], template)
 
+    def test_installed_profile_gains_only_the_telemt_decoy_port(self):
+        socks = 'iifname "br-vpnbot0" ip saddr { $PHP_IP, $SERVICE_IP } ip daddr 10.10.0.1 tcp dport 10890 counter accept'
+        decoy = 'iifname "br-vpnbot0" ip saddr $TELEMT_IP ip daddr 10.10.0.1 tcp dport 8081 counter accept'
+        tail = ['iifname != $WAN ip saddr @docker_nets counter drop', 'iifname != $WAN ip saddr @vpn_clients counter drop']
+        profile = FULL.replace('define PUBLIC_IP', 'define TELEMT_IP = 192.0.2.20\ndefine PUBLIC_IP')
+        profile = profile.replace('policy drop;', 'policy drop;\n        ' + '\n        '.join([socks] + tail), 1)
+        result = nft.render(profile, HOST, 'full')
+        lines = [line.strip() for line in result.splitlines()]
+        self.assertEqual(lines.index(socks) + 1, lines.index(decoy))
+        self.assertLess(lines.index(decoy), lines.index(tail[0]))
+        self.assertIn('        ' + decoy + '\n', result)
+        self.assertEqual(result, nft.render(result, HOST, 'full'))
+        self.assertEqual(1, result.count(decoy))
+        # Без якоря, без TELEMT_IP или без цепочки input профиль не меняется.
+        for custom in (profile.replace(socks, '# ' + socks), profile.replace('define TELEMT_IP = 192.0.2.20\n', ''),
+                       FULL.replace('define PUBLIC_IP', 'define TELEMT_IP = 192.0.2.20\ndefine PUBLIC_IP') + '# ' + socks + '\n'):
+            self.assertNotIn(decoy, nft.render(custom, HOST, 'full'))
+        template = (Path(__file__).resolve().parents[1] / 'nftables/nftables.conf').read_text()
+        self.assertEqual(1, template.count(decoy))
+        self.assertEqual(template, nft.allow_telemt_decoy(template))
+        lines = [line.strip() for line in template.splitlines()]
+        self.assertEqual(lines.index(socks) + 2, lines.index(decoy))
+
+    def test_legacy_access_removal_is_reported_without_addresses(self):
+        old = ['iifname != $WAN ip saddr @vpn_clients tcp dport $SSH_PORT counter accept',
+               'iifname != $WAN ip saddr @docker_nets udp dport 53 counter accept',
+               'iifname != $WAN ip saddr @docker_nets counter drop', 'iifname != $WAN ip saddr @vpn_clients counter drop']
+        profile = FULL.replace('policy drop;', 'policy drop;\n' + '\n'.join(old), 1)
+        self.assertEqual(['SSH', 'DNS'], nft.legacy_access(profile))
+        self.assertEqual([], nft.legacy_access(nft.render(profile, HOST, 'full')))
+        template = (Path(__file__).resolve().parents[1] / 'nftables/nftables.conf').read_text()
+        self.assertEqual([], nft.legacy_access(template))
+
     def test_full_addresses_keep_trust_and_no_public_ingress(self):
         out = nft.render(FULL, HOST, 'full')
         self.assertIn('define PUBLIC_IP = 11.77.0.4', out)
