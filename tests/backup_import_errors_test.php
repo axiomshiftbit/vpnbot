@@ -29,6 +29,9 @@ class BackupWriteErrorBot extends BackupErrorBot {
     public array $commands = [];
     public array $updates = [];
     public int $writeAttempts = 0;
+    public bool $lostStopAck = false;
+    public bool $lostFirstAck = false;
+    public string $adState = 'VPNBOT_AD_ON';
     protected function backupWriteInPlace(string $path, string $body): bool {
         if (++$this->writeAttempts === 1) return false;
         return parent::backupWriteInPlace($path, $body);
@@ -39,10 +42,14 @@ class BackupWriteErrorBot extends BackupErrorBot {
         $this->commands[] = $container . ':' . $action; return true;
     }
     public function ssh($cmd, $service='wg', $wait=true, $log='/dev/null') {
-        if (str_contains($cmd,'VPNBOT_AD_STOPPED')) { $this->commands[]='wait-ad'; return 'VPNBOT_AD_STOPPED'; }
+        if (str_contains($cmd,'VPNBOT_AD_ON')) return $this->adState;
+        if (str_contains($cmd,'VPNBOT_AD_STOPPED')) { $this->commands[]='wait-ad'; return $this->lostStopAck ? '' : 'VPNBOT_AD_STOPPED'; }
         $this->commands[]=$cmd; return '';
     }
-    public function stopAd() { $this->commands[]='stop-ad'; }
+    public function stopAd() {
+        $this->commands[]='stop-ad';
+        if ($this->lostFirstAck) throw new RuntimeException('lost stop response');
+    }
     public function startAd() { $this->commands[]='start-ad'; }
     public function verifyBackupServices(array $json): array { return []; }
 }
@@ -130,6 +137,19 @@ try {
         $b->reply();
         backupCheck($b->deleted === [20], 'Документ бэкапа остаётся в чате при успехе и отказе');
         backupCheck(count($b->messages) === ($fail ? 1 : 0), 'reply сообщает об отказе ровно один раз');
+    }
+    $b = new BackupWriteErrorBot($root, $i);
+    $b->lostStopAck = true;
+    file_put_contents("$root/upload.json",json_encode(['ad'=>['test'=>'synthetic']]));
+    backupCheck($b->importFile()===false && !$b->writeAttempts, 'Без подтверждения остановки файл не трогаем');
+    backupCheck($b->commands===['stop-ad','wait-ad','start-ad'], 'После потери ответа возвращаем управление службой');
+    $b = new BackupWriteErrorBot($root, $i);
+    $b->lostFirstAck = true;
+    backupCheck(!$b->importFile() && !$b->writeAttempts && $b->commands===['stop-ad','start-ad'], 'Потеря первого ответа stop');
+    foreach (['VPNBOT_AD_OFF'=>1, ''=>0] as $state=>$writes) {
+        $b = new BackupWriteErrorBot($root, $i);
+        $b->adState = $state;
+        backupCheck(!$b->importFile() && $b->writeAttempts===$writes && !$b->commands, 'Не включаем выключенный или непроверенный AdGuard');
     }
     foreach (['ss','sl','ad'] as $section) {
         $b = new BackupWriteErrorBot($root, $i);

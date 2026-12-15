@@ -37,7 +37,15 @@ $policy=['clients'=>[$target],'groups'=>['aaaaaaaaaa'],'actions'=>['create','pau
 AdminAccess::setPolicy($root.'/config.php','101','202',$policy);
 $b->press(202,'/op view '.$target); scopeCheck(str_contains(end($b->messages)['text'],'Alpha'),'Assigned client visible');
 $b->press(303,'/op view '.$target); scopeCheck(!str_contains(end($b->messages)['text'],'Alpha'),'Separate operator does not see client summary');
-$b->press(202,'/op pause '.$target);$ok=$b->review(); $b->press(202,$ok); scopeCheck(!$store->read()['users'][$id]['enabled'] && $store->read()['users'][$other]['enabled'],'Only the selected access is paused');
+$b->press(202,'/op pause '.$target);
+$old=$b->review();
+$cancel=end($b->messages)['button'][1][0]['callback_data'];
+$b->press(202,$cancel);
+$b->press(202,$old);
+scopeCheck($store->read()['users'][$id]['enabled'],'Cancelled action cannot be applied');
+$b->press(202,'/op pause '.$target);
+$cancel=end($b->messages)['button'][1][0]['callback_data'];
+$b->press(202,'/op pause '.$target);$ok=$b->review();$b->press(202,$cancel); $b->press(202,$ok); scopeCheck(!$store->read()['users'][$id]['enabled'] && $store->read()['users'][$other]['enabled'],'Only the selected access is paused');
 $b->press(202,'/op resume '.$target);$stale=$b->review();AdminAccess::setPolicy($root.'/config.php','101','202',[]);$b->press(202,$stale);
 scopeCheck(!$store->read()['users'][$id]['enabled'],'Revocation between preview and confirmation denies the pending change');
 AdminAccess::setPolicy($root.'/config.php','101','202',$policy); $b->press(202,'/op resume '.$target);$b->press(202,$b->review());
@@ -51,6 +59,11 @@ scopeCheck($sent[0]==='707' && str_starts_with($claim,'/opclaim ') && !str_conta
 $b->press(707,$claim);$n=count($b->direct);scopeCheck(end($b->direct)[0]==='707' && str_contains(end($b->direct)[2],'PUBLIC_FIXTURE_FOR_OWN_RECIPIENT'),'One-time personal delivery');
 $b->press(707,$claim);scopeCheck(count($b->direct)===$n,'Consumed invitation stays used');
 $created = array_key_first($b->pacData['operator_places']);
+$store->edit(explode('.', $created)[1], 'expires',time()-1);
+$b->press(202,'/op view '.$created);
+scopeCheck(str_contains(end($b->messages)['text'],'Срок истёк'), 'expired place shown as expired');
+$b->press(202,'/op create template.guest');$b->replyText(202,end($b->messages)['id'],'Over');$b->press(202,$b->review());
+scopeCheck(count($store->read()['users'])===3,'expired place reserved until removal');
 $store->edit(explode('.', $created)[1], 'delete');
 $policy['actions'] = ['create'];
 AdminAccess::setPolicy($root.'/config.php', '101', '202', $policy);
@@ -59,6 +72,9 @@ $b->press(202, '/op create template.guest'); $b->replyText(202, end($b->messages
 $retry=end($b->messages)['button'][0][0]['callback_data']??'';
 scopeCheck(count($store->read()['users']) === 3 && str_starts_with($retry, '/op retry '), 'Released seat can be reused and failed delivery is recoverable');
 $pendingTarget = substr($retry, strlen('/op retry '));
+$b->press(202,'/op');
+$listed=array_column(array_merge(...end($b->messages)['button']),'callback_data');
+scopeCheck(!in_array('/op view '.$created,$listed,true) && in_array('/op view '.$pendingTarget,$listed,true),'hide stale assignment after replacement');
 $deadline = time() + 75;
 $b->pacData['operator_pending_delivery']['202'][$pendingTarget]['expires'] = $deadline;
 $b->reachable=true; $b->press(202,$retry); $latest=end($b->direct); $claim=$latest[1][0][0]['callback_data']??'';

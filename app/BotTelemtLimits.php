@@ -141,7 +141,8 @@ trait BotTelemtLimits
                 // Календарь TeleMT 3.5.15+ в той же записи: ядро с периодами не
                 // запускается на неверном состоянии, поэтому ловим это заранее.
                 || (array_key_exists('quota_period', $row) && !in_array($row['quota_period'], self::TELEMT_QUOTA_PERIODS, true))
-                || !is_int($row['period_cursor_epoch_secs'] ?? 0) || ($row['period_cursor_epoch_secs'] ?? 0) < 0) {
+                || (array_key_exists('period_cursor_epoch_secs', $row)
+                    && (!is_int($row['period_cursor_epoch_secs']) || $row['period_cursor_epoch_secs'] < 0))) {
                 throw new RuntimeException($this->i18n('telemt limits state error'));
             }
         }
@@ -203,27 +204,85 @@ trait BotTelemtLimits
         });
     }
 
+    private function withTelemtWrite(callable $fn): void
+    {
+        $done = $this->withLock('telemt', static function () use ($fn) {
+            $fn();
+            return true;
+        }, 30, false);
+        if (!$done) throw new RuntimeException($this->t('Не удалось заблокировать TeleMT', 'Could not lock TeleMT'));
+    }
+
     public function telemtQuotaRestore(?array $state, array $conf): void
     {
-        $this->withLock('telemt', function () use ($state, $conf) {
-            if ($state !== null) $this->telemtValidateQuotaState($state, $conf);
-            if ($this->protocolModuleEnabled('telemt')) {
-                $this->telemtWriteServiceState(false);
-                $this->telemtStop();
+        $this->withTelemtWrite(function () use ($state, $conf) {
+            $state ??= ['last_reset_epoch_secs' => 0, 'users' => []];
+            if (empty($conf['telemt_users'])) $state['users'] = [];
+            $this->telemtValidateQuotaState($state, $conf);
+            $enabled = $this->protocolModuleEnabled('telemt');
+            $consistent = true;
+            try {
+                if ($enabled) {
+                    $this->telemtWriteServiceState(false);
+                    $this->telemtStop();
+                }
+                // Keep the final counters from stop, not a stale pre-stop snapshot.
+                $done = $this->withLock('telemtactivity', function () use ($state, $conf, &$consistent) {
+                    $before = $this->getPacConf();
+                    $usage = $this->telemtQuotaRead([]);
+                    $journal = $this->getTelemtActivity();
+                    $next = $this->restoredTelemtActivity($journal, $before, $conf);
+                    $consistent = $committed = false;
+                    try {
+                        $this->telemtQuotaWrite($state);
+                        if ($journal !== $next && !$this->setTelemtActivity($next)) {
+                            throw new RuntimeException($this->t('Не удалось сохранить журнал TeleMT', 'Could not save the TeleMT log'));
+                        }
+                        $saved = $this->withLock('pac', function () use ($conf, &$committed) {
+                            $current = $this->getPacConf();
+                            $target = $this->preserveBackupSettings($conf, $current);
+                            // После rename() может отказать fsync каталога. В этом случае
+                            // PAC уже новый, откатывать только расход и журнал нельзя.
+                            try { return $this->setPacConf($target); }
+                            finally {
+                                $committed = null;
+                                $committed = $current !== $this->getPacConf();
+                            }
+                        }, 20, false);
+                        if (!$saved) throw new RuntimeException($this->t('Не удалось сохранить настройки', 'Could not save the settings'));
+                    } catch (Throwable $error) {
+                        if ($committed !== false) {
+                            $consistent = $committed === true;
+                            throw $error;
+                        }
+                        if ($this->telemtQuotaRead([]) !== $usage) $this->telemtQuotaWrite($usage);
+                        if ($this->getTelemtActivity() !== $journal && !$this->setTelemtActivity($journal)) {
+                            throw new RuntimeException('TeleMT activity rollback failed', 0, $error);
+                        }
+                        $consistent = true;
+                        throw $error;
+                    }
+                    $consistent = true;
+                    return true;
+                }, 5, false);
+                if (!$done) throw new RuntimeException($this->t('Не удалось заблокировать журнал TeleMT', 'Could not lock TeleMT activity'));
+            } catch (Throwable $error) {
+                if ($enabled && $consistent) $this->telemtMarkApplyPending();
+                if (!$consistent) {
+                    @unlink($this->telemtApplyPendingPath());
+                    @unlink($this->telemtApplyPendingLegacyPath());
+                    throw new RuntimeException($this->t('Не удалось откатить данные TeleMT. Требуется восстановление.', 'TeleMT rollback failed. Restore is required.'), 0, $error);
+                }
+                throw $error;
             }
-            if ($state !== null) $this->telemtQuotaWrite($state);
-            $this->telemtActivityRestoreScope($this->getPacConf(), $conf);
-            $this->telemtSave(function (&$current) use ($conf) {
-                $current = $this->preserveBackupSettings($conf, $current);
-            });
-            $this->applyTelemt();
+            $this->restartTelemtLocked();
         });
     }
 
     public function telemtChangeLimit(string $name, string $field, int|string|array $value, string $fingerprint): void
     {
         if (!$this->admin) return;
-        $this->withLock('telemt', function () use ($name, $field, $value, $fingerprint) {
+        $this->withTelemtWrite(function () use ($name, $field, $value, $fingerprint) {
             if (!in_array($field, ['quota', 'ips', 'reset', 'period', 'deny'], true)) throw new LogicException('TeleMT limit field');
             if (($field === 'period') !== is_string($value) || ($field === 'period' && !in_array($value, ['', ...self::TELEMT_QUOTA_PERIODS], true))
                 || ($field === 'deny') !== is_array($value)) {
@@ -374,6 +433,10 @@ trait BotTelemtLimits
             if (!empty($usage['last_reset_epoch_secs'])) $text[] = $this->i18n('telemt limits since') . ': ' . gmdate('Y-m-d H:i:s', $usage['last_reset_epoch_secs']) . ' UTC';
             if (($usage['used_bytes'] ?? 0) >= $quota) $text[] = $this->i18n('telemt limits exhausted');
             $period = $limits['period'] ?? '';
+            if ($period !== '' && !$this->telemtVersionAtLeast(self::TELEMT_QUOTA_PERIOD_MIN)) {
+                $text[] = '⚠️ ' . $this->i18n('telemt limits period need core');
+                $period = '';
+            }
             $line = $this->i18n('telemt limits period') . ': ' . ($period === '' ? $this->i18n('off') : $this->i18n('telemt limits period ' . $period));
             $state = $live ? (string) ($usage['quota_schedule_state'] ?? '') : '';
             if ($period !== '' && $state === 'active' && is_int($usage['quota_next_reset_epoch_secs'] ?? null)) {

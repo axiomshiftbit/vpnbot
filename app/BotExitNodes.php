@@ -35,6 +35,7 @@ trait BotExitNodes
     public const EXIT_IPV6_SOURCE = 'fd42:7662:6::9';
     public const EXIT_IPV6_TAG = 'vpnbot-exit-local-ipv6';
     public const EXIT_PROBE_URL = 'https://www.gstatic.com/generate_204';
+    public const EXIT_WARP_DNS = '1.1.1.1';
     // burstObservatory: 3 пробы за 30 с в случайные моменты, окно живости 60 с.
     // Узел «мёртв», только если в окне отказали ВСЕ пробы (обычная observatory
     // хоронит после одной потерянной пробы — YouTube дёргался бы на прямой выход).
@@ -699,9 +700,9 @@ trait BotExitNodes
                         ]]]];
                     $source = ['type' => 'field', 'inboundTag' => [$warpTag]];
                     $probe[] = $source + ['ruleTag' => self::EXIT_RULE . "$id:warp-trace", 'network' => 'tcp', 'port' => '443',
-                        'domain' => ['full:www.cloudflare.com'], 'outboundTag' => $probeTag];
+                        'domain' => ['full:' . parse_url(self::SERVICE_TRACE, PHP_URL_HOST)], 'outboundTag' => $probeTag];
                     $probe[] = $source + ['ruleTag' => self::EXIT_RULE . "$id:warp-dns", 'network' => 'udp', 'port' => '53',
-                        'ip' => ['1.1.1.1/32'], 'outboundTag' => $probeTag];
+                        'ip' => [self::EXIT_WARP_DNS . '/32'], 'outboundTag' => $probeTag];
                     $probe[] = $source + ['ruleTag' => self::EXIT_RULE . "$id:warp-probe-deny", 'outboundTag' => 'block'];
                     $this->ensureBlockOutbound($c);
                 } catch (InvalidArgumentException $e) {
@@ -1309,7 +1310,7 @@ AWK;
             $status['ms'] = (int) round((float) $m[3] * 1000);
             $status['ok'] = $m[1] === 'trace' ? $status['http'] === 200 && isset($status['ip']) : $status['http'] === 204;
         }
-        if (preg_match('~^loc=([A-Z]{2})$~m', $out, $m)) $status['loc'] = $m[1];
+        if (preg_match('~^loc=([A-Z]{2})$~m', $out, $m) && self::serviceCountryCode($m[1])) $status['loc'] = $m[1];
         if ($status['ok'] && ($node['kind'] ?? '') === 'ipv6') {
             if (!isset($status['ip'])) $status['error'] = 'ipv6 unverified';
             elseif (!filter_var($status['ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) $status['error'] = 'ipv6';
@@ -1509,7 +1510,7 @@ AWK;
         // устарела (новые ключи, другой транспорт) или узел ограничивает адрес
         // этого сервера своим межсетевым экраном.
         if (empty($s['ok']) && ($s['tcp'] ?? null) === 1) $line .= $this->t(' (TCP до узла есть: проверьте ссылку, список my_server и режим выхода профиля на узле)', ' (TCP to the node works: check the link, the my_server list and the profile egress mode on the node)');
-        if (!empty($s['loc'])) $line .= $this->t(' · выход по Cloudflare ', ' · exit according to Cloudflare ') . self::esc($s['loc']);
+        if (self::serviceCountryCode((string) ($s['loc'] ?? ''))) $line .= $this->t(' · выход по Cloudflare ', ' · exit according to Cloudflare ') . self::esc($s['loc']);
         $line .= $this->exitYouTubeStatus($s);
         if (!empty($s['ip'])) $line .= ' · ' . self::esc($s['ip']);
         $time = (int) ($s['time'] ?? 0);
@@ -2439,7 +2440,11 @@ AWK;
     public function saveExitName($name, $id): void
     {
         $name = trim(preg_replace('~[\x00-\x1f\x7f<>&]~u', '', (string) $name) ?? '');
-        $error = $name === '' ? 'exit empty' : $this->exitEditNode((string) $id, static function (array &$node) use ($name) { $node['name'] = mb_substr($name, 0, 40); return ''; });
+        $error = $name === '' ? 'exit empty' : $this->exitEditNode((string) $id, static function (array &$node, array &$p) use ($name, $id) {
+            $node['name'] = mb_substr($name, 0, 40);
+            if (isset($p['managed_nodes'][$id])) $p['managed_nodes'][$id]['name'] = $node['name'];
+            return '';
+        });
         $this->exitNodeMenu((string) $id, $error === '' ? $this->t('Имя сохранено', 'Name saved') : ($error === 'exit empty' ? $this->t('Пустое имя', 'Empty name') : $this->exitError($error)));
     }
 

@@ -24,7 +24,11 @@ class OriginTest(unittest.TestCase):
         self.assertIn('priority -450', rules)
         self.assertIn('chain dispatch {\n  jump denied', rules)
         self.assertIn('counter drop', rules)
-        self.assertNotIn('ct state established', rules)
+        # Проверку источника нельзя миновать даже для давно открытого потока.
+        self.assertNotIn('ct state established', rules.split(' chain peer_filter {')[0])
+        for rule in rules.splitlines():
+            if 'ct state established' in rule:
+                self.assertIn('udp dport >= 32768 @th,64,24 0 ct direction original ct state established ct status assured', rule)
 
     def test_service_rules_follow_actual_addresses_and_host_aliases(self):
         php = self.endpoint(service='php', ipv4=['10.10.0.117'])
@@ -80,6 +84,28 @@ class OriginTest(unittest.TestCase):
         self.assertIn('10.10.0.22', line)
         self.assertIn('10.10.0.25', line)
         self.assertNotIn('10.10.0.27', line)
+
+    def test_wg_udp_requires_matching_socks_exchange(self):
+        rules = origin.render(origin.BRIDGES, [])
+        self.assertIn('tcp dport 10808 ct direction original jump wg_socks_request', rules)
+        for words in range(5,16):
+            self.assertIn(f'@th,96,4 {words} @th,{words*32},24 0x050300', rules)
+            self.assertIn(f'ip length {30+words*4} @th,{words*32},32 0x05000001', rules)
+        self.assertEqual(11, rules.count('delete @wg_request'))
+        self.assertIn('tcp sport 10808 ct direction reply ip daddr . ip saddr . tcp dport @wg_request', rules)
+        self.assertIn('ip saddr { 10.10.0.14, 10.10.0.4 } ip daddr { 10.10.0.9, 10.10.1.9 } udp dport >= 32768 @th,64,24 0 ip saddr . ip daddr . @th,0,32 & 0xffff @wg_udp', rules)
+        self.assertIn('@th,64,24 0 ct direction original ct state established ct status assured return', rules)
+        self.assertNotIn('udp dport >= 32768 return', rules)
+        self.assertNotIn('@wg_udp', origin.render(origin.BRIDGES, [self.endpoint(service='wg')]))
+        self.assertNotIn('10.10.0.9, 10.10.1.2, 10.10.1.9 } tcp dport { 80, 443 }', rules)
+
+    def test_partial_install_cannot_confirm_readiness(self):
+        def partial(cfg, report):
+            report.update(pending=True, roles=['php'])
+            return 1
+        with patch.object(origin, 'sync', side_effect=partial), patch.object(origin.time, 'sleep'):
+            with self.assertRaisesRegex(origin.Refuse, 'php'):
+                origin.confirmed_sync({})
 
     def test_boot_baseline_has_no_endpoint_permissions(self):
         text = origin.baseline(origin.BRIDGES)

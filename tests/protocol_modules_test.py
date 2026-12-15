@@ -370,6 +370,19 @@ class ProtocolModulesTests(unittest.TestCase):
         with patch.object(modules.subprocess, 'check_output', return_value=json.dumps(links)):
             self.assertEqual('1.1.1.1 192.0.2.5 2001:4860:4860::8888', modules.host_addresses('192.0.2.5'))
 
+    def test_single_service_up_also_waits_for_origin_guard(self):
+        previous = modules.os.getcwd()
+        modules.os.chdir(self.root)
+        self.addCleanup(modules.os.chdir, previous)
+        ok, failed = (subprocess.CompletedProcess([], rc) for rc in (0, 1))
+        with patch.dict(modules.os.environ, {'VER':'test','VPNBOT_HOST_SERVICES':'on'}, clear=True), \
+                patch.object(modules, 'host_addresses', return_value=''), \
+                patch.object(modules.subprocess, 'run', side_effect=[ok,ok,failed]) as run, \
+                patch.object(modules, 'prepare_mounts'), patch.object(modules, 'prepare_dirs'):
+            result = modules.compose(modules.DEFAULTS, ['up', '-d', '--no-deps', 'oc'])
+        self.assertIn('sync_origin', run.call_args.args[0])
+        self.assertEqual(1, result.returncode)
+
     def test_explicit_opt_out_can_start_without_iproute2(self):
         previous = modules.os.getcwd()
         modules.os.chdir(self.root)
@@ -383,7 +396,8 @@ class ProtocolModulesTests(unittest.TestCase):
                 patch.object(modules, 'prepare_mounts'), patch.object(modules, 'prepare_dirs'):
             modules.compose(modules.DEFAULTS, ['up', '-d', '--no-deps', 'oc'])
             self.assertIn('prepare', run.call_args_list[0].args[0])
-            self.assertEqual('192.0.2.5', run.call_args.kwargs['env']['VPNBOT_HOST_ADDRS'])
+            compose_call = next(c for c in run.call_args_list if c.args[0][:2] == ['docker', 'compose'])
+            self.assertEqual('192.0.2.5', compose_call.kwargs['env']['VPNBOT_HOST_ADDRS'])
 
     @patch.object(modules, 'host_addresses', return_value='192.0.2.5')
     def test_compose_prepares_directories_only_of_the_services_it_starts(self, _addresses):

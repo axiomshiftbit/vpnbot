@@ -131,6 +131,13 @@ $store->delete($mid);
 $diff = $store->since($rev);
 $del  = array_values(array_filter($diff['messages'], fn ($m) => $m['id'] === $mid));
 panelAssert(!empty($del[0]['deleted']), 'удаление доезжает до UI');
+panelAssert(array_keys($del[0]) === ['id','rev','deleted'], 'в удалённом сообщении нет содержимого');
+$store->mutate(static function (&$state) use ($mid) {
+    $state['messages'][$mid]['text'] = 'deleted';
+    $state['messages'][$mid]['reply'] = 'deleted';
+});
+$normalized = $store->since(0);
+panelAssert(array_keys($store->read()['messages'][$mid]) === ['id','rev','deleted'], 'старые удалённые сообщения очищены');
 
 // ── кука сессии ──────────────────────────────────────────────────────────────
 $panel = new Panel($bot, ['key' => 'test-token:AAH', 'admin' => [111]], $store);
@@ -245,6 +252,26 @@ panelAssert(!PanelTransport::safeUrl(' DATA:text/html,x'), 'регистр и п
 panelAssert(PanelTransport::safeUrl('https://ok.test/a?b=c'), 'обычная ссылка проходит');
 panelAssert(PanelTransport::safeUrl('sing-box://import?u=1'), 'deep-link клиента проходит');
 
+// Загруженный файл жив до завершения импорта, в том числе при параллельной уборке.
+foreach ([false,true] as $error) {
+    $busy = '';
+    try {
+        $store->withUpload('demo','demo.txt',function ($id) use ($store,&$busy,$error) {
+            $busy = $id;
+            touch($store->filePath($id), time()-90000);
+            $store->pruneUploads();
+            panelAssert($store->fileExists($id),'файл занят импортом');
+            if ($error) throw new DomainException('upload failed');
+        });
+    } catch (DomainException $e) { panelAssert($error, 'ожидаемая ошибка импорта'); }
+    panelAssert($busy !== '' && !$store->fileExists($busy), 'завершение импорта убирает файл');
+}
+$recovery = new PanelStore($dir.'/recovery');
+$left = $recovery->storeFile('x','left.txt');
+touch($recovery->filePath($left),time()-90000);
+$recovery->since(0);
+panelAssert(!$recovery->fileExists($left),'опрос панели убрал забытый файл без новой загрузки');
+
 // ── уборка загруженных файлов ────────────────────────────────────────────────
 $orphan = $store->storeFile('x', 'old.json');
 touch($store->filePath($orphan), time() - 90000);
@@ -261,7 +288,9 @@ panelAssert($store->fileExists($att['file']), 'вложение сообщени
 // случай, когда длинный обработчик уже записал вложение через storeFile(), но
 // не успел отправить сообщение. Прежний reset() сносил такой файл, и в ленте
 // оставался бабл с битой картинкой.
+$otherTab = $store->read()['rev'];
 $store->reset();
+panelAssert(!empty($store->since($otherTab)['reset']) && empty($store->since($store->read()['rev'])['reset']), 'вторая вкладка получает сигнал очистки');
 panelAssert([] === $store->read()['messages'], 'reset() чистит ленту');
 panelAssert(!$store->fileExists($att['file']), 'reset() удаляет вложения ленты');
 panelAssert($store->fileExists($fresh), 'reset() не трогает файл, ещё не привязанный к сообщению');
@@ -312,6 +341,15 @@ $tload->invoke($panel);
 $outJson = json_decode((string) ob_get_clean(), true);
 panelAssert(is_array($outJson) && false === ($outJson['status'] ?? null), 'tload с ty[] отвечает, а не падает');
 
+$savedConf=$bot->conf;
+$bot->conf['singtemplates']['map']=['settings'=>[],'rules'=>[]];
+$bot->conf['template_maps']['sing']['map']=[['settings']];
+$_POST=['ty'=>'sing','te'=>'map'];
+ob_start();
+$tload->invoke($panel);
+$loaded=json_decode(ob_get_clean());
+panelAssert(is_object($loaded->json->settings) && is_array($loaded->json->rules),'редактор панели сохраняет пустые объекты и массивы');
+$bot->conf=$savedConf;
 $editor = new ReflectionMethod(Panel::class, 'editor');
 $_GET = ['ty' => ['x']];
 ob_start();

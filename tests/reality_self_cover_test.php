@@ -30,6 +30,14 @@ foreach ([0, 1, 2] as $xver) {
     $bot->syncRealityLive($bot->p);
     $check($bot->x['inbounds'][0]['streamSettings']['realitySettings']['dest'] === ($xver ? '10.10.1.2:443' : '10.10.0.2:443'), "live xver change preserves own cover xver=$xver");
 }
+$bot = new SelfCoverFixture();
+$bot->x['inbounds'][0]['streamSettings']['sockopt']['acceptProxyProtocol'] = true;
+$bot->x['inbounds'][0]['streamSettings']['realitySettings']['dest'] = '10.10.1.2:443';
+$local = new ReflectionMethod(Bot::class, 'srLocalReality');
+foreach (['10.10.0.2:443'=>true, 'cover.example.test:443'=>true, 'outside.example.test:443'=>false] as $dest=>$valid) {
+    $bot->p['reality']['destination'] = $dest;
+    $check($local->invoke($bot, $bot->x, $bot->p) === $valid, 'Shadowrocket sees normalized self destination ' . $dest);
+}
 $bot = new SelfCoverFixture(); $p = $bot->p; $x = $bot->x; $bot->accept = false;
 $bot->selfFakeDomain();
 $check($bot->p === $p && $bot->x === $x, 'failed core change preserves main bot cover settings');

@@ -325,7 +325,7 @@ trait BotOvpn
         if ($mutate === null && !file_exists($this->ovpnPaths()['status'])) {
             return [];
         }
-        return (array) $this->withLock('ovpn-traffic', function () use ($mutate) {
+        $result = $this->withLock('ovpn-traffic', function () use ($mutate) {
             $data = $this->ovpnTrafficLoad();
             $before = $data['users'];
             $users = array_flip($this->getOvpnUsers());
@@ -405,7 +405,11 @@ trait BotOvpn
                 $this->ovpnTrafficSave($data);
             }
             return $limited;
-        }, 5, []);
+        }, 5);
+        if ($result === null && $mutate !== null) {
+            throw new RuntimeException($this->t('Учёт OpenVPN занят, изменения не сохранены', 'OpenVPN traffic lock busy, changes not saved'));
+        }
+        return $result ?? [];
     }
 
     private static function ovpnTrafficTotal(array $row): array
@@ -469,8 +473,13 @@ trait BotOvpn
         if (!$this->protocolModuleEnabled('ovpn')) {
             return;
         }
+        $online = null;
         foreach ($this->ovpnTrafficSync() as $user) {
             if ($this->isOvpnUserDisabled($user)) {
+                // CCD блокирует повторный вход. Если действующий сеанс пережил
+                // команду kill, повторяем её один раз за проход без уведомления.
+                $online ??= $this->getOvpnStatus();
+                if (isset($online[$user])) $this->ovpnMgmt(["kill $user", 'exit']);
                 continue;
             }
             if (!$this->ovpnSetDisabled($user, true)) continue;

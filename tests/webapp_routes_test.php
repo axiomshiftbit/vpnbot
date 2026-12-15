@@ -10,6 +10,7 @@ if (($argv[1] ?? '') === 'request') {
     class Bot {
         public const ADGUARD_GATE_TTL = 60;
         public function getHashBot() { return 'fixture'; }
+        public static function templateForExport($pac, $type, $name) { return $pac["{$type}templates"][$name] ?? null; }
         public function webappAuth($get, $key, $admins) { return ($get['hash'] ?? '') === 'owner' && $admins === ['111']; }
         public function input() { echo 'accepted'; }
         public function saveTemplate($name, $type, $json) { return ['status' => true]; }

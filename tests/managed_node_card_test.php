@@ -8,6 +8,11 @@ class CardFixtureBot extends ManagedFixtureBot
 {
     public array $sent = []; public array $imported = []; public array $exitState = []; public ?array $online = [];
     public array $stats = []; public ?string $upload = null; public bool $sendOk = true; public string $controllerKey = CARD_KEY;
+    public array $warnings = [];
+    public function send($chat,$text,?int $to=0,$button=false,$reply=false,$mode='HTML',$disable_notification=false) {
+        $this->warnings[] = $text;
+        return ['ok'=>true];
+    }
     public function exitStatus(): array { return $this->exitState; }
     public function getXrayStats() { return $this->stats; }
     protected function managedNodeOnlineUsers(): ?array { return $this->online; }
@@ -103,6 +108,8 @@ try {
         ['address' => '198.51.100.8', 'role' => 'vpn', 'tcp' => 1, 'udp' => null]];
     $text = $card($b);
     $check(str_contains($text, '⚪ основной бот <code>198.51.100.7</code> — TCP-соединений нет; UDP: нет данных') && str_contains($text, '🟢 VPN-сервер <code>198.51.100.8</code> — TCP 1'), 'kernel without conntrack: UDP never claimed absent');
+    $b->pacState['managed_nodes']['aabbccdd']['status']['host']['servers'] = [['address'=>'198.51.100.7','role'=>'main','tcp'=>null,'udp'=>false]];
+    $check(str_contains($card($b), 'TCP: нет данных'), 'unavailable TCP cannot be reported idle');
     // Manual install, changed files, images not from a bundle.
     $b->pacState['managed_nodes']['aabbccdd']['status']['code'] = ['source' => null, 'upgrade' => true, 'origin' => 'manual', 'verified' => false, 'images' => null];
     $text = $card($b);
@@ -152,6 +159,14 @@ try {
         json_decode($downloaded, true)['snapshot_time'] > 1700000000, 'upload preserves the date of the confirmed snapshot');
     $check(str_contains(end($b->screens)[0], date('Y-m-d H:i', json_decode($downloaded, true)['snapshot_time'])), 'restore displays the date of the uploaded candidate');
     $check(str_contains(json_encode(end($b->screens)[1]), '/nodeRestore aabbccdd ') && !in_array('submit', $b->events, true), 'upload offers restore and changes nothing on the node');
+    foreach ([$downloaded,'{}'] as $file) foreach ([true,false] as $deleted) {
+        $b = $make();
+        $b->input['reply'] = 101;
+        $b->replyMessageDeleted = $deleted;
+        $b->upload = $file;
+        $b->managedNodeImportFile('', 'aabbccdd');
+        $check($deleted ? !$b->warnings : str_contains(implode(' ', $b->warnings), 'вручную'), 'deletion status reported for both good and invalid uploads');
+    }
     // Rejections: foreign node, edited, damaged, not a node file, unreadable.
     $edited = str_replace('"transport": "ws"', '"transport": "xhttp"', $downloaded);
     $other = str_replace(CARD_KEY, 'ssh-ed25519 ' . str_repeat('B', 68), $downloaded);

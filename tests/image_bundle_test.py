@@ -20,6 +20,17 @@ def candidate():
 
 
 class ImageBundleTests(unittest.TestCase):
+    def test_archive_compose_empty_git_bind_mount(self):
+        marker = self.root / bundle.ARCHIVE_SOURCE
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('a' * 40)
+        git = self.root / '.git'
+        git.mkdir(exist_ok=True)
+        self.assertEqual(bundle.checkout_source(self.root), 'a' * 40)
+        (git / 'HEAD').write_text('damaged')
+        with patch.object(bundle, 'command', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            bundle.checkout_source(self.root)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

@@ -260,11 +260,30 @@ class Manager:
             raise
         return {'pending': pending}
 
+    def tls_expiring(self, value):
+        if not config.needs_certificate(value['options']):
+            return False
+        expiry = self.runtime.certificate_summary(value['tls']).get('expires')
+        return expiry is not None and expiry <= time.time()+3600
+
     def recover(self):
         pending = self.store.pending()
         if pending:
-            self.runtime.apply(pending['before'])
-            self.store.rollback()
+            before = self.store.load(pending['before'])
+            after = self.store.load(pending['after'])
+            # If the previous leaf no longer meets the one-hour requirement,
+            # a *pure* renewal can be recovered just like a scheduled renewal.
+            # No change to identities, routes, images or options may pass here.
+            if before['tls'] != after['tls'] and (before | {'tls': after['tls']}) == after and self.tls_expiring(before):
+                target = pending['after']
+                self.runtime.validate(target)
+                self.runtime.probe_renewal(target)
+                self.runtime.apply(target)
+                self.store.activate(target)
+                self.store.clear_pending()
+            else:
+                self.runtime.apply(pending['before'])
+                self.store.rollback()
         return pending is not None
 
     def execute(self, request, *, scheduled=False):
@@ -333,6 +352,14 @@ class Manager:
             value['identity']['warp_account'] = account
         elif name == 'restore':
             value = data
+            # A retained, expired certificate cannot be activated. Use the
+            # existing issuance path (including DNS ownership checks) only for
+            # the validated names from the selected snapshot. Confirmation by
+            # the controller is still required after the real traffic test.
+            if self.tls_expiring(value):
+                config.endpoint(value['options'], self.runtime.host)
+                value['tls'] = self.certificate(value['options'])
+                certificate_result = {'certificate_result': 'issued'}
         elif name == 'rollback':
             from node_upgrade import matching_bundle
             previous = self.store.read('previous.json')
@@ -571,7 +598,14 @@ class Manager:
                     raise ValueError('peer no longer exists')
             return config.export_profile(value['options'], self.runtime.host, value['identity'], peer)
         if action == 'confirm':
+            pending = self.store.pending()
             self.store.confirm(request['nonce'])
+            # Later scheduled TLS renewals change current.json without replacing
+            # the controller's job. Preserve which generation it actually accepted.
+            job = self.store.read('job.json')
+            if job and job.get('state') == 'done' and job.get('result', {}).get('pending') == pending:
+                job['result']['confirmed_generation'] = pending['after']
+                state.atomic(self.store.root/'job.json', state.encode(job))
             # Confirmed: only the current generation's VPNBot images are kept.
             self.runtime.prune_images()
             self.runtime.prune_warp_accounts()

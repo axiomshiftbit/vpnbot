@@ -72,6 +72,15 @@ $dir = sys_get_temp_dir() . '/rules-' . bin2hex(random_bytes(6));
 $path = "$dir/store.sqlite";
 try {
     $db = new ShadowrocketStore($path);
+    $sample = "\xEF\xBB\xBF# RULE-SET,old.list,PROXY\r\n[Rule]\n  Rule-Set , old.list , PROXY   # old.list\r\n"
+        . "AND,((RULE-SET,https://example.org/old.list),(PROTOCOL,TCP)),DIRECT\rFINAL,DIRECT";
+    $db->change($db->stamp(),'upload',['sample.conf'=>$sample,'old.list'=>"DOMAIN,test.example\n"]);
+    $db->change($db->stamp(),'rename',[],'old.list','renamed.list');
+    $expected = str_replace([' old.list ,','https://example.org/old.list'],[' renamed.list ,','renamed.list'],$sample);
+    $draft = $db->files(0);
+    checkSr($draft['sample.conf'] === $expected, 'only list references change, keeping BOM, comments, spacing and endings');
+    checkSr(ShadowrocketProfile::upload('draft.zip',ShadowrocketProfile::archive($draft))===$draft,'renamed ZIP');
+    $db->change($db->stamp(),'discard');
     checkSr((fileperms($path) & 0777) === 0600 && (fileperms($dir) & 0777) === 0700, 'private storage');
     $db->change('initial','upload',['main.conf'=>$conf]);
     rejectedSr(fn()=>$db->change('initial','discard'), 'stale draft');

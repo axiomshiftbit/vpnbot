@@ -237,6 +237,11 @@ ipsecAssert($box->ovpnLogTail($dir . '/conn.log', 15, 3500, 'alice', 'l2tp') ===
 $seen = $box->ipsecLastSeen('alice');
 ipsecAssert(($seen['dir'] ?? '') === 'UP' && ($seen['ts'] ?? '') === '2026-08-02 19:30:00', 'ipsecLastSeen находит событие IKEv2');
 
+file_put_contents($dir . '/conn.log', str_replace('DOWN', 'UP', $l2tp) . "\n", FILE_APPEND);
+ipsecAssert($box->ipsecLastSeen('alice', 'l2tp')['dir'] === 'UP', 'Повторное чтение обновляет событие L2TP');
+file_put_contents($dir . '/conn.log', '');
+ipsecAssert($box->ipsecLastSeen('alice', 'ikev2') === null, 'Очистка видна сразу и в IKEv2');
+
 // Повреждённый снимок не должен обнулять уже работающие credentials.
 file_put_contents($dir . '/psk', 'previous-test-psk');
 ipsecAssert($box->importIpsecPki(['psk' => base64_encode('replacement'), 'bad' => '%%%']) === false,

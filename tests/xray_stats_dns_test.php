@@ -172,6 +172,29 @@ t(($s['users'][0]['global']['download'] ?? null) === 5, 'global клиента �
 t(($s['users'][1]['global'] ?? null) === ['download' => 0, 'upload' => 0], 'новый клиент → global 0 без warning');
 t(($s['users'][1]['session'] ?? null) === ['download' => 0, 'upload' => 0], 'новый клиент → session 0');
 
+// Вспомогательный вход после смены процесса может на первом же опросе
+// показать больше прежнего. Между опросами с тем же PID учитывается только прирост.
+$sample = static function (string $before, string $after, int $down, int $up) use ($bot): void {
+    $bot->sshOut = json_encode(['stat' => [
+        ['name' => 'user>>>bob>>>traffic>>>downlink', 'value' => $down],
+        ['name' => 'user>>>bob>>>traffic>>>uplink', 'value' => $up],
+    ]]) . "\nVPNBOT_STAT_GEN $before $after\n";
+    $bot->time_xray_stats = null;
+    $bot->statsSaved = null;
+    $bot->xrayStatsUser();
+    if ($bot->statsSaved !== null) $bot->statsFake = $bot->statsSaved;
+};
+$bot->statsFake = [];
+$sample('5:100', '5:100', 80, 2);
+$sample('5:110', '5:110', 90, 3);
+$sample('5:110', '5:110', 95, 4);
+t($bot->xrUserTraffic($bot->statsFake, 0) === 181, 'новый процесс и прежний PID, затем прирост без двойного счёта');
+$sample('5:110', '5:110', 1, 5);
+t($bot->xrUserTraffic($bot->statsFake, 0) === 183, 'обнуление одного счётчика не дублирует другой');
+$sample('5:110', '6:120', 100, 20);
+t($bot->statsSaved === null, 'смена процесса во время запроса отклоняет неоднозначный снимок');
+$bot->statsFake = $s;
+
 // Контейнер лежит: НИЧЕГО не пишем. Прежний код клал в session нули, и в меню,
 // панели подписки и проверке квот трафик на цикл схлопывался.
 $bot->statsSaved      = null;

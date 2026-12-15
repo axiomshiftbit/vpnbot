@@ -7,6 +7,9 @@ $check = static function (bool $ok, string $what) use (&$failed, &$count) { $cou
 
 final class ServiceChecksBot extends Bot
 {
+    public array $statuses = [];
+    public function exitStatus(): array {return $this->statuses;}
+    protected function exitStatusWrite(string $id, array $status): void {$this->statuses[$id] = $status;}
     public array $screens = []; public array $probed = []; public array $fake = [];
     public function __construct(string $dir) { $this->protocolModulesFile = "$dir/protocol-services.json"; $this->language = 'en'; $this->admin = true; $this->input = ['chat' => 1, 'message_id' => 2, 'callback' => '/checks']; }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->screens[] = [$text, $button]; }
@@ -36,7 +39,16 @@ try {
     $check($s('Gemini', ['code' => 200, 'errno' => 56, 'body' => '<html>'])[0] !== 'ok', 'a page cut off by a reset is not reachable');
     $check($s('trace', ['code' => 503])[0] !== 'ok', 'trace with 503 is not reachable');
     $check($s('trace', ['code' => 200, 'body' => "loc=FI\n"])[0] === 'ok', 'trace with 200 is reachable');
-    $check(str_contains($s('ChatGPT', ['code' => 403])[1], 'Cloudflare'), 'ChatGPT 403 is explained as the Cloudflare check page');
+    $denied = $s('ChatGPT', ['code' => 403]);
+    $check($denied[0] === 'limited' && str_contains($denied[1], '403') && !str_contains($denied[1], 'Cloudflare'), 'ChatGPT HTTP 403 does not identify the reason');
+    $exitProbe = new ReflectionMethod(Bot::class, 'exitProbeResult');
+    foreach (['FI','XX','ZZ'] as $country) {
+        $trace = "ip=192.0.2.24\nloc=$country\n";
+        $result = $exitProbe->invoke($b, 'abc12345', [], true, $trace . "trace=200 0.100\nyt=200 0 $country\n", false);
+        $check(($result['loc'] ?? null) === (Bot::serviceTrace(['code'=>200, 'body'=>$trace])['loc'] ?? null), 'exit and main country agree');
+        $b->statuses['abc12345']['loc'] = $country;
+        $check(str_contains($b->exitStatusLine('abc12345', ['enabled'=>true]), "Cloudflare $country") === ($country === 'FI'), 'cached unknown exits stay unknown');
+    }
 
     $trace = ['code' => 200, 'body' => "fl=1\nip=203.0.113.7\nloc=FI\ncolo=AMS\nwarp=off\nevil=<b>x</b>\n"];
     $check(ServiceChecksBot::serviceTrace($trace) === ['fl' => '1', 'ip' => '203.0.113.7', 'loc' => 'FI', 'colo' => 'AMS', 'warp' => 'off'], 'trace parsed, odd values dropped');

@@ -92,10 +92,19 @@ class Supervisor:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = threading.RLock()
         self.state = read_users(self.users_path)
+        receipt = self.root / "restore-applied.json"
+        self.last_restore = None
+        if receipt.exists() or receipt.is_symlink():
+            if receipt.is_symlink() or not receipt.is_file():
+                raise ValueError("invalid_restore_receipt")
+            self.last_restore = read_json(receipt).get("id")
+            if not isinstance(self.last_restore, str) or not re.fullmatch(r"[a-f0-9]{32}", self.last_restore):
+                raise ValueError("invalid_restore_receipt")
         path = self.root / "usage.json"
         if path.exists():
             self.usage = read_json(path)
-        elif self.state["users"] and not self.state.get("restore_usage"):
+        elif self.state.get("users") and (
+                not self.state.get("restore_usage") or self.state["restore_usage"].get("id") == self.last_restore):
             raise ValueError("missing_usage")
         else:
             self.usage = {"users": {}}
@@ -305,9 +314,18 @@ class Supervisor:
             state = read_users(self.users_path)
             restore = state.get("restore_usage")
             if restore and self.usage.get("restored") != restore["id"]:
+                if self.last_restore == restore["id"]:
+                    self.stop()
+                    raise ValueError("missing_usage")
                 self.stop()
-                self.usage = {"users": copy.deepcopy(restore["users"]), "restored": restore["id"]}
-                atomic_json(self.root / "usage.json", self.usage)
+                restored = {"users": copy.deepcopy(restore["users"]), "restored": restore["id"]}
+                atomic_json(self.root / "usage.json", restored)
+                self.usage = restored
+            # Never consume the same backup twice after losing usage.json.
+            # Also acknowledge restores made by pre-receipt versions.
+            if restore and self.last_restore != restore["id"]:
+                atomic_json(self.root / "restore-applied.json", {"id": restore["id"]})
+                self.last_restore = restore["id"]
             self.state = state
             if self.alive():
                 self.collect()

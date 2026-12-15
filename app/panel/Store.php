@@ -75,6 +75,29 @@ class PanelStore
      */
     public function read()
     {
+        $state = $this->load();
+        // Старые версии сохраняли текст удалённого ответа до вытеснения из ленты.
+        if ($this->redactDeleted($state)) {
+            $this->mutate(static function (&$current) {}); // перечитать и очистить под lock
+        }
+        return $state;
+    }
+
+    private function redactDeleted(array &$state): bool
+    {
+        $changed = false;
+        foreach ($state['messages'] as $key=>$message) {
+            if (empty($message['deleted'])) continue;
+            $entry = ['id'=>$message['id'], 'rev'=>$message['rev'], 'deleted'=>true];
+            if ($message === $entry) continue;
+            $state['messages'][$key] = $entry;
+            $changed = true;
+        }
+        return $changed;
+    }
+
+    private function load(): array
+    {
         $raw = @file_get_contents($this->file);
         $s   = $raw === false ? null : json_decode($raw, true);
 
@@ -92,11 +115,12 @@ class PanelStore
         @chmod($this->file . '.lock', 0600);
         if (!flock($lock, LOCK_EX)) { fclose($lock); throw new PanelStoreWriteException('Panel storage is unavailable'); }
         try {
-            $state = $this->read();
+            $state = $this->load();
             $previousFiles = $this->messageFiles($state);
             $state['rev']++;
             $out = $fn($state);
             $this->trim($state);
+            $this->redactDeleted($state);
             $this->save($state);
             foreach (array_diff($previousFiles, $this->messageFiles($state)) as $file) {
                 @unlink($this->filesDir . '/' . $file);
@@ -246,8 +270,6 @@ class PanelStore
                 return false;
             }
             $state['messages'][$id]['deleted'] = true;
-            $state['messages'][$id]['attach']  = null;
-            $state['messages'][$id]['buttons'] = [];
             $state['messages'][$id]['rev']     = $state['rev'];
 
             return true;
@@ -284,6 +306,22 @@ class PanelStore
         return $id;
     }
 
+    // Нельзя удалять вместе с сообщением: Bot::reply сначала убирает ответ из
+    // ленты, затем читает файл. Блокировка защищает долгий импорт от уборки.
+    public function withUpload(string $contents, string $name, callable $consume)
+    {
+        $id = $this->storeFile($contents,$name);
+        $path = $this->filePath($id);
+        $handle = @fopen($path,'rb');
+        try {
+            if (!$handle || !flock($handle,LOCK_EX)) throw new PanelStoreWriteException('Upload unavailable');
+            return $consume($id);
+        } finally {
+            @unlink($path);
+            if ($handle) fclose($handle);
+        }
+    }
+
     /**
      * Удаляет файлы, на которые не ссылается ни одно сообщение ленты и
      * которые старше суток. Это загруженные через панель конфиги: привязать
@@ -303,7 +341,10 @@ class PanelStore
                 continue;
             }
             if (time() - (int) @filemtime($f) > $olderThan) {
-                @unlink($f);
+                $handle = @fopen($f,'rb');
+                if (!$handle) continue;
+                if (flock($handle, LOCK_EX | LOCK_NB)) @unlink($f);
+                fclose($handle);
             }
         }
     }
@@ -330,7 +371,14 @@ class PanelStore
      */
     public function since($since)
     {
+        $last = $this->dir.'/.pruned';
+        if ((int) @filemtime($last) < time()-3600) {
+            $this->pruneUploads();
+            @touch($last);
+        }
         $state = $this->read();
+        $reset = $since > $state['rev'] || $since < ($state['reset_rev'] ?? 0);
+        if ($reset) $since = 0;
         $out   = [];
         foreach ($state['messages'] as $m) {
             if (($m['rev'] ?? 0) > $since) {
@@ -345,6 +393,7 @@ class PanelStore
 
         return [
             'rev'      => $state['rev'],
+            'reset'    => $reset,
             'messages' => $out,
             'toast'    => $toast,
         ];
@@ -368,6 +417,7 @@ class PanelStore
             $state            = $this->blank();
             $state['next_id'] = $next;
             $state['rev']     = $rev;
+            $state['reset_rev'] = $rev;
 
             return true;
         });

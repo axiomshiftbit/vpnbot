@@ -131,6 +131,26 @@ class HysteriaServiceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             hy.Supervisor(self.root / "config.yaml", self.users, self.runtime)
 
+    def test_restore_replay_after_ledger_loss_is_rejected(self):
+        factory = lambda: hy.Supervisor(self.root / "config.yaml", self.users, self.runtime)
+        self.user["quota"] = 100
+        row = {"upload": 20, "download": 0, "reset": self.user["reset"]}
+        self.state["restore_usage"] = {"id": "c" * 32, "users": {self.uid: row}}
+        self.save()
+        service = factory()
+        with self.assertRaisesRegex(ValueError, "invalid_config"):
+            service.tick()
+        self.assertEqual(20, service.usage["users"][self.uid]["upload"])
+        row["upload"] = 100
+        hy.atomic_json(self.runtime / "usage.json", {"users": {self.uid: row}, "restored": "c" * 32})
+        self.assertEqual(100, factory().usage["users"][self.uid]["upload"])
+        (self.runtime / "usage.json").unlink()
+        with self.assertRaisesRegex(ValueError, "missing_usage"):
+            factory()
+        self.state["restore_usage"]["id"] = "d" * 32
+        self.save()
+        self.assertEqual({}, factory().usage["users"])
+
     def test_invalid_states(self):
         for field, value in (("enabled", 1), ("quota", True), ("quota", -1), ("expires", "100"),
                              ("password", ""), ("name", "bad\nname"), ("reset", "bad")):

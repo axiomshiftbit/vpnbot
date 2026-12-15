@@ -139,7 +139,7 @@ footer{flex:0 0 auto;background:var(--panel);border-top:1px solid var(--line);pa
 <script>
 const PREFIX = "{{PREFIX}}";
 let loginRequest = null;
-let rev = 0, replyTo = 0, replyHint = "", timer = null, inflight = false, ttl = 0, uploadLimit = 0;
+let epoch = 0, rev = 0, replyTo = 0, replyHint = "", timer = null, inflight = false, ttl = 0, uploadLimit = 0;
 
 const $ = id => document.getElementById(id);
 const feed = $("feed");
@@ -196,8 +196,6 @@ function render(m){
   del.title = "убрать из ленты";
   del.onclick = ev => {
     ev.stopPropagation();
-    // Это сообщение ждёт ответа (force_reply) — стэш на бэкенде переживёт
-    // удаление пузыря, и следующее сообщение уйдёт мимо ожидаемого callback'а.
     if (m.id === replyTo && !confirm("это сообщение ожидает ваш ответ — удалить всё равно?")) return;
     dismiss(m.id);
   };
@@ -281,11 +279,25 @@ function refreshReply(){
   $("upcap").placeholder = hint || "подпись к файлу (необязательно)";
 }
 
-function dismiss(id){
-  const el = document.getElementById("m" + id);
-  if (el) el.remove();
-  delete state[id];
-  api("dismiss", form({message_id:id})).catch(() => {});
+async function dismiss(id){
+  try{
+    const r = await api("dismiss", form({message_id:id}));
+    if (r.status === 401){ showLogin(); return; }
+    if (await failed(r)) return;
+    epoch++;
+    const el = document.getElementById("m" + id);
+    if (el) el.remove();
+    delete state[id];
+    refreshReply();
+  }catch(e){ toast("сеть недоступна", true); }
+}
+
+function clearFeed(){
+  epoch++;
+  feed.replaceChildren();
+  state = {};
+  rev = 0;
+  refreshReply();
 }
 
 let state = {};
@@ -293,11 +305,14 @@ let state = {};
 async function poll(){
   if (inflight) return;
   inflight = true;
+  const started = epoch;
   try{
     const r = await api("state?since=" + rev);
+    if (started !== epoch) return;
     if (r.status === 401){ showLogin(); return; }
     const d = await r.json();
-    if (!d.ok) return;
+    if (!d.ok || started !== epoch) return;
+    if (d.reset) clearFeed();
     $("dot").style.color = "var(--accent)";
     const stick = atBottom();
     for (const m of d.messages){
@@ -410,7 +425,7 @@ function showLogin(){
   $("pass").value = ""; $("pass").hidden = true;
   $("loginhelp").textContent = ""; $("loginhelp").hidden = true;
   $("loginerr").textContent = ""; $("loginbutton").textContent = "Начать вход";
-  feed.replaceChildren(); state = {}; rev = 0; replyTo = 0;
+  clearFeed();
   $("loginbutton").focus();
 }
 function start(){
@@ -430,11 +445,28 @@ $("text").addEventListener("input", function(){
 });
 $("file").onchange = function(){ if (this.files[0]) upload(this.files[0]); this.value = ""; };
 $("menu").onclick = () => api("text", form({text:"/menu", reply_to:0})).then(poll);
-$("clear").onclick = () => {
+$("clear").onclick = async () => {
   if (!confirm("очистить ленту панели? (на настройках бота не сказывается)")) return;
-  api("reset", form({})).then(() => { feed.innerHTML = ""; state = {}; rev = 0; poll(); });
+  try{
+    const r = await api("reset", form({}));
+    if (r.status === 401){ showLogin(); return; }
+    if (await failed(r)) return;
+    clearFeed();
+    poll();
+  }catch(e){ toast("сеть недоступна", true); }
 };
-$("out").onclick = () => api("logout", form({})).then(showLogin);
+$("out").onclick = async () => {
+  try{
+    const r = await api("logout", form({}));
+    if (r.status === 401){
+      showLogin();
+      $("loginerr").textContent = "Сеанс уже истёк.";
+      return;
+    }
+    if (r.ok && (await r.json()).ok === true){ showLogin(); return; }
+  }catch(e){}
+  toast("Выход не подтверждён. Повторите выход.", true);
+};
 
 document.addEventListener("click", e => {
   const spoiler = e.target.closest(".tg-spoiler");

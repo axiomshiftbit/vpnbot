@@ -57,7 +57,10 @@ class RecoveryBot extends Bot
 class CancelUpdateBot extends RecoveryBot
 {
     public bool $queued = false;
-    public function pinBackup($file = false) { return false; }
+    public function pinBackup($file = false) { file_put_contents($file, '{}'); return false; }
+    protected function releasedBranches(): array { return ['dev'=>'origin/dev','master'=>'origin/master']; }
+    public function menu($type = false, $arg = false, $return = false) {}
+    public function branches() {}
     public function queueUpdateCommand(string $command, array $draft): bool
     {
         $this->queued = true;
@@ -81,7 +84,16 @@ try {
     file_put_contents("$tmp/cancel/pipe", '');
     $cancel->calls = [];
     $cancel->applyupdatebot();
+    recoveryAssert(!$cancel->queued && $cancel->calls[0][1]['text'] === $cancel->i18n('update worker busy'), 'Старый обработчик не получает новую команду');
+    file_put_contents("$tmp/cancel/manual-worker", '1');
+    $cancel->calls = [];
+    $cancel->applyupdatebot();
     recoveryAssert(!$cancel->queued, 'Отказ резервной копии не запускает обновление');
+    recoveryAssert(!glob("$tmp/cancel/json*"), 'Отменённый снимок не доживает до перезапуска');
+    foreach ([0, 'testing', 'origin/dev'] as $stale) $cancel->changeBranch($stale);
+    recoveryAssert(!file_exists("$tmp/cancel/branch"), 'Устаревшая кнопка не выбирает другую ветку');
+    $cancel->changeBranch('dev');
+    recoveryAssert(file_get_contents("$tmp/cancel/branch")==='dev', 'Кнопка закреплена за именем ветки');
     recoveryAssert(count($cancel->calls) === 1 && $cancel->calls[0][0] === 'sendMessage', 'Отмена сообщается пользователю');
 
     foreach (['legacy', 'preserved', 'invalid', 'failure', 'exception'] as $case) {

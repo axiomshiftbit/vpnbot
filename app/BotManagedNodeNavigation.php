@@ -63,6 +63,7 @@ trait BotManagedNodeNavigation
 
     private static function managedNodeDatCallback(string $callback): bool
     {
+        if (in_array($callback, ['/listSearch datlist xtlsdat', '/listSearchDel datlist xtlsdat'], true)) return true;
         return (bool) preg_match('~^/(?:xtlsdat|dat(?:schedule(?:set|custom|hour)?|files|refresh|cats|catsearch)|(?:change|delete)datlist)(?: |$)|^/(?:include|dedupeList|deleteAll|exportList|importList) datlist(?: |$)~D', $callback);
     }
 

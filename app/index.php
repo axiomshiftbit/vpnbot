@@ -123,8 +123,8 @@ switch (true) {
             break;
         }
         $t  = $te !== ''
-            ? ($bot->getPacConf()["{$ty}templates"][$te] ?? null)
-            : json_decode((string) @file_get_contents("/config/$ty.json"), true);
+            ? Bot::templateForExport($bot->getPacConf(), $ty, $te)
+            : json_decode((string) @file_get_contents("/config/$ty.json"));
         echo json_encode([
             'status' => (bool) $t,
             'json'   => $t ?: new stdClass(),

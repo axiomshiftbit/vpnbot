@@ -29,7 +29,7 @@ class ProtocolInterfaceBot extends Bot {
     public function getDomain($cdn = false) { return 'vpn.example.test'; }
     public function getHashBot($notset = false) { return 'fixture'; }
     public function getWgMsg() { return null; }
-    public function getPorts() { return array_fill_keys(['wg', 'wg1', 'telemt', 'hy', 'ss', 'oc', 'tt', 'ovpn'], ['enable' => true, 'port' => 24443]); }
+    public function getPorts() { return array_fill_keys(['wg', 'wg1', 'telemt', 'hy', 'ss', 'oc', 'tt', 'ovpn', 'ad', 'dnstt', 'turn'], ['enable' => true, 'port' => 24443]); }
     public function getSSConfig() { return []; }
     public function getCloakConfig() { return []; }
     public function getStlsConfig() { return []; }

@@ -126,7 +126,36 @@ trait ShadowrocketSources
             'resume'=>'UPDATE sources SET enabled=1 WHERE id=?',
             'remove'=>'DELETE FROM sources WHERE id=?',
         };
-        $this->query($sql,[$id]);
+        if ($op !== 'remove') {
+            $this->query($sql,[$id]);
+            return;
+        }
+        $this->atomic(function () use ($id,$sql) {
+            // Старые базы могли хранить хеш принятой версии лишь у удаляемого владельца.
+            $files = $this->files();
+            $accepted = [];
+            foreach ($this->source($id)['manifest'] as $name=>$entry) {
+                if (isset($files[$name]) && hash('sha256',$files[$name])===$entry['sha256']) $accepted[$name]=$entry;
+            }
+            $this->shareAcceptedLists($id,$accepted);
+            $this->query($sql,[$id]);
+        });
+    }
+
+    private function shareAcceptedLists(int $id, array $manifest): void
+    {
+        // Одна копия списка на диске. Все совладельцы этого URL, включая временно
+        // выключенных, должны признавать именно её, а не произвольную прошлую версию.
+        foreach ($this->query('SELECT id,manifest FROM sources WHERE id<>? AND manifest IS NOT NULL',[$id])->fetchAll() as $row) {
+            $files = json_decode($row['manifest'],true,flags:JSON_THROW_ON_ERROR);
+            $changed = false;
+            foreach (array_intersect_key($files,$manifest) as $name=>$entry) {
+                if (!str_ends_with($name,'.list') || $entry['url']!==$manifest[$name]['url'] || $entry===$manifest[$name]) continue;
+                $files[$name]=$manifest[$name];
+                $changed=true;
+            }
+            if ($changed) $this->query('UPDATE sources SET manifest=? WHERE id=?',[json_encode($files,JSON_THROW_ON_ERROR),$row['id']]);
+        }
     }
 
     private function queue(string $reason, int $id, int $now): int
@@ -201,16 +230,16 @@ trait ShadowrocketSources
         $draft = $this->draft() ? $this->files(0) : null;
         $other = [];
         foreach ($this->query('SELECT manifest FROM sources WHERE id<>? AND manifest IS NOT NULL',[$source['id']]) as $row)
-            $other += json_decode($row['manifest'],true,flags:JSON_THROW_ON_ERROR);
+            foreach (json_decode($row['manifest'],true,flags:JSON_THROW_ON_ERROR) as $name=>$entry) $other[$name][]=$entry;
         $changed = $removed = [];
         foreach ($files as $name=>$data) {
             $before = $current[$name] ?? null;
             $previous = $source['manifest'][$name] ?? null;
-            $shared = $other[$name] ?? null;
-            if ($shared && $shared['url']!==$manifest[$name]['url'])
+            $shared = $other[$name] ?? [];
+            if (array_diff(array_column($shared,'url'),[$manifest[$name]['url']]))
                 throw new DomainException(Lang::t('Другое происхождение файла · ','Different file source · ') . $name);
             if ($before===$data) continue;
-            if (($previous || $before!==null) && ($before===null || !in_array(hash('sha256',$before),array_column([$previous,$shared],'sha256'),true)))
+            if (($previous || $before!==null) && ($before===null || !in_array(hash('sha256',$before),array_column([$previous,...$shared],'sha256'),true)))
                 throw new DomainException(Lang::t('Конфликт с локальным файлом · ','Conflict with local file · ') . $name);
             if ($draft!==null && ($draft[$name] ?? null)!==$before && ($draft[$name] ?? null)!==$data)
                 throw new DomainException(Lang::t('Отложено из-за черновика · ','Deferred due to draft · ') . $name);
@@ -261,7 +290,9 @@ trait ShadowrocketSources
             $now = time();
             if ($error==='') {
                 try {
+                    $source = $this->source($id);
                     [$changed,$removed] = $this->applySource($source,$files,$manifest);
+                    $this->shareAcceptedLists($id,$manifest);
                     $this->query('UPDATE sources SET manifest=?,changed=? WHERE id=?',
                         [json_encode($manifest,JSON_THROW_ON_ERROR),($changed || $removed) ? $now : $source['changed'],$id]);
                 } catch (DomainException $e) { $error=$e->getMessage(); }

@@ -105,6 +105,19 @@ trait BotFullDns
         $bootTag = 'vpnbot-full-dns-bootstrap';
         $detour = '';
         $carrier = $profile['outbounds'][$outboundIndex] ?? [];
+        // appendXrayProtocols moves the primary VPN into its selector. Keep
+        // strict DNS pinned to that actual transport, even after a UI switch.
+        if ($tunnel && ($carrier['type'] ?? '') === 'selector') {
+            $primary = $carrier['default'] ?? null;
+            if (is_string($primary) && in_array($primary, (array) ($carrier['outbounds'] ?? []), true)) {
+                foreach ($profile['outbounds'] as $candidate) {
+                    if (($candidate['tag'] ?? '') === $primary && in_array($candidate['type'] ?? '', ['vless', 'trojan'], true)) {
+                        $carrier = $candidate;
+                        break;
+                    }
+                }
+            }
+        }
         if ($tunnel && is_string($carrier['tag'] ?? null) && $carrier['tag'] !== '' && is_string($carrier['server'] ?? null)) $detour = $carrier['tag'];
         $tunnel = $detour !== '';
         $pins = [];

@@ -23,6 +23,11 @@ class AdminOwnerBot extends Bot
 {
     public array $log = [];
     public function __construct() {}
+    public function request($method, $data, $json_header = 0)
+    {
+        $this->log[] = $method . ':' . (json_decode($data,true)['scope']['chat_id'] ?? 0);
+        return ['ok'=>true];
+    }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false)
     { $this->log[] = "send:$text"; return ['result' => ['message_id' => 1]]; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->log[] = "answer:$textNotify"; }
@@ -82,12 +87,15 @@ try {
     $check(in_array('stash:addAdmin', $bot->log, true), 'владелец получает приглашение');
     $bot = $as(100, false);
     $bot->addAdmin(' 999 ');
+    $check(in_array('setMyCommands:999',$bot->log,true), 'новый оператор получает только своё меню');
     $check($admins() === [100, 200, 300, 999], 'владелец добавляет администратора');
     foreach (['0', '-5', 'abc', '', '999', '100'] as $bad) {
         $as(100, false)->addAdmin($bad);
         $check($admins() === [100, 200, 300, 999], "addAdmin('$bad') не меняет список");
     }
-    $as(100)->delAdmin(200);
+    $removed = $as(100);
+    $removed->delAdmin(200);
+    $check(in_array('deleteMyCommands:200',$removed->log,true), 'после удаления оператора сброшено меню');
     $check($admins() === [100, 300, 999], 'владелец удаляет администратора, порядок сохранён');
     $bot = $as(100);
     $bot->delAdmin(100);

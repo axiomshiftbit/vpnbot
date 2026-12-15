@@ -46,6 +46,9 @@ class Backend:
     def warp_register(self, value, account, key=None):
         self.registered = getattr(self, 'registered', []) + [(account, key)]
 
+    def certificate_summary(self, tls):
+        return {}
+
     def ensure_keys(self, value, rotate=None):
         pass
 

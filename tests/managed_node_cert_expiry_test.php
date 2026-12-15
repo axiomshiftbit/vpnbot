@@ -57,4 +57,13 @@ $b = $fixture(time() - 3600);
 $poll($b);
 $check(count($b->alerts) === 1 && str_contains($b->alerts[0], '❌'), 'expired certificate is reported as expired');
 
+$b = $fixture(time() - 3600);
+$b->remoteStatus['options']['transport'] = 'reality';
+$b->remoteStatus['renewal_failed'] = true;
+$poll($b);
+$check(!$b->alerts, 'external Reality ignores inactive certificate and previous renewal failure');
+$b->remoteStatus['options']['cover'] = true;
+$poll($b);
+$check(count($b->alerts) === 1, 'cover reactivation alerts again');
+
 echo "PASS managed node certificate expiry alerts ($checks checks)\n";

@@ -173,7 +173,8 @@ trait BotManagedNodeMenus
         $node = $this->managedNodes()[$id] ?? null;
         $field = ManagedNodeFields::all()[$path] ?? null;
         if (!$node || !$node['connected'] || !$field || ($path === 'warp_mode' && empty($node['status']['warp_egress']))) return;
-        if ($download && !in_array($path, ['xray.dpi.noise.list', 'xray.finalmask.noise.list'], true)) return;
+        $signature = preg_match('~^amnezia\.parameters\.I[1-5]$~D', $path);
+        if ($download && !$signature && !in_array($path, ['xray.dpi.noise.list', 'xray.finalmask.noise.list'], true)) return;
         if ($node['job']) { $this->managedNodeMenu($id, $this->t('Дождитесь завершения текущего изменения.', 'Wait for the current change to finish.')); return; }
         if ($path === 'vpn_sources') { $this->managedNodeVpnSourcesMenu($id); return; }
         $options = $node['draft'] ?? $node['status']['options'] ?? [];
@@ -212,7 +213,16 @@ trait BotManagedNodeMenus
             } else $body = '<code>' . self::esc($json) . '</code>';
         } else {
             $display = is_array($value) ? implode("\n", $value) : (string) ($value ?? '—');
-            $body = '<code>' . self::esc(mb_substr($display, 0, 1800)) . '</code>';
+            if ($download && $signature) {
+                $sent = $this->sendFile($this->input['from'], new CURLStringFile($display, 'signature.txt', 'text/plain'));
+                if (empty($sent['ok'])) $this->managedNodeSettingsMenu($id, $field[0], $this->t('Не удалось отправить файл.', 'Could not send the file.'));
+                return;
+            }
+            if ($signature && strlen($display) > 3200) {
+                array_unshift($data, [['text'=>$this->t('Скачать значение', 'Download value'), 'callback_data'=>"/nodeField $id $path file"]]);
+                $body = $this->t('Значение слишком длинное для сообщения. Скачайте его целиком в файле.',
+                    'The value is too long for a message. Download the complete file.');
+            } else $body = '<code>' . self::esc($signature ? $display : mb_substr($display, 0, 1800)) . '</code>';
         }
         $this->update($this->input['chat'], $this->input['message_id'], $this->managedNodeFieldTitle($node, $field) . "\n\n" . $body, $data);
     }
@@ -315,10 +325,21 @@ trait BotManagedNodeMenus
         return $result;
     }
 
+    private function managedNodeChoiceWrite(string $id, callable $edit): bool
+    {
+        try { $this->managedNodeDraftWrite($id, $edit); }
+        catch (RuntimeException $error) {
+            if (empty($this->managedNodes()[$id]['job'])) throw $error;
+            $this->managedNodeMenu($id, $this->t('Дождитесь завершения текущего изменения.', 'Wait for the current change to finish.'));
+            return false;
+        }
+        return true;
+    }
+
     public function managedNodeChannel(string $id, string $channel): void
     {
         if (!in_array($channel, ['direct', 'wireguard', 'amnezia'], true)) return;
-        $this->managedNodeDraftWrite($id, static function (&$node) use ($channel) {
+        if (!$this->managedNodeChoiceWrite($id, static function (&$node) use ($channel) {
             if (!$node || empty($node['connected']) || !empty($node['job'])) throw new RuntimeException('Node unavailable');
             if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
             $options = $node['draft'] ?? $node['status']['options'];
@@ -327,7 +348,7 @@ trait BotManagedNodeMenus
                 if ($channel === $name) $options[$name]['enabled'] = true;
             }
             $node['draft'] = $options;
-        });
+        })) return;
         $this->managedNodeSettingsMenu($id, 'reserve');
     }
 
@@ -356,13 +377,13 @@ trait BotManagedNodeMenus
     public function managedNodeNetwork(string $id, string $pair): void
     {
         if (!in_array($pair, ['44', '46', '64', '66'], true)) return;
-        $this->managedNodeDraftWrite($id, static function (&$node) use ($pair) {
+        if (!$this->managedNodeChoiceWrite($id, static function (&$node) use ($pair) {
             if (!$node || empty($node['connected']) || !empty($node['job'])) throw new RuntimeException('Node unavailable');
             if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
             $options = $node['draft'] ?? $node['status']['options'];
             $options['connect_family'] = (int) $pair[0]; $options['family'] = (int) $pair[1];
             $node['draft'] = $options;
-        });
+        })) return;
         $this->managedNodeSettingsMenu($id, 'network');
     }
 
@@ -460,6 +481,12 @@ trait BotManagedNodeMenus
                 default => null,
             };
             if ($limits) XrayNoise::range($value, ...$limits);
+        }
+        if ($value !== '' && preg_match('~^amnezia\.parameters\.I[1-5]$~D', $path)) {
+            // Keep the editor in sync with node_awg.signature before committing a draft.
+            if (!preg_match('~^(?:<b 0x[0-9a-fA-F]+>|<r[cd]? (?:[0-9]{1,3}|0[0-9]{3}|1000)>|<t>)+$~D', $value)
+                || substr_count($value, '<t>') > 1) throw new InvalidArgumentException('Invalid AmneziaWG signature');
+            XrayNoise::expression($value);
         }
         if ($path === 'amnezia.keepalive') {
             XrayNoise::range($value, 0, 65535);

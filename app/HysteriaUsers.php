@@ -146,7 +146,10 @@ final class HysteriaUsers
             $state = $this->read();
             $pending = $state['restore_usage'] ?? null;
             $usage = $pending && !is_file($this->root . '/runtime/usage.json') ? [] : $this->usage();
-            if ($pending && ($usage['restored'] ?? '') !== $pending['id']) $usage = ['users' => $pending['users']];
+            if ($pending && ($usage['restored'] ?? '') !== $pending['id']) {
+                ManagedProtocol::checkPendingRestore($this->root . '/runtime', $pending);
+                $usage = ['users' => $pending['users']];
+            }
             foreach ($state['users'] as $id => $user) {
                 if (($usage['users'][$id]['reset'] ?? null) !== $user['reset']) {
                     throw new RuntimeException(Lang::t('Дождитесь применения счётчиков Hysteria перед резервным копированием', 'Wait for the Hysteria counters to be applied before the backup'));

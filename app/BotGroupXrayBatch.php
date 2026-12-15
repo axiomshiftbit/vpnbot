@@ -67,11 +67,20 @@ trait BotGroupXrayBatch
                         if ($value === null) unset($x['inbounds'][0]['settings']['clients'][$id][$field]);
                         else $x['inbounds'][0]['settings']['clients'][$id][$field] = $value;
                         $client = $x['inbounds'][0]['settings']['clients'][$id];
+                        if ($field === 'time' && !empty($client['expired_off']) && !empty($client['off'])
+                            && $value > time() && !$this->xrayQuotaUnavailableOrExhausted($client, $id)) {
+                            $x['inbounds'][0]['settings']['clients'][$id]['traffic_off'] = 1;
+                            unset($x['inbounds'][0]['settings']['clients'][$id]['expired_off']);
+                            $x = $this->reenableTrafficClients($x, $id);
+                            $restart = true;
+                        }
                         if ($field === 'traffic' && !empty($client['traffic_off']) && ($value === null || !$this->xrayQuotaUnavailableOrExhausted($client, $id))) {
                             $x = $this->reenableTrafficClients($x, $id); $restart = true;
                         }
                     }
-                    return $this->restartXray($x, !$restart) !== false;
+                    if ($this->restartXray($x, !$restart) === false) return false;
+                    if ($restart) $this->adguardXrayClients();
+                    return true;
                 }, 15), 20);
                 if (!$saved) throw new RuntimeException($this->t('Не удалось применить изменения Xray', 'Could not apply Xray changes'));
             }

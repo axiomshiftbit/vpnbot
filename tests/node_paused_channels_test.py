@@ -57,6 +57,32 @@ class PausedChannels(unittest.TestCase):
                     self.assertIsNone(store.pending())
                     self.assertEqual(service.runtime.applied, [])
 
+    def test_rotation_of_individually_enabled_peer_keeps_channel_paused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store, service, _ = paused_node(directory)
+            value = store.load()
+            for peer in value['peers']:
+                peer['enabled'] = True
+            store.activate(store.create(value))
+            def renew_keys(snapshot):
+                for old, new in zip(store.load()['peers'], snapshot['peers']):
+                    if old['id'] != new['id']:
+                        table = snapshot['identity']['external']
+                        table[new['id']] = table.pop(old['id'])
+            service.runtime.ensure_external_keys = renew_keys
+            for index in (0, 1):
+                old = store.load()['peers']
+                service.execute({'operation':'rotate', 'value':old[index]['id'], 'generation':store.current()})
+                current = store.load()
+                self.assertNotEqual(current['peers'][index]['id'], old[index]['id'])
+                self.assertEqual(current['peers'][1-index], old[1-index])
+                self.assertTrue(all(p['enabled'] for p in current['peers']))
+                rules = node_config.firewall(current['options'], HOST)
+                for name, port in [('wireguard', node_wg.PORT), ('amnezia', node_awg.PORT)]:
+                    self.assertFalse(current['options'][name]['enabled'])
+                    self.assertNotIn(f'udp dport {port} dnat', rules)
+                store.confirm(store.pending()['nonce'])
+
     def test_other_edits_and_explicit_activation(self):
         with tempfile.TemporaryDirectory() as directory:
             store,service,peers=paused_node(directory)

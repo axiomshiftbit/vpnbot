@@ -24,6 +24,17 @@ class TelemtStateTests(unittest.TestCase):
         self.state = MODULE.TelemtState(self.root)
         self.configure()
 
+    def test_period_cursor_matches_bot(self):
+        for extra, valid in json.loads(Path(__file__).with_name('telemt_period_cases.json').read_text()):
+            row = {'used_bytes': 123, 'last_reset_epoch_secs': 1, **extra}
+            state = {'users': {'alice': row}, 'last_reset_epoch_secs': 1}
+            with self.subTest(extra=extra):
+                if valid:
+                    self.assertEqual(state, self.state.validate(state))
+                else:
+                    with self.assertRaises(ValueError):
+                        self.state.validate(state)
+
     def configure(self, quota=True):
         self.state.config.write_text('[access.users]\nalice = "secret"\nbob = "other"\n'
                                      + ('[access.user_data_quota]\nalice = 1000\n' if quota else ''))

@@ -252,18 +252,23 @@ try:
     check('parallel-clicks-serialized-no-lost-update', lost == 0)
 
     # ── загрузки ──────────────────────────────────────────────────────────────
+    store_dir = php('require "/app/panel/Panel.php";$r=AdminAccess::read("/app/config.php");$id=AdminAccess::owner($r);'
+                    'echo Panel::actorStore(new PanelStore(Panel::dataDir()),$id,AdminAccess::version($r,$id))->filesDir();').strip()
+    before_files = run('docker', 'exec', PHP, 'ls', store_dir)
     s, d = upload(C, '<img src=x onerror=alert(1)>.txt', b'hello')
     own = [m for m in feed(C)[1]['messages'] if m.get('own') and '📎' in (m.get('text') or '')]
     check('upload-name-escaped', s == 200 and own and '<img' not in own[-1]['html'])
     check('upload-9MiB-accepted', upload(C, 'nine.bin', b'0' * (9 * 1048576))[0] == 200)
     check('upload-over-limit-refused', upload(C, 'big.bin', b'0' * (25 * 1048576))[0] != 200)
     check('upload-array-field-400', upload(C, 'a.txt', b'x', 'file[]')[0] == 400)
-    store_dir = php('require "/app/panel/Panel.php";$r=AdminAccess::read("/app/config.php");$id=AdminAccess::owner($r);'
-                    'echo Panel::actorStore(new PanelStore(Panel::dataDir()),$id,AdminAccess::version($r,$id))->filesDir();').strip()
     listing = run('docker', 'exec', PHP, 'ls', store_dir)
-    files = listing.stdout.split()
-    check('stored-names-sanitized', listing.returncode == 0 and bool(files)
-          and all(re.fullmatch(r'[0-9a-f]{16}_[\w.-]+', f) for f in files))
+    check('uploads-removed-after-processing', listing.returncode == before_files.returncode == 0
+          and set(listing.stdout.split()) == set(before_files.stdout.split()))
+    # Загрузка доступна только во время обработки. Проверяем имя именно в этот момент.
+    stored = php('require "/app/panel/Panel.php";$s=new PanelStore(Panel::dataDir());'
+                 '$s->withUpload("hello","../<img onclick=1>.txt",function($id) use ($s){'
+                 'if(file_get_contents($s->filePath($id))==="hello")echo $id;});').strip()
+    check('stored-names-sanitized', bool(re.fullmatch(r'[0-9a-f]{16}_[\w.-]+',stored)) and '..' not in stored)
     for action, body in [('click', 'message_id=1&data[]=x'), ('text', 'text[]=x'), ('dismiss', 'message_id[]=1'),
                          ('tsave', 'name[]=x&type=xray&json=%7B%7D'), ('tload', 'ty[]=x')]:
         s = req('POST', f'{P}/{action}', body.encode(), dict(FORM, **{'X-Panel': '1', 'Cookie': C}))[0]

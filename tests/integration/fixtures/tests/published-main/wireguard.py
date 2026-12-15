@@ -27,6 +27,9 @@ def up(kind,name):
         run('docker','exec',CLIENT,'ip','route','replace','default','dev','audit').check_returncode()
     return r.returncode==0
 
+dns=run('docker','inspect','-f','{{(index .NetworkSettings.Networks "vpnbot-audit_default").IPAddress}}','adguard-audit').stdout.strip()
+if not re.fullmatch(r'[0-9.]+',dns): raise RuntimeError('AdGuard address unavailable')
+
 cases=[(i,m) for i in (0,1) for m in (0,1,2,3)]
 if len(sys.argv)>1: cases=[tuple(map(int,a.split(':'))) for a in sys.argv[1:]]
 try:
@@ -52,6 +55,12 @@ try:
         run('docker','cp',str(f),CLIENT+':/etc/wireguard/audit.conf').check_returncode()
         started=up(kind,name);check(name+'-up',started)
         if not started: continue
+        # Подключённый маршрут Docker иначе позволяет обойти клиентский
+        # туннель для адреса DNS. Проверяем оба транспорта на самом туннеле.
+        run('docker','exec',CLIENT,'ip','route','replace',dns+'/32','dev','audit').check_returncode()
+        for proto,opt in [('tcp','+tcp'), ('udp','+notcp')]:
+            r=run('docker','exec',CLIENT,'dig','@'+dns,'example.com','A','+short','+time=3','+tries=2',opt)
+            check(name+'-dns-'+proto,r.returncode==0 and bool(re.search(r'(?m)^[0-9.]+$',r.stdout)))
         for scheme in ('http','https'):
             check(name+'-'+scheme,connectivity.transfer(scheme))
         hs=run('docker','exec',CLIENT,kind,'show','audit','latest-handshakes')

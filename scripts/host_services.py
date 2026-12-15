@@ -10,7 +10,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import time
 
 
 def run(args, timeout=180):
@@ -91,7 +90,12 @@ def prepare(root):
     # Без unit-файла службы (ручная очистка, перенос) защиту ставим заново:
     # иначе запуск отсутствующей службы обрывал установку.
     unit = Path('/etc/systemd/system/vpnbot-origin.service')
-    if not config.exists() or not unit.exists() or not same(guard, Path('/usr/local/sbin/vpnbot-origin')):
+    boot = unit.with_name('vpnbot-origin-boot.service')
+    if (not config.exists() or not unit.exists() or not boot.exists()
+            or not same(guard, Path('/usr/local/sbin/vpnbot-origin'))
+            or run(['systemctl', 'is-enabled', '--quiet', boot.name]).returncode
+            or run(['systemctl', 'is-enabled', '--quiet', unit.name]).returncode
+            or 'docker.service' not in (run(['systemctl', 'show', '-p', 'Before', '--value', boot.name]).stdout or '').split()):
         result = run([sys.executable, guard, 'install', '--bot-dir', root])
         if result.returncode:
             raise RuntimeError('Установка защиты контейнеров не завершена; запустите scripts/container_origin_guard.py install для диагностики')
@@ -102,17 +106,22 @@ def prepare(root):
         raise RuntimeError('Не подтверждена защита этой установки VPN-бота')
 
 
+def sync_origin(root):
+    if not supported(root):
+        return
+    # vpnbot-origin сам ждёт появления интерфейсов. Повторять всю серию
+    # здесь не нужно, в том числе при пересоздании одного сервиса.
+    result = run([sys.executable, '/usr/local/sbin/vpnbot-origin', 'sync'], timeout=60)
+    if result.returncode:
+        roles = re.search(r'сетевых интерфейсов: ([a-z0-9, ]+)$', result.stderr or '')
+        detail = ': ' + roles[1] if roles else ''
+        raise RuntimeError('Не подтверждены интерфейсы контейнеров' + detail + '. Доступ неизвестным портам закрыт')
+
+
 def finalize(root):
     if not supported(root):
         return
-    # Network addresses must have converged after the final Compose operation.
-    for attempt in range(15):
-        result = run([sys.executable, '/usr/local/sbin/vpnbot-origin', 'sync'], timeout=60)
-        if result.returncode == 0:
-            break
-        time.sleep(1)
-    else:
-        raise RuntimeError('Не подтверждены интерфейсы контейнеров; доступ неизвестным портам остаётся закрыт')
+    sync_origin(root)
     exists = run(['nft', 'list', 'set', 'ip', 'filter', 'acme_http_fwd'])
     if exists.returncode:
         if Path('/etc/acme-window/config.json').exists():
@@ -130,7 +139,7 @@ def finalize(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('prepare', 'finalize'))
+    parser.add_argument('action', choices=('prepare', 'sync_origin', 'finalize'))
     parser.add_argument('--bot-dir', type=Path, default=Path.cwd())
     args = parser.parse_args()
     globals()[args.action](args.bot_dir.resolve())

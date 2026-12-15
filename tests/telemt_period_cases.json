@@ -1,0 +1,11 @@
+[
+    [{}, true],
+    [{"period_cursor_epoch_secs": 0}, true],
+    [{"period_cursor_epoch_secs": 1}, true],
+    [{"period_cursor_epoch_secs": null}, false],
+    [{"period_cursor_epoch_secs": false}, false],
+    [{"period_cursor_epoch_secs": -1}, false],
+    [{"period_cursor_epoch_secs": "1"}, false],
+    [{"quota_period": null}, false],
+    [{"quota_period": "monthly"}, true]
+]

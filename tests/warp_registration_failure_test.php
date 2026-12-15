@@ -60,7 +60,9 @@ SH);
         clearstatcache();
         if ($failure === 'lost-cleanup') {
             if (empty($b->getPacConf()['warp_registration']['cleanup']) || is_dir("$dir/warp/.bak") || is_file("$dir/kick")) $failures[]='cleanup reply lost';
+            $b->pacConfUpdate(static function (&$p) { $p['warpoff'] = 1; });
             $b->warpBackup('drop');
+            if (empty($b->getPacConf()['warpoff'])) $failures[]='cleanup overwrote newer disable';
             if (isset($b->getPacConf()['warp_registration']) || !is_file("$dir/kick")) $failures[]='lost cleanup reply can finish';
             continue;
         }

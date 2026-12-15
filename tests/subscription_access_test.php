@@ -11,6 +11,7 @@ class SubscriptionPageFixture extends Bot
     protected function subscriptionPageTemplate(): string { return $this->customPage ? __FILE__ : __DIR__ . '/absent-subscription-template'; }
     public int $reads = 0;
 
+    public function getDomain($cdn = false) { return 'vpn.example.test'; }
     public function getXray() { return ['inbounds' => [['settings' => ['clients' => [$this->account]]]]]; }
     public function getPacConf() { return $this->settings; }
     public function getXrayStats() { $this->reads++; return []; }
@@ -84,6 +85,16 @@ $check(str_contains($defaultPage, 'https://vpn.example.test/') && str_contains($
 $bot->account['operator_route'] = 'office';
 $bot->settings['relays'] = ['office'=>['address'=>'office.example.test'], 'other'=>['address'=>'other.example.test']];
 $routePage = $view();
+$invite = new ReflectionMethod(Bot::class,'operatorProfileForRecipient');
+$target = 'xr.' . ManagedProtocol::xraySource($bot->account);
+$check(str_contains($invite->invoke($bot, $target, '1'), 'relay=office'), 'ordinary invitation carries the assigned route');
+foreach (['global','individual'] as $limit) {
+    $bot->settings['hwid_limit_enabled'] = $limit === 'global';
+    if ($limit === 'individual') $bot->account['hwid_enabled'] = true;
+    $check(str_ends_with($invite->invoke($bot, $target, '1'), '/sub?id=page-locator'), 'HWID invitation uses protected setup page ' . $limit);
+    unset($bot->account['hwid_enabled']);
+}
+$bot->settings['hwid_limit_enabled'] = false;
 $check(str_contains($routePage, 'relay=office') && !str_contains($routePage, 'relay=other'), 'Assigned route is included in every offered import');
 foreach (['office'=>'profile', 'other'=>'rejected', ''=>'rejected'] as $route=>$result) {
     $_GET = ['t'=>'vl','s'=>'page-locator'];

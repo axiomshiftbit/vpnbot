@@ -165,7 +165,8 @@ def service_policy(bridges, endpoints):
     allow('php service', 'dockerproxy', '2375')
     allow('php service', 'up ng wg wg1 ad telemt xr oc np wp proxy ss dnstt ovpn ipsec tt hy', '22')
     allow('php service', 'ad', '80, 3000')
-    allow('php service', 'ng up xr', '80, 443')
+    allow('php service', 'ng', '80')
+    allow('php service', 'ng up xr', '443')
     allow('php service ng', 'telemt', '8080')
     allow('php service', 'ng', '10443')
     allow('proxy', 'up', '443')
@@ -184,6 +185,42 @@ def service_policy(bridges, endpoints):
     # Внутренний TLS nginx: DoH Xray и сайт прикрытия AnyTLS/ShadowTLS. MASQUE туда не ходит.
     allow('xr shadowtls anytls', 'ng', '10443')
     allow('wg wg1', 'xr', '10808')
+    # SOCKS5 UDP ASSOCIATE: Xray назначает отдельный UDP-порт. Запоминаем
+    # только подтверждённые пары WG/Xray, без открытия диапазона. На мосту
+    # Учитываем переменную длину TCP-заголовка. Два байта BND.PORT сравниваем
+    # как integer в обоих выражениях (udp dport имеет другой тип в nft).
+    wg, xr = ips('wg wg1'), ips('xr')
+    if wg and xr:
+        rules[:0] = [
+            ' set wg_request { type ipv4_addr . ipv4_addr . inet_service; flags dynamic,timeout; timeout 10s; size 8192; }',
+            ' set wg_udp { typeof ip saddr . ip daddr . @th,0,32; flags dynamic,timeout; timeout 5m; size 65536; }',
+        ]
+        # @th работает также с nft до появления @ih. Учитываем опции TCP,
+        # для IPv4-ответа проверяем длину сообщения и одноразовый запрос.
+        requests, replies = [' chain wg_socks_request {'], [' chain wg_socks_reply {']
+        for words in range(5, 16):
+            offset = words * 32
+            header = f'  @th,96,4 {words} '
+            requests.append(header + f'@th,{offset},24 0x050300 '
+                            'update @wg_request { ip saddr . ip daddr . tcp sport }')
+            replies.append(header + f'ip length {20 + words * 4 + 10} @th,{offset},32 0x05000001 '
+                           f'@th,{offset + 64},16 >= 32768 '
+                           f'update @wg_udp {{ ip daddr . ip saddr . @th,{offset + 48},32 & 0xffff }} '
+                           'delete @wg_request { ip daddr . ip saddr . tcp dport }')
+        rules[2:2] = requests + [' }'] + replies + [' }']
+        start = rules.index(' chain peers {') + 1
+        rules[start:start] = [
+            f'  ip saddr {{ {wg} }} ip daddr {{ {xr} }} tcp dport 10808 ct direction original jump wg_socks_request',
+            f'  ip saddr {{ {xr} }} ip daddr {{ {wg} }} tcp sport 10808 ct direction reply '
+            'ip daddr . ip saddr . tcp dport @wg_request jump wg_socks_reply',
+        ]
+        # При смене соседнего veth nft пересоздаёт наборы. Уже получившие
+        # ответ UDP-потоки продолжают работать по своей записи conntrack.
+        relay = f'  ip saddr {{ {wg} }} ip daddr {{ {xr} }} udp dport >= 32768 @th,64,24 0 '
+        rules.append(relay + 'ct direction original ct state established ct status assured return')
+        rules.append(relay +
+                     'ip saddr . ip daddr . @th,0,32 & 0xffff @wg_udp '
+                     'update @wg_udp { ip saddr . ip daddr . @th,0,32 & 0xffff } return')
     allow('telemt', 'up', '443')
     allow('telemt', 'ad', '853')
     allow('turn', 'wg wg1', '51820', 'udp')
@@ -322,7 +359,7 @@ def inventory(cfg, pending=None):
         try:
             links = json.loads(run(['nsenter', '-t', str(c['pid']), '-n', 'ip', '-j', 'link', 'show', 'type', 'veth']))
         except (Refuse, subprocess.SubprocessError):
-            pending.append(c['id'])
+            pending.append(c['service'])
             continue  # No allowance for this endpoint until it can be verified.
         routed = client_networks(c)
         for network, ep in c['networks'].items():
@@ -340,7 +377,7 @@ def inventory(cfg, pending=None):
             candidates = [hosts[l['link_index']] for l in links if l.get('link_index') in hosts
                           and hosts[l['link_index']].get('master') == bridge]
             if len(candidates) != 1 or not ep['MacAddress']:
-                pending.append(c['id'])
+                pending.append(c['service'])
                 continue
             h = candidates[0]
             endpoints.append({'container': c['id'], 'service': c['service'], 'host': h['ifname'], 'index': h['ifindex'], 'bridge': bridge,
@@ -358,7 +395,7 @@ def inventory(cfg, pending=None):
     after = {(c['id'], c['pid'], json.dumps(c['networks'], sort_keys=True)) for c in containers(root)}
     before = {(c['id'], c['pid'], json.dumps(c['networks'], sort_keys=True)) for c in cs}
     stable = {item[0] for item in before & after}
-    pending.extend(e['container'] for e in endpoints if e['container'] not in stable)
+    pending.extend(e['service'] for e in endpoints if e['container'] not in stable)
     endpoints = [e for e in endpoints if e.pop('container') in stable]
     return sorted(bridges), endpoints
 
@@ -375,6 +412,10 @@ def shape(document):
             return [clean(x) for x in value]
         if not isinstance(value, dict):
             return value
+        # Саму политику и параметры наборов сверяем. Их временные записи
+        # создаются ядром после загрузки, как и значения счётчиков.
+        if value.get('name') in ('wg_udp', 'wg_request') and value.get('table') == TABLE:
+            value = {k: v for k, v in value.items() if k != 'elem'}
         return {k: (None if k == 'counter' else clean(v)) for k, v in value.items() if k not in ('handle', 'packets', 'bytes')}
     return [clean(item) for item in document.get('nftables', []) if 'metainfo' not in item]
 
@@ -423,7 +464,7 @@ def sync(cfg, locked=False, report=None):
     rules = render(bridges, endpoints, prefixes)
     transaction = f'delete table bridge {TABLE}\n' + rules
     if report is not None:
-        report.update(pending=bool(pending), check=(transaction, bridges, prefixes))
+        report.update(pending=bool(pending), roles=sorted(set(pending)), check=(transaction, bridges, prefixes))
     with contextlib.nullcontext() if locked else lock():
         # First install creates BASE without loading arbitrary host firewall.
         state = applied(transaction, bridges, prefixes)
@@ -633,6 +674,19 @@ def install(root, nft_config):
             raise
 
 
+def confirmed_sync(cfg, *, check=False):
+    for attempt in range(6):
+        report = {}
+        count = sync(cfg, report=report)
+        if not report['pending']:
+            if check and not applied(*report['check']):
+                raise Refuse('Не подтверждены активные правила защиты контейнеров')
+            return count
+        if attempt < 5:
+            time.sleep(1)
+    raise Refuse('Ожидается подтверждение сетевых интерфейсов: ' + ', '.join(report['roles']))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('install', 'sync', 'watch', 'boot', 'check'))
@@ -649,17 +703,14 @@ def main():
     if args.action == 'install': install(args.bot_dir, args.nft_config)
     elif args.action == 'watch': watch()
     elif args.action == 'boot': boot()
-    elif args.action == 'sync': print('Интерфейсов:', sync(load()))
+    elif args.action == 'sync': print('Интерфейсов:', confirmed_sync(load()))
     else:
         cfg = load()
         if cfg['bot_dir'] != str(args.bot_dir.resolve()):
             raise Refuse('Защита принадлежит другой установке')
         if not any(x in trusted(cfg['nft_config']).read_text().splitlines() for x in INCLUDES):
             raise Refuse('В основном firewall отсутствует include защиты')
-        report = {}
-        sync(cfg, report=report)
-        if not applied(*report['check']):
-            raise Refuse('Не подтверждены активные правила защиты контейнеров')
+        confirmed_sync(cfg, check=True)
         print('Конфигурация и соответствия интерфейсов проверены')
 
 

@@ -58,6 +58,50 @@ class ProtocolQuarantineTest(unittest.TestCase):
                 child.wait(timeout=5)
                 for sig, handler in previous.items(): signal.signal(sig, handler)
 
+    def test_mieru_failed_restart_after_quarantine_still_accounts_for_every_user(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = self.state()
+            uid = next(iter(state['users']))
+            state['users'][uid]['quota'] = 100
+            state.update(protocol='mieru', config={})
+            atomic_json(root / 'usage.json', {'users': {}})
+            atomic_json(root / 'desired.json', state)
+            service = MieruSupervisor(root)
+            config, _ = service.prepare(state)
+            service.current = root / 'generation-old'
+            service.current.mkdir()
+            atomic_json(service.current / 'config.json', config)
+            marker = root / 'xray-sync.quarantine.json'
+            atomic_json(marker, {'reason': 'xray_sync_unavailable'})
+            service.binary_version = lambda: ''
+            service.tick()
+            self.assertEqual([], service.active)
+            marker.unlink()
+            candidate = root / 'generation-new'
+            candidate.mkdir()
+            service.candidate = lambda config, state: (candidate, 'new')
+
+            def start(directory, users):
+                if directory == candidate:
+                    raise OSError('first start')
+                service.active = list(users)
+                service.process = self.child()
+
+            service.start = start
+            service.counters = lambda: {uid: {'upload': 100, 'download': 0}}
+            try:
+                with self.assertRaisesRegex(OSError, 'first start'):
+                    service.tick()
+                self.assertTrue(service.alive())
+                self.assertEqual([uid], service.active)
+                service.last_poll = 0
+                service.tick()
+                self.assertEqual(100, service.usage['users'][uid]['upload'])
+                self.assertFalse(service.alive())
+            finally:
+                service.stop()
+
     def test_invalid_restore_shape_stops_existing_process(self):
         for restore in ("invalid", {"id": "r", "users": []}, {"id": "r", "users": {"u": {"upload": -1, "download": 0}}}):
             with self.subTest(restore=type(restore).__name__), tempfile.TemporaryDirectory() as temporary:

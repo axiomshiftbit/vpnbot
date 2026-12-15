@@ -556,12 +556,12 @@ def firewall(options, host):
         lines += [f'  meta skuid {awg_uid} counter drop']
     if 'cover_uid' in host:
         lines += [f'  meta skuid {host["cover_uid"]} ct direction reply ct state established accept']
-        if options.get('cover'):
+        if options.get('cover') and options['transport'] != 'reality':
             lines += [f'  meta skuid {host["cover_uid"]} oifname "lo" ip daddr 127.0.0.1 tcp dport 9444 accept']
         lines += [f'  meta skuid {host["cover_uid"]} counter drop']
     lines += [' }',
               ' chain core_egress {', '  ct direction reply ct state established accept']
-    if options.get('cover'):
+    if options.get('cover') and options['transport'] == 'reality':
         lines += ['  oifname "lo" ip daddr 127.0.0.1 tcp dport 9443 accept']
     for version, ranges in [(4, PRIVATE4), (6, PRIVATE6)]:
         proto = 'ip' if version == 4 else 'ip6'

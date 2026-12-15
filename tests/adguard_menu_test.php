@@ -37,6 +37,7 @@ class AdguardTestBot extends Bot
     public bool $failWrite = false;
 
     public function getXray() { return $this->xrayFake; }
+    public function restartXray($x, $norestart=false) { $this->xrayFake = $x; return true; }
     // Этот однопроцессный тест не зависит от глобального /logs контейнера.
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function stopAd() { $this->stops++; return ''; }
@@ -134,6 +135,66 @@ try {
     $bot->xrayFake['inbounds'][0]['settings']['clients'][] = ['id' => $u2, 'email' => 'bob'];
     $bot->adguardXrayClients();
     adgAssert($yaml()['dns']['allowed_clients'] === ['10.10.0.0/24', 'my-key', $id1, $id2], 'список разрешённых: ' . json_encode($yaml()['dns']['allowed_clients']));
+    $c = $yaml();
+    $c['clients']['persistent'][0]['filtering_enabled'] = true;
+    $c['dns']['disallowed_clients'] = ['manual-block'];
+    yaml_emit_file($bot->adguard, $c);
+    $users = &$bot->xrayFake['inbounds'][0]['settings']['clients'];
+    $users[0]['off'] = $u1;
+    $users[0]['id'] = $gone;
+    $users[1]['email'] = 'renamed';
+    $bot->adguardXrayClients();
+    $paused = $yaml();
+    adgAssert($paused['dns']['allowed_clients'] === ['10.10.0.0/24', 'my-key', $id2]
+        && in_array($id1, $paused['dns']['disallowed_clients'], true), 'pause denies real ID without allowing temporary ID');
+    adgAssert($paused['clients']['persistent'][0]['uid'] === $u1
+        && $paused['clients']['persistent'][0]['filtering_enabled'], 'other edits preserve paused client policy');
+    unset($paused['dns']['allowed_clients']);
+    yaml_emit_file($bot->adguard, $paused);
+    $bot->adguardXrayClients();
+    adgAssert(in_array($id1, $yaml()['dns']['disallowed_clients'], true), 'pause denies DNS with an open allow list');
+    $users[0]['id'] = $u1;
+    unset($users[0]['off']);
+    $bot->adguardXrayClients();
+    adgAssert($yaml()['dns']['disallowed_clients'] === ['manual-block']
+        && $yaml()['clients']['persistent'][0]['filtering_enabled'], 'resume restores policy without affecting manual denial');
+    $c = $yaml();
+    $c['dns']['disallowed_clients'][] = $id2;
+    yaml_emit_file($bot->adguard,$c);
+    $bot->adguardXrayClients();
+    adgAssert(in_array($id2,$yaml()['dns']['disallowed_clients'],true), 'явный запрет действующего ID не снимается при синхронизации');
+    $c = $yaml();
+    $c['dns']['disallowed_clients']=['manual-block'];
+    $c['dns']['allowed_clients']=[$id1,$id2,$bot->legacyDohClientId($u1)];
+    yaml_emit_file($bot->adguard,$c);
+    $row=['index'=>0, 'id'=>ManagedProtocol::xraySource($users[0])];
+    $operator = new ReflectionMethod(Bot::class,'operatorXrayEdit');
+    $operator->invoke($bot,$row,'pause',null);
+    adgAssert($yaml()['dns']['allowed_clients']===[$id2], 'пауза не оставляет активным старый DNS-псевдоним');
+    $operator->invoke($bot,$row,'resume',null);
+    $operator->invoke($bot,$row,'replace',null);
+    $replacement = $bot->xrayFake['inbounds'][0]['settings']['clients'][0]['id'];
+    $changedId = $bot->dohClientId($replacement);
+    adgAssert($replacement!==$u1 && $yaml()['dns']['allowed_clients']===[$id2,$changedId]
+        && in_array($id1,$yaml()['dns']['disallowed_clients'],true) && $yaml()['clients']['persistent'][0]['filtering_enabled'],
+        'оператор перенёс политику и отозвал старый DNS');
+    $bot->failWrite=true;
+    try { $operator->invoke($bot,$row,'replace',null); adgAssert(false, 'оператор не получил предупреждение об отказе DNS'); }
+    catch (RuntimeException $e) { adgAssert(true,'ошибка DNS показана'); }
+    $bot->failWrite=false;
+    $finalId = $bot->dohClientId($bot->xrayFake['inbounds'][0]['settings']['clients'][0]['id']);
+    $bot->migrateDohClientIds();
+    adgAssert($finalId!==$changedId && $yaml()['dns']['allowed_clients']===[$id2,$finalId]
+        && in_array($changedId,$yaml()['dns']['disallowed_clients'],true) && $yaml()['clients']['persistent'][0]['filtering_enabled'],
+        'повтор после сбоя переносит политику и отзывает старый DNS');
+    unset($users);
+    $bot->xrayFake['inbounds'][0]['settings']['clients'][1]['device_slot'] = 'test-device';
+    $bot->xrayFake['vpnbot_devices']['test-device'] = ['state'=>'idle'];
+    $bot->adguardXrayClients();
+    adgAssert(!in_array($id2, $yaml()['dns']['allowed_clients'], true), 'свободному месту устройства DNS закрыт');
+    $bot->xrayFake['vpnbot_devices']['test-device']['state'] = 'active';
+    $bot->adguardXrayClients();
+    adgAssert(in_array($id2, $yaml()['dns']['allowed_clients'], true), 'подтверждённому устройству DNS открыт');
     // Удаление последнего управляемого ClientID не превращает ACL в allow-all.
     $c = $yaml(); $c['dns']['allowed_clients'] = [$id1, $id2]; yaml_emit_file($bot->adguard, $c);
     $bot->xrayFake['inbounds'][0]['settings']['clients'] = [];
@@ -151,7 +212,8 @@ try {
     $bot->failWrite = false;
     // Нечитаемые файлы: ничего не пишется и не перезапускается.
     $stops = $bot->stops; file_put_contents($bot->adguard, '');
-    $bot->adguardXrayClients();
+    try { $bot->adguardXrayClients(); adgAssert(false,'недоступность установленного DNS не отмечена'); }
+    catch (RuntimeException $e) { adgAssert(true,'недоступность DNS показана'); }
     try { $bot->adguardSync(); adgAssert(false, 'ошибка чтения настроек DNS не сообщена'); }
     catch (RuntimeException $e) { adgAssert(true, 'ошибка чтения настроек DNS сообщена'); }
     adgAssert($bot->stops === $stops && file_get_contents($bot->adguard) === '', 'нечитаемый конфиг перезаписан');

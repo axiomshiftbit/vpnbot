@@ -303,10 +303,8 @@ trait BotTelemtActivity
     // Тот же профиль — общее поколение (telemt_user_gen), а у записей без
     // поколения (старые копии и установки) — тот же секрет. Иначе под этим
     // именем другой клиент, и чужие адреса и трафик ему не достаются.
-    public function telemtActivityRestoreScope(array $current, array $incoming): void
+    private function restoredTelemtActivity(array $state, array $current, array $incoming): array
     {
-        $state = $this->getTelemtActivity();
-        $drop = [];
         foreach (array_keys($state['users']) as $name) {
             $name = (string) $name;
             $was = $current['telemt_users'][$name] ?? null;
@@ -316,14 +314,9 @@ trait BotTelemtActivity
             $same = is_string($was) && is_string($now) && (is_string($wasGen) && is_string($nowGen)
                 ? hash_equals($wasGen, $nowGen)
                 : hash_equals(strtolower(trim($was)), strtolower(trim($now))));
-            if (!$same) $drop[] = $name;
+            if (!$same) unset($state['users'][$name]);
         }
-        if (!$drop) return;
-        $this->withLock('telemtactivity', function () use ($drop) {
-            $state = $this->getTelemtActivity();
-            foreach ($drop as $name) unset($state['users'][$name]);
-            if (!$this->setTelemtActivity($state)) throw new RuntimeException($this->t('Не удалось сохранить журнал TeleMT', 'Could not save the TeleMT log'));
-        }, 5);
+        return $state;
     }
 
     // Размеры квот для отметок в меню. Повреждённые лимиты останавливают ядро

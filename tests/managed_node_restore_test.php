@@ -38,6 +38,14 @@ foreach (['ru', 'en'] as $lang) {
     $request = end($bot->requests)['request'];
     $check($request === ['operation' => 'restore', 'value' => $bot->saved['snapshot'], 'generation' => str_repeat('e', 32)], 'old backup restored against current remote generation');
     $check(!in_array('snapshot', $bot->events), 'restore does not overwrite selected backup');
+    foreach (['', '0123456789abcdef'] as $candidate) {
+        $bot = new RestoreMenuFixture();
+        $bot->language = $lang;
+        $bot->pacState['managed_nodes']['aabbccdd']['draft'] = $bot->remoteStatus['options'];
+        $bot->managedNodeRestore('aabbccdd', $candidate);
+        $check(!$bot->requests && !in_array('restore-source', $bot->events, true)
+            && str_contains(end($bot->screens)[0], $lang === 'ru' ? 'черновик' : 'draft'), 'draft blocks restore before reading backup or contacting node');
+    }
     foreach (['changed', 'pending', 'busy', 'missing', 'bad_generation'] as $case) {
         $bot = new RestoreMenuFixture();
         if ($case === 'changed') $bot->saved['hash'] = 'fedcba9876543210';

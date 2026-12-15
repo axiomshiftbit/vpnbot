@@ -113,7 +113,7 @@ foreach ([['off', false], ['x25519', false], ['mlkem768', false], ['off', true],
         fn($cb) => preg_match('~^/warpXr 0 ![a-zA-Z0-9_-]{22}$~D', $cb));
     cardAssert(count($personal) === (int) $bot->admin, 'Кнопка WARP доступна только владельцу и адресует конкретного клиента');
     $plainLink = $bot->linkXray(0);
-    $fileButton = array_filter(array_merge(...$buttons), fn($b) => ($b['callback_data'] ?? '') === '/dw 0 uri');
+    $fileButton = array_filter(array_merge(...$buttons), fn($b) => preg_match('~^/dw 0 uri ![a-zA-Z0-9_-]{22}$~D', $b['callback_data'] ?? ''));
     if ($fileButton) {
         $capture->calls = [];
         $bot->dw(0, 'uri');
@@ -182,7 +182,7 @@ foreach (['', 'incomplete', 'age1py' . str_repeat('q', 50) . 'q8r66x'] as $recip
     $bot->userXr(0);
     $bot->relaySub(0, 'Реле & # 🇷🇺');
     $mainButtons = array_merge(...json_decode($capture->calls[0][1]['reply_markup'], true)['inline_keyboard']);
-    cardAssert(in_array('/qrXray 0', array_column($mainButtons, 'callback_data'), true), 'администратору доступен QR прямого подключения');
+    cardAssert((bool) preg_grep('~^/qrXray 0 ![a-zA-Z0-9_-]{22}$~D', array_column($mainButtons, 'callback_data')), 'администратору доступен QR прямого подключения');
     foreach ($capture->calls as $n => [, $card]) {
         $text = html_entity_decode($card['text'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $buttons = array_merge(...json_decode($card['reply_markup'], true)['inline_keyboard']);
@@ -203,6 +203,15 @@ foreach (['', 'incomplete', 'age1py' . str_repeat('q', 50) . 'q8r66x'] as $recip
     }
 }
 
+$capture->calls=[];
+$bot->userXr(0);
+$protected = array_column(array_merge(...json_decode($capture->calls[0][1]['reply_markup'],true)['inline_keyboard']),'callback_data');
+cardAssert(!preg_grep('~^/dw 0 (?:s|si|cl|clj) ~',$protected), 'карточка HWID не предлагает незащищённые конфигурации');
+foreach (['s','cl','si','clj'] as $type) {
+    $capture->calls=[];
+    $bot->dw(0,$type);
+    cardAssert(count($capture->calls)===1 && $capture->calls[0][0]==='answerCallbackQuery', 'после включения HWID старое скачивание не выдаёт конфигурацию');
+}
 $bot->adminRole = 'operator';
 $bot->admin = false;
 $capture->calls = [];

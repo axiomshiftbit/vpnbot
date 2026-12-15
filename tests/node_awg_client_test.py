@@ -42,9 +42,22 @@ class Carrier(unittest.TestCase):
                     client.read_config()
                 path.unlink()
                 with path.open('wb') as stream:
-                    stream.truncate(8*1024*1024+1)
+                    stream.truncate(32*1024*1024+1)
                 with self.assertRaises(ValueError):
                     client.read_config()
+
+    def test_large_controller_lists_and_unreadable_config(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(client, 'CONFIG', Path(directory)/'xray.json'):
+            slots = json.dumps({'_vpnbot_amnezia': [self.row]}).encode()
+            for limit in (9*1024*1024, 32*1024*1024):
+                client.CONFIG.write_bytes(slots.ljust(limit))
+                self.assertEqual(client.read_config()[0], self.row)
+            active = client.read_config()
+            for invalid in (b'', b'{', b'[]', b'null', b'{"_vpnbot_amnezia":false}'):
+                client.CONFIG.write_bytes(invalid)
+                self.assertEqual(client.next_slots(active), active)
+            client.CONFIG.write_bytes(b'{"outbounds":[]}')
+            self.assertEqual(client.next_slots(active), {})
 
     def test_profile_preserves_vless_and_never_exports_server_awg_key(self):
         options = OPTIONS | {'amnezia': {'enabled': True, 'active': True}}

@@ -33,6 +33,76 @@ class CertificateResultTest(unittest.TestCase):
         self.assertTrue(result.get('pending'))
         self.assertEqual(result['pending']['before'], generation)
 
+    def test_confirm_result_persists_across_scheduled_renewal(self):
+        from unittest.mock import patch
+        value, original = self.certificate_state()
+        with patch('node_manager.command'):
+            self.manager.submit({'operation': 'rotate', 'value': 'controller', 'generation': original})
+            self.manager.worker()
+        result = self.store.read('job.json')['result']
+        self.manager.rpc({'action':'confirm','nonce':result['pending']['nonce']})
+        confirmed = self.store.current()
+        self.backend.certificate = lambda *args: value['tls'] | {
+            'fullchain.pem': base64.b64encode(b'-----BEGIN CERTIFICATE-----new').decode()}
+        self.backend.probe_renewal = lambda generation: None
+        self.manager.renew_automatically()
+        self.assertNotEqual(self.store.current(), confirmed)
+        self.assertEqual(self.store.read('job.json')['result']['confirmed_generation'], confirmed)
+
+    def test_expired_rollback_rechecks_only_a_pure_renewal(self):
+        value, previous = self.certificate_state()
+        self.backend.certificate = lambda *args: value['tls'] | {
+            'fullchain.pem': base64.b64encode(b'-----BEGIN CERTIFICATE-----new').decode()}
+        target = self.manager.execute({'operation':'renew','value':None})['pending']['after']
+        self.backend.certificate_summary = lambda tls: {'expires': 1}
+        attempts = []
+        self.backend.probe_renewal = attempts.append
+        self.manager.recover()
+        self.assertEqual(attempts, [target])
+        self.assertEqual(self.store.current(), target)
+        self.assertIsNone(self.store.pending())
+        self.assertNotIn(previous, self.backend.applied)
+        self.assertEqual(self.store.load()['identity'], value['identity'])
+
+    def test_expiry_never_authorizes_unrelated_change_or_failed_probe(self):
+        value, previous = self.certificate_state()
+        self.backend.certificate_summary = lambda tls: {'expires': 1}
+        self.backend.probe_renewal = lambda _: self.fail('rotation is not a TLS renewal')
+        self.manager.execute({'operation':'rotate','value':'controller'})
+        self.manager.recover()
+        self.assertEqual(self.store.current(), previous)
+        self.backend.certificate = lambda *args: value['tls'] | {
+            'fullchain.pem': base64.b64encode(b'-----BEGIN CERTIFICATE-----new').decode()}
+        self.manager.execute({'operation':'renew','value':None})
+        self.backend.probe_renewal = lambda _: (_ for _ in ()).throw(RuntimeError('probe failed'))
+        with self.assertRaisesRegex(RuntimeError, 'probe failed'):
+            self.manager.recover()
+        self.assertIsNotNone(self.store.pending())
+
+    def test_restore_near_expiry_reissues_before_activation_and_keeps_identity(self):
+        import time
+        value, previous = self.certificate_state()
+        calls = []
+        def reissue(domain):
+            calls.append(domain)
+            return value['tls'] | {'fullchain.pem':base64.b64encode(b'-----BEGIN CERTIFICATE-----new').decode()}
+        self.backend.certificate = reissue
+        for lifetime, needed in [(4000,False), (3599,True), (-1,True)]:
+            self.backend.certificate_summary = lambda tls: {'expires':time.time()+lifetime, 'domains':[value['options']['domain']]}
+            calls.clear()
+            self.store.activate(self.first)
+            result = self.manager.execute({'operation':'restore','value':copy.deepcopy(value)})
+            self.assertEqual(calls, [value['options']['domain']] if needed else [])
+            self.assertEqual(result.get('certificate_result'), 'issued' if needed else None)
+            self.assertEqual(self.store.load()['identity'],value['identity'])
+            self.assertIsNotNone(self.store.pending())
+            self.manager.recover()
+        self.backend.certificate = lambda *_: (_ for _ in ()).throw(RuntimeError('CA failure'))
+        with self.assertRaisesRegex(RuntimeError,'CA failure'):
+            self.manager.execute({'operation':'restore','value':value})
+        self.assertIsNone(self.store.pending())
+        self.assertEqual(self.store.current(), self.first)
+
     def test_scheduled_renewal_requires_traffic_before_switch(self):
         value, current = self.certificate_state()
         self.backend.certificate = lambda *args: value['tls'] | {

@@ -74,6 +74,31 @@ foreach (['dpi_fragment'=>'sni','dpi_noise'=>'dns','finalmask_fragment'=>'realit
     $b=$ready();$b->managedNodePresets('aabbccdd',$kind,$key);
     $check(isset($b->pacState['managed_nodes']['aabbccdd']['draft']),'preset produces a draft');
 }
+foreach (['ru','en'] as $lang) {
+    $b = $ready();
+    $b->language = $lang;
+    $id = 'aabbccdd';
+    foreach (range(1,5) as $i) {
+        $path = 'amnezia.parameters.I'.$i;
+        $b->managedNodePresets($id,'cps'.$i,'quic');
+        $value = ManagedNodeFields::get($b->pacState['managed_nodes'][$id]['draft'], $path);
+        $b->managedNodeField($id, $path);
+        preg_match('~<code>(.*?)</code>~s',end($b->screens)[0],$match);
+        $check(strlen($value) > 1800 && html_entity_decode($match[1] ?? '', ENT_QUOTES) === $value, 'long preset shown completely');
+        foreach ([substr($value, 0, 1800), '<r 1001>', '<t><t>', '<b 0x1>'] as $wrong) {
+            $b->saveManagedNodeField($wrong, $id, $path);
+            $check(ManagedNodeFields::get($b->pacState['managed_nodes'][$id]['draft'], $path) === $value, 'invalid signature keeps previous draft');
+        }
+    }
+    $b = $ready();
+    $b->language = $lang;
+    $b->pacState['managed_nodes'][$id]['job'] = ['operation'=>'restart'];
+    foreach (['44','46','64','66','direct','wireguard','amnezia'] as $choice) {
+        if (is_numeric($choice)) $b->managedNodeNetwork($id,$choice);
+        else $b->managedNodeChannel($id,$choice);
+        $check(!isset($b->pacState['managed_nodes'][$id]['draft']) && str_contains(end($b->screens)[0], $lang === 'ru' ? 'Дождитесь' : 'Wait for'), 'busy warning in current language');
+    }
+}
 $b=$ready();$b->saveManagedNodeNewDomain('new.example.test','aabbccdd');
 $check($b->pacState['managed_nodes']['aabbccdd']['draft']['cover']===true,'new domain actually requests TLS cover');
 $b=$ready();$b->managedNodeBackup('aabbccdd',true);

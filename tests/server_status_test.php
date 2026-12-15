@@ -122,6 +122,10 @@ try {
     $saved = json_decode(file_get_contents($pac), true);
     statusAssert(!isset($saved['disk_alert']) && ($saved['domain'] ?? '') === 'example.test', 'alert state was not cleared or settings were lost');
     statusAssert($bot->diskAlertStep($disk(60), $t + 90300) === [], 'recovery reported twice');
+    $attempts = 0;
+    $delivery = static function (string $message) use (&$attempts): bool { return ++$attempts % 2 === 0; };
+    foreach ([95,95,95,70,70,70] as $i => $percent) $bot->diskAlertStep($disk($percent), $t + 90010 + $i*300, $delivery);
+    statusAssert($attempts === 4, 'disk high and clear are retried only after failed delivery');
     statusAssert(count($bot->diskAlertStep($disk(91), $t + 90600)) === 1, 'new episode did not alert');
     statusAssert($bot->diskAlertStep(['status disk' => [0, 0, 0, 0]], $t + 91000) === [], 'unmeasured disk must be skipped');
     $two = $bot->diskAlertStep($disk(91) + ['status data disk' => [99 << 30, 100 << 30, 1 << 30, 99]], $t + 91200);
@@ -133,6 +137,14 @@ try {
 // ── Оповещение о процессоре: час на 90 % и выше ─────────────────────────────
 $cpu = (new ReflectionClass(Bot::class))->newInstanceWithoutConstructor();
 $t = 1800000000;
+$attempts = [];
+$delivery = static function (array $event) use (&$attempts): bool {
+    $attempts[] = $event[0];
+    return count($attempts) % 2 === 0;
+};
+$retry = (new ReflectionClass(ServerStatusTestBot::class))->newInstanceWithoutConstructor();
+for ($i=0; $i<100; $i++) $retry->cpuAlertStep($i<75 ? 100 : 0, $t+$i*60, $delivery);
+statusAssert($attempts === ['high','high','ok','ok'], 'CPU incidents and recovery retry once after failure');
 $events = [];
 for ($i = 0; $i < 54; $i++) {
     $events[] = $cpu->cpuAlertStep(97, $t + $i * 60);

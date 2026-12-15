@@ -348,8 +348,14 @@ trait BotBackup
             if (!$running) $check = '{ ' . $check . '; [ "$?" -eq 3 ]; }';
             $checks[$name] = [$service, $check];
         }
-        if (isset($json['pac']) && $this->backupHasTelemt($json['pac']) && !empty($pac['telemt_users'])) {
-            $checks['TeleMT'] = ['telemt', 'pgrep -x telemt >/dev/null'];
+        if (isset($json['pac']) && $this->backupHasTelemt($json['pac'])) {
+            [$expectedPac] = $this->normalizeTelemtUsers($json['pac']);
+            $expected = $expectedPac['telemt_users'] ?? [];
+            foreach (['telemt_users', 'telemt_user_gen', 'telemt_user_enabled', 'telemt_user_limits'] as $key) {
+                if (($pac[$key] ?? []) !== ($expectedPac[$key] ?? [])) { $failed[] = 'TeleMT'; break; }
+            }
+            $checks['TeleMT'] = ['telemt', $expected ? 'pgrep -x telemt >/dev/null'
+                : '{ pgrep -x telemt >/dev/null; [ "$?" -eq 1 ]; }'];
             foreach (['telemt_web','telemt_web_negotiation'] as $key) {
                 if (isset($json['pac'][$key]) && ($pac[$key] ?? null) != $json['pac'][$key]) $failed[] = 'TeleMT WEB';
             }
@@ -404,6 +410,10 @@ trait BotBackup
                     && ($restoreId === null || ($usage['restored'] ?? null) === $restoreId)
                     && ((($status['running'] ?? null) === true && in_array($status['phase'] ?? 'running', ['running', 'cover_only'], true))
                         || $idle)) {
+                    // Older supervisors did not persist a separate receipt.
+                    if ($restoreId !== null && $name !== 'snolc' && !file_exists("$root/restore-applied.json")) {
+                        ManagedProtocol::writeJson("$root/restore-applied.json", ['id' => $restoreId]);
+                    }
                     unset($pending[$name]);
                 }
             }

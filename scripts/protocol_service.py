@@ -71,6 +71,14 @@ class Supervisor:
         self.core_version = ""
         self.stopping = False
         self.last_valid_state = None
+        receipt = self.root / "restore-applied.json"
+        self.last_restore = None
+        if receipt.exists() or receipt.is_symlink():
+            if receipt.is_symlink() or not receipt.is_file():
+                raise ValueError("invalid_restore_receipt")
+            self.last_restore = read_json(receipt).get("id")
+            if not isinstance(self.last_restore, str) or not re.fullmatch(r"[a-f0-9]{32}", self.last_restore):
+                raise ValueError("invalid_restore_receipt")
         path = self.root / "usage.json"
         # Missing persisted counters are not a fresh quota. A clean store writes
         # its initial empty ledger before publishing its first desired state.
@@ -78,7 +86,8 @@ class Supervisor:
             self.usage = read_json(path)
         else:
             state = read_json(self.desired) if self.desired.exists() else {}
-            if self.protocol != "snolc" and state.get("users") and not state.get("restore_usage"):
+            if self.protocol != "snolc" and state.get("users") and (
+                not state.get("restore_usage") or state["restore_usage"].get("id") == self.last_restore):
                 raise ValueError("missing_usage")
             self.usage = {"users": {}}
         if not isinstance(self.usage.get("users"), dict):
@@ -338,7 +347,8 @@ class Supervisor:
                 raise ValueError("invalid_state")
             restore = state.get("restore_usage")
             if restore is not None:
-                if not isinstance(restore, dict) or not isinstance(restore.get("id"), str) or not isinstance(restore.get("users"), dict):
+                if (not isinstance(restore, dict) or not isinstance(restore.get("id"), str)
+                        or not re.fullmatch(r"[a-f0-9]{32}", restore["id"]) or not isinstance(restore.get("users"), dict)):
                     raise ValueError("invalid_usage_restore")
                 if any(not isinstance(row, dict) or any(type(row.get(k)) is not int or row[k] < 0 for k in ("upload", "download")) for row in restore["users"].values()):
                     raise ValueError("invalid_usage_restore")
@@ -368,15 +378,24 @@ class Supervisor:
         state = self.read_desired()
         restore = state.get("restore_usage")
         if restore and self.usage.get("restored") != restore["id"]:
+            if self.last_restore == restore["id"]:
+                self.stop()
+                raise ValueError("missing_usage")
             records = restore["users"]
             if not isinstance(records, dict) or any(not isinstance(v, dict) or any(type(v.get(k)) is not int or v[k] < 0 for k in ("upload", "download")) for v in records.values()):
                 raise ValueError("invalid_usage_restore")
             self.stop()
-            self.usage = {"users": copy.deepcopy(records), "restored": restore["id"]}
-            if self.protocol == "mieru": self.usage["native_metrics"] = restore.get("native_metrics", "")
-            for record in self.usage["users"].values(): record.pop("last", None)
-            atomic_json(self.root / "usage.json", self.usage)
+            restored = {"users": copy.deepcopy(records), "restored": restore["id"]}
+            if self.protocol == "mieru": restored["native_metrics"] = restore.get("native_metrics", "")
+            for record in restored["users"].values(): record.pop("last", None)
+            atomic_json(self.root / "usage.json", restored)
+            self.usage = restored
             self.fingerprint = ""
+        # Never consume the same backup twice after losing usage.json.
+        # Also acknowledge restores made by pre-receipt versions.
+        if restore and self.last_restore != restore["id"]:
+            atomic_json(self.root / "restore-applied.json", {"id": restore["id"]})
+            self.last_restore = restore["id"]
         # Keep usage current before checking expiry/quota or rotating a core.
         if self.alive() and time.monotonic() - self.last_poll >= 5:
             self.last_poll = time.monotonic()
@@ -406,7 +425,7 @@ class Supervisor:
         # Keeping the old process in that case would keep revoked sessions alive.
         if self.alive() and self.current:
             old_auth = self.authentication(read_json(self.current / "config.json"))
-            if not self.credentials_allowed(old_auth, users):
+            if set(self.active) != {u["name"] for u in old_auth} or not self.credentials_allowed(old_auth, users):
                 self.stop()
         directory, fingerprint = self.candidate(config, state)
         if directory:
@@ -419,7 +438,7 @@ class Supervisor:
             if self.sync_quarantined() or current != state:
                 shutil.rmtree(directory)
                 return
-            old_directory, old_users = self.current, list(self.active)
+            old_directory = self.current
             old_config = read_json(old_directory / "config.json") if old_directory else None
             self.stop()
             try:
@@ -431,7 +450,9 @@ class Supervisor:
                     old_auth = self.authentication(old_config) if old_config else []
                     allowed = self.credentials_allowed(old_auth, users)
                     if old_directory and allowed:
-                        self.start(old_directory, old_users)
+                        # Quarantine clears active. Roll back to the exact users
+                        # in the checked configuration, including their counters.
+                        self.start(old_directory, [u["name"] for u in old_auth])
                 finally:
                     shutil.rmtree(directory)
                 raise

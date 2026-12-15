@@ -12,8 +12,14 @@ trait BotHysteria
     public function hyPersonalReady(): bool
     {
         $status = $this->hysteriaUsersStore()->status();
-        return ($status['schema'] ?? null) === 1 && self::hyStatusFresh($status)
-            && !empty($status['running']) && empty($status['error']);
+        return ($status['schema'] ?? null) === 1 && self::hyStatusApplied($status, (string) @hash_file('sha256', $this->hysteriaConf));
+    }
+
+    private static function hyStatusApplied(array $status, string $sha): bool
+    {
+        // Legacy workers do not report a digest. A reported digest must match.
+        return self::hyStatusFresh($status) && !empty($status['running']) && empty($status['error'])
+            && (!array_key_exists('config_sha256', $status) || ($sha !== '' && $status['config_sha256'] === $sha));
     }
 
     private static function hyStatusFresh(array $status): bool

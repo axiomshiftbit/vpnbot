@@ -180,13 +180,31 @@ trait BotNodeRoutes
         return $policy;
     }
 
-    /**
-     * The main bot checks a node (and its WARP) through www.gstatic.com. Blocking it on the node
-     * fails every check, so each apply would roll back. IPs are checked as the controller resolves the name.
-     */
-    protected function nodeRoutesBlocksProbe(array $domains, array $ips): bool
+    private function managedNodeDisabledNotice(): string
     {
-        $host = parse_url(self::EXIT_PROBE_URL, PHP_URL_HOST);
+        return $this->t('Включите выход в настройках маршрутов. Пока он выключен, проверка трафика и подтверждение изменений невозможны.',
+            'Enable the exit in route settings. Traffic checks and confirmation are unavailable while it is disabled.');
+    }
+
+    private function nodeRoutesCheckWarp(string $id, array $policy): void
+    {
+        // Existing lists may be available only by digest, e.g. after adopting a node.
+        $digest = $policy['routes_digest'] ?? null;
+        if (!isset($policy['routes']) && is_string($digest) && $digest !== self::nodeRoutesDigest([])) {
+            $routes = $this->managedNodeRpc($id, ['action' => 'routes'])['routes'] ?? null;
+            if (!is_array($routes) || self::nodeRoutesDigest($routes) !== $digest) throw new RuntimeException('Node lists changed');
+            $policy['routes'] = $routes;
+        }
+        $block = $policy['routes']['block'] ?? $policy['lists']['block'] ?? [];
+        if ($this->nodeRoutesBlocksProbe($block['domain'] ?? [], array_merge($block['ip'] ?? [], $policy['controller_ips'] ?? []), true)) {
+            throw new NodeRoutesException('warp_probe');
+        }
+    }
+
+    /** Check mandatory probes before applying. DNS answers here are those of the controller. */
+    protected function nodeRoutesBlocksProbe(array $domains, array $ips, bool $warp = false): bool
+    {
+        $host = parse_url($warp ? self::SERVICE_TRACE : self::EXIT_PROBE_URL, PHP_URL_HOST);
         foreach ($domains as $token) {
             [$type, $value] = array_pad(explode(':', (string) $token, 2), 2, null);
             if ($value === null) { $value = $type; $type = 'keyword'; }
@@ -200,7 +218,9 @@ trait BotNodeRoutes
             if ($hit) return true;
         }
         if (!$ips) return false;
-        foreach ($this->nodeRoutesProbeAddresses($host) as $address) foreach ($ips as $cidr) if (self::exitIpInCidr($address, (string) $cidr)) return true;
+        $addresses = $this->nodeRoutesProbeAddresses($host);
+        if ($warp) $addresses[] = self::EXIT_WARP_DNS;
+        foreach ($addresses as $address) foreach ($ips as $cidr) if (self::exitIpInCidr($address, (string) $cidr)) return true;
         return false;
     }
 
@@ -220,6 +240,9 @@ trait BotNodeRoutes
             'size' => $this->t('Списки после разворачивания категорий .dat и наборов больше лимита ноды (3 МБ, около 150–200 тыс. записей). Уменьшите их или выключите крупные наборы и категории.',
                 'After expanding .dat categories and sets the lists exceed the node limit (3 MB, about 150–200 thousand entries). Make them smaller or disable large sets and categories.'),
             'frame' => $this->t('Превышен лимит ноды. Допускается до 200 000 запретов IP основного сервера и до 4 МиБ на всё задание вместе со списками.', 'Node limit exceeded. Up to 200,000 controller IP blocks and 4 MiB for the complete request including the lists are supported.'),
+            'disabled' => $this->managedNodeDisabledNotice(),
+            'warp_probe' => $this->t('Блокировка мешает проверке WARP. Проверьте правила ноды и основного бота для www.cloudflare.com и 1.1.1.1.',
+                'A block conflicts with the WARP check. Review node and main bot rules for www.cloudflare.com and 1.1.1.1.'),
             'probe' => $this->t('«Блокировка» задевает www.gstatic.com: через него основной бот проверяет ноду, и каждое применение откатится. Уберите запись, которая его блокирует.',
                 'Block covers www.gstatic.com: the main bot checks the node through it, so every apply would roll back. Remove the entry that blocks it.'),
             default => '',

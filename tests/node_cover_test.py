@@ -95,10 +95,11 @@ class NodeCover(unittest.TestCase):
     def test_core_private_acl_is_not_disabled_for_cover(self):
         server = config.core_config(self.options, self.host, KEYS)
         self.assertIn('127.0.0.0/8', server['outbounds'][0]['settings']['finalRules'][0]['ip'])
-        rules = config.firewall(self.options, self.host)
-        self.assertIn('ip daddr 127.0.0.1 tcp dport 9443 accept', rules)
-        self.assertIn('meta skuid 997 oifname "lo" ip daddr 127.0.0.1 tcp dport 9444 accept', rules)
-        self.assertIn('meta skuid 997 counter drop', rules)
+        for transport in config.TRANSPORTS:
+            rules = config.firewall(self.options | {'transport': transport}, self.host)
+            self.assertEqual('ip daddr 127.0.0.1 tcp dport 9443 accept' in rules, transport == 'reality')
+            self.assertEqual('meta skuid 997 oifname "lo" ip daddr 127.0.0.1 tcp dport 9444 accept' in rules, transport != 'reality')
+            self.assertIn('meta skuid 997 counter drop', rules)
         disabled = config.firewall(OPTIONS, self.host)
         self.assertNotIn('tcp dport 9443 accept', disabled)
 

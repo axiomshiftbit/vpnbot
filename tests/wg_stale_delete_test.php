@@ -42,7 +42,26 @@ class WgStaleFixture extends Bot {
         if ($this->intentFails && str_ends_with($path, '.wg-apply.pending.json')) return false;
         return parent::writePrivateKey($path, $data);
     }
+    public int $uploads = 0;
     public function menu($type = false, $arg = false, $return = false) {}
+    public function getWgMsg() { return null; }
+    public function setPacConf(array $conf) { return true; }
+    public function delete($chat, $message_id) { return ['ok' => true]; }
+    public function upload($name, $code, $chat = false) { $this->uploads++; }
+    protected function sessionApply(callable $fn) { return $fn(); }
+    public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { return ['result' => ['message_id' => 22]]; }
+    public function route(string $button): void {
+        $this->input['callback'] = $button;
+        $this->input['username'] = 'fixture';
+        $this->input['message'] = '';
+        try { $this->action(); }
+        catch (RuntimeException $e) { if ($e->getMessage() !== $this->i18n('confirm stale')) throw $e; }
+    }
+    public function replyToPrompt(string $message): void {
+        $this->input['reply'] = 22;
+        $this->input['message'] = $message;
+        $this->reply();
+    }
     public function wgConfUnavailable(string $why): void {}
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->notifications++; }
     public function restartXray($config, $norestart = false) { return $this->writeXrayJson(json_encode($config)); }
@@ -96,8 +115,41 @@ $addresses = static fn() => array_map(static fn($c) => $c['interface']['Address'
 try {
     // Меню клиента B показало кнопку удаления с его номером (1) и меткой.
     $tokenB = method_exists($b, 'wgClientToken') ? $b->wgClientToken($b->readClients()[1]) : 'deadbeef';
+    $buttons = static function () use ($b): array {
+        $actions = [];
+        foreach ($b->getClient(1, 0)['data'] as $row) foreach ($row as $button) {
+            if (preg_match('~^wg[01]:/(\w+) ~', $button['callback_data'], $m)) $actions[$m[1]] = $button['callback_data'];
+        }
+        return $actions;
+    };
+    $old = $buttons();
+    $b->route($old['changeMTU']);
     $b->deletePeer(0, 0, false);                        // администратор удаляет A
     $check($addresses() === ['10.8.0.3/32', '10.8.0.4/32'], 'A удалён, B и C на местах 0 и 1');
+    $snapshot = $b->readClients();
+    $b->replyToPrompt('1399');
+    $check($b->readClients() === $snapshot, 'ответ со старого запроса MTU не изменяет соседа');
+    foreach (['dns', 'switchClient', 'download', 'qr'] as $cmd) {
+        $b->route($old[$cmd]);
+        $check($b->readClients() === $snapshot && $b->uploads === 0, "устаревшая команда $cmd");
+    }
+    $b->route('wg0:/download 1');
+    $check($b->uploads === 0, 'кнопка без метки не раскрывает файл');
+    $b->route($buttons()['download']);
+    $check($b->uploads === 1, 'свежий запрос файла');
+    $fresh = $buttons();
+    $rotated = $snapshot;
+    $rotated[1]['interface']['PrivateKey'] = 'synthetic-rotated';
+    file_put_contents("$root/clients.json", json_encode($rotated));
+    $b->route($fresh['download']);
+    $check($b->uploads === 1, 'кнопка до ротации не раскрывает новый ключ');
+    file_put_contents("$root/clients.json", json_encode($snapshot));
+    $b->route($buttons()['changeMTU']);
+    $b->selectWG(1);
+    $b->replyToPrompt('1399');
+    $b->replyToPrompt('1400');
+    $b->selectWG(0);
+    $check((int) ($b->readClients()[1]['interface']['MTU'] ?? 0) === 1399, 'ответ привязан к экземпляру, повтор отклонён');
     $b->deletePeer(1, 0, false, $tokenB);              // устаревшая кнопка B (номер 1 теперь у C)
     $check(in_array('10.8.0.4/32', $addresses(), true), 'устаревшая кнопка не удаляет соседа C');
     $check(in_array('10.8.0.3/32', $addresses(), true), 'B не удалён по чужому номеру');
@@ -105,6 +157,25 @@ try {
     $tokenC = method_exists($b, 'wgClientToken') ? $b->wgClientToken($b->readClients()[1]) : null;
     $b->deletePeer(1, 0, false, $tokenC);
     $check($addresses() === ['10.8.0.3/32'], 'свежая кнопка удаляет своего клиента');
+    foreach ([0, 1] as $inst) {
+        $service = $inst === 1 ? 'wg1' : 'wg';
+        $b->selectWG($inst);
+        if ($inst === 1) {
+            file_put_contents("$root/clients1.json", json_encode($clients));
+            file_put_contents("$root/wg1.conf", $b->createConfig($server));
+        }
+        $b->switchClient(0);
+        $before = $b->readClients();
+        $calls = (int) file_get_contents("$root/calls-$service");
+        foreach (['not a date', 'yesterday', '2027-02-31', '0'] as $bad) {
+            $b->timerClient($bad, 0, 0, $inst);
+            $check($b->readClients() === $before && (int) file_get_contents("$root/calls-$service") === $calls, "wg$inst не активируется по ошибке или отмене");
+        }
+        $b->timerClient('+1 day', 0, 0, $inst);
+        $after = $b->readClients()[0];
+        $check(empty($after['# off']) && strtotime($after['interface']['## time'] ?? '') > time()
+            && (int) file_get_contents("$root/calls-$service") === $calls + 2, "wg$inst новый срок и активация в одном применении");
+    }
     // Маршрут кнопки требует метку: старые кнопки без неё не удаляют никого.
     $bot = file_get_contents($source . '/app/bot.php');
     $check(str_contains($bot, '"/delete {$client}_{$page}_" . $this->wgClientToken($clients[$client])'), 'кнопка меню несёт метку клиента');

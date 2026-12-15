@@ -401,7 +401,7 @@ ttAssert(strpos($revokeBody, 'if [ -f /revoke_ovpn_client.sh ]; then') !== false
 ttAssert(strpos($revokeBody, '__VPNBOT_REVOKE_NOSCRIPT__') !== false
     && strpos($revokeBody, 'easyrsa revoke') !== false,
     'без скрипта отзыв идёт прежней inline-командой, а факт отката виден в журнале');
-ttAssert(strpos($delBody2, "\$this->ovpnRevokeLocked(\$user), 25, 'busy');") !== false,
+ttAssert(strpos($delBody2, "}, 25, 'busy');") !== false,
     'интерактивный отзыв не ждёт PKI-lock бесконечно');
 $addBody2 = substr($botSrc, strpos($botSrc, 'public function addovus('), 8000);
 ttAssert(strpos($addBody2, "}, 25, 'busy');") !== false,

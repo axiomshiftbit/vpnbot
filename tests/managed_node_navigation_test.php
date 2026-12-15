@@ -102,6 +102,16 @@ $check($b->input['callback']==='/xtlsdat','node DAT callback unwraps');
 $rows=$b->managedNodeNavigationButtons([[['callback_data'=>'/routes'],['callback_data'=>'/datschedule']]]);
 $check($rows[0][0]['callback_data']==='/nrDat aabbccdd','shared DAT registry returns to node DAT picker');
 $check($rows[0][1]['callback_data']==='/ntaabbccdd datschedule','DAT child retains origin');
+foreach (['listSearch', 'listSearchDel'] as $cmd) {
+    $source = "/$cmd datlist xtlsdat";
+    $button = $b->managedNodeNavigationButtons([[['callback_data'=>$source]]])[0][0]['callback_data'];
+    $check($button === "/ntaabbccdd $cmd datlist xtlsdat", 'DAT search and reset retain the node');
+    $b->input['callback'] = $button;
+    $b->managedNodeNavigationStart();
+    $check($b->input['callback'] === $source && ($b->managedNodeNavigation['area'] ?? '') === 't', 'DAT context restored');
+    $other = '/listSearch domains other';
+    $check($b->managedNodeNavigationButtons([[['callback_data'=>$other]]])[0][0]['callback_data'] === $other, 'unrelated searches remain separate');
+}
 class NodeReplyFixture extends NodeNavigationFixture {
     protected function sessionApply(callable $fn) { $fn(); }
     public function stashReply($r,array $state) { (new ReflectionMethod(Bot::class,'stashReply'))->invoke($this,$r,$state); }

@@ -14,6 +14,9 @@ class LogMenuTestBot extends Bot
     public array $answers = [];
     public array $pacFake = [];
     public bool $rotated = false;
+    public function ttPaths() { return ['log' => "$this->dir/trusttunnel.log"]; }
+    public function ovpnPaths() { return ['conn' => "$this->dir/openvpn-connections.log"]; }
+    public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { $this->sshFailed = true; return ''; }
     public function useLocalLocks(): void { $this->lockDir = "$this->dir/"; }
     protected function logDirectory(): string { return $this->dir; }
     protected function logPaths(): array {
@@ -54,6 +57,21 @@ try {
     logCheck($b->logFiles() === [], 'Отсутствующий каталог безопасен');
     mkdir($b->dir);
     $b->useLocalLocks();
+    foreach (['trusttunnel.log' => 'clearTtLog', 'openvpn-connections.log' => 'clearOvpnConnLog'] as $file => $clear) {
+        $path = "$b->dir/$file";
+        file_put_contents($path, "line <normal>\npassword=test\n");
+        $tail = $b->ovpnLogTail($path);
+        logCheck(!str_contains($tail, 'test') && str_contains($tail, '[redacted]') && str_contains($tail, 'line &lt;normal&gt;'), 'Хвост протокола скрывает секреты');
+        $b->$clear();
+        logCheck(str_contains(end($b->answers), 'log cleared') && file_get_contents($path) === '', 'Очистка подтверждается после обнуления');
+        unlink($path);
+        symlink("$root/not-a-log", $path);
+        file_put_contents("$root/not-a-log", 'fixture');
+        $b->$clear();
+        logCheck(!str_contains(end($b->answers), 'log cleared') && file_get_contents("$root/not-a-log") === 'fixture', 'Отказ очистки ссылки виден');
+        unlink($path); unlink("$root/not-a-log");
+    }
+    $b->answers = [];
     $protected = ['reality_mask.json' => '{}', 'export.conf' => 'keep', 'other.log' => 'hidden', 'xray_core' => '3', 'menu_status.json' => '{}', 'menu_versions.json' => '{}', 'sub_ratelimit.json' => '{"requests":9}', '.lock.telemt' => 'lock'];
     foreach ($protected as $name => $data) file_put_contents("$b->dir/$name", $data);
     mkdir("$b->dir/geodata");

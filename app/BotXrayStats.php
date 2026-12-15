@@ -6,6 +6,7 @@ trait BotXrayStats
 {
     private int $xrayStatsLockDepth = 0;
     private bool $xrayStatsResetting = false;
+    private ?string $xrayStatsGeneration = null;
 
     // Re-entry belongs to this instance and this one fixed lock only. The outer
     // xray/apply locks must precede it; no restart or RPC while holding it.
@@ -26,7 +27,9 @@ trait BotXrayStats
     private static function normalizeXrayStats(array $stats): array
     {
         $fail = static function () { throw new XrayStatsUnavailable('Xray statistics schema is invalid'); };
-        if (array_diff_key($stats, array_flip(['_schema', 'global', 'session', 'users', 'inbounds', 'exits', 'group_epochs']))) $fail();
+        if (array_diff_key($stats, array_flip(['_schema', 'global', 'session', 'users', 'inbounds', 'exits', 'group_epochs', 'core_generation']))) $fail();
+        if (array_key_exists('core_generation', $stats) && (!is_string($stats['core_generation'])
+            || !preg_match('/^[a-f0-9]{16}$/D', $stats['core_generation']))) $fail();
         if (array_key_exists('group_epochs', $stats)) {
             if (!is_array($stats['group_epochs'])) $fail();
             foreach ($stats['group_epochs'] as $source => $epoch) {
@@ -141,8 +144,6 @@ trait BotXrayStats
     private function restoreBackupXraySnapshot(array $config, ?array $stats, ?callable $afterApply = null): bool
     {
         return $this->withLock('xray', fn() => $this->withXrayApplyLock(function () use ($config, $stats, $afterApply) {
-            // Новые клиенты не наследуют старые ссылки даже при импорте копии без Shadowrocket.
-            $this->shadowStore(false)?->revokeAll();
             $beforeClients = $this->getXray()['inbounds'][0]['settings']['clients'] ?? null;
             try { $before = $this->getXrayStats(); }
             catch (XrayStatsUnavailable $error) { $before = null; }

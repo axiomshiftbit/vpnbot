@@ -144,6 +144,11 @@ check($bot->issued === [] && $bot->applied === [], 'со службой certbot 
 check(!empty($bot->conf['acme_requested']), 'первый выпуск помечен для check');
 check(str_contains(end($bot->sent)[1], 'служб'), 'администратор знает, куда ушёл запрос');
 $clear();
+unset($bot->conf['acme_requested']);
+rename("$root/request", "$root/unavailable");
+$bot->setSSL('letsencrypt');
+check(!$bot->acmeWantsLetsencrypt($bot->conf), 'недоступная очередь не разрешает фоновый выпуск');
+rename("$root/unavailable", "$root/request");
 unlink("$root/state/agent.json");
 $bot->sent = [];
 $bot->issueCode = 1;

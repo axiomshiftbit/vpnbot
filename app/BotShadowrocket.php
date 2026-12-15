@@ -76,7 +76,7 @@ NGINX;
             static fn($m)=>str_replace('proxy_set_header X-Real-IP $remote_addr;','proxy_set_header X-Real-IP $vpnbot_sr_peer;',$m[0]),$text);
     }
 
-    private static function srLocalReality(array $xray, array $pac): bool
+    private function srLocalReality(array $xray, array $pac): bool
     {
         $stream = $xray['inbounds'][0]['streamSettings'] ?? [];
         $rs = $stream['realitySettings'] ?? [];
@@ -84,7 +84,7 @@ NGINX;
             && ($stream['sockopt']['acceptProxyProtocol'] ?? false)===true
             && empty($rs['xver']) && empty($pac['reality']['xver'])
             && self::realityDest($rs)==='10.10.1.2:443'
-            && ($pac['reality']['destination'] ?? '10.10.1.2:443')==='10.10.1.2:443';
+            && $this->realitySelfDest((string) ($pac['reality']['destination'] ?? '10.10.1.2:443'), $pac, 0)==='10.10.1.2:443';
     }
 
     private function srEnableProxy(): void
@@ -92,7 +92,7 @@ NGINX;
         $ok = $this->withLock('xray',function () {
             $xray = $this->getXray();
             $pac = $this->getPacConf();
-            if (!$this->shadowOwner() || !self::srLocalReality($xray,$pac)) return false;
+            if (!$this->shadowOwner() || !$this->srLocalReality($xray,$pac)) return false;
             $rs = &$xray['inbounds'][0]['streamSettings']['realitySettings'];
             unset($rs['target']);
             $rs['xver'] = $pac['reality']['xver'] = 1;
@@ -449,7 +449,7 @@ NGINX;
         $rows[] = [$this->srRefresh("$route $days $filter $page"),self::srButton(
             $stats ? $this->t('📋 Журнал','📋 Log') : $this->t('📊 Статистика','📊 Statistics'),
             ($stats ? '/sr log ' : '/sr stats ') . $id . ' ' . ($days ?: 90))];
-        if (!$stats && self::srLocalReality($this->getXray() ?: [],$this->getPacConf() ?: [])) {
+        if (!$stats && $this->srLocalReality($this->getXray() ?: [],$this->getPacConf() ?: [])) {
             $rows[] = [self::srButton($this->t('Передавать IP клиента','Forward client IP'),"/sr proxy $id")];
         }
         if (!$profile && !$stats) $rows[] = [self::srButton($this->t('🗑 Очистить журнал','🗑 Clear log'),"/sr clear $id")];

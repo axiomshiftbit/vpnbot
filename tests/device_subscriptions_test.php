@@ -59,7 +59,8 @@ final class DeviceTestBot extends Bot
     public function setXrayStats($stats) { $this->ledger = $stats; return true; }
     public function deleteHwidUser($uid) {}
     public function deleteWarpClient($email) {}
-    public function adguardXrayClients() {}
+    public int $dnsSync = 0;
+    public function adguardXrayClients() { ++$this->dnsSync; }
     public array $photos = [];
     public array $stashed = [];
     public function sendPhoto($chat, $id_url_cFile, $caption = false, $to = false) { $this->photos[] = ['chat' => (string) $chat, 'caption' => (string) $caption]; }
@@ -179,7 +180,9 @@ $b->x['vpnbot_devices'][$one]['expires']=time()+30;
 $b->apply=false; dsReject(fn() => $b->deviceDecision($one,$nonce,'approve'),'failed apply');
 dsCheck($b->deviceDocument($path,'GET',$h)[0]===403,'fail closed while applying');
 $b->apply=true;
+$beforeDns=$b->dnsSync;
 dsCheck($b->deviceDecision($one,$nonce,'approve'),'approve retry');
+dsCheck($b->dnsSync===$beforeDns+1, 'DNS sync after approve');
 dsCheck(!$b->deviceDecision($one,$nonce,'approve'),'approval replay');
 $result=$b->deviceDocument($path,'GET',$h);
 dsCheck($result[0]===200 && str_contains(base64_decode($result[2]), 'relay.example.test'),'approved relay only');
@@ -229,7 +232,9 @@ dsCheck($b->deviceDocument($path,'GET',$h)[0]===404,'disabled VPN access'); unse
 $initial=$b->x['inbounds'][0]['settings']['clients'][0];
 $b->apply=false; dsReject(fn() => $b->deviceDecision($one,$nonce,'revoke'),'unconfirmed revoke');
 dsCheck($b->deviceDocument($path,'GET',$h)[0]!==200,'closed during revoke');
+$beforeDns=$b->dnsSync;
 $b->apply=true; dsCheck($b->deviceDecision($one,$nonce,'revoke'),'revoke retry');
+dsCheck($b->dnsSync===$beforeDns+1, 'DNS sync after revoke');
 dsCheck($b->deviceDocument($path,'GET',$h)[0]===404 && $client['id']!==$b->x['inbounds'][0]['settings']['clients'][1]['id'],'old URL and saved VPN credential revoked');
 dsCheck($initial===$b->x['inbounds'][0]['settings']['clients'][0],'other account intact');
 $b->deviceInvite($two,'happ'); $p=substr(parse_url($b->url,PHP_URL_PATH),strlen('/pactest/device/'));
@@ -665,8 +670,11 @@ $tg->requests = [];
 $tg->setcommands(['500', '600']);
 $public = json_decode($tg->requests[0][1] ?? '{}', true);
 $own = json_decode($tg->requests[1][1] ?? '{}', true);
-dsCheck(count($tg->requests) === 2 && !isset($public['scope']) && !in_array('devices', array_column($public['commands'] ?? [], 'command'), true),
-    'the public command menu has no /devices');
+$operator = json_decode($tg->requests[2][1] ?? '{}', true);
+dsCheck(count($tg->requests) === 3 && $tg->requests[0][0] === 'deleteMyCommands' && !isset($public['scope']),
+    'unprivileged visitors have no advertised administrator commands');
+dsCheck(($operator['scope'] ?? null) === ['type'=>'chat', 'chat_id'=>600] && array_column($operator['commands'] ?? [], 'command') === ['menu'],
+    'operator menu contains only supported commands');
 dsCheck(($own['scope'] ?? null) === ['type' => 'chat', 'chat_id' => 500] && in_array('devices', array_column($own['commands'] ?? [], 'command'), true)
     && in_array('menu', array_column($own['commands'] ?? [], 'command'), true), 'the main administrator menu lists /devices');
 // age recipients: hybrid post-quantum (age1pq1…, the default of age 1.4+ and the
@@ -732,7 +740,11 @@ foreach ([true, false] as $strict) {
         $menu->telegram("dev:list:$page", true);
         [$screen] = $menu->sent;
         $actions = array_column(array_merge(...$screen['button']), 'callback_data');
-        foreach (preg_grep('~^dev:p:~', $actions) as $action) $seen[] = substr($action, 6);
+        $labels = array_column(array_merge(...$screen['button']), 'text', 'callback_data');
+        foreach (preg_grep('~^dev:p:~', $actions) as $action) {
+            $seen[] = $place = substr($action, 6);
+            dsCheck(str_contains($labels[$action], $menu->x['vpnbot_devices'][$place]['name']), 'device app choice identifies its place');
+        }
         dsCheck(array_column($menu->sent, 'method') === ['editMessageText'] && $screen['id'] === 1
             && in_array("dev:list:$page", $actions, true) && ($page === 9 || in_array('dev:list:' . ($page + 1), $actions, true))
             && count(preg_grep('~^dev:[pmhgj]:~', $actions)) === 4 * ($strict ? 3 : 5)
@@ -740,7 +752,17 @@ foreach ([true, false] as $strict) {
             'owner pages use a single edited message and show only the allowed apps');
     }
     dsCheck(count(array_unique($seen)) === 40, 'every owner place is reachable');
+    $fifth = $seen[4];
+    $menu->telegram("/deviceprizrak $fifth wrong", false);
+    $back = $menu->sent[0]['button'][0][0]['callback_data'];
+    $menu->telegram($back,true);
+    dsCheck(str_contains($menu->sent[0]['text'],'Phone 5'),'bad key returns to the right page');
+    $menu->x['vpnbot_devices'][$fifth] = ['state'=>'invited','expires'=>time()-1,'kind'=>'prizrak'] + $menu->x['vpnbot_devices'][$fifth];
+    $menu->telegram("dev:place:$fifth", true);
+    dsCheck(str_contains($menu->sent[0]['text'],'истек') || str_contains($menu->sent[0]['text'],'истёк') || str_contains($menu->sent[0]['text'],'expired'),'owner sees expired invite');
     $menu->person('900', true);
+    $menu->telegram('dev:admin:0',true);
+    dsCheck(str_contains($menu->sent[0]['text'],'истек') || str_contains($menu->sent[0]['text'],'истёк') || str_contains($menu->sent[0]['text'],'expired'),'administrator sees expired invite');
     $menu->telegram('dev:admin:5', true);
     $last = $menu->sent[0]['button'];
     $remove = array_values(preg_grep('~^dev:x:~', array_column(array_merge(...$last), 'callback_data')))[0];

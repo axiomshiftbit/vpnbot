@@ -26,6 +26,16 @@ try {
     diagnosticCheck(str_contains($text, gmdate('Y-m-d H:i:s', 1770000000)), 'Последнее применение показано в UTC');
     diagnosticCheck(!str_contains(Bot::serviceErrorText('unknown-with-password'), 'password'), 'Неизвестная ошибка не раскрывает вывод ядра');
     foreach (['tls_expired', 'tls_name_mismatch', 'core_unavailable', 'configuration_rejected'] as $code) diagnosticCheck(Bot::serviceErrorText($code) !== Bot::serviceErrorText('unknown'), 'Категория ошибки: ' . $code);
+    $hash = hash_file('sha256', $b->hysteriaConf);
+    $status = ['time' => time(), 'running' => true, 'revision' => $store->read()['revision'],
+        'error' => '', 'checked_sha256' => $hash, 'config_sha256' => $hash];
+    foreach ([[], ['time' => time()-60], ['time' => time()+60], ['error' => 'configuration_rejected'],
+              ['config_sha256' => 'previous'], ['revision' => -1], ['running' => false]] as $change) {
+        ManagedProtocol::writeJson("$root/hy/runtime/status.json", $change + $status);
+        $diag = $b->serviceDiagnosticLines('hy');
+        diagnosticCheck(str_contains($diag[2], 'завершено') === !$change, 'Применение требует актуальных статуса, ревизии и хеша');
+        if (isset($change['time'])) diagnosticCheck(str_contains($diag[1], 'нет свежего'), 'Сдвиг часов в обе стороны');
+    }
     unlink("$root/certs/test.pem");
     diagnosticCheck(str_contains(implode("\n", $b->serviceDiagnosticLines('hy')), 'сертификат не найден'), 'Пропавший TLS-файл виден');
     $client = ['traffic' => 150, 'time' => 0];

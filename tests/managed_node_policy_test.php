@@ -195,6 +195,27 @@ foreach (["domain:gstatic.com", "keyword:gstatic", "regexp:^www\\.gst", "198.51.
     $probe->nodeRoutesApply($id, 'warp');
     $check(count($probe->submitted) === 1, "probe host allowed in WARP: $entry");
 }
+$probeHost = parse_url(Bot::SERVICE_TRACE, PHP_URL_HOST);
+$probeSubnet = long2ip(ip2long(Bot::EXIT_WARP_DNS) & 0xffffff00) . '/24';
+foreach (['domain:cloudflare.com', 'full:' . $probeHost, Bot::EXIT_WARP_DNS . '/32', $probeSubnet] as $entry) {
+    foreach ([false, true] as $enabled) {
+        $probe = new RoutesFixtureBot();
+        $probe->pacState['managed_nodes'][$id]['job'] = null;
+        $probe->pacState['managed_nodes'][$id]['status']['shared_routes'] = true;
+        if ($enabled) $probe->pacState['managed_nodes'][$id]['status']['options']['warp_mode'] = 'wireguard';
+        $probe->saveNodeRoutes($entry,$id,'block');
+        $probe->nodeRoutesApply($id,'block');
+        $check($enabled ? !$probe->submitted && str_contains(end($probe->screens)[0], $probeHost) : count($probe->submitted) === 1,
+            'WARP probe conflict depends on active mode');
+    }
+}
+$probe = new RoutesFixtureBot();
+$probe->pacState['managed_nodes'][$id]['job'] = null;
+$probe->pacState['managed_nodes'][$id]['status']['controller_ip_guard'] = true;
+$probe->pacState['managed_nodes'][$id]['status']['options']['warp_mode'] = 'masque';
+$probe->xrayState['routing']['rules'][] = ['ruleTag'=>'vpnbot:routes:block:ip','ip'=>[Bot::EXIT_WARP_DNS . '/32']];
+$probe->nodeRoutesApply($id,'block');
+$check(!$probe->submitted && str_contains(end($probe->screens)[0], Bot::EXIT_WARP_DNS), 'controller IP block conflicts with WARP DNS check');
 // The settings screen names a list failure instead of SSH.
 $draft = new RoutesFixtureBot();
 $draft->pacState['managed_nodes'][$id]['job'] = null;

@@ -40,6 +40,8 @@ require_once __DIR__ . '/BotDeviceSubscriptions.php';
 require_once __DIR__ . '/AdminAccess.php';
 require_once __DIR__ . '/BotOperators.php';
 
+class AdguardClientSyncException extends RuntimeException {}
+
 class Bot
 {
     use BotOperators;
@@ -670,6 +672,15 @@ class Bot
     {
         $this->openDialogSession();
         if (!empty($_SESSION['reply'])) {
+            // Панель сериализует отправку с очисткой и скрытием. Отзываем формы
+            // до разбора как обычного сообщения, так и ответа из отставшей вкладки.
+            if ($this->transport instanceof PanelTransport) {
+                $feed = $this->transport->store()->read()['messages'];
+                foreach ($_SESSION['reply'] as $key=>$reply) {
+                    $id = (int) substr(strrchr(':'.$key, ':'),1);
+                    if (!isset($feed[$id]) || !empty($feed[$id]['deleted'])) unset($_SESSION['reply'][$key]);
+                }
+            }
             if (empty($this->input['reply'])) {
                 $pending = [];
                 foreach ($_SESSION['reply'] as $k => $v) {
@@ -724,6 +735,7 @@ class Bot
         if (in_array($state['callback'] ?? '', ['previewXrayEdit', 'setTimerXr', 'setXrPwd', 'renXrUs', 'saveTrafficXr', 'saveHwidUserLimit', 'extAddSave', 'extRenameSave'], true)) {
             $state['xray_source'] = $this->xrayActionSource ?? '';
         }
+        if (in_array($state['callback'] ?? '', self::WG_CLIENT_REPLIES, true)) $state['wg_source'] = $this->wgActionSource ?? '';
         $state['chat'] = $this->input['chat'];
         if ($this->adminVersion !== '') {
             $state['actor_version'] = $this->adminVersion;
@@ -784,18 +796,20 @@ class Bot
     }
 
     private ?string $xrayActionSource = null;
+    private ?string $wgActionSource = null;
+    private const WG_CLIENT_REPLIES = ['renameClient', 'timerClient', 'changeClientMTU', 'setIps'];
 
     private static function xrayCallbackIndex(string $command): ?int
     {
         $command = preg_replace('~^wg[01]:~', '', $command);
-        if (preg_match('~^/(?:userXr|warpXr|srXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
+        if (preg_match('~^/(?:userXr|dw|qrXray|userRelay|relaySub|exitRelayLink|exitRelayLinkFile|exitUser|warpXr|srXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/templateUser \w+ ([0-9]+)$~D', $command, $m)) return (int) $m[1];
-        if (preg_match('~^/choiceTemplate [a-z]+_([0-9]+)(?:_|$)~D', $command, $m)) return (int) $m[1];
+        if (preg_match('~^/choiceTemplate (?:v2ray|sing|clash)_([0-9]+)(?:_|$)~D', $command, $m)) return (int) $m[1];
         return null;
     }
 
-    // Full 128-bit identity for state-changing buttons. The compact template
-    // route uses a 64-bit locator and resolves exactly one full identity before dispatch.
+    // Use a full 128-bit identity for new actions. Legacy template locators
+    // are accepted only when they identify exactly one user.
     public function xrayIdentityButtons(array $buttons, array $xray): array
     {
         foreach ($buttons as &$row) foreach ($row as &$button) {
@@ -805,15 +819,17 @@ class Bot
             $client = $index === null ? null : ($xray['inbounds'][0]['settings']['clients'][$index] ?? null);
             if ($client === null) continue;
             $source = ManagedProtocol::xraySource($client);
-            if (preg_match('~^/choiceTemplate ([a-z]+)_[0-9]+(?:_(.*))?$~D', $command, $m)) {
-                $token = rtrim(strtr(base64_encode(hex2bin(substr($source, 0, 16))), '+/', '-_'), '=');
-                $tokened = '/ct ' . $token . ' ' . $m[1] . ' ' . (($m[2] ?? '') ?: '-');
+            $token = rtrim(strtr(base64_encode(hex2bin($source)), '+/', '-_'), '=');
+            if (preg_match('~^/relaySub [0-9]+_([\w.\-]+)$~D', $command, $m)) {
+                $tokened = '/rs ' . $token . ' ' . $m[1];
+            } elseif (preg_match('~^/choiceTemplate (v2ray|sing|clash)_[0-9]+(?:_(.*))?$~D', $command, $m)) {
+                $name = $m[2] ?? '';
+                $tokened = '/ct ' . $token . ' ' . $m[1] . ' ' . ($name !== '' ? self::templateButtonId($name) : '-');
             } else {
-                $token = rtrim(strtr(base64_encode(hex2bin($source)), '+/', '-_'), '=');
                 $tokened = $command . ' !' . $token;
             }
             // Telegram rejects the whole keyboard when one callback exceeds 64 bytes.
-            if (strlen($tokened) <= 64) $button['callback_data'] = $tokened;
+            $button['callback_data'] = strlen($tokened) <= 64 ? $tokened : '/xray';
         }
         unset($row, $button);
         return $buttons;
@@ -821,7 +837,7 @@ class Bot
 
     private static function xrayIdentityTokened(string $command): bool
     {
-        return str_starts_with($command, '/ct ') || (bool) preg_match('~ ![A-Za-z0-9_-]{22}\z~', $command);
+        return str_starts_with($command, '/ct ') || str_starts_with($command, '/rs ') || (bool) preg_match('~ ![A-Za-z0-9_-]{22}\z~', $command);
     }
 
     // Every keyboard leaves through send()/update(): a button that addresses an
@@ -860,19 +876,47 @@ class Bot
         if (!empty($_SESSION['sr_watching']) && $this->shadowOwner()) $this->srLeaveReport();
         $previous = $this->xrayActionSource;
         $this->xrayActionSource = null;
+        $previousWG = $this->wgActionSource;
+        $this->wgActionSource = null;
         try { return $this->actionDispatch(); }
-        finally { $this->xrayActionSource = $previous; }
+        finally { $this->xrayActionSource = $previous; $this->wgActionSource = $previousWG; }
+    }
+
+    private function xrayExportAction(int $index, callable $export)
+    {
+        if (!$this->admin) return;
+        if ($this->xrayActionSource === null) return $this->staleXrayAction();
+        $entered = false;
+        $this->withLock('xray', function () use ($index, $export, &$entered) {
+            $entered = true;
+            $users = $this->getXray()['inbounds'][0]['settings']['clients'] ?? [];
+            $client = $users[$index] ?? null;
+            $matches = array_keys(array_filter($users, fn($u) => is_array($u)
+                && hash_equals($this->xrayActionSource, ManagedProtocol::xraySource($u))));
+            if ($matches !== [$index] || !empty($client['off']) || isset($client['device_slot'])
+                || !$this->operatorRouteAllowed($client, $this->getPacConf(), $client['operator_route'] ?? '')) {
+                return $this->staleXrayAction();
+            }
+            $export();
+        }, 5);
+        if (!$entered) $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
     }
 
     private function actionDispatch()
     {
         $command = (string) ($this->input['callback'] ?? '');
-        if (preg_match('~^/ct ([A-Za-z0-9_-]{11}) ([a-z]+) ([A-Za-z0-9+/=]+|-)\z~', $command, $m)) {
-            $bytes = base64_decode(strtr($m[1], '-_', '+/') . '=', true);
+        if (preg_match('~^/rs ([A-Za-z0-9_-]{22}) ([\w.\-]+)$~D', $command, $m)) {
+            $this->xrayActionSource = bin2hex(base64_decode(strtr($m[1], '-_', '+/'), true));
+            $matches = array_keys(array_filter($this->getXray()['inbounds'][0]['settings']['clients'] ?? [],
+                fn($client) => hash_equals($this->xrayActionSource, ManagedProtocol::xraySource($client))));
+            if (count($matches) !== 1) return $this->staleXrayAction();
+            $this->input['callback'] = '/relaySub ' . $matches[0] . '_' . $m[2];
+        } elseif (preg_match('~^/ct ([A-Za-z0-9_-]{11}|[A-Za-z0-9_-]{22}) (v2ray|sing|clash) (@[a-f0-9]{24}|[A-Za-z0-9+/=]+|-)\z~', $command, $m)) {
+            $bytes = base64_decode(strtr($m[1], '-_', '+/'), true);
             $matches = [];
-            if (is_string($bytes) && strlen($bytes) === 8) foreach ($this->getXray()['inbounds'][0]['settings']['clients'] ?? [] as $index => $client) {
+            if (is_string($bytes) && in_array(strlen($bytes), [8, 16], true)) foreach ($this->getXray()['inbounds'][0]['settings']['clients'] ?? [] as $index => $client) {
                 $source = ManagedProtocol::xraySource($client);
-                if (hash_equals(bin2hex($bytes), substr($source, 0, 16))) $matches[$index] = $source;
+                if (hash_equals(bin2hex($bytes), substr($source, 0, 2 * strlen($bytes)))) $matches[$index] = $source;
             }
             if (count($matches) !== 1) return $this->staleXrayAction();
             $index = array_key_first($matches); $this->xrayActionSource = $matches[$index];
@@ -938,6 +982,14 @@ class Bot
             && preg_match('~^wg(?P<inst>[01]):(?P<cb>.+)$~s', $this->input['callback'], $mw)) {
             $this->selectWG($mw['inst']);
             $this->input['callback'] = $mw['cb'];
+        }
+        // До обновления эти кнопки содержали только индекс, который переиспользуется.
+        if (preg_match('~^/(?:menu client|rename|timer|qr|download|switchClient|dns|deletedns|changeAllowedIps|changeMTU|changeIps|wgClientLog(?:Clear)?|choiceVless|setVlessLink|unsetVlessLink) ~', $this->input['callback'] ?? '')) {
+            if (!preg_match('~^(.+) @([A-Za-z0-9_-]{11})$~D', $this->input['callback'], $target)) {
+                return $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
+            }
+            $this->input['callback'] = $target[1];
+            $this->wgActionSource = $target[2];
         }
         switch (true) {
             case preg_match('~^/ag(?: (list|new|show|rename|members)(?: ([a-f0-9]{10})(?: ([0-9]{1,6}))?)?)?$~D', $this->input['callback'], $m):
@@ -1420,7 +1472,7 @@ class Bot
                 $this->exitAllUsers($m[1], $m[2] === 'on');
                 break;
             case preg_match('~^/exitUser (\d{1,6})$~', $this->input['callback'], $m):
-                $this->exitUserMenu((int) $m[1]);
+                $this->xrayExportAction((int) $m[1], fn() => $this->exitUserMenu((int) $m[1]));
                 break;
             case preg_match('~^/exitUT (\d{1,6}) ([a-f0-9]{8})(?: ([a-f0-9]{10}))?$~', $this->input['callback'], $m):
                 $this->exitUserNodeToggle((int) $m[1], $m[2], $m[3] ?? '');
@@ -1432,10 +1484,10 @@ class Bot
                 $this->exitRelayAddPrompt();
                 break;
             case preg_match('~^/exitRelayLink (\d{1,6})$~', $this->input['callback'], $m):
-                $this->exitRelayLink((int) $m[1]);
+                $this->xrayExportAction((int) $m[1], fn() => $this->exitRelayLink((int) $m[1]));
                 break;
             case preg_match('~^/exitRelayLinkFile (\d{1,6})$~', $this->input['callback'], $m):
-                $this->exitRelayLinkFile((int) $m[1]);
+                $this->xrayExportAction((int) $m[1], fn() => $this->exitRelayLinkFile((int) $m[1]));
                 break;
             case preg_match('~^/exitRelayDel (\d{1,6})$~', $this->input['callback'], $m):
                 $this->exitRelayDelete((int) $m[1]);
@@ -1910,7 +1962,7 @@ class Bot
             case preg_match('~^/branches$~', $this->input['callback'], $m):
                 $this->branches();
                 break;
-            case preg_match('~^/changeBranch (\d+)$~', $this->input['callback'], $m):
+            case preg_match('~^/changeBranch (dev|master|\d+)$~', $this->input['callback'], $m):
                 $this->changeBranch($m[1]);
                 break;
             case preg_match('~^/getMirror$~', $this->input['callback'], $m):
@@ -2105,8 +2157,14 @@ class Bot
             case preg_match('~^/genTtPass (\S+)$~', $this->input['callback'], $m):
                 $this->genTtPass($m[1]);
                 break;
+            case preg_match('~^/(delttus|delOvpnUser|delL2tpUser|delIkev2User) !([a-f0-9]{24})$~D', $this->input['callback'], $m):
+                $review = $this->takeAdminReview($m[1], $m[2]);
+                if (!$review) return $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
+                $this->{$m[1]}($review['user'], $review['version']);
+                break;
+            // Старые кнопки «confirm» требуют нового подтверждения.
             case preg_match('~^/delttus (\S+)( confirm)?$~', $this->input['callback'], $m):
-                $this->delttus($m[1], !empty($m[2]));
+                $this->delttus($m[1]);
                 break;
             case preg_match('~^/getTtConfig (\S+)$~', $this->input['callback'], $m):
                 $this->getTtConfig($m[1]);
@@ -2130,7 +2188,7 @@ class Bot
                 $this->addOvpnUser();
                 break;
             case preg_match('~^/delOvpnUser (\S+)( confirm)?$~', $this->input['callback'], $m):
-                $this->delOvpnUser($m[1], !empty($m[2]));
+                $this->delOvpnUser($m[1]);
                 break;
             case preg_match('~^/getOvpnConfig (\S+)$~', $this->input['callback'], $m):
                 $this->getOvpnConfig($m[1]);
@@ -2196,7 +2254,7 @@ class Bot
                 $this->addL2tpUser();
                 break;
             case preg_match('~^/delL2tpUser (\S+)( confirm)?$~', $this->input['callback'], $m):
-                $this->delL2tpUser($m[1], !empty($m[2]));
+                $this->delL2tpUser($m[1]);
                 break;
             case preg_match('~^/disableL2tpUser (\S+)$~', $this->input['callback'], $m):
                 $this->disableL2tpUser($m[1]);
@@ -2235,7 +2293,7 @@ class Bot
                 $this->addIkev2User();
                 break;
             case preg_match('~^/delIkev2User (\S+)( confirm)?$~', $this->input['callback'], $m):
-                $this->delIkev2User($m[1], !empty($m[2]));
+                $this->delIkev2User($m[1]);
                 break;
             case preg_match('~^/disableIkev2User (\S+)$~', $this->input['callback'], $m):
                 $this->disableIkev2User($m[1]);
@@ -2409,8 +2467,8 @@ class Bot
             case preg_match('~^/download (\d+)$~', $this->input['callback'], $m):
                 $this->downloadPeer($m[1]);
                 break;
-            case preg_match('~^/dw (\w+) (\w+)$~', $this->input['callback'], $m):
-                $this->dw($m[1], $m[2]);
+            case preg_match('~^/dw ([0-9]+) (uri|s|si|cl|clj)$~D', $this->input['callback'], $m):
+                $this->xrayExportAction((int) $m[1], fn() => $this->dw($m[1], $m[2]));
                 break;
             case preg_match('~^/deloc (\d+)_([a-f0-9]{8})$~', $this->input['callback'], $m):
                 $this->deloc($m[1], $m[2]);
@@ -2428,10 +2486,10 @@ class Bot
                 $this->userXr($m[1]);
                 break;
             case preg_match('~^/userRelay (\d+)$~', $this->input['callback'], $m):
-                $this->userRelay($m[1]);
+                $this->xrayExportAction((int) $m[1], fn() => $this->userRelay($m[1]));
                 break;
             case preg_match('~^/relaySub (?P<arg>\d+_[\w.\-]+)$~', $this->input['callback'], $m):
-                $this->relaySub(...explode('_', $m['arg'], 2));
+                $this->xrayExportAction((int) $m['arg'], fn() => $this->relaySub(...explode('_', $m['arg'], 2)));
                 break;
             case preg_match('~^/extUser (\d+)$~', $this->input['callback'], $m):
                 $this->extUser($m[1]);
@@ -2630,7 +2688,7 @@ class Bot
                 $this->qrSS();
                 break;
             case preg_match('~^/qrXray (\d+)(?:_(\d+))?$~', $this->input['callback'], $m):
-                $this->qrXray($m[1], ($m[2] ?? '') ?: false);
+                $this->xrayExportAction((int) $m[1], fn() => $this->qrXray($m[1], ($m[2] ?? '') ?: false));
                 break;
             case preg_match('~^/delupstream (\d+)(?: ([a-f0-9]{12}))?$~D', $this->input['callback'], $m):
                 $this->delupstream($m[1], $m[2] ?? '');
@@ -4308,7 +4366,12 @@ PYTHON;
     private function applyXrayConfig($c, $norestart = false)
     {
         $this->xrayApplyFailure = 'check';
-        $c = $this->guardXrayUnknownStats(self::xrayClientsField($c));
+        $c = self::xrayClientsField($c);
+        $guarded = $this->guardXrayUnknownStats($c);
+        // A quota revocation changes credentials even on a metadata-only edit.
+        $accessChanged = $guarded !== $c;
+        if ($accessChanged) $norestart = false;
+        $c = $guarded;
         $c['inbounds'][0]['settings']['clients'] = array_values($c['inbounds'][0]['settings']['clients']);
         $c['log']['access'] = '/logs/xray';
         foreach ($c['inbounds'] as $v) {
@@ -4461,7 +4524,7 @@ PYTHON;
                 $this->syncXrayNginxRoutes($previous);
                 return false;
             }
-            if (!$this->xrayStatsResetting && $this->tryXrayHotApply($previous, $c)) return $this->xrayApplyDone();
+            if (!$this->xrayStatsResetting && $this->tryXrayHotApply($previous, $c)) return $this->xrayApplyDone($accessChanged);
             $this->collectSession();
             $core = $this->xrayCoreSelection($pac);
             // Новый конфиг уже на диске, а прежний процесс останавливается.
@@ -4469,7 +4532,7 @@ PYTHON;
             // процесс: false из restartXray значит «ничего не изменилось», и на
             // это рассчитывают откаты PAC у всех вызывающих функций.
             $stopped = $this->stopXrayProcess();
-            if ($stopped && $this->launchXrayProcess() && $this->xrayCoreStarted($core)) return $this->xrayApplyDone();
+            if ($stopped && $this->launchXrayProcess() && $this->xrayCoreStarted($core)) return $this->xrayApplyDone($accessChanged);
             $this->xrayApplyFailure = 'start';
             $recovered = $this->recoverXrayAfterFailedApply($previousJson, $previous, $core, $stopped);
             error_log('restartXray: the new configuration did not start; ' . ($recovered ? 'previous configuration and process restored' : 'restoring the previous configuration is not confirmed'));
@@ -4490,9 +4553,10 @@ PYTHON;
     // (прежний процесс не трогали), start — новый конфиг не запустился.
     protected string $xrayApplyFailure = '';
 
-    private function xrayApplyDone(): bool
+    private function xrayApplyDone(bool $accessChanged): bool
     {
         $this->xrayApplyFailure = '';
+        if ($accessChanged) $this->adguardXrayClients();
         return true;
     }
 
@@ -5042,6 +5106,11 @@ PYTHON;
 
     private function writeXrayJsonLocked(string $json): bool
     {
+        // Проверяем итоговый размер файла вместе с отступами. Читатель AWG ограничен тем же размером.
+        if (strlen($json) > 32 * 1024 * 1024) {
+            error_log('writeXrayJson: size limit exceeded');
+            return false;
+        }
         $ok = $this->backupWriteInPlace($this->xrayConf, $json);
         if (!$ok) error_log('writeXrayJson: write failed; previous data restored where possible');
         if ($ok) {
@@ -5754,20 +5823,20 @@ PYTHON;
         return bin2hex(random_bytes(16));
     }
 
-    protected function syncOcUsers(?array $clients = null): array
+    protected function syncOcUsers(): array
     {
-        $users = $this->withLock('oc-users', fn() => $this->syncOcUsersLocked($clients));
+        $users = $this->withLock('oc-users', fn() => $this->syncOcUsersLocked());
         if (!is_array($users)) throw new RuntimeException($this->t('Не удалось заблокировать пользователей OpenConnect', 'Could not lock OpenConnect users'));
         return $users;
     }
 
     // Только под oc-users; pac удерживается лишь на recovery/commit, без RPC.
-    private function syncOcUsersLocked(?array $clients = null): array
+    private function syncOcUsersLocked(): array
     {
         if ($this->withLock('pac', fn() => $this->recoverOcPasswordUpdateLocked(), 20, false) !== true) {
             throw new RuntimeException($this->t('Восстановление паролей OpenConnect не подтверждено', 'OpenConnect password recovery is not confirmed'));
         }
-        $clients = $clients ?? $this->getClientsOc();
+        $clients = $this->getClientsOc();
         return $this->pacConfUpdate(function (&$pac) use ($clients) {
             $current = is_array($pac[self::OC_USERS] ?? null) ? $pac[self::OC_USERS] : [];
             $legacy = (string) ($pac['ocserv'] ?? '');
@@ -6182,8 +6251,7 @@ PYTHON;
             if (is_array($status) && self::hyStatusFresh($status)) {
                 // Служба прежнего образа не сообщает, какой файл работает.
                 $error = (string) ($status['error'] ?? '');
-                if (!empty($status['running']) && $error === ''
-                    && (!array_key_exists('config_sha256', $status) || $status['config_sha256'] === $sha)) return true;
+                if (self::hyStatusApplied($status, $sha)) return true;
                 if ($error !== '' && ($status['checked_sha256'] ?? null) === $sha && ($status['config_sha256'] ?? null) !== $sha) {
                     error_log('Hysteria: the service rejected the new configuration; the previous one keeps running');
                     return false;
@@ -7054,6 +7122,11 @@ NFT;
             $l['server_port'] = $ssport;
             $c['server_port'] = $ssport;
         } else {
+            if (!$ssl || empty($this->getPacConf()['domain'])) {
+                $this->send($this->input['chat'], $this->t('Для v2ray-plugin настройте домен и сертификат TLS.',
+                    'Configure a domain and a TLS certificate for v2ray-plugin.'));
+                return $this->menu('ss');
+            }
             // v2ray и cloak/simple-tls конфликтуют: при v2ray ssserver работает
             // через плагин и не отдаёт plain SS на 8388, поэтому глушим оба.
             $this->disableCloakIfOn();
@@ -7235,7 +7308,8 @@ NFT;
 
         if (!empty($ss['plugin'])) {
             $ssl  = $this->nginxGetTypeCert();
-            $port = $ssl ? 443 : 80;
+            if (!$ssl || empty($this->getPacConf()['domain'])) return '';
+            $port = 443;
             $opts = "v2ray-plugin;path=/v2ray$hash;host=$domain" . ($ssl ? ';tls' : '');
             return $b64 . '@' . $this->relayHostPort($domain, $port) . '/?plugin=' . urlencode($opts);
         }
@@ -7977,6 +8051,7 @@ NFT;
 
     public function rename(int $client, $page)
     {
+        $this->wgActionClients($client);
         $r = $this->send(
             $this->input['chat'],
             $this->t("@{$this->input['username']} введите название:", "@{$this->input['username']} enter the title:"),
@@ -7994,6 +8069,7 @@ NFT;
 
     public function timer(int $client, $page)
     {
+        $this->wgActionClients($client);
         $r = $this->send(
             $this->input['chat'],
             $this->t("@{$this->input['username']} введите время в формате https://www.php.net/manual/ru/function.strtotime.php:", "@{$this->input['username']} enter time like https://www.php.net/manual/ru/function.strtotime.php:"),
@@ -8100,46 +8176,35 @@ NFT;
     private function timerClientLocked(string $time, int $client, $page = 0, $inst = null)
     {
         $this->promptInstWG($inst);
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         if (empty($clients[$client])) {
             return $this->menu('wg', $page);
         }
-        if (!empty($clients[$client]['# off'])) {
-            if ($this->switchClient($client) === false) return false;
-            $clients = $this->readClients();
+        $time = trim($time);
+        $ts = $time === '0' ? null : strtotime($time);
+        if ($ts !== null && ($ts === false || $ts <= time() || !empty(date_parse($time)['warning_count']))) {
+            $this->send($this->input['chat'] ?? '', 'wrong format', $this->input['message_id'] ?? null);
+            return $this->menu('client', "{$client}_$page");
+        }
+        // Снятие срока не включает вручную остановленного клиента.
+        if ($ts === null && !isset($clients[$client]['interface']['## time'])) {
+            return $this->menu('client', "{$client}_$page");
         }
         $server = $this->readConfig();
-        if (empty($server['interface'])) {
+        $i = $this->peerIndexByClient($server, $clients[$client]);
+        if (empty($server['interface']) || $i === null) {
             $this->wgConfUnavailable($this->t('срок действия не изменён', 'expiry unchanged'));
             return $this->menu('client', "{$client}_$page");
         }
-        // Пир — по адресу (peerIndexByClient), а не перебором с прямым чтением
-        // 'AllowedIPs': у выключенного пира ключ закомментирован, и старый
-        // цикл сыпал «Undefined array key» на каждом таком соседе.
-        $i = $this->peerIndexByClient($server, $clients[$client]);
-        switch (true) {
-            case preg_match('~^0$~', $time):
-                unset($clients[$client]['interface']['## time']);
-                if ($i !== null) {
-                    unset($server['peers'][$i]['## time']);
-                }
-                break;
-            default:
-                // strtotime() на нераспознанном вводе отдаёт false, а date()
-                // печатала из него 1970-01-01 — то есть срок в прошлом, и
-                // shutdownClient вырубал пира в ближайшие 10 секунд. Такая
-                // проверка есть в setTimerXr, сюда она не доехала.
-                $ts = strtotime((string) $time);
-                if ($ts === false) {
-                    $this->send($this->input['chat'] ?? '', 'wrong format', $this->input['message_id'] ?? null);
-                    return $this->menu('client', "{$client}_$page");
-                }
-                $date = date('Y-m-d H:i:s', $ts);
-                $clients[$client]['interface']['## time'] = $date;
-                if ($i !== null) {
-                    $server['peers'][$i]['## time'] = $date;
-                }
-                break;
+        if ($ts === null) {
+            unset($clients[$client]['interface']['## time'], $server['peers'][$i]['## time'], $server['peers'][$i]['# ## time']);
+        } else {
+            if (!empty($clients[$client]['# off'])) {
+                unset($clients[$client]['# off']);
+                $server['peers'][$i] = self::wgPeerState($server['peers'][$i], false);
+            }
+            $date = date('Y-m-d H:i:s', $ts);
+            $clients[$client]['interface']['## time'] = $server['peers'][$i]['## time'] = $date;
         }
         if (!$this->applyWgConfig($this->createConfig($server), $clients)) throw new RuntimeException($this->t('WireGuard: применение не подтверждено; cron повторит операцию', 'WireGuard: application is unconfirmed; cron will retry the operation'));
         $this->menu('client', "{$client}_$page");
@@ -8227,7 +8292,16 @@ NFT;
         } elseif ($group !== 'all') {
             throw new InvalidArgumentException('cron group');
         }
+        $heartbeat = false;
         while ($this->cronContinue()) {
+            $this->refreshViewSettings();
+            if ($group === 'access') {
+                if (!$heartbeat) $heartbeat = $this->cronHeartbeat();
+                if ($heartbeat && (!@rewind($heartbeat) || @fwrite($heartbeat, '.') !== 1 || !@fflush($heartbeat))) {
+                    fclose($heartbeat);
+                    $heartbeat = false;
+                }
+            }
             // Надзор за maintenance: в образе нет pcntl, поэтому дочерний процесс
             // через proc_open; упал — поднимается на следующем проходе.
             if ($maintenance !== null && !($child && proc_get_status($child)['running'])) {
@@ -8248,6 +8322,7 @@ NFT;
             }
             sleep($this->cronPeriod);
         }
+        if ($heartbeat) fclose($heartbeat);
         if ($child) proc_close($child);
     }
 
@@ -8264,10 +8339,29 @@ NFT;
     // нет» (штатное состояние простаивающего сервера сразу после рестарта).
     public function xrayStatCounters(): ?array
     {
-        $raw = $this->ssh('xray api statsquery --server=127.0.0.1:8080 2>&1', 'xr');
+        // PID и starttime (/proc/PID/stat, поле 22) различают процессы даже
+        // при повторном использовании PID. Оба чтения в том же SSH-вызове.
+        $this->xrayStatsGeneration = null;
+        $raw = $this->ssh(<<<'SH'
+            generation() {
+                p=$(pgrep -f '[x]ray run' | head -n1)
+                if [ -n "$p" ]; then awk '{print $1 ":" $22}' "/proc/$p/stat" 2>/dev/null; fi
+            }
+            first=$(generation || true)
+            xray api statsquery --server=127.0.0.1:8080 2>&1
+            code=$?
+            last=$(generation || true)
+            printf '\nVPNBOT_STAT_GEN %s %s\n' "$first" "$last"
+            exit "$code"
+            SH, 'xr');
         if ($this->sshFailed) {
             // ssh() уже записал причину — второй раз не дублируем.
             return null;
+        }
+        if (preg_match('~\nVPNBOT_STAT_GEN (\d+:\d+)? (\d+:\d+)?\s*\z~', (string) $raw, $match)) {
+            if (($match[1] ?? '') !== ($match[2] ?? '')) return null;
+            if (!empty($match[1])) $this->xrayStatsGeneration = substr(hash('sha256', $match[1]), 0, 16);
+            $raw = substr($raw, 0, -strlen($match[0]));
         }
         if (trim((string) $raw) === '') {
             error_log('xrayStatCounters: empty output from xray api statsquery');
@@ -8409,11 +8503,19 @@ NFT;
         // нули, и квоты начинали считать заново. Просевший счётчик —
         // это и есть признак чужого рестарта: сворачиваем прошлую
         // сессию (общую и по каждому клиенту) до применения снимка.
-        if ($session['download'] < ($p['session']['download'] ?? 0)
-            || $session['upload'] < ($p['session']['upload'] ?? 0)
-        ) {
+        $generation = $this->xrayStatsGeneration;
+        if ($generation !== null && isset($p['core_generation'])) {
+            if ($p['core_generation'] !== $generation) $p = self::foldSession($p);
+            else foreach ($session as $direction => $bytes) {
+                $previous = $p['session'][$direction] ?? 0;
+                if ($bytes < $previous) $p['global'][$direction] = ($p['global'][$direction] ?? 0) + $previous;
+            }
+        } elseif ($session['download'] < ($p['session']['download'] ?? 0)
+            || $session['upload'] < ($p['session']['upload'] ?? 0)) {
             $p = self::foldSession($p);
         }
+        if ($generation !== null) $p['core_generation'] = $generation;
+        else unset($p['core_generation']);
         $p['session'] = $session;
         // Разбивка по inbound'ам, кроме служебного api. Нужна ради
         // 'wg-in' (socks :10808, через него наружу ходят WG/AWG-клиенты):
@@ -8483,10 +8585,19 @@ NFT;
             $tmp = [];
             foreach ($users as $k => $v) {
                 $email = (string) ($v['email'] ?? '');
+                // A secondary inbound can carry all of this user's traffic.
+                $prior = $p['users'][$k]['session'] ?? [];
+                $down = $counters["user>>>$email>>>traffic>>>downlink"] ?? 0;
+                $up = $counters["user>>>$email>>>traffic>>>uplink"] ?? 0;
+                foreach (['download' => $down, 'upload' => $up] as $direction => $bytes) {
+                    if ($bytes < ($prior[$direction] ?? 0)) {
+                        $p['users'][$k]['global'][$direction] = ($p['users'][$k]['global'][$direction] ?? 0) + $prior[$direction];
+                    }
+                }
                 $tmp[$k] = [
                     'session' => [
-                        'download' => $counters["user>>>$email>>>traffic>>>downlink"] ?? 0,
-                        'upload'   => $counters["user>>>$email>>>traffic>>>uplink"] ?? 0,
+                        'download' => $down,
+                        'upload'   => $up,
                     ],
                     // ?? — у только что добавленного клиента записи в
                     // xraystats.json ещё нет, прежний код сыпал здесь
@@ -8921,7 +9032,7 @@ NFT;
                 // (checkTrafficLimits ставит 'off', 'time' не трогает), после
                 // наступления даты снова включался — со старой ссылкой.
                 if (!empty($v['time']) && ($v['time'] < time()) && empty($v['off'])) {
-                    $this->switchXrLocked($k, 1);
+                    $this->switchXrLocked($k, 1, true);
                 }
             }
         } catch (Exception $e) {
@@ -8974,15 +9085,24 @@ NFT;
             $statsKnown = true;
             try { $st = $this->getXrayStats(); if (!is_array($st)) throw new RuntimeException('Xray usage unavailable'); }
             catch (Throwable $error) { $st = []; $statsKnown = false; }
-            $disabled = [];
+            $resumed = false;
             foreach ($x['inbounds'][0]['settings']['clients'] as $k => $v) {
                 $limit = (int) ($v['traffic'] ?? 0);
-                if ($limit <= 0 || !empty($v['off'])) {
+                $waiting = !empty($v['off']) && !empty($v['traffic_off']) && !empty($v['traffic_usage_unavailable']);
+                if ($limit <= 0 || (!empty($v['off']) && !$waiting)) {
                     continue;
                 }
                 $known = $statsKnown; $exhausted = false;
                 try { $exhausted = $this->xrUserTraffic($st, $k) + array_sum($this->xrayProtocolUsage($v)) >= $limit; }
                 catch (Throwable $error) { $known = false; }
+                if ($waiting) {
+                    // Only a temporary statistics denial may clear automatically.
+                    if ($known && !$exhausted && (empty($v['time']) || $v['time'] > time())) {
+                        $x = $this->reenableTrafficClients($x, $k);
+                        $resumed = true;
+                    }
+                    continue;
+                }
                 if (!$known || $exhausted) {
                     $x['inbounds'][0]['settings']['clients'][$k]['off'] = $v['id'];
                     $x['inbounds'][0]['settings']['clients'][$k]['id']  = self::xrayUuid();
@@ -8996,12 +9116,13 @@ NFT;
                     $disabled[] = $v['email'] . (!$known ? $this->t(' (общий расход недоступен)', ' (shared usage unavailable)') : '');
                 }
             }
-            if (!empty($disabled) && $this->restartXray($x) === false) {
-                $disabled = [];
-            }
+            if (!$disabled && !$resumed) return [];
+            if ($this->restartXray($x) === false) return [];
         } catch (\Throwable $e) {
-            $disabled = [];
+            error_log('Xray: could not apply usage limits');
+            return [];
         }
+        $this->adguardXrayClients();
         return $disabled;
     }
 
@@ -9040,7 +9161,7 @@ NFT;
     {
         $this->promptInstWG($inst);
         $name    = self::sanitizeConfValue($name);
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         if (empty($clients[$client])) {
             return $this->menu('wg', $page);
         }
@@ -9537,7 +9658,7 @@ NFT;
         } elseif (isset($files['warp/wgcf-profile.conf']) && $this->protocolModuleEnabled('wp')) {
             if (!$this->withLock('warp-control', function () {
                 if (!$this->warpCommand('wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true')) return false;
-                return !empty($this->getPacConf()['warpoff']) || $this->warpCommand('{ sh /warp_fixup.sh && wg-quick up /etc/warp/wgcf-profile.conf; }');
+                return !empty($this->getPacConf()['warpoff']) || $this->warpCommand(self::WARP_UP . ' && sh /warp_probe.sh');
             })) $failed[] = 'WARP';
         }
         if (isset($files['stlsserver.json'])) {
@@ -9552,6 +9673,11 @@ NFT;
         return $this->withLock('xray', fn() => $this->withXrayApplyLock(fn() => $this->restoreBackupXrayLocked($config)), 30, false) === true;
     }
 
+    protected function revokeXrayGrantsForRestore(): void
+    {
+        $this->shadowStore(false)?->revokeAll();
+    }
+
     protected function restoreBackupXrayLocked(array $config): bool
     {
         $config = self::xrayClientsField($config);
@@ -9560,8 +9686,9 @@ NFT;
         foreach (array_keys($this->exitNodes()) as $id) $this->exitRefreshRulesets((string) $id);
         $core = $this->xrayCoreSelection();
         if (!$this->protocolModuleEnabled('xr')) {
-            return $this->writeXrayJson(json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR))
-                && $this->writeCoreMarker($core);
+            $raw = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $this->revokeXrayGrantsForRestore();
+            return $this->writeXrayJson($raw) && $this->writeCoreMarker($core);
         }
         $probe = $this->xrayCoreProbe(true);
         $old = $probe['selection'] ?? '';
@@ -9570,8 +9697,16 @@ NFT;
         $before = $this->readXrayJson();
         $link = fn($selection) => trim($this->ssh('ln -sf ' . self::XRAY_BINARIES[$selection]
             . ' /usr/local/bin/xray && printf XRAY_LINK_OK', 'xr')) === 'XRAY_LINK_OK';
+        // Не отзываем выдачи при недоступном ядре или негодном кандидате.
+        // До первой замены идентичностей доступ закрывается под замком Xray.
         if (!$link($core)) return false;
         $this->xrProbe = null;
+        try {
+            $this->revokeXrayGrantsForRestore();
+        } catch (\Throwable $e) {
+            $link($old);
+            throw $e;
+        }
         if ($this->writeCoreMarker($core) && $this->restartXray($config) && $this->xrayCoreStarted($core)) return true;
         $link($old);
         $this->writeCoreMarker($old);
@@ -9645,7 +9780,7 @@ NFT;
     // Режимы WG публикуются отдельно под lock нужного интерфейса.
     public function preserveBackupSettings(array $incoming, array $current): array
     {
-        $incoming = $this->preservePanelPswd($incoming, $current);
+        $incoming = $this->preservePanelPswd(self::normalizeLegacyRouteLists($incoming), $current);
         // Restoring a backup never reinstates invitations or web sessions.
         $incoming = $this->withoutPanelGrants($incoming);
         if (isset($current['operator_places'])) $incoming['operator_places'] = $current['operator_places'];
@@ -9937,6 +10072,11 @@ NFT;
                 $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
                 // Режимы WG сохраняются до восстановления соответствующего
                 // интерфейса под его lock; pending может появиться после preflight.
+                // A legacy PAC replaces the old account set too. Revoke any
+                // remaining local access and clear its counters and journal.
+                if (!$this->backupHasTelemt($json['pac']) && !empty($this->getPacConf()['telemt_users'])) {
+                    $json['pac']['telemt_users'] = [];
+                }
                 if ($this->backupHasTelemt($json['pac'])) {
                     $this->telemtQuotaRestore($json['telemt_quota'] ?? null, $json['pac']);
                 } else {
@@ -9971,17 +10111,27 @@ NFT;
             if (!empty($json['ad'])) {
                 $out[] = 'update adguard';
                 $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                $this->stopAd();
+                $resume = false;
                 if ($this->protocolModuleEnabled('ad')) {
-                    // AdGuard дописывает YAML при SIGTERM. Ждём завершения,
-                    // иначе старый процесс может затереть восстановленный файл.
-                    $stopped = $this->ssh('i=0; while test -s /opt/adguardhome/pid && test "$(readlink /proc/$(cat /opt/adguardhome/pid)/exe)" = /opt/adguardhome/AdGuardHome; do '
-                        . '[ "$i" -lt 50 ] || exit 1; sleep 0.2; i=$((i+1)); done; printf VPNBOT_AD_STOPPED', 'ad');
-                    if (trim($stopped) !== 'VPNBOT_AD_STOPPED') throw new RuntimeException($this->t('Не удалось остановить AdGuard перед восстановлением', 'Could not stop AdGuard before the restore'));
+                    $status = trim($this->ssh('sh /service_supervisor.sh status adguard; '
+                        . 'case $? in 0) printf VPNBOT_AD_ON;; 3) printf VPNBOT_AD_OFF;; esac', 'ad'));
+                    if (!in_array($status, ['VPNBOT_AD_ON','VPNBOT_AD_OFF'], true)) {
+                        throw new RuntimeException($this->t('Не удалось проверить состояние AdGuard', 'Could not verify AdGuard state'));
+                    }
+                    $resume = $status === 'VPNBOT_AD_ON';
                 }
                 try {
+                    if ($resume) {
+                        // Даже при потере первого ответа supervisor уже мог записать off.
+                        $this->stopAd();
+                        // AdGuard дописывает YAML при SIGTERM. Ждём завершения,
+                        // иначе старый процесс может затереть восстановленный файл.
+                        $stopped = $this->ssh('i=0; while test -s /opt/adguardhome/pid && test "$(readlink /proc/$(cat /opt/adguardhome/pid)/exe)" = /opt/adguardhome/AdGuardHome; do '
+                            . '[ "$i" -lt 50 ] || exit 1; sleep 0.2; i=$((i+1)); done; printf VPNBOT_AD_STOPPED', 'ad');
+                        if (trim($stopped) !== 'VPNBOT_AD_STOPPED') throw new RuntimeException($this->t('Не удалось остановить AdGuard перед восстановлением', 'Could not stop AdGuard before the restore'));
+                    }
                     if (!$this->backupWriteInPlace($this->adguard, yaml_emit($json['ad']))) throw new RuntimeException($this->t('Не удалось восстановить AdGuard', 'Could not restore AdGuard'));
-                } finally { $this->startAd(); }
+                } finally { if ($resume) $this->startAd(); }
             }
             // SS sections may be absent in legacy backups. If both exist,
             // their snapshot and apply share the same Shadowsocks transaction.
@@ -10018,12 +10168,12 @@ NFT;
                     $ok = false;
                     $out[] = '❌ xray: configuration rejected; previous configuration preserved';
                     $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                } elseif ($datNeeded) {
-                    $this->xrayUpdateRules();
+                } else {
+                    if ($datNeeded) $this->xrayUpdateRules();
+                    $this->adguardXrayClients();
+                    $pac = $json['pac'] ?? $this->getPacConf();
+                    if ($this->setUpstreamDomain(($pac['transport'] ?? '') !== 'Reality' ? 't' : ($pac['reality']['domain'] ?? $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '')) === false) $failed('NGINX Xray');
                 }
-                $this->adguardXrayClients();
-                $pac = $json['pac'] ?? $this->getPacConf();
-                if ($this->setUpstreamDomain(($pac['transport'] ?? '') !== 'Reality' ? 't' : ($pac['reality']['domain'] ?? $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '')) === false) $failed('NGINX Xray');
             }
             if (empty($json['xray'])) $this->shadowRestoreBackup($json,$out);
             // xraystats
@@ -10207,8 +10357,14 @@ NFT;
 
             return;
         }
+        if (!$this->operatorRouteAllowed($c,$pac,$c['operator_route'] ?? '')) return $this->staleXrayAction();
+        $limit = $this->subscriptionDeviceLimit($c, $pac);
+        if ($limit && $t !== 'uri') {
+            $this->answer($this->input['callback_id'] ?? '', $this->t('Для клиента включён HWID. Откройте карточку, чтобы получить защищённую подписку.', 'HWID is enabled for this client. Open the client card to get a protected subscription.'), true);
+            return;
+        }
         if ($t === 'uri') {
-            if (!$this->canShowXrayUri($this->subscriptionDeviceLimit($c, $pac))) return;
+            if (!$this->canShowXrayUri($limit)) return;
             $link = $this->linkXray($u);
             if ($link === '') {
                 $this->answer($this->input['callback_id'], $this->i18n('vless encryption unavailable'), true);
@@ -10224,6 +10380,8 @@ NFT;
         // subtoken (sidOf), не id: с pac.subtoken_strict=1 findClientBySid()
         // подбором по credential'у не резолвит вообще ничего — subscription()
         // молча отдаёт '', и кнопка "⬇️" присылала пустой файл вместо конфига.
+        if (!empty($c['operator_route'])) $_GET['relay'] = $c['operator_route'];
+        else unset($_GET['relay']);
         $_GET['s']              = $this->sidOf($c);
         $_GET['t']              = $t;
         $_SERVER['SERVER_NAME'] = $this->getDomain($pac['transport'] != 'Reality');
@@ -10242,7 +10400,7 @@ NFT;
     public function downloadPeer($client)
     {
         $cl      = $client;
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         // Индекс приходит из кнопки, а список мог переиндексироваться
         // (deleteClient) — тот же guard, что у соседей по меню клиента.
         if (empty($clients[$client])) {
@@ -10259,6 +10417,17 @@ NFT;
         }
     }
 
+    private static function wgPeerState(array $peer, bool $off): array
+    {
+        $updated = [];
+        foreach ($peer as $key => $value) {
+            $key = str_starts_with($key, '# ') ? substr($key, 2) : $key;
+            if ($key === '## time') continue;
+            $updated[$off ? '# ' . $key : $key] = $value;
+        }
+        return $updated;
+    }
+
     public function switchClient($client)
     {
         return $this->withWireguardUpdate(fn() => $this->switchClientLocked($client), null);
@@ -10266,7 +10435,7 @@ NFT;
 
     private function switchClientLocked($client)
     {
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         if (empty($clients[$client])) return false;
         $server = $this->readConfig();
         if (empty($server['interface'])) return false;
@@ -10274,15 +10443,7 @@ NFT;
         $off = empty($clients[$client]['# off']);
         if ($off) $clients[$client]['# off'] = 1; else unset($clients[$client]['# off']);
         unset($clients[$client]['interface']['## time']);
-        if ($peer !== null) {
-            $updated = [];
-            foreach ($server['peers'][$peer] as $key => $value) {
-                $key = str_starts_with($key, '# ') ? substr($key, 2) : $key;
-                if ($key === '## time') continue;
-                $updated[$off ? '# ' . $key : $key] = $value;
-            }
-            $server['peers'][$peer] = $updated;
-        }
+        if ($peer !== null) $server['peers'][$peer] = self::wgPeerState($server['peers'][$peer], $off);
         $ok = $this->applyWgConfig($this->createConfig($server), $clients);
         if (!$ok && isset($this->input['chat'])) $this->wgConfUnavailable($this->t('применение не подтверждено; cron повторит операцию', 'application is unconfirmed; cron will retry the operation'));
         return $ok;
@@ -12765,7 +12926,8 @@ NFT;
     public function qrPeer($client)
     {
         $cl      = $client;
-        $client  = $this->readClients()[$client];
+        $client  = $this->wgActionClients($client)[$client] ?? null;
+        if (!$client) return $this->menu('wg', 0);
         $name    = $this->getName($client['interface']);
         // Подпись уходит в sendPhoto с parse_mode=html — имя надо экранировать,
         // иначе фото с именем вида «Home <PC>» не отправляется (Telegram 400).
@@ -12786,6 +12948,7 @@ NFT;
     public function qrSS()
     {
         $ss_link = $this->buildSSLink($this->getHashBot());
+        if ($ss_link === '') return $this->menu('ss');
         $qr_file = __DIR__ . "/qr/shadowsocks.png";
         exec('qrencode -t png -o ' . escapeshellarg($qr_file) . ' ' . escapeshellarg($ss_link));
         $r = $this->sendPhoto(
@@ -12955,6 +13118,8 @@ NFT;
             // несколько апдейтов подряд, и флаг не должен утечь в следующий.
             $this->replyMenuEdit = true;
             $previousSource = $this->xrayActionSource;
+            $previousWG = $this->wgActionSource;
+            if (in_array($callback, self::WG_CLIENT_REPLIES, true)) $this->wgActionSource = (string) ($state['wg_source'] ?? '');
             if (in_array($callback, ['previewXrayEdit', 'setTimerXr', 'setXrPwd', 'renXrUs', 'saveTrafficXr', 'saveHwidUserLimit', 'extAddSave', 'extRenameSave'], true)) $this->xrayActionSource = (string) ($state['xray_source'] ?? '');
             try {
                 $this->{$callback}($this->input['message'], ...$state['args']);
@@ -12973,6 +13138,7 @@ NFT;
                 $this->menu();
             } finally {
                 $this->xrayActionSource = $previousSource;
+                $this->wgActionSource = $previousWG;
                 $this->replyMenuEdit = false;
                 $this->protocolReturnMain = false;
                 $this->protocolRelayOrigin = [];
@@ -13004,8 +13170,10 @@ NFT;
                 $this->send($this->input['chat'] ?? '', $this->t("$domain: неверный формат домена", "$domain - wrong domain format"), $this->input['message_id'] ?? null);
                 return empty($nomenu) ? $this->menu('config') : null;
             }
-            $this->pacConfUpdate(function (&$conf) use ($ascii) {
+            $before = $this->pacConfUpdate(function (&$conf) use ($ascii) {
+                $old = $conf;
                 $conf['domain'] = $ascii;
+                return $old;
             });
             $this->chocdomain($ascii);
             $this->syncManagedSelfHosts();
@@ -13013,7 +13181,7 @@ NFT;
             $this->setUpstreamDomainOcserv($ascii);
             $this->setUpstreamDomainNaive($ascii);
             $this->cloakNginx();
-            $this->telemtWebSync();
+            $this->telemtMaskRefresh($before, true);
         }
         if (empty($nomenu)) {
             sleep(3);
@@ -13054,19 +13222,22 @@ NFT;
         }
         $added = $this->pacConfUpdate(function (&$conf) use ($domain) {
             if ($domain === ($conf['domain'] ?? '') || in_array($domain, $conf['domain_aliases'] ?? [], true)) return false;
+            $before = $conf;
             $conf['domain_aliases'][] = $domain;
-            return true;
+            return $before;
         });
-        if (!$added) return $this->menu('config');
+        if ($added === false) return $this->menu('config');
         // nginx начинает принимать алиас сразу; серт — после «renew SSL».
         $this->cloakNginx();
+        $this->telemtMaskRefresh($added);
         $this->send($this->input['chat'], $this->t("алиас добавлен; нажмите «обновить SSL», чтобы он попал в сертификат", "alias added — press «renew SSL» to include it in the certificate"), $this->input['message_id']);
         $this->menu('config');
     }
 
     public function delDomainAlias($i)
     {
-        $this->pacConfUpdate(function (&$conf) use ($i) {
+        $before = $this->pacConfUpdate(function (&$conf) use ($i) {
+            $before = $conf;
             $aliases = array_values($conf['domain_aliases'] ?? []);
             unset($aliases[(int) $i]);
             $aliases = array_values($aliases);
@@ -13075,8 +13246,10 @@ NFT;
             } else {
                 unset($conf['domain_aliases']);
             }
+            return $before;
         });
         $this->cloakNginx();
+        $this->telemtMaskRefresh($before);
         $this->menu('config');
     }
 
@@ -13134,18 +13307,41 @@ NFT;
     public function deleteSSL($notmenu = false)
     {
         $this->withBackupLock(function () {
+            $before = $this->getPacConf();
+            if ($this->protocolModuleEnabled('tt') && $this->getClientsTt()) {
+                throw new RuntimeException($this->t('Для действующих клиентов TrustTunnel нужен сертификат. Сначала отключите модуль.',
+                    'Active TrustTunnel clients require a certificate. Disable the module before removing it.'));
+            }
+            $pair = [];
             foreach (['cert_private', 'cert_public'] as $name) {
                 $file = $this->protocolCertRoot . '/' . $name;
-                if ((file_exists($file) || is_link($file)) && !@unlink($file)) {
-                    throw new RuntimeException($this->t('Не удалось удалить сертификат', 'Could not remove the certificate'));
+                if (is_link($file) || (file_exists($file) && (!is_file($file) || ($pair[$name] = @file_get_contents($file)) === false))) {
+                    throw new RuntimeException($this->t('Не удалось прочитать сертификат', 'Could not read the certificate'));
                 }
             }
-            $this->pacConfUpdate(function (&$conf) {
-                unset($conf['letsencrypt'], $conf['acme_requested']);
-            });
-            $this->adguardSync();
-            $this->cloakNginx();
-            $this->telemtWebSync();
+            $sync = function () {
+                $this->adguardSync();
+                $nginx = $this->cloakNginx();
+                $tt = $this->restartTt();
+                $this->telemtWebSync();
+                return $nginx !== false && $tt !== false;
+            };
+            $this->restoreBackupTree([], $this->protocolCertRoot, [], array_keys($pair));
+            $changed = false;
+            try {
+                $this->pacConfUpdate(function (&$conf) {
+                    unset($conf['letsencrypt'], $conf['acme_requested']);
+                });
+                $changed = true;
+                if ($sync()) return;
+            } catch (Throwable $e) {
+                // Ошибка зависимой службы требует того же отката, что и отказ reload.
+            }
+            $this->restoreBackupTree($pair, $this->protocolCertRoot, ['cert_private'=>0600, 'cert_public'=>0644]);
+            if (($changed && !$this->restorePacFields($before, [], ['letsencrypt', 'acme_requested'])) || !$sync()) {
+                throw new RuntimeException($this->t('Ошибка отката SSL, проверьте службы', 'SSL rollback incomplete, check services'));
+            }
+            throw new RuntimeException($this->t('Удаление SSL отменено, настройки возвращены', 'SSL removal failed, settings restored'));
         }, $this->acmeInstallLockWait);
         if (!$notmenu) {
             $this->menu('config');
@@ -13175,8 +13371,12 @@ NFT;
                 // она откроет порт только на время проверки (см. BotAcme).
                 if ($this->acmeAgent() && ($target = $this->acmeSelfTarget())) {
                     // Перечитываем: letsencryptNames() мог дописать хеши поддоменов.
-                    $this->pacConfUpdate(function (&$conf) { $conf['acme_requested'] = time(); });
-                    if (!$this->acmeRequest('renew', $target)) {
+                    $queued = $this->pacConfUpdate(function (&$current) use ($target) {
+                        if (!$this->acmeRequest('renew', $target)) return false;
+                        $current['acme_requested'] = time();
+                        return true;
+                    });
+                    if (!$queued) {
                         $this->send($this->input['chat'], '❌ ' . $this->t('запрос службе хоста не записан', 'the request to the host service was not written'));
                         return $this->menu('config');
                     }
@@ -13258,10 +13458,12 @@ NFT;
     public function delDomain()
     {
         $this->deleteSSL(1);
-        $this->pacConfUpdate(function (&$conf) {
+        $before = $this->pacConfUpdate(function (&$conf) {
+            $before = $conf;
             unset($conf['domain']);
             // Алиасы без основного домена не имеют смысла (серт удалён).
             unset($conf['domain_aliases']);
+            return $before;
         });
         $this->setUpstreamDomainOcserv('');
         // Сброс SNI-маршрутов naive (основной поддомен + адреса relay): серт
@@ -13270,6 +13472,7 @@ NFT;
         $this->chocdomain('');
         $this->adguardSync();
         $this->cloakNginx();
+        $this->telemtMaskRefresh($before);
         $this->menu('config');
     }
 
@@ -13310,6 +13513,15 @@ NFT;
         'telemt_relays' => [],
     ];
 
+    private static function normalizeLegacyRouteLists(array $conf): array
+    {
+        foreach (['includelist', 'blocklist', 'warplist', 'packagelist', 'processlist', 'subnetlist', 'rulessetlist',
+            'tunpackage', 'tunprocess', 'reverselist', 'subzoneslist'] as $key) {
+            if (array_key_exists($key, $conf) && in_array($conf[$key], [false, '', null], true)) $conf[$key] = [];
+        }
+        return $conf;
+    }
+
     public function getPacConf()
     {
         $raw = @file_get_contents($this->pac);
@@ -13324,7 +13536,7 @@ NFT;
             throw new RuntimeException($this->t('pac.json недоступен или повреждён — операция отменена', 'pac.json is unavailable or damaged; the operation is cancelled'));
         }
 
-        return $conf + self::PAC_DEFAULTS;
+        return self::normalizeLegacyRouteLists($conf) + self::PAC_DEFAULTS;
     }
 
     public function setPacConf(array $conf)
@@ -14775,6 +14987,7 @@ NFT;
             return $this->menu('config');
         }
         AdminAccess::add(__DIR__ . '/config.php', $this->input['from'], $id);
+        $this->setChatCommands((int)$id, AdminAccess::role($this->administrativeConfig(),$id));
         $this->menu('config');
     }
 
@@ -14791,6 +15004,7 @@ NFT;
             $this->answer($this->input['callback_id'] ?? '', $notice, true);
         } elseif (AdminAccess::role($config, $id) === 'operator') {
             AdminAccess::remove($file, $actor, $id);
+            $this->setChatCommands((int)$id, 'none');
         }
         $this->menu('config');
     }
@@ -15070,37 +15284,107 @@ NFT;
     // переименование пользователя.
     public function adguardXrayClients()
     {
-        $xr = $this->getXray();
+        $this->syncAdguardIdentities([]);
+    }
+
+    private function syncAdguardIdentities(array $moves): void
+    {
         $ad = $this->adguardConf();
-        // Нечитаемый xray.json или AdGuardHome.yaml — ничего не трогаем:
-        // раньше здесь писался конфиг из одного раздела clients.
-        if (!is_array($xr) || $ad === null) {
-            return;
+        if ($ad === null && !file_exists($this->adguard) && !is_link($this->adguard)) return;
+        $xr = $this->getXray();
+        $users = $xr['inbounds'][0]['settings']['clients'] ?? null;
+        if (!is_array($users)) return; // Не удалять клиентов при нечитаемом xray.json.
+        foreach ($users as $index => $user) {
+            if (isset($user['device_slot']) && ($xr['vpnbot_devices'][$user['device_slot']]['state'] ?? '') !== 'active') unset($users[$index]);
         }
+        $state = is_file($this->pac) ? ($this->getPacConf()['adguard_client_state'] ?? []) : [];
+        // При сбое переноса сохраняем только производные ID. UUID доступа
+        // в очередь не попадают. Повтор использует актуальные данные Xray.
+        $pending = (array) ($state['pending'] ?? []);
+        foreach ($moves as [$from,$to]) {
+            if ($from !== '' && $to !== '' && $from !== $to) $pending[$this->dohClientId($from)] = $this->dohClientId($to);
+        }
+        try {
+            if ($ad === null) throw new RuntimeException('Unreadable DNS settings');
+            $managed = $this->applyAdguardIdentities($ad, $users, $pending, $state);
+            $next = $managed ? ['blocked'=>$managed] : [];
+            if ($state !== $next) $this->pacConfUpdate(static function (&$pac) use ($next) {
+                if ($next) $pac['adguard_client_state'] = $next;
+                else unset($pac['adguard_client_state']);
+            });
+        } catch (Throwable $e) {
+            try {
+                $this->pacConfUpdate(static function (&$pac) use ($pending) {
+                    $pac['adguard_client_state']['pending'] = $pending;
+                });
+            } catch (Throwable) { error_log('Failed to schedule DNS reconciliation'); }
+            throw new AdguardClientSyncException($this->t('Xray изменён. Доступ DNS не подтверждён. Проверьте AdGuard и повторите синхронизацию.',
+                'Xray changed. DNS access unconfirmed. Check AdGuard and retry synchronization.'), 0, $e);
+        }
+    }
+
+    private function applyAdguardIdentities(array $ad, array $users, array $moves, array $state): array
+    {
         $before = $ad;
+        $previous = (array) ($ad['clients']['persistent'] ?? []);
+        $byId = [];
+        $active = [];
+        $retired = [];
+        foreach ($previous as $i => $entry) {
+            $uid = (string) ($entry['uid'] ?? '');
+            if ($uid === '') continue;
+            $byId[$this->dohClientId($uid)] = $i;
+            foreach ((array) ($entry['ids'] ?? []) as $id) {
+                if (self::adguardBotClientId((string) $id)) $retired[(string) $id] = true;
+            }
+        }
+        // Только явный перенос, не совпадение имени. Цепочка замен за время
+        // сбоя также ведёт к последнему действующему идентификатору.
+        foreach ($moves as $from=>$to) {
+            if (!is_string($to) || !self::adguardBotClientId((string)$from) || !self::adguardBotClientId($to)) continue;
+            if (isset($byId[$from])) $byId[$to] ??= $byId[$from];
+            $retired[$from] = true;
+        }
+        foreach ($users as $user) {
+            $uid = self::hwidUid($user);
+            if ($uid === '') continue;
+            $id = $this->dohClientId($uid);
+            if (isset($byId[$id])) $previous[$byId[$id]]['uid'] = $uid;
+            if (empty($user['off'])) $active[$id] = true;
+            else $retired[$id] = true;
+        }
         $next   = self::adguardMergeClients(
-            (array) ($ad['clients']['persistent'] ?? []),
-            (array) ($xr['inbounds'][0]['settings']['clients'] ?? []),
+            $previous,
+            $users,
             fn(string $uid) => $this->dohClientId($uid),
             date_default_timezone_get(),
         );
         $ad['clients']['persistent'] = $next;
+        // AdGuard ignores its deny list while the allow list is populated.
+        // Keep both consistent so clearing the latter cannot revive a paused ID.
+        $existing = array_fill_keys((array) ($ad['dns']['disallowed_clients'] ?? []), true);
+        $automatic = array_fill_keys((array) ($state['blocked'] ?? []), true);
+        $manual = array_diff_key($existing, $automatic);
+        $blocked = array_diff_key($retired + array_intersect_key($existing,$automatic), $active, $manual);
+        $denied = $manual + $blocked;
+        $managed = array_keys($blocked);
+        if ($denied || isset($ad['dns']['disallowed_clients'])) {
+            $ad['dns']['disallowed_clients'] = array_map('strval', array_keys($denied));
+        }
         // Список разрешённых ведётся (не пуст) — держим в нём ровно
         // действующих пользователей. Раньше новый пользователь в список не
         // попадал: его DNS молча отклонялся до ручного «заполнить», а
         // идентификатор удалённого оставался пропуском навсегда.
         $allowed = $ad['dns']['allowed_clients'] ?? null;
         if (is_array($allowed) && $allowed) {
-            $ids = [];
-            foreach ($next as $client) {
-                foreach ((array) ($client['ids'] ?? []) as $id) {
-                    if (self::adguardBotClientId((string) $id)) {
-                        $ids[(string) $id] = true;
-                    }
-                }
+            $ids = array_diff_key($active,$manual);
+            $aliases = [];
+            foreach (array_diff_key($retired,$ids) as $id=>$_) {
+                $old = substr($id,4);
+                $aliases[$old] = $aliases[implode(':',str_split($old,2))] = true;
             }
             $list = array_values(array_filter(array_map('strval', $allowed),
-                static fn($v) => !self::adguardBotClientId($v) || isset($ids[$v])));
+                static fn($v) => !isset($aliases[$v]) && (!self::adguardBotClientId($v) || isset($ids[$v]))));
             foreach (array_keys($ids) as $id) {
                 if (!in_array($id, $list, true)) {
                     $list[] = $id;
@@ -15114,7 +15398,8 @@ NFT;
         // Ничего не изменилось — AdGuard не перезапускаем: каждый перезапуск
         // это секунды без DNS у всех пользователей.
         if ($ad == $before) {
-            return;
+            if (isset($state['pending'])) $this->startAd();
+            return $managed;
         }
         $this->stopAd();
         try {
@@ -15124,6 +15409,7 @@ NFT;
         } finally {
             $this->startAd();
         }
+        return $managed;
     }
 
     // Идентификатор, который выдаёт бот (dohClientId): «doh-» и 16 hex.
@@ -15148,7 +15434,7 @@ NFT;
         $names  = [];
         $uids   = [];
         foreach ($xrayClients as $v) {
-            $uid = (string) ($v['id'] ?? '');
+            $uid = self::hwidUid($v);
             if ($uid === '' || isset($uids[$uid])) {
                 continue;
             }
@@ -17356,14 +17642,21 @@ DNS-over-HTTPS with IP:
     // Сообщение всем администраторам из cron: там нет $this->input.
     public function notifyAdmins(string $text): void
     {
+        $this->deliverAdminNotice($text);
+    }
+
+    protected function deliverAdminNotice(string $text): bool
+    {
         $c = [];
         require __DIR__ . '/config.php';
         $navigation = $this->chatNavigationActive;
         $this->chatNavigationActive = false;
         try {
-            foreach (AdminAccess::owners($c) as $admin) {
-                $this->send($admin, $text);
+            $owners = AdminAccess::owners($c);
+            foreach ($owners as $admin) {
+                if (empty($this->send($admin, $text)['ok'])) return false;
             }
+            return (bool) $owners;
         } finally {
             $this->chatNavigationActive = $navigation;
         }
@@ -17998,6 +18291,31 @@ DNS-over-HTTPS with IP:
     }
 
     // Метка клиента для кнопок: адрес переиспользуется новым клиентом, ключ — нет.
+    private static function wgClientIdentity(int $inst, array $client): string
+    {
+        $face = $client['interface'];
+        $digest = hash('sha256', $inst . '|' . ($face['Address'] ?? '') . '|' . ($face['PrivateKey'] ?? ''), true);
+        return rtrim(strtr(base64_encode(substr($digest, 0, 8)), '+/', '-_'), '=');
+    }
+
+    private function wgClientButton(array $client, string $command, ?int $inst = null): string
+    {
+        $inst ??= $this->wgNum();
+        return "wg$inst:$command @" . self::wgClientIdentity($inst, $client);
+    }
+
+    // Проверяем именно тот снимок, по которому формируется файл или выполняется
+    // изменение под замком. Индекс устаревшей кнопки может уже принадлежать соседу.
+    private function wgActionClients(int $index): array
+    {
+        $clients = $this->readClients();
+        if ($this->wgActionSource !== null && (!isset($clients[$index])
+            || !hash_equals($this->wgActionSource, self::wgClientIdentity($this->wgNum(), $clients[$index])))) {
+            throw new RuntimeException($this->i18n('confirm stale'));
+        }
+        return $clients;
+    }
+
     public function wgClientToken(array $client): string
     {
         return substr(hash('sha256', 'wg-client|' . ($client['interface']['Address'] ?? '') . '|' . ($client['interface']['PrivateKey'] ?? '')), 0, 8);
@@ -18037,7 +18355,7 @@ DNS-over-HTTPS with IP:
 
     private function dnsPeerLocked($client, $page)
     {
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         // Индекс клиента приходит из кнопки, а список мог переиндексироваться
         // (deleteClient) — без проверки создавалась фантомная запись без
         // PrivateKey/Address. Такой guard есть у соседей (renameClient, setIps,
@@ -18057,7 +18375,7 @@ DNS-over-HTTPS with IP:
 
     private function deletednsPeerLocked($client, $page)
     {
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         unset($clients[$client]['interface']['DNS']);
         if ($this->saveClients($clients) === false) throw new RuntimeException($this->t('Не удалось сохранить клиентов WireGuard', 'Could not save WireGuard clients'));
         $this->menu('client', "{$client}_$page");
@@ -18518,6 +18836,7 @@ DNS-over-HTTPS with IP:
 
     public function changeMTU($client, $page = 0)
     {
+        $this->wgActionClients($client);
         $r = $this->send(
             $this->input['chat'],
             $this->t("@{$this->input['username']} введите MTU\n\n", "@{$this->input['username']} enter MTU\n\n")
@@ -18602,7 +18921,7 @@ DNS-over-HTTPS with IP:
     private function changeClientMTULocked($text, $client, $page = 0, $inst = null)
     {
         $this->promptInstWG($inst);
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($client);
         if (empty($clients[$client])) {
             return $this->menu('wg', $page);
         }
@@ -18641,6 +18960,11 @@ DNS-over-HTTPS with IP:
     public function subnetSave($text, $wgpage, $page, $openconnect)
     {
         $subnets = array_filter(array_map('trim', explode(',', $text)));
+        if ($openconnect && (!$subnets || !self::ocservSubnetsValid($subnets))) {
+            $this->send($this->input['chat'], $this->t('Укажите сети IPv4 с префиксом /0–32. Маршруты оставлены без изменений.',
+                'Enter IPv4 networks with a /0–32 prefix. Routes have not changed.'));
+            return $this->subnet($wgpage, $page, $openconnect);
+        }
         if ($subnets) {
             $page = $this->pacConfUpdate(function (&$c) use ($subnets) {
                 $c['subnets'] = array_merge($c['subnets'] ?? [], $subnets);
@@ -18679,7 +19003,14 @@ DNS-over-HTTPS with IP:
         // У каждого vhost свой список. Меняем только route в общей секции.
         [$global, $hosts] = array_pad(preg_split('~(?=^[ \t]*\[vhost:)~im', $conf, 2), 2, '');
         $t = preg_replace('~^[ \t]*route[ \t]*=[^\n]*\n?~mi', '', $global);
-        $routes = [];
+        if (!self::ocservSubnetsValid($subnets)) return $conf;
+        $routes = array_map('trim', $subnets);
+        return rtrim((string) $t, "\n") . "\n"
+            . implode("\n", array_map(fn($r) => "route = $r", $routes ?: ['default'])) . "\n" . $hosts;
+    }
+
+    private static function ocservSubnetsValid(array $subnets): bool
+    {
         foreach ($subnets as $v) {
             $v = trim((string) $v);
             // Якорь в конце обязателен: без него в конфиг уезжала вся строка
@@ -18689,19 +19020,23 @@ DNS-over-HTTPS with IP:
                 || filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false
                 || (int) $m[2] > 32
             ) {
-                continue;
+                return false;
             }
-            $routes[] = $v;
         }
-        return rtrim((string) $t, "\n") . "\n"
-            . implode("\n", array_map(fn($r) => "route = $r", $routes ?: ['default'])) . "\n" . $hosts;
+        return true;
     }
 
     public function ocservRoute()
     {
         $p = $this->getPacConf();
         $c = file_get_contents('/config/ocserv.conf');
-        $this->restartOcserv(self::ocservRouteConf($c, (array) ($p['subnets'] ?? [])));
+        $routes = (array) ($p['subnets'] ?? []);
+        if (!self::ocservSubnetsValid($routes)) {
+            $this->send($this->input['chat'], $this->t('Проверьте IPv4-подсети OpenConnect. Маршруты не изменены.',
+                'Check OpenConnect IPv4 networks. Routes unchanged.'));
+            return;
+        }
+        $this->restartOcserv(self::ocservRouteConf($c, $routes));
     }
 
     public function calc()
@@ -18823,7 +19158,7 @@ DNS-over-HTTPS with IP:
 
     public function changeAllowedIps($k, $page = 0)
     {
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($k);
         if (empty($clients[$k])) {
             return $this->menu('wg', $page);
         }
@@ -18833,33 +19168,33 @@ DNS-over-HTTPS with IP:
         $data[]  = [
             [
                 'text'          =>  $this->i18n('all traffic'),
-                'callback_data' => $this->cbWG("/changeIps all_{$k}_$page"),
+                'callback_data' => $this->wgClientButton($clients[$k], "/changeIps all_{$k}_$page"),
             ]
         ];
         $data[] = [
             [
                 'text'          =>  $this->i18n('subnet'),
-                'callback_data' => $this->cbWG("/changeIps subnet_{$k}_$page"),
+                'callback_data' => $this->wgClientButton($clients[$k], "/changeIps subnet_{$k}_$page"),
             ]
         ];
         if ($this->getPacConf()['subnets']) {
             $data[] = [
                 [
                     'text'          =>  $this->i18n('listSubnet'),
-                    'callback_data' => $this->cbWG("/changeIps list_{$k}_$page"),
+                    'callback_data' => $this->wgClientButton($clients[$k], "/changeIps list_{$k}_$page"),
                 ]
             ];
         }
         $data[] = [
             [
                 'text'          =>  $this->i18n('proxy ip'),
-                'callback_data' => $this->cbWG("/changeIps proxy_{$k}_$page"),
+                'callback_data' => $this->wgClientButton($clients[$k], "/changeIps proxy_{$k}_$page"),
             ]
         ];
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
-                'callback_data' => $this->cbWG("/menu client {$k}_$page"),
+                'callback_data' => $this->wgClientButton($clients[$k], "/menu client {$k}_$page"),
             ]
         ];
         $this->update(
@@ -18872,6 +19207,7 @@ DNS-over-HTTPS with IP:
 
     public function changeIps($type, $k, $page = 0)
     {
+        $this->wgActionClients($k);
         switch ($type) {
             case 'all':
                 $this->setIps('0.0.0.0/0', $k, $page);
@@ -18909,7 +19245,7 @@ DNS-over-HTTPS with IP:
     private function setIpsLocked($ips, $k, $page = 0, $inst = null)
     {
         $this->promptInstWG($inst);
-        $clients = $this->readClients();
+        $clients = $this->wgActionClients($k);
         if (empty($clients[$k])) {
             return $this->menu('wg', $page);
         }
@@ -18992,8 +19328,8 @@ DNS-over-HTTPS with IP:
 
     public function getClient($client, $page)
     {
-        $clients = $this->readClients();
-        if ($clients) {
+        $clients = $this->wgActionClients($client);
+        if (!empty($clients[$client])) {
             // Имя клиента — сырой ввод (renameClient/addWg) и уходит в parse_mode
             // HTML. Без экранирования имя вида «Home <PC>» даёт невалидную
             // разметку → Telegram 400 → карточка не открывается уже НИКОГДА,
@@ -19010,49 +19346,49 @@ DNS-over-HTTPS with IP:
                     [
                         [
                             'text'          =>  $this->i18n('rename'),
-                            'callback_data' => $this->cbWG("/rename {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/rename {$client}_$page"),
                         ],
                         [
                             'text'          =>  $this->i18n('timer'),
-                            'callback_data' => $this->cbWG("/timer {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/timer {$client}_$page"),
                         ],
                     ],
                     [
                         [
                             'text'          => $this->i18n('show QR'),
-                            'callback_data' => $this->cbWG("/qr $client"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/qr $client"),
                         ],
                         [
                             'text'          => $this->i18n('download config'),
-                            'callback_data' => $this->cbWG("/download $client"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/download $client"),
                         ],
                     ],
                     [
                         [
                             'text'          => $this->i18n(!empty($clients[$client]['# off']) ? 'off' : 'on'),
-                            'callback_data' => $this->cbWG("/switchClient {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/switchClient {$client}_$page"),
                         ],
                         [
                             'text'          => $this->i18n(!empty($clients[$client]['interface']['DNS']) ? 'delete internal dns' : 'set internal dns'),
-                            'callback_data' => $this->cbWG("/" . (!empty($clients[$client]['interface']['DNS']) ? 'delete' : '') . "dns {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/" . (!empty($clients[$client]['interface']['DNS']) ? 'delete' : '') . "dns {$client}_$page"),
                         ],
                     ],
                     [
                         [
                             'text'          => $this->i18n('AllowedIPs'),
-                            'callback_data' => $this->cbWG("/changeAllowedIps {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/changeAllowedIps {$client}_$page"),
                         ],
                     ],
                     [
                         [
                             'text'          => $this->i18n('MTU') . " " . (($clients[$client]['interface']['MTU'] ?? 0) ?: ($this->getPacConf()[$this->getInstanceWG(1) . 'mtu'] ?? 0) ?: $this->mtu),
-                            'callback_data' => $this->cbWG("/changeMTU {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/changeMTU {$client}_$page"),
                         ],
                     ],
                     [
                         [
                             'text'          => '📜 ' . $this->i18n('connection log'),
-                            'callback_data' => "/wgClientLog {$this->wgNum()} {$client} $page",
+                            'callback_data' => $this->wgClientButton($clients[$client], "/wgClientLog {$this->wgNum()} {$client} $page"),
                         ],
                     ],
                     [
@@ -19089,7 +19425,7 @@ DNS-over-HTTPS with IP:
     {
         if (!$this->xrayClientMatches((int) $cl)) return $this->staleXrayAction();
         $c = $this->getXray();
-        $w = $this->readClients();
+        $w = $this->wgActionClients($wg);
         $privatekey = $w[$wg]['interface']['PrivateKey'];
         foreach ($c['inbounds'][0]['settings']['clients'] as $i => $j) {
             if ($i == $cl) {
@@ -19116,7 +19452,7 @@ DNS-over-HTTPS with IP:
     private function unsetVlessLinkLocked($wg, $page_wg = 0)
     {
         $c = $this->getXray();
-        $w = $this->readClients();
+        $w = $this->wgActionClients($wg);
         $privatekey = $w[$wg]['interface']['PrivateKey'];
         foreach ($c['inbounds'][0]['settings']['clients'] as $i => $j) {
             if (!empty($j['awg']) && $j['awg'] == $privatekey) {
@@ -19129,6 +19465,8 @@ DNS-over-HTTPS with IP:
 
     public function choiceVless($i, $page_wg = 0, $page_vl = 0)
     {
+        $peer = $this->wgActionClients($i)[$i] ?? null;
+        if (!$peer) return $this->menu('wg', $page_wg);
         $c = $this->getXray();
 
         $text[] = "Menu -> " . $this->i18n('link awg');
@@ -19136,7 +19474,7 @@ DNS-over-HTTPS with IP:
         $data[] = [
             [
                 'text'          => $this->i18n('delete'),
-                'callback_data' => $this->cbWG("/unsetVlessLink {$i}_$page_wg"),
+                'callback_data' => $this->wgClientButton($peer, "/unsetVlessLink {$i}_$page_wg"),
             ],
         ];
 
@@ -19151,7 +19489,7 @@ DNS-over-HTTPS with IP:
             $data[]   = [
                 [
                     'text'          => $this->xrayClientLabel($v, (array) ($c['vpnbot_devices'] ?? [])),
-                    'callback_data' => $this->cbWG("/setVlessLink {$k}_{$i}_$page_wg"),
+                    'callback_data' => $this->wgClientButton($peer, "/setVlessLink {$k}_{$i}_$page_wg"),
                 ],
             ];
         }
@@ -19159,15 +19497,15 @@ DNS-over-HTTPS with IP:
             $data[] = [
                 [
                     'text'          => '<<',
-                    'callback_data' => $this->cbWG("/choiceVless {$i}_{$page_wg}_" . ($page_vl - 1 >= 0 ? $page_vl - 1 : $all - 1)),
+                    'callback_data' => $this->wgClientButton($peer, "/choiceVless {$i}_{$page_wg}_" . ($page_vl - 1 >= 0 ? $page_vl - 1 : $all - 1)),
                 ],
                 [
                     'text'          => $page_vl + 1,
-                    'callback_data' => $this->cbWG("/choiceVless {$i}_{$page_wg}_$page_vl"),
+                    'callback_data' => $this->wgClientButton($peer, "/choiceVless {$i}_{$page_wg}_$page_vl"),
                 ],
                 [
                     'text'          => '>>',
-                    'callback_data' => $this->cbWG("/choiceVless {$i}_{$page_wg}_" . ($page_vl < $all - 1 ? $page_vl + 1 : 0)),
+                    'callback_data' => $this->wgClientButton($peer, "/choiceVless {$i}_{$page_wg}_" . ($page_vl < $all - 1 ? $page_vl + 1 : 0)),
                 ],
             ];
         }
@@ -19214,11 +19552,11 @@ DNS-over-HTTPS with IP:
                 $data[] = [
                     [
                         'text'          => $this->getName($v['interface']),
-                        'callback_data' => $this->cbWG("/menu client {$k}_$page"),
+                        'callback_data' => $this->wgClientButton($v, "/menu client {$k}_$page"),
                     ],
                     [
                         'text'          => $this->i18n('vless') . ': ' . $this->i18n($vless != false ? 'on' : 'off') . ($vless != false ? " $vless" : ''),
-                        'callback_data' => $this->cbWG("/choiceVless {$k}_{$page}_0"),
+                        'callback_data' => $this->wgClientButton($v, "/choiceVless {$k}_{$page}_0"),
                     ],
                 ];
             }
@@ -19275,7 +19613,10 @@ DNS-over-HTTPS with IP:
             return;
         }
         $this->pacConfUpdate(function (&$pac) use ($body) {
-            $added = 0;
+            $seen = [];
+            foreach (array_keys($pac['includelist'] ?? []) as $entry) {
+                $seen[$this->routeEntryCanonKey((string) $entry)] = true;
+            }
             foreach (preg_split('~\r\n|\r|\n~', $body) as $line) {
                 $line = trim($line);
                 if ($line === '' || str_starts_with($line, '#')) {
@@ -19285,9 +19626,10 @@ DNS-over-HTTPS with IP:
                 if (!$this->routeEntryUsable($this->classifyRouteEntry($key))) {
                     continue;
                 }
-                if (!array_key_exists($key, $pac['includelist'] ?? [])) {
-                    $added++;
-                }
+                // Как при ручном добавлении, не включаем выключенный администратором домен.
+                $canon = $this->routeEntryCanonKey($key);
+                if ($canon === '' || isset($seen[$canon])) continue;
+                $seen[$canon] = true;
                 $pac['includelist'][$key] = true;
             }
             ['list' => $pac['includelist']] = $this->dedupeRouteList($pac['includelist'] ?? []);
@@ -19371,10 +19713,8 @@ DNS-over-HTTPS with IP:
                 'text' => "Reverse PAC",
                 'url'  => "$scheme://$ip/pac$hash?t=rpac",
             ];
-            $urls[1][] = [
-                'text' => "Reverse PAC Wireguard proxy",
-                'url'  => "$scheme://$ip/pac$hash?t=rpac&a=10.10.0.3",
-            ];
+            $text .= "\n" . $this->t('Внутренний прокси закрыт для WireGuard. Укажите локальный SOCKS-прокси.',
+                'WireGuard cannot use the internal proxy. Specify your local SOCKS proxy.');
         }
         if ($rmpac) {
             $rmpac['time']  = date('d.m.Y H:i:s', $rmpac['mtime']);
@@ -19391,7 +19731,7 @@ DNS-over-HTTPS with IP:
             ];
         }
         if ($urls) {
-            $data = $urls;
+            $data = array_values($urls);
         }
         $data[] = [
             [
@@ -20173,7 +20513,8 @@ DNS-over-HTTPS with IP:
         $text[]  = $this->t('<b>Учётные данные</b>', '<b>Credentials</b>');
         $text[]  = 'method: <code>' . htmlspecialchars($ss['method'] ?? '', ENT_QUOTES) . '</code>';
         $text[]  = "password: <span class='tg-spoiler'>" . htmlspecialchars($ss['password'] ?? '', ENT_QUOTES) . '</span>';
-        $text[]  = 'link: <code>' . htmlspecialchars($ss_link, ENT_QUOTES) . '</code>';
+        $text[]  = $ss_link === '' ? $this->t('⚠️ Для v2ray-plugin нужен домен с TLS.', '⚠️ v2ray-plugin requires a domain with TLS.')
+            : 'link: <code>' . htmlspecialchars($ss_link, ENT_QUOTES) . '</code>';
         if (!empty($ss['plugin'])) {
             $text[] = '';
             $text[] = '<b>v2ray-plugin</b>';
@@ -21224,6 +21565,20 @@ DNS-over-HTTPS with IP:
         }
     }
 
+    private function telemtMaskRefresh(array $before, bool $refreshWeb = false): void
+    {
+        $after = $this->getPacConf();
+        if ($refreshWeb && !empty($after['telemt_web'])) {
+            $this->telemtWebSync();
+            return;
+        }
+        $mask = (string) ($after['telemt_domain'] ?? 'www.google.com');
+        if (!empty($after['telemt_users']) && $this->telemtMaskIsSelf($before, $mask) !== $this->telemtMaskIsSelf($after, $mask)
+            && $this->restartTelemt() === false) {
+            throw new RuntimeException($this->t('Не удалось обновить маску TeleMT', 'Could not update TeleMT mask'));
+        }
+    }
+
     // Домен и сертификат едут в [[web.vhosts]], поэтому после их смены конфиг
     // telemt обязан быть перегенерирован — иначе прокси остаётся на старом
     // vhost и молча отдаёт всем decoy.
@@ -22159,17 +22514,46 @@ DNS-over-HTTPS with IP:
     public function getPorts()
     {
         $f = $this->composeOverridePath();
-        $c = is_file($f) ? (yaml_parse_file($f) ?: []) : [];
+        try { [$c] = $this->composeOverrideRead($f); }
+        catch (RuntimeException $error) { $c = []; }
         $r = [];
         foreach ($this->ports as $k => $v) {
+            [$target, $proto] = array_pad(explode('/', $v), 2, 'tcp');
+            $entries = $c['services'][$k]['ports'] ?? [];
+            $port = ComposePorts::forTarget(is_array($entries) ? $entries : [], (int) $target, $k === 'ss' ? null : $proto);
             $r[$k] = [
-                'port'   => !empty($c['services'][$k]['ports'])
-                    ? (ComposePorts::forTarget($c['services'][$k]['ports'], (int) $v) ?? (self::PORT_FALLBACK[$k] ?? explode('/', $v)[0]))
-                    : (self::PORT_FALLBACK[$k] ?? explode('/', $v)[0]),
-                'enable' => !empty($c['services'][$k]['ports']),
+                'port' => $port ?? self::PORT_FALLBACK[$k] ?? $target,
+                'enable' => $port !== null,
             ];
         }
         return $r;
+    }
+
+    // The access worker owns an exclusive lock for its lifetime. Publish the
+    // locked inode atomically, never following a pre-existing path in /logs.
+    private function cronHeartbeat()
+    {
+        $file = $this->logDirectory() . '/.cron-access';
+        $temp = $file . '.' . bin2hex(random_bytes(8));
+        $stream = @fopen($temp, 'x+be');
+        if (!$stream) return false;
+        if (@flock($stream, LOCK_EX | LOCK_NB) && @rename($temp, $file)) return $stream;
+        fclose($stream);
+        @unlink($temp);
+        return false;
+    }
+
+    protected function cronStatus(): ?bool
+    {
+        $stream = self::openLog($this->logDirectory() . '/.cron-access');
+        if (!$stream) return null;
+        try {
+            if (@flock($stream, LOCK_SH | LOCK_NB, $blocked)) return false;
+            $info = fstat($stream);
+            return $blocked && $info && $info['size'] === 1 && abs(time() - $info['mtime']) <= 90 ? true : null;
+        } finally {
+            fclose($stream);
+        }
     }
 
     // Живые пробы всех сервисов для главного меню: 15+ ssh-раундов + exec —
@@ -22194,7 +22578,7 @@ DNS-over-HTTPS with IP:
             'dnstt'  => (bool) $this->ssh('pgrep dnstt', 'dnstt'),
             'telemt' => (bool) $this->ssh('pgrep -x telemt', 'telemt'),
             'warp'   => $this->warpStatus(),
-            'cron'   => (bool) $this->ssh('pgrep -f cron.php', 'service'),
+            'cron'   => $this->cronStatus(),
         ];
     }
 
@@ -22204,10 +22588,11 @@ DNS-over-HTTPS with IP:
     // и пробуем живьём, как раньше.
     public function serviceStatuses($force = false)
     {
-        $f = '/logs/menu_status.json';
+        $f = $this->logDirectory() . '/menu_status.json';
         if (!$force && is_file($f)) {
             $c = json_decode((string) file_get_contents($f), true);
-            if (!empty($c['ts']) && time() - $c['ts'] < 90 && !empty($c['st'])) {
+            if (!empty($c['ts']) && time() - $c['ts'] < 90 && is_array($c['st'] ?? null) && $c['st']) {
+                $c['st']['cron'] = $this->cronStatus();
                 return $c;
             }
         }
@@ -22220,7 +22605,7 @@ DNS-over-HTTPS with IP:
     // главного меню никогда не ходил по ssh сам.
     public function refreshMenuStatusCache()
     {
-        $f = '/logs/menu_status.json';
+        $f = $this->logDirectory() . '/menu_status.json';
         $c = is_file($f) ? json_decode((string) file_get_contents($f), true) : [];
         if (empty($c['ts']) || time() - $c['ts'] >= 30) {
             $this->serviceStatuses(true);
@@ -22230,7 +22615,7 @@ DNS-over-HTTPS with IP:
     // Возраст кэша статусов в секундах; null — кэша ещё нет.
     public function menuStatusAge()
     {
-        $f = '/logs/menu_status.json';
+        $f = $this->logDirectory() . '/menu_status.json';
         $c = is_file($f) ? json_decode((string) file_get_contents($f), true) : [];
         return empty($c['ts']) ? null : max(0, time() - (int) $c['ts']);
     }
@@ -22494,7 +22879,8 @@ DNS-over-HTTPS with IP:
             // рендер главного меню больше не делает 15+ ssh-проб сам.
             $status = $this->serviceStatuses();
             $st     = $status['st'];
-            $cron   = $this->dontshowcron ? '' : $this->i18n($st['cron'] ? 'on' : 'off') . ' cron';
+            $cron = $this->dontshowcron ? '' : (isset($st['cron']) ? $this->i18n($st['cron'] ? 'on' : 'off') . ' cron'
+                : $this->t('⚪ cron — нет данных', '⚪ cron — unknown'));
             $f      = '/docker/compose';
             $c      = is_file($f) ? (yaml_parse_file($f)['services'] ?? []) : [];
             // BUILD_COMMIT пишется post-receive скриптом в .env перед make r,
@@ -22896,7 +23282,7 @@ DNS-over-HTTPS with IP:
             // Отметку ставим сразу при включении: расписание считает «сброс уже
             // был в этом месяце», и первый же тик крона не стирает накопленное.
             // checkResetXrayStats() перестраховывается тем же условием.
-            if ($c['reset_monthly'] && empty($c['last_reset_xray_time'])) {
+            if ($c['reset_monthly']) {
                 $c['last_reset_xray_time'] = time();
             }
         });
@@ -24372,7 +24758,13 @@ DNS-over-HTTPS with IP:
             // xray REALITY maxTimeDiff/xver are uint64 — a negative value would make
             // xray fail to parse the config (and not start), so clamp to >= 0.
             case 'r_maxTimeDiff':     $p['reality']['maxTimeDiff']  = max(0, (int) $val); $liveReality = true; break;
-            case 'r_xver':            $p['reality']['xver']         = (int) $val; $liveReality = true; break;
+            case 'r_xver':
+                $p['reality']['xver'] = (int) $val;
+                if (isset($p['reality']['destination'])) {
+                    $p['reality']['destination'] = $this->realitySelfDest((string) $p['reality']['destination'], $p, (int) $val);
+                }
+                $liveReality = true;
+                break;
             case 'r_minClientVer':    $p['reality']['minClientVer'] = $this->isDefaultValue($val) ? '' : $val; $liveReality = true; break;
             case 'r_maxClientVer':    $p['reality']['maxClientVer'] = $this->isDefaultValue($val) ? '' : $val; $liveReality = true; break;
             case 'r_spiderX':         $p['reality']['spiderX']      = $this->normalizeSpiderXValue($val); break;
@@ -25900,16 +26292,14 @@ DNS-over-HTTPS with IP:
         foreach ($this->diskTargets() as $path => $title) {
             $usage[$title] = $this->diskUsage($path);
         }
-        foreach ($this->diskAlertStep($usage, time()) as $message) {
-            $this->notifyAdmins($message);
-        }
+        $this->diskAlertStep($usage, time(), $this->deliverAdminNotice(...));
     }
 
     // Решает, о чём сообщить. Одно сообщение при переходе за порог, затем
     // напоминание раз в сутки, пока место не освободят; отбой — ниже 85 %,
     // чтобы колебание у самого порога не давало серию сообщений.
     // $usage: подпись => [занято, всего, свободно, процент].
-    public function diskAlertStep(array $usage, int $now): array
+    public function diskAlertStep(array $usage, int $now, ?callable $deliver = null): array
     {
         $state    = (array) (($this->getPacConf() ?: [])['disk_alert'] ?? []);
         $new      = $state;
@@ -25921,13 +26311,19 @@ DNS-over-HTTPS with IP:
             $line = $this->i18n($title) . ": $percent% — " . $this->i18n('status used') . ' ' . $this->fmtBytes($used)
                 . ' ' . $this->i18n('status of') . ' ' . $this->fmtBytes($total)
                 . ', ' . $this->i18n('status free') . ' ' . $this->fmtBytes($avail);
-            if ($percent >= self::DISK_ALERT_PERCENT) {
-                if ($now - (int) ($state[$title] ?? 0) >= 86400) {
-                    $messages[]  = '⚠️ ' . $this->i18n('disk alert') . "\n" . $line;
-                    $new[$title] = $now;
+            // Zero marks an active incident that has never reached the owner.
+            // Retry on the next disk check (5 min), including recovery messages.
+            $last = $state[$title] ?? null;
+            if ($percent >= self::DISK_ALERT_PERCENT || ($last === 0 && $percent >= self::DISK_ALERT_CLEAR)) {
+                if (!$last || $now - (int) $last >= 86400) {
+                    $messages[] = $message = '⚠️ ' . $this->i18n('disk alert') . "\n" . $line;
+                    $new[$title] = !$deliver || $deliver($message) ? $now : ($last ?? 0);
                 }
-            } elseif ($percent < self::DISK_ALERT_CLEAR && isset($state[$title])) {
-                $messages[] = '✅ ' . $this->i18n('disk alert cleared') . "\n" . $line;
+            } elseif ($percent < self::DISK_ALERT_CLEAR && $last !== null) {
+                if ($last) {
+                    $messages[] = $message = '✅ ' . $this->i18n('disk alert cleared') . "\n" . $line;
+                    if ($deliver && !$deliver($message)) continue;
+                }
                 unset($new[$title]);
             }
         }
@@ -25962,38 +26358,47 @@ DNS-over-HTTPS with IP:
         if ($percent === null) {
             return;
         }
-        $event = $this->cpuAlertStep($percent, $now);
-        if ($event !== null) {
-            $this->notifyAdmins(($event[0] === 'high' ? '⚠️ ' . $this->i18n('cpu alert') : '✅ ' . $this->i18n('cpu alert cleared'))
+        $this->cpuAlertStep($percent, $now, function (array $event): bool {
+            return $this->deliverAdminNotice(($event[0] === 'high' ? '⚠️ ' . $this->i18n('cpu alert') : '✅ ' . $this->i18n('cpu alert cleared'))
                 . ": {$event[1]}% (" . $this->cpuCores() . ' ' . $this->i18n('status cores') . ')');
-        }
+        });
     }
 
     // Окно в час: тревога, когда замеры покрывают не меньше 55 минут и их
     // среднее от 90 %; отбой — среднее за последние 10 минут ниже 80 %.
     // Состояние живёт в процессе cron: после его перезапуска час отсчитывается
     // заново. Возвращает ['high'|'ok', процент] либо null.
-    public function cpuAlertStep(int $percent, int $now): ?array
+    public function cpuAlertStep(int $percent, int $now, ?callable $deliver = null): ?array
     {
         $samples = $this->cpuWatch['samples'];
         $samples[$now] = $percent;
         $samples = array_filter($samples, static fn($at) => $at > $now - 3600, ARRAY_FILTER_USE_KEY);
         $this->cpuWatch['samples'] = $samples;
+        $average = array_sum($samples) / count($samples);
+        $recent = array_filter($samples, static fn($at) => $at > $now - 600, ARRAY_FILTER_USE_KEY);
+        $short = array_sum($recent) / count($recent);
         if (!$this->cpuWatch['alert']) {
-            $average = array_sum($samples) / count($samples);
-            if ($now - array_key_first($samples) >= 3300 && count($samples) >= 30 && $average >= self::CPU_ALERT_PERCENT) {
+            // Don't revive an already cleared incident while the long average still includes the old peak.
+            if ($short >= self::CPU_ALERT_CLEAR && $now - array_key_first($samples) >= 3300
+                && count($samples) >= 30 && $average >= self::CPU_ALERT_PERCENT) {
                 $this->cpuWatch['alert'] = true;
-                return ['high', (int) round($average)];
             }
+        } elseif ($short < self::CPU_ALERT_CLEAR) {
+            $this->cpuWatch['alert'] = false;
+        }
+        $high = $this->cpuWatch['alert'];
+        if ($high === ($this->cpuWatch['notified'] ?? false)) {
+            unset($this->cpuWatch['retry']);
             return null;
         }
-        $recent = array_filter($samples, static fn($at) => $at > $now - 600, ARRAY_FILTER_USE_KEY);
-        $average = array_sum($recent) / count($recent);
-        if ($average < self::CPU_ALERT_CLEAR) {
-            $this->cpuWatch['alert'] = false;
-            return ['ok', (int) round($average)];
+        if ($now < ($this->cpuWatch['retry'] ?? 0)) return null;
+        $event = [$high ? 'high' : 'ok', (int) round($high ? $average : $short)];
+        $this->cpuWatch['retry'] = $now + 300;
+        if (!$deliver || $deliver($event)) {
+            $this->cpuWatch['notified'] = $high;
+            unset($this->cpuWatch['retry']);
         }
-        return null;
+        return $event;
     }
 
     public function cpuCores()
@@ -27247,8 +27652,8 @@ DNS-over-HTTPS with IP:
         $inst     = $inst ? 1 : 0;
         $saved    = $this->wg;
         $this->wg = $inst;
-        $clients  = $this->readClients();
-        $this->wg = $saved;
+        try { $clients = $this->wgActionClients($index); }
+        finally { $this->wg = $saved; }
         $iface    = $clients[$index]['interface'] ?? null;
         if ($iface === null) {
             $this->update($this->input['chat'], $this->input['message_id'], $this->i18n('no log'), [[
@@ -27280,17 +27685,17 @@ DNS-over-HTTPS with IP:
         $data   = [];
         $data[] = [[
             'text'          => '🔄 ' . $this->i18n('refresh'),
-            'callback_data' => "/wgClientLog $inst $index $page",
+            'callback_data' => $this->wgClientButton($clients[$index], "/wgClientLog $inst $index $page", $inst),
         ]];
         if (!empty($info['ips'])) {
             $data[] = [[
                 'text'          => '🗑 ' . $this->i18n('clear log'),
-                'callback_data' => "/wgClientLogClear $inst $index $page",
+                'callback_data' => $this->wgClientButton($clients[$index], "/wgClientLogClear $inst $index $page", $inst),
             ]];
         }
         $data[] = [[
             'text'          => $this->i18n('back'),
-            'callback_data' => "/menu client {$index}_$page",
+            'callback_data' => $this->wgClientButton($clients[$index], "/menu client {$index}_$page", $inst),
         ]];
         $this->update(
             $this->input['chat'],
@@ -27306,8 +27711,8 @@ DNS-over-HTTPS with IP:
         $inst     = $inst ? 1 : 0;
         $saved    = $this->wg;
         $this->wg = $inst;
-        $clients  = $this->readClients();
-        $this->wg = $saved;
+        try { $clients = $this->wgActionClients($index); }
+        finally { $this->wg = $saved; }
         $iface    = $clients[$index]['interface'] ?? null;
         if ($iface !== null) {
             $name = $this->getName($iface);
@@ -27887,8 +28292,11 @@ DNS-over-HTTPS with IP:
         switch ($s) {
             case 1:
             case 2:
+                $user = $c['inbounds'][0]['settings']['clients'][$i];
+                $relay = (string) ($user['operator_route'] ?? '');
+                if (!$this->operatorRouteAllowed($user, $pac, $relay)) return '';
                 return $this->subscriptionImportUrl($s == 2 ? 'si' : 'v', "$scheme://{$endpoint}/pac$hash",
-                    ['h' => $hash, 's' => $stok], rawurldecode($remark));
+                    ['h' => $hash, 's' => $stok] + ($relay !== '' ? ['relay'=>$relay] : []), rawurldecode($remark));
 
             default:
                 // Reality client extras (items 2/4): spiderX (spx) and mldsa verify
@@ -29231,21 +29639,16 @@ DNS-over-HTTPS with IP:
         return json_decode((string) $r, true);
     }
 
-    // Образ этой инсталляции vpnbot — независимо от реестра и владельца.
-    // Проверка была прибита к «^mercurykd/vpnbot», и после перехода на
-    // ghcr.io/axiomshiftbit/vpnbot-* (aca3ea2) перестала совпадать вообще ни с чем:
-    // массив совпадений оставался НЕинициализированным, array_diff(null, …)
-    // выбрасывал TypeError, и service.php умирал на 26-й строке. То есть при
-    // каждом старте контейнера не выполнялись dnsttStart, restartHysteria,
-    // restartTt, setUpstreamDomain/Naive/Ocserv, syncOcservCamouflage и
-    // xrayUpdateRules — молча, потому что фатал уходил только в php_error.
-    //
-    // Границы обязательны с ОБЕИХ сторон, потому что функция УДАЛЯЕТ образы:
-    // слева (^|/) отсекает чужой «myvpnbot-…», справа [-:/]|$ — чужой
-    // «vpnbotcompany-tools/…». Наши имена — vpnbot, vpnbot-php, с тегом и без.
+    // The same package names as scripts/image_bundle.py. Unqualified local
+    // builds and similarly named images from other owners are not managed.
+    private const BUNDLE_REGISTRY = 'ghcr.io/axiomshiftbit/vpnbot-';
+    private const BUNDLE_IMAGES = ['ng','php','wg','ad','telemt','xr','oc','np','ss','dnstt','ovpn','ipsec','tt','hysteria','protocol','mieru','snolc','masque','turn','call'];
+
     public static function isVpnbotImage($name): bool
     {
-        return is_string($name) && $name !== '' && (bool) preg_match('~(^|/)vpnbot([-:/]|$)~', $name);
+        if (!is_string($name) || !str_starts_with($name, self::BUNDLE_REGISTRY)) return false;
+        return preg_match('~^([a-z]+)(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$~D',
+            substr($name, strlen(self::BUNDLE_REGISTRY)), $match) && in_array($match[1], self::BUNDLE_IMAGES, true);
     }
 
     public function cleanDocker()
@@ -29256,10 +29659,8 @@ DNS-over-HTTPS with IP:
         if ($lock === false || !flock($lock, LOCK_SH | LOCK_NB)) {
             return;
         }
-        $i = [];
-        $c = [];
         $protected = [];
-        $bundled = false;
+        $managed = [];
         // Образы выключенных протоколов и подготовленного обновления могут не
         // иметь контейнеров. Их нельзя удалять при старте service. Образы
         // предыдущего комплекта не хранятся (~2 ГБ диска): автоматического
@@ -29270,59 +29671,48 @@ DNS-over-HTTPS with IP:
             if (!file_exists($path)) {
                 continue;
             }
-            $bundled = true;
             $bundle = json_decode((string) @file_get_contents($path), true);
             if (!is_array($bundle) || ($bundle['schema'] ?? null) !== 1
-                // 20 образов; в прежних выпусках не было snolc, turn и call (до 17).
-                || !is_array($bundle['images'] ?? null) || count($bundle['images']) < 17 || count($bundle['images']) > 20) {
+                || !is_array($bundle['images'] ?? null) || array_diff(self::BUNDLE_IMAGES, array_keys($bundle['images']))) {
                 error_log('cleanDocker: invalid image bundle; cleanup skipped');
                 return;
             }
-            foreach ($bundle['images'] as $ref) {
-                if (!is_string($ref) || !preg_match('~^ghcr\.io/axiomshiftbit/vpnbot-[a-z]+@sha256:[a-f0-9]{64}$~D', $ref)) {
+            foreach ($bundle['images'] as $package => $ref) {
+                if (!self::isVpnbotImage($ref) || !str_starts_with($ref, self::BUNDLE_REGISTRY . $package . '@')) {
                     error_log('cleanDocker: invalid image reference; cleanup skipped');
                     return;
                 }
-                $protected[] = $ref;
+                $protected[$ref] = true;
             }
+            if ($name === 'image-bundle.json') $managed = $bundle['images'];
         }
+        if (!$managed) return;
         $images = $this->dockerApi('/images/json');
         $containers = $this->dockerApi('/containers/json?all=1');
         if (!is_array($images) || !array_is_list($images)
             || !is_array($containers) || !array_is_list($containers)) {
             return;
         }
-        // Docker API может отдавать записи без RepoTags (pull по digest).
-        // Для отбора и защиты используем также RepoDigests.
-        foreach ($images as $v) {
-            if (!is_array($v)) {
-                continue;
+        // DELETE by ID removes all tags. Keep an ID if any of its aliases is
+        // foreign, active or pending. Tags alone never establish an old digest.
+        $candidates = $keep = [];
+        foreach ($images as $image) {
+            $id = $image['Id'] ?? null;
+            if (!is_string($id) || !preg_match('~^sha256:[a-f0-9]{64}$~D', $id)) continue;
+            $digests = $image['RepoDigests'] ?? [];
+            $tags = $image['RepoTags'] ?? [];
+            if (!$digests || !is_array($digests) || !is_array($tags)) { $keep[$id] = true; continue; }
+            foreach ($digests as $ref) {
+                if (!self::isVpnbotImage($ref) || !str_contains($ref, '@sha256:') || isset($protected[$ref])) $keep[$id] = true;
             }
-            $refs = array_merge((array) ($v['RepoTags'] ?? []), (array) ($v['RepoDigests'] ?? []));
-            if (array_intersect($refs, $protected)) {
-                $c[] = $v['Id'] ?? null;
-            }
-            foreach ($refs as $j) {
-                if (self::isVpnbotImage($j)) {
-                    $i[] = $v['Id'] ?? null;
-                    break;
-                }
-            }
+            foreach ($tags as $ref) if (!self::isVpnbotImage($ref)) $keep[$id] = true;
+            $candidates[$id] = true;
         }
-        foreach ($containers as $v) {
-            if (is_array($v)) {
-                $c[] = $v['ImageID'] ?? null;
-            }
+        foreach ($containers as $container) {
+            if (!is_string($container['ImageID'] ?? null) || $container['ImageID'] === '') return;
+            $keep[$container['ImageID']] = true;
         }
-        foreach (array_diff(array_filter($i), array_filter($c)) as $v) {
-            $this->dockerApi("/images/$v", 'DELETE');
-        }
-        // Глобальный prune не умеет исключать digest из манифеста и удалял
-        // уже скачанные образы сразу после отключения последнего контейнера.
-        if (!$bundled) {
-            $this->dockerApi('/images/prune', 'POST', ['dangling' => true]);
-        }
-        $this->dockerApi('/build/prune', 'POST');
+        foreach (array_diff_key($candidates, $keep) as $id => $_) $this->dockerApi("/images/$id", 'DELETE');
     }
 
     // Ссылка naiveproxy. $relay (запись из $pac['relays'] с 'np_address')
@@ -29706,7 +30096,6 @@ DNS-over-HTTPS with IP:
         $expose = !empty($m[1]);
         $url    = htmlspecialchars($this->ocConnectionUrl($cs), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $clients = $this->getClientsOc();
-        $this->syncOcUsers($clients);
         $online = $this->getOcOnlineUsers($clients);
         $text[] = "Menu -> OpenConnect";
         $ver    = $this->ocservVersion();
@@ -29802,12 +30191,13 @@ DNS-over-HTTPS with IP:
             return;
         }
 
-        $users  = $this->syncOcUsers($clients);
+        $pac = $this->getPacConf();
+        $users = $pac[self::OC_USERS] ?? [];
         $ocserv = file_get_contents('/config/ocserv.conf');
         $cs     = $this->ocCamouflageSecretForConf($ocserv);
         $url    = htmlspecialchars($this->ocConnectionUrl($cs), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $user   = htmlspecialchars($clients[$i], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $pass   = htmlspecialchars($users[$clients[$i]] ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $pass   = htmlspecialchars($users[$clients[$i]] ?? ($pac['ocserv'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $online = !empty($this->getOcOnlineUsers([$clients[$i]])[$clients[$i]]);
 
         $text[] = "Menu -> OpenConnect -> $user";
@@ -29962,7 +30352,10 @@ DNS-over-HTTPS with IP:
 
     public function getClientsOc()
     {
-        $users = array_filter(explode("\n", (string) @file_get_contents($this->ocPasswordPath())), fn ($e) => $e !== '');
+        $path = $this->ocPasswordPath();
+        $raw = is_file($path) ? @file_get_contents($path) : false;
+        if ($raw === false) throw new RuntimeException($this->t('Список OpenConnect недоступен', 'OpenConnect user list is unavailable'));
+        $users = array_filter(explode("\n", $raw), fn ($e) => $e !== '');
         return array_map(fn($e) => explode(':', $e)[0], $users);
     }
 
@@ -30102,10 +30495,13 @@ DNS-over-HTTPS with IP:
     {
         if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
         $c = $this->getXray();
-        if (empty($time)) {
-            unset($c['inbounds'][0]['settings']['clients'][$i]['time']);
-        }
+        if (empty($time)) unset($c['inbounds'][0]['settings']['clients'][$i]['time']);
+        unset($c['inbounds'][0]['settings']['clients'][$i]['expired_off']);
         if (empty($c['inbounds'][0]['settings']['clients'][$i]['off'])) {
+            if ($nm && $time && !empty($c['inbounds'][0]['settings']['clients'][$i]['time'])
+                && $c['inbounds'][0]['settings']['clients'][$i]['time'] < time()) {
+                $c['inbounds'][0]['settings']['clients'][$i]['expired_off'] = 1;
+            }
             $c['inbounds'][0]['settings']['clients'][$i]['off'] = $c['inbounds'][0]['settings']['clients'][$i]['id'];
             $c['inbounds'][0]['settings']['clients'][$i]['id']  = self::xrayUuid();
             if (isset($c['inbounds'][0]['settings']['clients'][$i]['password'])) {
@@ -30126,6 +30522,7 @@ DNS-over-HTTPS with IP:
         // client back, and userXr doesn't show a stale ⛔ on an enabled client.
         unset($c['inbounds'][0]['settings']['clients'][$i]['traffic_off'], $c['inbounds'][0]['settings']['clients'][$i]['traffic_usage_unavailable']);
         if ($this->restartXray($c) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        $this->adguardXrayClients();
         if (empty($nm)) {
             $this->userXrLocked($i);
         }
@@ -30268,6 +30665,7 @@ DNS-over-HTTPS with IP:
     // домен». Поддомены не трогаем: они могут указывать на другой сервер.
     public function realitySelfDest(string $dest, array $p, int $xver): string
     {
+        if (in_array($dest, ['10.10.1.2:443','10.10.0.2:443'], true)) return $xver ? '10.10.0.2:443' : '10.10.1.2:443';
         if (!preg_match('~^([^:]+):443$~D', $dest, $m)) return $dest;
         $name = strtolower(rtrim($m[1], '.'));
         foreach ($this->dnsDomains($p) as $own) {
@@ -30354,10 +30752,6 @@ DNS-over-HTTPS with IP:
             unset($rs['target']);
         }
         if (is_string($rs['dest'] ?? null)) $rs['dest'] = $this->realitySelfDest($rs['dest'], $p, $rs['xver']);
-        if (in_array($rs['dest'] ?? '', ['10.10.1.2:443', '10.10.0.2:443'], true)) {
-            // Оба адреса — один штатный сайт: первый без PROXY, второй с ним.
-            $rs['dest'] = $rs['xver'] ? '10.10.0.2:443' : '10.10.1.2:443';
-        }
         if ($this->mldsaReady($p)) {
             $rs['mldsa65Seed'] = $p['reality']['mldsa65Seed'];
         } else {
@@ -30475,6 +30869,7 @@ DNS-over-HTTPS with IP:
         $this->applyHwidMoves([[$hwidFrom, $hwidTo]], function () use ($x) {
             if ($this->restartXray($x) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
         });
+        $this->syncAdguardIdentities([[$hwidFrom, $hwidTo]]);
         $this->userXrLocked($i);
     }
 
@@ -30514,6 +30909,7 @@ DNS-over-HTTPS with IP:
             $hwidMoves[] = [self::hwidUid($v), self::hwidUid($x['inbounds'][0]['settings']['clients'][$key])];
         }
         $this->applyHwidMoves($hwidMoves, fn() => $this->commitPacXray($p, ['reality', 'xray'], fn() => $this->restartXray($x)));
+        $this->syncAdguardIdentities($hwidMoves);
         $this->xray();
     }
 
@@ -30590,16 +30986,34 @@ DNS-over-HTTPS with IP:
             if ($only !== null && $client === null) return false;
             $this->captureAccessGroupUsage();
             // A user reset cannot replace an unknown shared ledger with zero.
-            $this->withXrayStatsLock(function () use ($only, $client) {
-                $stats = $only === null ? [] : $this->getXrayStats();
+            $before = $this->withXrayStatsLock(function () use ($only, $client) {
+                try { $before = $this->getXrayStats(); }
+                catch (XrayStatsUnavailable $error) {
+                    if ($only !== null) throw $error;
+                    $before = null;
+                }
+                $stats = $only === null ? [] : $before;
                 $stats['group_epochs'][$client === null ? 'all' : ManagedProtocol::xraySource($client)] = bin2hex(random_bytes(8));
                 if ($only !== null) unset($stats['users'][$only]);
                 if ($this->setXrayStats($stats) === false) throw new RuntimeException('Could not reset Xray statistics');
+                return $before;
             });
-            $this->resetXrayProtocolUsage($client);
+            $target = $this->reenableTrafficClients($x, $only);
             $this->xrayStatsResetting = true;
-            try { return $this->restartXray($this->reenableTrafficClients($x, $only)); }
-            finally { $this->xrayStatsResetting = false; }
+            $applied = false;
+            try {
+                $applied = $this->restartXray($target) !== false;
+            } finally {
+                $this->xrayStatsResetting = false;
+                if (!$applied && !$this->rollbackXrayStats($before, $x['inbounds'][0]['settings']['clients'] ?? null)) {
+                    throw new RuntimeException('Xray statistics rollback failed');
+                }
+            }
+            if (!$applied) return false;
+            // Publish dependent reset epochs only after the primary accepted it.
+            $this->resetXrayProtocolUsage($client);
+            if ($x !== $target) $this->adguardXrayClients();
+            return true;
         });
         if ($ok === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
         $this->syncXrayProtocolUsers();
@@ -30613,13 +31027,69 @@ DNS-over-HTTPS with IP:
         $this->xray();
     }
 
+    // Keep short legacy locators. Resolve longer ones against the current
+    // template names without trusting a mutable position in the array.
+    private static function templateButtonId(string $encoded): string
+    {
+        return strlen($encoded) <= 28 ? $encoded : '@' . substr(hash('sha256', $encoded), 0, 24);
+    }
+
+    private static function templateName(array $pac, string $type, string $id): ?string
+    {
+        $templates = $pac["{$type}templates"] ?? [];
+        if (!str_starts_with($id, '@')) {
+            $name = base64_decode($id, true);
+            return is_string($name) && isset($templates[$name]) ? $name : null;
+        }
+        $match = null;
+        foreach ($templates as $name => $_) {
+            if (self::templateButtonId(base64_encode((string) $name)) !== $id) continue;
+            if ($match !== null) return null;
+            $match = (string) $name;
+        }
+        return $match;
+    }
+
+    // PAC uses associative arrays. Only record map positions which PHP would
+    // otherwise serialize as lists, including empty objects and numeric keys.
+    private static function storeTemplate(array &$pac, string $type, string $name, array $data, string $json): void
+    {
+        $paths = [];
+        $visit = static function ($value, array $path) use (&$visit, &$paths) {
+            if (!is_array($value) && !is_object($value)) return;
+            foreach ($value as $key=>$child) $visit($child, [...$path, $key]);
+            if (is_object($value) && array_is_list((array) $value)) $paths[] = $path;
+        };
+        $visit(json_decode($json), []);
+        $pac["{$type}templates"][$name] = $data;
+        if ($paths) $pac['template_maps'][$type][$name] = $paths;
+        else unset($pac['template_maps'][$type][$name]);
+    }
+
+    public static function templateForExport(array $pac, string $type, string $name): array|object|null
+    {
+        $result = $pac["{$type}templates"][$name] ?? null;
+        if (!is_array($result)) return null;
+        foreach ((array) ($pac['template_maps'][$type][$name] ?? []) as $path) {
+            if (!is_array($path)) continue;
+            $target = &$result;
+            foreach ($path as $key) {
+                if ((!is_string($key) && !is_int($key)) || !is_array($target) || !isset($target[$key])) continue 2;
+                $target = &$target[$key];
+            }
+            if (is_array($target) && array_is_list($target)) $target = (object) $target;
+            unset($target);
+        }
+        return $result;
+    }
+
     public function templateAdd($type)
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} отправьте файл шаблона:", "@{$this->input['username']} send the template file:"),
+            $this->t("@{$this->input['username']} отправьте JSON-файл шаблона и укажите его имя в подписи.", "@{$this->input['username']} send the JSON template file with its name in the caption."),
             $this->input['message_id'],
-            reply: $this->t('отправьте файл шаблона:', 'send the template file:'),
+            reply: $this->t('Файл шаблона с именем в подписи', 'Template file with name in caption'),
         );
         $this->stashReply($r, [
             'start_message'  => $this->input['message_id'],
@@ -30677,12 +31147,13 @@ DNS-over-HTTPS with IP:
 
     public function addTemplate($n, $type)
     {
-        if (empty($this->input['caption'])) {
-            $this->send($this->input['chat'], 'empty name');
+        if (trim((string) ($this->input['caption'] ?? '')) === '') {
+            $this->send($this->input['chat'], $this->t('Отправьте файл заново с именем шаблона в подписи.', 'Resend the file with the template name in its caption.'));
             return;
         }
         $r    = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-        $json = json_decode((string) file_get_contents($this->file . $r['result']['file_path']), true);
+        $raw = (string) file_get_contents($this->file . $r['result']['file_path']);
+        $json = json_decode($raw, true);
         // json_decode возвращает null (не false) на битом JSON.
         if (!is_array($json)) {
             $this->send($this->input['chat'], 'wrong format');
@@ -30696,8 +31167,8 @@ DNS-over-HTTPS with IP:
         if ($v['warnings']) {
             $this->send($this->input['chat'], "⚠ template warnings:\n" . implode("\n", array_slice($v['warnings'], 0, 10)));
         }
-        $this->pacConfUpdate(function (&$pac) use ($type, $json) {
-            $pac["{$type}templates"][$this->input['caption']] = $json;
+        $this->pacConfUpdate(function (&$pac) use ($type, $json, $raw) {
+            self::storeTemplate($pac, $type, $this->input['caption'], $json, $raw);
         });
         $this->templates($type);
     }
@@ -30754,12 +31225,12 @@ DNS-over-HTTPS with IP:
         try {
             if ($name === 'origin') {
                 if (!is_array($this->getPacConf())) throw new RuntimeException('pac.json unavailable');
-                $encoded = json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                $encoded = json_encode(json_decode($json), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 if ($encoded === false || file_put_contents("/config/$type.json", $encoded) !== strlen($encoded)) {
                     throw new RuntimeException('template write failed');
                 }
             } else {
-                $this->pacConfUpdate(function (&$pac) use ($type, $name, $decoded) { $pac["{$type}templates"][$name] = $decoded; });
+                $this->pacConfUpdate(function (&$pac) use ($type, $name, $decoded, $json) { self::storeTemplate($pac, $type, $name, $decoded, $json); });
             }
         } catch (RuntimeException $e) {
             return ['status' => false, 'message' => 'template not saved'];
@@ -30773,7 +31244,10 @@ DNS-over-HTTPS with IP:
     public function delTemplate($type, $name)
     {
         if (is_array($this->getPacConf())) {
-            $this->pacConfUpdate(function (&$pac) use ($type, $name) { unset($pac["{$type}templates"][base64_decode($name)]); });
+            $this->pacConfUpdate(function (&$pac) use ($type, $name) {
+                $key = self::templateName($pac, $type, (string) $name);
+                if ($key !== null) unset($pac["{$type}templates"][$key], $pac['template_maps'][$type][$key]);
+            });
         }
         $this->templates($type);
     }
@@ -30781,8 +31255,11 @@ DNS-over-HTTPS with IP:
     public function copyTemplate($name, $type)
     {
         if (is_array($this->getPacConf())) {
-            $template = json_decode(file_get_contents("/config/$type.json"), true);
-            $this->pacConfUpdate(function (&$pac) use ($name, $type, $template) { $pac["{$type}templates"][$name] = $template; });
+            $json = (string) file_get_contents("/config/$type.json");
+            $template = json_decode($json, true);
+            if (is_array($template)) $this->pacConfUpdate(function (&$pac) use ($name, $type, $template, $json) {
+                self::storeTemplate($pac, $type, $name, $template, $json);
+            });
         }
         $this->templates($type);
     }
@@ -30796,7 +31273,9 @@ DNS-over-HTTPS with IP:
     public function downloadTemplate($type, $name)
     {
         $pac = $this->getPacConf();
-        $f = new \CURLStringFile(json_encode($pac["{$type}templates"][base64_decode($name)], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), base64_decode($name) . '.json', 'application/json');
+        $key = self::templateName($pac, $type, (string) $name);
+        if ($key === null || ($data = self::templateForExport($pac, $type, $key)) === null) return $this->templates($type);
+        $f = new \CURLStringFile(json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $key . '.json', 'application/json');
         $this->sendFile($this->input['chat'], $f);
     }
 
@@ -30804,7 +31283,8 @@ DNS-over-HTTPS with IP:
     {
         $this->pacConfUpdate(function (&$pac) use ($type, $name) {
             if (!empty($name)) {
-                $pac["default{$type}template"] = $name;
+                $key = self::templateName($pac, $type, (string) $name);
+                if ($key !== null) $pac["default{$type}template"] = base64_encode($key);
             } else {
                 unset($pac["default{$type}template"]);
             }
@@ -30847,6 +31327,7 @@ DNS-over-HTTPS with IP:
         if (!$v['ok']) return $this->templates($type);
         $this->pacConfUpdate(function (&$pac) use ($type, $name, $bundled) {
             $pac["{$type}templates"][$name] = $bundled;
+            unset($pac['template_maps'][$type][$name]);
             $pac['installed_templates'][$type][$name] = true;
         });
         return $this->templates($type);
@@ -30930,15 +31411,15 @@ DNS-over-HTTPS with IP:
                 ],
                 [
                     'text'          => $this->i18n('download'),
-                    'callback_data' => "/downloadTemplate $type " . base64_encode($k),
+                    'callback_data' => "/downloadTemplate $type " . self::templateButtonId(base64_encode((string) $k)),
                 ],
                 [
                     'text'          => $this->i18n('delete'),
-                    'callback_data' => "/delTemplate $type " . base64_encode($k),
+                    'callback_data' => "/delTemplate $type " . self::templateButtonId(base64_encode((string) $k)),
                 ],
                 [
                     'text'          => $this->i18n(($pac["default{$type}template"] ?? '') == base64_encode($k) ? 'on' : 'off'),
-                    'callback_data' => "/defaultTemplate $type " . base64_encode($k),
+                    'callback_data' => "/defaultTemplate $type " . self::templateButtonId(base64_encode((string) $k)),
                 ],
             ];
             // Копия штатного шаблона отличается от комплекта — можно вернуть штатный.
@@ -32669,7 +33150,9 @@ DNS-over-HTTPS with IP:
                 . 'if [ -f ".bak/$f" ]; then cp -p ".bak/$f" "$f" || exit 1; else rm -f "$f" || exit 1; fi; done')) return false;
             if (!$pending['off'] && !$pending['masque'] && !$this->warpCommand(self::WARP_UP)) return false;
         }
-        $this->pacConfUpdate(static function (&$pac) use ($commit, $pending) {
+        // Состояние уже сохранено до очистки. При потере ответа нельзя
+        // повторно применять старые значения поверх более поздней правки.
+        if (empty($pending['cleanup'])) $this->pacConfUpdate(static function (&$pac) use ($commit, $pending) {
             if ($pending['off'] === null) unset($pac['warpoff']);
             else $pac['warpoff'] = $pending['off'];
             if ($commit) {
@@ -33106,11 +33589,14 @@ DNS-over-HTTPS with IP:
 
     private function choiceTemplateLocked($arg)
     {
-        if (!$this->xrayClientMatches((int) (int) (explode('_', $arg)[1] ?? -1))) return $this->staleXrayAction();
+        if (!$this->xrayClientMatches((int) (explode('_', $arg)[1] ?? -1))) return $this->staleXrayAction();
         $arg = explode('_', $arg);
+        if (!in_array($arg[0], ['v2ray', 'sing', 'clash'], true)) return $this->staleXrayAction();
         $c   = $this->getXray();
         if (!empty($arg[2])) {
-            $c['inbounds'][0]['settings']['clients'][$arg[1]]["{$arg[0]}template"] = $arg[2];
+            $key = $arg[2] === base64_encode('origin') ? 'origin' : self::templateName($this->getPacConf(), $arg[0], $arg[2]);
+            if ($key === null) return $this->staleXrayAction();
+            $c['inbounds'][0]['settings']['clients'][$arg[1]]["{$arg[0]}template"] = base64_encode($key);
         } else {
             unset($c['inbounds'][0]['settings']['clients'][$arg[1]]["{$arg[0]}template"]);
         }
@@ -33230,6 +33716,9 @@ DNS-over-HTTPS with IP:
         if (!$this->nginxGetTypeCert()) {
             $text[] = $this->subPlaintextWarning() . "\n";
         }
+        $route = (string) ($c['operator_route'] ?? '');
+        $routeArgs = $route === '' ? [] : ['relay' => $route];
+        $routeQuery = $route === '' ? '' : '&relay=' . rawurlencode($route);
         $text[] = $this->t('<b>Подключение</b>', '<b>Connection</b>');
         $text[] = "<a href='$scheme://{$domain}/pac$hash/sub?id={$stok}'>subscription</a>";
         if ($hwidLimit) {
@@ -33242,37 +33731,37 @@ DNS-over-HTTPS with IP:
         }
         if (!$hwidLimit) {
             $text[] = $this->t('<b>Импорт в приложения</b>', '<b>Import into apps</b>');
-            array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $c['email']));
+            array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $c['email'], $route));
 
             $si = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
                 'h' => $hash,
                 't' => 'si',
                 's' => $stok,
-            ]));
+            ] + $routeArgs));
             $xr = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
                 'h' => $hash,
                 't' => 's',
                 's' => $stok,
-            ]));
+            ] + $routeArgs));
             $cl = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
                 'h' => $hash,
                 't' => 'cl',
                 's' => $stok,
-            ]));
+            ] + $routeArgs));
             // base64 vless share-link list (subVless) — the aggregating subscription
             // that also carries this client's external links / remote subscriptions.
             $vl = "$scheme://{$domain}/pac$hash/" . base64_encode(serialize([
                 'h' => $hash,
                 't' => 'vl',
                 's' => $stok,
-            ]));
+            ] + $routeArgs));
 
             $text[] = $this->t('<b>Подписки и файлы</b>', '<b>Subscriptions and files</b>');
             $text[] = "\nxray config: <pre><code>$xr</code></pre>";
             $text[] = "sing-box config: <pre><code>$si</code></pre>";
             $text[] = "mihomo config: <pre><code>$cl</code></pre>";
             if (DeviceProfileCrypto::recipient((string) ($c['age_recipient'] ?? ''))) {
-                $text[] = "MiHomo · age: <code>" . self::esc("$scheme://$domain/pac$hash?t=cla&s=$stok") . '</code>';
+                $text[] = "MiHomo · age: <code>" . self::esc("$scheme://$domain/pac$hash?t=cla&s=$stok$routeQuery") . '</code>';
             }
             $text[] = "Happ / v2rayNG (base64): <pre><code>$vl</code></pre>";
         }
@@ -33305,19 +33794,19 @@ DNS-over-HTTPS with IP:
             $data[] = [
                 [
                     'text'    => $this->i18n('v2ray'),
-                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=s&s={$stok}"]
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=s&s={$stok}{$routeQuery}"]
                 ],
                 [
                     'text'    => $this->i18n('singbox'),
-                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=si&s={$stok}"]
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=si&s={$stok}{$routeQuery}"]
                 ],
                 [
                     'text'    => $this->i18n('mihomo'),
-                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=cl&s={$stok}"]
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=cl&s={$stok}{$routeQuery}"]
                 ],
             ];
         }
-        if (!empty(array_filter($pac['relays'] ?? [], fn($e) => $this->relayForSubscription($e)))) {
+        if (!array_key_exists('operator_route', $c) && !empty(array_filter($pac['relays'] ?? [], fn($e) => $this->relayForSubscription($e)))) {
             $data[] = [
                 [
                     'text'          => '🔗 ' . $this->i18n('relay subscriptions'),
@@ -33335,10 +33824,10 @@ DNS-over-HTTPS with IP:
             $data[] = [['text' => $this->t('🌍 Узлы выхода', '🌍 Exit nodes') . ($exitOn ? " ($exitOn)" : ''), 'callback_data' => "/exitUser $i"]];
         }
         $data[] = [['text' => $this->t('Отдельные подключения · ссылки и файлы', 'Separate connections · links and files'), 'callback_data' => '/xc ' . ManagedProtocol::xraySource($c)]];
-        $mihomoButtons = [];
-        if (!$hwidLimit) $mihomoButtons[] = ['text' => $this->t('Mihomo JSON · подписка', 'Mihomo JSON · subscription'), 'web_app' => ['url' => "https://{$domain}/pac$hash?t=clj&s={$stok}"]];
-        $mihomoButtons[] = ['text' => $this->t('Mihomo JSON · файл', 'Mihomo JSON · file'), 'callback_data' => "/dw $i clj"];
-        $data[] = $mihomoButtons;
+        if (!$hwidLimit) $data[] = [
+            ['text' => $this->t('Mihomo JSON · подписка', 'Mihomo JSON · subscription'), 'web_app' => ['url' => "https://{$domain}/pac$hash?t=clj&s={$stok}{$routeQuery}"]],
+            ['text' => $this->t('Mihomo JSON · файл', 'Mihomo JSON · file'), 'callback_data' => "/dw $i clj"],
+        ];
         $data[] = [[
             'text'          => '🧩 ' . $this->i18n('external links') . ($extOn ? " ($extOn)" : ''),
             'callback_data' => "/extUser $i",
@@ -33347,7 +33836,7 @@ DNS-over-HTTPS with IP:
             'text'          => '🔁 ' . $this->i18n('rotate subscription'),
             'callback_data' => "/rotateSub $i",
         ]];
-        $data[] = [
+        if (!$hwidLimit) $data[] = [
             [
                 'text'    => $this->i18n('v2ray ⬇️'),
                 'callback_data' => "/dw {$i} s",
@@ -33892,7 +34381,8 @@ DNS-over-HTTPS with IP:
             $this->userXr($i);
             return;
         }
-        $relays = array_filter($pac['relays'] ?? [], fn($e) => $this->relayForSubscription($e));
+        $relays = array_filter($pac['relays'] ?? [], fn($e, $name) =>
+            $this->operatorRouteAllowed($c, $pac, (string) $name) && $this->relayForSubscription($e), ARRAY_FILTER_USE_BOTH);
 
         // Имя пользователя приходит из ввода и уходит в parse_mode=HTML:
         // «&» или «<» в нём роняли editMessageText в 400.
@@ -33985,7 +34475,7 @@ DNS-over-HTTPS with IP:
         $c     = $xray['inbounds'][0]['settings']['clients'][$i] ?? null;
         $pac   = $this->getPacConf();
         $relay = $pac['relays'][$name] ?? null;
-        if ($c === null || !$this->relayForSubscription($relay)) {
+        if ($c === null || !$this->operatorRouteAllowed($c, $pac, $name) || !$this->relayForSubscription($relay)) {
             $this->userRelay($i);
             return;
         }
@@ -34345,6 +34835,7 @@ DNS-over-HTTPS with IP:
         // json_encode turns {} into [] and xray rejects it). norestart unless we
         // re-enabled a client — the limit value itself is bot-side only.
         if ($this->restartXray($x, !$needsRestart) === false) throw new RuntimeException($this->t('Не удалось применить настройки Xray', 'Could not apply Xray settings'));
+        if ($needsRestart) $this->adguardXrayClients();
         $this->userXrLocked($i);
     }
 
@@ -37100,7 +37591,7 @@ DNS-over-HTTPS with IP:
                             't' => 'cl',
                             's' => $uid,
                             'r' => $v['name'],
-                        ])),
+                        ] + (!empty($_GET['relay']) ? ['relay' => $_GET['relay']] : []))),
                         'interval' => $v['interval'],
                         // Загрузка правил не должна зависеть от правил,
                         // которые ещё не загружены, и выбранного VPN-узла.
@@ -37473,7 +37964,7 @@ DNS-over-HTTPS with IP:
                             't' => 'si',
                             's' => $uid,
                             'r' => $r['name'],
-                        ])),
+                        ] + (!empty($_GET['relay']) ? ['relay' => $_GET['relay']] : []))),
                         "update_interval" => $r['interval'],
                         "type"            => "remote",
                         "format"          => "binary",
@@ -38545,6 +39036,16 @@ DNS-over-HTTPS with IP:
     // перезапускает только при фактическом изменении YAML.
     public function migrateDohClientIds(): bool
     {
+        if (is_file($this->xrayConf) && empty($this->heldLocks['xray'])) {
+            return (bool) $this->withLock('xray',fn()=>$this->migrateDohClientIdsLocked(),5);
+        }
+        return $this->migrateDohClientIdsLocked();
+    }
+
+    private function migrateDohClientIdsLocked(): bool
+    {
+        $state = is_file($this->pac) ? ($this->getPacConf()['adguard_client_state'] ?? []) : [];
+        if (isset($state['pending'])) $this->adguardXrayClients();
         if (($c = $this->adguardConf()) === null) {
             return false;
         }
@@ -38552,7 +39053,11 @@ DNS-over-HTTPS with IP:
         $legacyMap    = [];
         $legacyAlias  = [];
         foreach (($this->getXray()['inbounds'][0]['settings']['clients'] ?? []) as $v) {
-            $id = (string) ($v['id'] ?? '');
+            $id = self::hwidUid($v);
+            if (!empty($v['off']) && !in_array($this->dohClientId($id),$c['dns']['disallowed_clients'] ?? [],true)) {
+                $this->adguardXrayClients();
+                return true;
+            }
             if ($id !== '') {
                 $new    = $this->dohClientId($id);
                 $legacy = $this->legacyDohClientId($id);
@@ -38671,6 +39176,8 @@ DNS-over-HTTPS with IP:
                 $c['dns']['allowed_clients'][] = '10.0.2.0/24'; // openconnect
                 if (!empty($xr = $this->getXray())) {
                     foreach ($xr['inbounds'][0]['settings']['clients'] as $v) {
+                        if (!empty($v['off'])) continue;
+                        if (isset($v['device_slot']) && ($xr['vpnbot_devices'][$v['device_slot']]['state'] ?? '') !== 'active') continue;
                         // Производный id, а не сам uuid: он же стоит в DoH-URL,
                         // который клиент дёргает на каждый запрос. См. dohClientId().
                         $uid = (string) ($v['id'] ?? '');
@@ -38834,9 +39341,26 @@ DNS-over-HTTPS with IP:
     {
         $result = $this->withLock('update-command', function () use ($command) {
             if (!$this->updateWorkerReady()) return 'update worker busy';
-            if ($command === '1' && !$this->pinBackup($this->update)) return 'update backup failed';
-            $r = (array) $this->sendDraft($this->input['from'], 1, $command === '1' ? 'update...' : 'restart...');
-            return $this->queueUpdateCommand($command, $r) ? true : 'update write failed';
+            $pending = null;
+            $queued = false;
+            try {
+                if ($command === '1') {
+                    if (file_exists($this->update)) return 'update worker busy';
+                    $dir = dirname($this->update);
+                    $worker = trim((string) @file_get_contents("$dir/manual-worker"));
+                    if (!$worker || $worker !== trim((string) @file_get_contents("$dir/update_pid"))) {
+                        return 'update worker busy';
+                    }
+                    $id = bin2hex(random_bytes(12));
+                    $pending = $this->update . '.manual-' . $id;
+                    if (!$this->pinBackup($pending)) return 'update backup failed';
+                }
+                $r = (array) $this->sendDraft($this->input['from'], 1, $command === '1' ? 'update...' : 'restart...');
+                $queued = $this->queueUpdateCommand($pending === null ? $command : 'manual:' . $id, $r);
+                return $queued ? true : 'update write failed';
+            } finally {
+                if (!$queued && $pending !== null) @unlink($pending);
+            }
         }, 1, 'update worker busy');
         if ($result !== true) $this->send($this->input['from'], $this->i18n($result));
         else $this->delete($this->input['from'], $this->input['message_id']);
@@ -39168,7 +39692,7 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/changePort telemt",
             ]],
             [[
-                'text'          => $this->i18n(!empty($c['ad']) ? 'on' : 'off') . ' 853 AdguardHome DoT',
+                'text'          => $this->i18n($p['ad']['enable'] ? 'on' : 'off') . ' ' . $p['ad']['port'] . ' AdguardHome DoT',
                 'callback_data' => "/hidePort ad",
             ]],
             [[
@@ -39176,7 +39700,7 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/changePort ss",
             ]],
             [[
-                'text'          => $this->i18n(!empty($c['dnstt']) ? 'on' : 'off') . ' 53 dnstt',
+                'text'          => $this->i18n($p['dnstt']['enable'] ? 'on' : 'off') . ' ' . $p['dnstt']['port'] . ' dnstt',
                 'callback_data' => "/hidePort dnstt",
             ]],
             [[
@@ -39208,6 +39732,25 @@ DNS-over-HTTPS with IP:
             if ($pending) $text[] = $this->t("$name: ожидается применение внешнего порта; при занятом порте служба сохранит прежнюю привязку.", "$name: waiting for the external port to be applied; if the port is busy, the service keeps the previous binding.");
         }
         $text[] = $this->t('Mieru, TUIC, ShadowTLS, snolc и MASQUE: те же внешние порты, что в настройках протокола. AnyTLS: общий 443/TCP (SNI), отдельная смена недоступна.', 'Mieru, TUIC, ShadowTLS, snolc and MASQUE: the same external ports as in the protocol settings. AnyTLS: shared 443/TCP (SNI), a separate change is not available.');
+        $firewall = $this->portApplyRead('firewall');
+        if (($firewall['state'] ?? '') !== 'manual' || abs(time() - (int) ($firewall['at'] ?? 0)) > 120) {
+            $text[] = $this->t('Внешний доступ и ручной DNAT не проверены. Ниже указаны привязки Compose.',
+                'External reachability and manual DNAT are unverified. Bindings below are from Compose.');
+        } else {
+            $text[] = $this->t('Ручной DNAT. Сверены привязки Docker и стандартные правила входа. Доступ извне проверяет администратор.',
+                'Manual DNAT. Docker bindings compared with standard ingress rules. Administrator must check external access.');
+            foreach (array_slice((array) ($firewall['rows'] ?? []), 0, 14) as $row) {
+                if (!is_array($row) || count($row) !== 4) continue;
+                [$service, $kind, $port, $proto] = array_values($row);
+                if (!is_string($service) || !preg_match('/^[a-z0-9]{1,14}$/D', $service)) continue;
+                $label = match ($kind) {
+                    'missing' => $this->t('нет правила DNAT', 'missing DNAT rule'),
+                    'extra' => $this->t('лишний DNAT, проверьте старый порт', 'extra DNAT, check the old port'),
+                    default => $this->t('проверьте правило вручную', 'check the rule manually'),
+                };
+                $text[] = "⚠️ $service " . (in_array($proto, ['tcp','udp'], true) ? (int) $port . "/$proto " : '') . $label;
+            }
+        }
         [$notes, $offerRestart] = $this->portApplyNotes();
         foreach ($notes as $note) $text[] = self::esc($note);
         // «Перезапуск» — запасной путь: флаг от прежней версии бота или отказ
@@ -39270,7 +39813,16 @@ DNS-over-HTTPS with IP:
         // libyaml теряет неизвестные теги и превращает пустую карту в список.
         // Подставной тег обрабатывает сам YAML-парсер. В комментариях, строках
         // и блочных скалярах его callback не срабатывает.
-        $parse = ['!override' => static fn($value) => [$mark => $value]];
+        // Compose treats off/no and 53:53 as strings, unlike YAML 1.1.
+        // Preserve their spelling on input, including values outside ports.
+        $parse = [
+            '!override' => static fn($value) => [$mark => $value],
+            'tag:yaml.org,2002:bool' => static fn($v) => match (strtolower($v)) {
+                'true' => true, 'false' => false, default => $v,
+            },
+            'tag:yaml.org,2002:int' => static fn($v) => str_contains($v, ':') ? $v : yaml_parse($v),
+            'tag:yaml.org,2002:float' => static fn($v) => str_contains($v, ':') ? $v : yaml_parse($v),
+        ];
         $probe = preg_replace(
             ['~(?<![^\s,:\[\{])!(?!override(?:\s|$))(?:<[^>\r\n]+>|[^\s,\[\]{}"\']*)~m', '~(?<![^\s,:\[])\{\s*\}~'],
             ['!vpnbotUnsupported', '!vpnbotUnsupported {}'], $guard);
@@ -39622,7 +40174,7 @@ DNS-over-HTTPS with IP:
             $name = $names[$service] ?? (string) $service;
             switch ($result['state'] ?? '') {
                 case 'applied':
-                    $lines[] = "✅ $name: " . $this->t('новый порт применён', 'the new port is applied');
+                    $lines[] = "✅ $name: " . $this->t('привязка Docker применена, проверьте внешний доступ', 'Docker binding applied, verify external access');
                     break;
                 case 'inactive':
                     $lines[] = "ℹ️ $name: " . $this->t('служба выключена — порт применится при включении', 'the service is off; the port applies when it is turned on');
@@ -39720,11 +40272,16 @@ DNS-over-HTTPS with IP:
         return file_put_contents($f, $content) === strlen($content);
     }
 
+    protected function releasedBranches(): array
+    {
+        exec('git -C / branch -r --no-color', $refs, $rc);
+        if ($rc !== 0) return [];
+        return array_intersect(['dev' => 'origin/dev', 'master' => 'origin/master'], array_map('trim', $refs));
+    }
+
     public function branches()
     {
-        exec('git -C / branch -r', $m);
-        array_shift($m);
-        foreach ($m as $k => $v) {
+        foreach ($this->releasedBranches() as $k => $v) {
             $data[] = [
                 [
                     'text'          => $v,
@@ -39743,12 +40300,11 @@ DNS-over-HTTPS with IP:
 
     public function changeBranch($i)
     {
-        exec('git -C / branch -r', $m);
-        array_shift($m);
-        foreach ($m as $k => $v) {
-            if ($i == $k) {
-                file_put_contents('/update/branch', trim(str_replace('origin/', '', $v)));
-            }
+        // Старый номер элемента не идентифицирует ветку после обновления списка.
+        if (!isset($this->releasedBranches()[$i])) return $this->branches();
+        if (!$this->writePrivateKey(dirname($this->update) . '/branch', $i)) {
+            $this->send($this->input['from'], $this->i18n('update write failed'));
+            return;
         }
         $this->menu('update');
     }
@@ -41758,23 +42314,26 @@ DNS-over-HTTPS with IP:
             require __DIR__ . '/config.php';
             $admins = array_values((array) ($c['admin'] ?? []));
         }
-        $commands = [
-            [
-                'command'     => 'menu',
-                'description' => '...',
-            ],
-            [
-                'command'     => 'id',
-                'description' => 'your id telegram',
-            ],
-        ];
-        $this->request('setMyCommands', json_encode(['commands' => $commands]), 1);
-        // /devices in the command menu is shown to the main administrator only.
-        $owner = (int) ($admins[0] ?? 0);
-        if ($owner > 0) {
-            $commands[] = ['command' => 'devices', 'description' => 'my devices'];
-            $this->request('setMyCommands', json_encode(['commands' => $commands, 'scope' => ['type' => 'chat', 'chat_id' => $owner]]), 1);
+        // Обычным посетителям нельзя предлагать административные действия.
+        $this->request('deleteMyCommands', '{}', 1);
+        foreach (array_unique($admins) as $id) {
+            if (AdminAccess::id($id) !== null) $this->setChatCommands((int)$id, AdminAccess::role(['admin'=>$admins], $id));
         }
+    }
+
+    private function setChatCommands(int $id, string $role): void
+    {
+        $payload = ['scope' => ['type'=>'chat', 'chat_id'=>$id]];
+        if ($role === 'none') {
+            $this->request('deleteMyCommands', json_encode($payload), 1);
+            return;
+        }
+        $payload['commands'] = [['command'=>'menu', 'description'=>$this->t('Меню', 'Menu')]];
+        if ($role === 'owner') {
+            $payload['commands'][] = ['command'=>'id', 'description'=>$this->t('Мой ID в Telegram', 'My Telegram ID')];
+            $payload['commands'][] = ['command'=>'devices', 'description'=>$this->t('Мои устройства', 'My devices')];
+        }
+        $this->request('setMyCommands', json_encode($payload), 1);
     }
 
     // Telegram ограничивает текст после разбора entities: href и HTML-теги
@@ -42343,6 +42902,22 @@ DNS-over-HTTPS with IP:
         $this->menu('tt');
     }
 
+    private function classicDeleteButton(string $command, string $user, $record): string
+    {
+        $token = $this->rememberAdminReview($command, [
+            'user' => $user, 'version' => hash('sha256', serialize($record)),
+        ]);
+        return "/$command !$token";
+    }
+
+    // Вызывается под замком хранилища. true доступен только прямым вызовам PHP.
+    private function verifyClassicDelete($confirm, $record): void
+    {
+        if ($record === null || ($confirm !== true && !hash_equals($confirm, hash('sha256', serialize($record))))) {
+            throw new RuntimeException($this->i18n('confirm stale'));
+        }
+    }
+
     public function delttus($user, $confirm = false)
     {
         $user  = preg_replace('~[^a-zA-Z0-9_.\-]~', '', (string) $user);
@@ -42356,12 +42931,15 @@ DNS-over-HTTPS with IP:
             $text = 'Menu -> TrustTunnel -> <code>' . htmlspecialchars($user, ENT_QUOTES) . '</code>' . "\n"
                 . '⚠ ' . $this->i18n('confirm delete user');
             $data = [
-                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => "/delttus $user confirm"]],
+                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => $this->classicDeleteButton(__FUNCTION__, $user, $users[$user])]],
                 [['text' => $this->i18n('cancel'), 'callback_data' => "/ttClientMenu $user"]],
             ];
             return $this->update($this->input['chat'], $this->input['message_id'], $text, $data);
         }
-        $this->ttUsersUpdate(static function (&$users) use ($user) { unset($users[$user]); });
+        $this->ttUsersUpdate(function (&$users) use ($user, $confirm) {
+            $this->verifyClassicDelete($confirm, $users[$user] ?? null);
+            unset($users[$user]);
+        });
         $this->menu('tt');
     }
 
@@ -42544,12 +43122,19 @@ DNS-over-HTTPS with IP:
 
     // Обнуляем внутри контейнера: у запущенного эндпоинта открыт fd на файл, и
     // truncate снаружи оставил бы дыру из \0 до текущего смещения.
+    private function clearProtocolLog(string $path): void
+    {
+        // PHP already has the shared log mount. Use the same checked descriptor as the main menu.
+        $cleared = self::truncateLog($path);
+        if (!$cleared) error_log('protocol log: open or truncate failed');
+        if (empty($this->input['callback_id'])) return;
+        if (!$cleared) { $this->logError(); return; }
+        $this->answer($this->input['callback_id'], '🗑 ' . $this->i18n('log cleared'));
+    }
+
     public function clearTtLog()
     {
-        $this->ssh(': > /logs/trusttunnel.log', 'tt');
-        if (!empty($this->input['callback_id'])) {
-            $this->answer($this->input['callback_id'], '🗑 ' . $this->i18n('log cleared'));
-        }
+        $this->clearProtocolLog($this->ttPaths()['log']);
         $this->showTtLog();
     }
 
@@ -43032,16 +43617,11 @@ DNS-over-HTTPS with IP:
 
     // Последнее событие клиента из журнала подключений (connect.sh пишет
     // "YYYY-mm-dd HH:MM:SS UP/DOWN cn ..."): ['ts' => ..., 'dir' => 'UP'|'DOWN']
-    // или null. Лог может быть большим — читаем один раз на запрос в static.
+    // или null. В long polling следующий вызов уже может видеть другое событие.
     public function ovpnLastSeen($user)
     {
-        static $lines = null;
-        if ($lines === null) {
-            $p     = $this->ovpnPaths();
-            $lines = file_exists($p['conn'])
-                ? explode("\n", file_get_contents($p['conn']))
-                : [];
-        }
+        $p = $this->ovpnPaths();
+        $lines = explode("\n", (string) @file_get_contents($p['conn']));
         for ($i = count($lines) - 1; $i >= 0; $i--) {
             if (preg_match('~^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (UP|DOWN)\s+(\S+)\s~', $lines[$i], $m)
                 && $m[3] === $user) {
@@ -43301,6 +43881,13 @@ DNS-over-HTTPS with IP:
             : 'failed';
     }
 
+    private function ovpnCertificateVersion(string $user): string
+    {
+        $digest = @hash_file('sha256', $this->ovpnPaths()['issued'] . '/' . $user . '.crt');
+        if (!$digest) throw new RuntimeException($this->i18n('confirm stale'));
+        return $digest;
+    }
+
     public function delOvpnUser($user, $confirm = false)
     {
         $user = preg_replace('~[^a-zA-Z0-9_.\-]~', '', (string) $user);
@@ -43314,12 +43901,27 @@ DNS-over-HTTPS with IP:
                 . htmlspecialchars($user, ENT_QUOTES) . '</code>' . "\n"
                 . '⚠ ' . $this->i18n('confirm delete ovpn');
             $data = [
-                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => "/delOvpnUser $user confirm"]],
+                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => $this->classicDeleteButton(__FUNCTION__, $user, $this->ovpnCertificateVersion($user))]],
                 [['text' => $this->i18n('cancel'), 'callback_data' => "/ovpnClientMenu $user"]],
             ];
             return $this->update($this->input['chat'], $this->input['message_id'], $text, $data);
         }
-        $revoked = $this->withOvpnPkiLock(fn() => $this->ovpnRevokeLocked($user), 25, 'busy');
+        $revoked = $this->withOvpnPkiLock(function () use ($user, $confirm) {
+            $this->verifyClassicDelete($confirm, $this->ovpnCertificateVersion($user));
+            $result = $this->ovpnRevokeLocked($user);
+            if ($result !== 'revoked') return 'failed';
+            // Пока удерживается PKI-lock, под этим именем нельзя выпустить новый сертификат.
+            $this->ovpnMgmt(["kill $user", 'exit']);
+            $p = $this->ovpnPaths();
+            @unlink($p['ccd'] . '/' . $user);
+            // Счётчик трафика удаляется вместе с клиентом: новый клиент с тем же
+            // именем не должен унаследовать чужой объём и лимит.
+            $this->ovpnTrafficSync(static function (array $users) use ($user) {
+                unset($users[$user]);
+                return $users;
+            });
+            return $result;
+        }, 25, 'busy');
         if ($revoked === 'busy') {
             $this->send($this->input['chat'], '⏳ ' . $this->i18n('OpenVPN') . ': ' . $this->i18n('ovpn pki busy'));
             return $this->menu('ovpn');
@@ -43328,17 +43930,6 @@ DNS-over-HTTPS with IP:
             $this->send($this->input['chat'], '❌ ' . $this->i18n('error') . ": easyrsa revoke $user failed (check /logs/openvpn.log)");
             return $this->menu('ovpn');
         }
-        $p = $this->ovpnPaths();
-        @unlink($p['ccd'] . '/' . $user);
-        // Счётчик трафика удаляется вместе с клиентом: новый клиент с тем же
-        // именем не должен унаследовать чужой объём и лимит.
-        $this->ovpnTrafficSync(static function (array $users) use ($user) {
-            unset($users[$user]);
-            return $users;
-        });
-        // crl.pem is re-read on every TLS handshake → new connections from
-        // this CN get rejected. Kick the live session, if any.
-        $this->ovpnMgmt(["kill $user", 'exit']);
         $this->menu('ovpn');
     }
 
@@ -43626,18 +44217,24 @@ DNS-over-HTTPS with IP:
     // Возвращает УЖЕ экранированный текст — второй htmlspecialchars не нужен.
     public function ovpnLogTail($path, $maxLines = 40, $budget = 3500, $filterCn = null, $protocol = null)
     {
-        if (!file_exists($path)) {
+        $stream = self::openLog($path);
+        if (!$stream) return '';
+        $lines = [];
+        try {
+            $stat = fstat($stream);
+            if (!$stat) return '';
+            // A longer window for a specific user, with the same redaction as the main log viewer.
+            foreach (self::logLines($stream, $stat['size'], $filterCn === null ? 65536 : 1048576) as $line) {
+                if ($filterCn !== null && (!preg_match('~^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (UP|DOWN)\s+(\S+)\s+(\S*)~', $line, $m)
+                    || $m[2] !== $filterCn || ($protocol !== null && $m[3] !== $protocol))) continue;
+                $lines[] = rtrim($line, "\r\n");
+                if (count($lines) > $maxLines) array_shift($lines);
+            }
+        } catch (RuntimeException $error) {
             return '';
+        } finally {
+            fclose($stream);
         }
-        $lines = explode("\n", rtrim(file_get_contents($path), "\n"));
-        if ($filterCn !== null) {
-            $lines = array_values(array_filter(
-                $lines,
-                fn($l) => preg_match('~^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (UP|DOWN)\s+(\S+)\s+(\S*)~', $l, $m)
-                    && $m[2] === $filterCn && ($protocol === null || $m[3] === $protocol)
-            ));
-        }
-        $lines = array_slice($lines, -$maxLines);
         $out   = [];
         $used  = 0;
         for ($i = count($lines) - 1; $i >= 0; $i--) {
@@ -43706,10 +44303,7 @@ DNS-over-HTTPS with IP:
     // fd со старым смещением, и следующая запись вернула бы дыру из \0).
     public function clearOvpnConnLog()
     {
-        $this->ssh(': > /logs/openvpn-connections.log', 'ovpn');
-        if (!empty($this->input['callback_id'])) {
-            $this->answer($this->input['callback_id'], '🗑 ' . $this->i18n('log cleared'));
-        }
+        $this->clearProtocolLog($this->ovpnPaths()['conn']);
         $this->showOvpnConnLog();
     }
 
@@ -44513,12 +45107,15 @@ DNS-over-HTTPS with IP:
                 . htmlspecialchars($user, ENT_QUOTES) . '</code>' . "\n"
                 . '⚠ ' . $this->i18n('confirm delete user');
             $data = [
-                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => "/delL2tpUser $user confirm"]],
+                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => $this->classicDeleteButton(__FUNCTION__, $user, $users[$user])]],
                 [['text' => $this->i18n('cancel'), 'callback_data' => "/l2tpClientMenu $user"]],
             ];
             return $this->update($this->input['chat'], $this->input['message_id'], $text, $data);
         }
-        $ok = $this->updateL2tpUsers(static function (&$current) use ($user) { unset($current[$user]); });
+        $ok = $this->updateL2tpUsers(function (&$current) use ($user, $confirm) {
+            $this->verifyClassicDelete($confirm, $current[$user] ?? null);
+            unset($current[$user]);
+        });
         $this->ipsecPendingNotice($ok);
         $this->kickL2tpSession($user);
         $this->menu('l2tp');
@@ -44726,13 +45323,8 @@ XML;
     // ip-up/ip-down хуки pppd; формат тот же, что у ovpn connect.sh).
     public function ipsecLastSeen($user, $protocol = null)
     {
-        static $lines = null;
-        if ($lines === null) {
-            $p     = $this->ipsecPaths();
-            $lines = file_exists($p['conn'])
-                ? explode("\n", file_get_contents($p['conn']))
-                : [];
-        }
+        $p = $this->ipsecPaths();
+        $lines = explode("\n", (string) @file_get_contents($p['conn']));
         for ($i = count($lines) - 1; $i >= 0; $i--) {
             if (preg_match('~^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (UP|DOWN)\s+(\S+)\s+(\S*)~', $lines[$i], $m)
                 && $m[3] === $user && ($protocol === null || $m[4] === $protocol)) {
@@ -45341,12 +45933,15 @@ XML;
                 . htmlspecialchars($user, ENT_QUOTES) . '</code>' . "\n"
                 . '⚠ ' . $this->i18n('confirm delete user');
             $data = [
-                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => "/delIkev2User $user confirm"]],
+                [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => $this->classicDeleteButton(__FUNCTION__, $user, $users[$user])]],
                 [['text' => $this->i18n('cancel'), 'callback_data' => "/ikev2ClientMenu $user"]],
             ];
             return $this->update($this->input['chat'], $this->input['message_id'], $text, $data);
         }
-        $ok = $this->updateIkev2Users(static function (&$current) use ($user) { unset($current[$user]); });
+        $ok = $this->updateIkev2Users(function (&$current) use ($user, $confirm) {
+            $this->verifyClassicDelete($confirm, $current[$user] ?? null);
+            unset($current[$user]);
+        });
         $this->ipsecPendingNotice($ok);
         $this->menu('ikev2');
     }

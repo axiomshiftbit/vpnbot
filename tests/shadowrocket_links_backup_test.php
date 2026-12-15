@@ -16,6 +16,8 @@ class LinkRestoreFixture extends ShadowrocketFixture
         $this->protocolModulesFile="$root/modules.json";
     }
     protected function restoreBackupXrayLocked(array $config): bool {
+        // Двойник заменяет реальный участок смены клиентов вместе с отзывом.
+        $this->revokeXrayGrantsForRestore();
         $this->xr=self::xrayClientsField($config);
         if ($this->mismatch) $this->xr['inbounds'][0]['settings']['clients'][0]['id']=self::xrayUuid();
         return true;
@@ -70,6 +72,13 @@ try {
         verifySr($bot->get($url)===$body && $bot->get($list)==="site.example\n",'old links work after restore');
         verifySr(!$bot->get($list,['REQUEST_METHOD'=>'HEAD']) && http_response_code()===200,'old HEAD');
     }
+    $unavailable=new class($root,$i) extends ShadowrocketFixture {
+        public function xrayCoreProbe(bool $fresh=false): array { return ['ok'=>false]; }
+    };
+    $unavailable->key=$bot->key;
+    $unavailable->xr=$bot->xr;
+    verifySr(!$unavailable->restoreBackupXray($copy['xray']) && $db->grant($source)===$issued,
+        'unavailable core does not revoke existing grants');
     $cli=new class extends BackupCli {
         public function __construct() {}
     };

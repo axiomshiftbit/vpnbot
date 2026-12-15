@@ -8,6 +8,7 @@ class OvpnLabBot extends Bot
     public string $t_root;
     public array $t_ssh = []; public array $t_mgmt = []; public array $t_messages = []; public array $t_files = [];
     public array $t_buttons = []; public array $t_menus = []; public array $t_prompt = []; public int $t_restarts = 0;
+    public bool $trafficBusy = false;
     public bool $t_revokeOk = true; public bool $t_issueOk = true; public bool $t_busy = false; public bool $t_module = true; public $t_admin = 99;
     public function __construct(string $conf)
     {
@@ -42,7 +43,7 @@ class OvpnLabBot extends Bot
         file_put_contents("$this->t_root/openvpn-status.log", implode("\n", $rows) . "\nEND\n");
     }
     public function conf(): string { return file_get_contents("$this->t_root/server.conf"); }
-    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $this->t_busy && $name === 'ovpn-pki' ? $busy : $fn(); }
+    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return ($this->t_busy && $name === 'ovpn-pki') || ($this->trafficBusy && $name === 'ovpn-traffic') ? $busy : $fn(); }
     public function ssh($cmd, $service = 'wg', $wait = true, $out = false)
     {
         $this->t_ssh[] = $cmd;
@@ -315,8 +316,25 @@ $bot->status(['alice' => [300000800, 300000900, '2026-10-10 11:00:00', 2], 'bob'
 $bot->trackOvpnTraffic();
 check($bot->isOvpnUserDisabled('alice') && $bot->t_mgmt === [['kill alice', 'exit']] && !$bot->isOvpnUserDisabled('bob'), 'reaching the limit blocks and disconnects that client only');
 check(count($bot->t_messages) === 1 && $bot->t_messages[0][0] === 99 && str_contains($bot->t_messages[0][1], 'alice') && str_contains($bot->t_messages[0][1], 'лимит'), 'the admin is told once');
-$bot->trackOvpnTraffic(); $bot->trackOvpnTraffic();
-check(count($bot->t_messages) === 1 && count($bot->t_mgmt) === 1, 'no repeated messages on later passes');
+$bot->status(['alice' => [300000900, 300000900, '2026-10-10 11:00:00', 2], 'bob' => [5, 5, '2026-10-10 12:00:00', 3]]);
+$bot->trackOvpnTraffic();
+check(count($bot->t_messages) === 1 && count($bot->t_mgmt) === 2 && $bot->t_mgmt[1][0] === 'kill alice', 'retry a surviving session without repeating a notice');
+$bot->status(['bob' => [5, 5, '2026-10-10 12:00:00', 3]]);
+$bot->trackOvpnTraffic();
+check(count($bot->t_messages) === 1 && count($bot->t_mgmt) === 2, 'stop retrying when the session disappears');
+$bot->trafficBusy = true;
+foreach ([fn() => $bot->saveOvpnLimit('1', 'alice'), fn() => $bot->restoreOvpnBackupSections(['ovpn_limits' => ['alice' => 1]])] as $write) {
+    try { $write(); check(false, 'a busy traffic lock must reject a write'); } catch (RuntimeException) {}
+}
+$bot->trafficBusy = false;
+check($bot->ovpnTraffic('alice')['limit'] === 536870912, 'lock failure preserves the previous limit');
+$log = $bot->ovpnPaths()['conn'];
+file_put_contents($log, "2026-10-10 11:00:00 UP alice test\n");
+check($bot->ovpnLastSeen('alice')['dir'] === 'UP', 'first record');
+file_put_contents($log, "2026-10-10 11:00:01 DOWN alice test\n", FILE_APPEND);
+check($bot->ovpnLastSeen('alice')['dir'] === 'DOWN', 'refresh in long polling');
+file_put_contents($log, '');
+check($bot->ovpnLastSeen('alice') === null, 'clear in long polling');
 $bot->t_messages = [];
 $bot->enableOvpnUser('alice');
 check($bot->isOvpnUserDisabled('alice') && str_contains($bot->text(), 'Лимит трафика исчерпан'), 'a client over the limit cannot simply be enabled');

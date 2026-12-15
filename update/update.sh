@@ -49,6 +49,10 @@ fi
 
 : > "$pwd/update/pipe"
 echo "$$" > "$pwd/update/update_pid"
+# Признак поддержки команды manual:<id> относится только к текущему процессу.
+if pid_file=$(mktemp "$pwd/update/.manual-worker.XXXXXXXX"); then
+    printf '%s\n' "$$" > "$pid_file" && mv -fT "$pid_file" "$pwd/update/manual-worker" || rm -f -- "$pid_file"
+fi
 # Git должен создавать читаемые nginx исходники с прежними правами. Приватная
 # маска нужна только служебным файлам; key/curl уже создаются ботом с 0600.
 umask "$update_umask"
@@ -92,6 +96,7 @@ do
     branch=
     if [[ -f "$pwd/update/branch" ]]; then branch=$(<"$pwd/update/branch"); fi
     expected=()
+    pending_snapshot=''
     if [[ -z "$cmd" && -f "$pwd/update/release-check" ]]; then
         release_check
         continue
@@ -107,6 +112,15 @@ do
             continue
         fi
         rm -f "$pwd/update/release-ready"
+        pending_snapshot="$pwd/update/json.auto"
+        cmd=1
+    elif [[ "$cmd" =~ ^manual:([a-f0-9]{24})$ ]]; then
+        pending_snapshot="$pwd/update/json.manual-${BASH_REMATCH[1]}"
+        if [[ ! -s "$pending_snapshot" || -L "$pending_snapshot" || -e "$pwd/update/json" ]]; then
+            rm -f -- "$pending_snapshot"
+            : > "$pwd/update/pipe"
+            continue
+        fi
         cmd=1
     elif [[ -n "$cmd" && "$cmd" != 1 && "$cmd" != 2 ]]; then
         : > "$pwd/update/pipe"
@@ -126,12 +140,14 @@ do
             tg_draft "checking the tested image set"
             if ! released_source=$(python3 "$pwd/scripts/image_bundle.py" prepare "$release_branch" "$pwd/update/image-bundle.pending.json" --root "$pwd" "${expected[@]}"); then
                 tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled before stopping services: no compatible tested image set is available, images could not be downloaded, or a manual pin/local commit prevents the update. Current services are unchanged.\"}"
+                [[ -z "$pending_snapshot" ]] || rm -f -- "$pending_snapshot"
                 : > "$pwd/update/pipe"
                 continue
             fi
             # Keep the activator through checkout, including a branch switch.
             if ! cp "$pwd/scripts/image_bundle.py" "$pwd/update/image_bundle.py"; then
                 tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled before stopping services: could not prepare update files. Check free space. Current services are unchanged.\"}"
+                [[ -z "$pending_snapshot" ]] || rm -f -- "$pending_snapshot"
                 : > "$pwd/update/pipe"
                 continue
             fi
@@ -142,6 +158,7 @@ do
         if [[ "$cmd" == "2" && -f "$pwd/scripts/image_bundle.py" ]]; then
             if ! make pull >/dev/null 2>&1; then
                 tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Restart cancelled before stopping services: the selected image set is not available. Current services are unchanged.\"}"
+                [[ -z "$pending_snapshot" ]] || rm -f -- "$pending_snapshot"
                 : > "$pwd/update/pipe"
                 continue
             fi
@@ -150,14 +167,7 @@ do
         tg_draft "stopping the bot"
         if ! docker compose --profile '*' down --remove-orphans; then
             tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled: could not stop services safely.\"}"
-            : > "$pwd/update/pipe"
-            continue
-        fi
-
-        # A rejected probe or a cancelled update must never leave an import
-        # request for an unrelated service restart.
-        if (( ${#expected[@]} )) && ! mv -fT "$pwd/update/json.auto" "$pwd/update/json"; then
-            make start
+            [[ -z "$pending_snapshot" ]] || rm -f -- "$pending_snapshot"
             : > "$pwd/update/pipe"
             continue
         fi
@@ -174,6 +184,7 @@ do
             # до checkout: целевая ветка может ещё не содержать этот скрипт.
             if ! cp "$pwd/scripts/preserve_update_state.sh" "$pwd/update/preserve_update_state.sh" \
                 || ! bash "$pwd/update/preserve_update_state.sh" save "$pwd"; then
+                [[ -z "$pending_snapshot" ]] || rm -f -- "$pending_snapshot"
                 if [[ -e "$pwd/update/runtime-state" ]]; then
                     tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update stopped: an unfinished runtime backup exists in update/runtime-state. Restore it before starting services.\"}"
                     exit 1
@@ -221,6 +232,16 @@ do
             if [[ $git_ok -eq 1 && -n "$released_source" ]]; then
                 if ! python3 "$pwd/update/image_bundle.py" activate "$pwd/update/image-bundle.pending.json" --root "$pwd"; then
                     tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update stopped: code and tested images do not match. Runtime data and the previous image manifest are retained.\"}"
+                    exit 1
+                fi
+            fi
+
+            # Snapshot activation is the final step, after runtime data and
+            # state-restored are in place. Never replace another pending import.
+            if [[ -n "$pending_snapshot" ]]; then
+                if [[ ! -f "$pwd/update/state-restored" || ! -s "$pending_snapshot" || -L "$pending_snapshot" ]] \
+                    || ! mv -nT -- "$pending_snapshot" "$pwd/update/json" || [[ -e "$pending_snapshot" ]]; then
+                    tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update stopped: could not retain the snapshot safely. Check pending restores before starting services.\"}"
                     exit 1
                 fi
             fi
@@ -298,8 +319,11 @@ do
         report="${report//$'\n'/\\n}"
         tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"$report\"}"
 
+        if result_file=$(mktemp "$pwd/update/.start-result.XXXXXXXX"); then
+            printf '%s\n' "$start_rc" > "$result_file" && mv -fT "$result_file" "$pwd/update/start-result" || rm -f -- "$result_file"
+        fi
         bash "$pwd/update/update.sh" &
-        exit 0
+        exit "$start_rc"
     fi
     # protocol-services.json не обязателен: apply применяет и смену портов
     # (config/port-apply.request.json), а модули без файла настроек пропускает.

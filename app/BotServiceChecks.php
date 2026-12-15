@@ -20,7 +20,7 @@ trait BotServiceChecks
         'YouTube video' => ['https://redirector.googlevideo.com/report_mapping?di=no', [200, 204, 302, 404], false, false],
         'Gemini'        => ['https://gemini.google.com/app', [200], true, true],
         'OpenAI API'    => ['https://api.openai.com/v1/models', [401], false, true],
-        'ChatGPT'       => ['https://chatgpt.com/', [200, 403], false, false],
+        'ChatGPT'       => ['https://chatgpt.com/', [200], false, false],
         'Netflix'       => ['https://www.netflix.com/title/80018499', [200], true, false],
         'Telegram API'  => ['https://api.telegram.org/', [200, 302], false, false],
     ];
@@ -125,14 +125,12 @@ trait BotServiceChecks
         // trace — только 200: иначе пояснение к отсутствующей стране звучало бы как «доступен (503)».
         if (in_array($code, self::SERVICE_CHECKS[$name][1] ?? [200], true)) {
             if ($name === 'YouTube video' && (int) ($r['ttfb'] ?? 0) > 1500) return ['limited', $this->t('отвечает медленно — похоже на замедление', 'slow to answer, looks throttled')];
-            // chatgpt.com отдаёт запросу с сервера страницу проверки Cloudflare (403):
-            // сайт достижим, но работу приложения это не подтверждает.
-            if ($name === 'ChatGPT' && $code === 403) return ['ok', $this->t('сайт отвечает (403 — страница проверки Cloudflare, работу приложения это не подтверждает)', 'the site answers (403 is the Cloudflare check page; it does not confirm the app works)')];
             return ['ok', $this->t('доступен', 'reachable') . " ($code)"];
         }
         return ['limited', match (true) {
             $code === 429 => $this->t('слишком много запросов с адреса сервера (429)', 'too many requests from the server address (429)'),
             $code >= 500 => $this->t('ошибка на стороне сервиса', 'error on the service side') . " ($code)",
+            $name === 'ChatGPT' && $code === 403 => $this->t('доступ запрещён (403), причина неизвестна', 'access denied (403), reason unknown'),
             in_array($code, [403, 451], true) => $this->t('отказ: ограничение по стране или адрес сервера заблокирован', 'refused: country restriction or the server address is blocked') . " ($code)",
             $name === 'Netflix' && $code === 404 => $this->t('Netflix не работает в стране сервера', 'Netflix is not available in the server country') . ' (404)',
             default => $this->t('неожиданный ответ', 'unexpected answer') . " ($code)",

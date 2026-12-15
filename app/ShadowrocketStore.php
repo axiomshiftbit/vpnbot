@@ -138,13 +138,7 @@ final class ShadowrocketStore
                         $files[$new] = $files[$old];
                         if (str_ends_with($old,'.list')) foreach ($files as $name=>$raw) {
                             if (!str_ends_with($name,'.conf')) continue;
-                            $changed = false;
-                            $updated = ShadowrocketProfile::profile($name, $raw, '', function ($file,$ref) use ($old,$new,&$changed) {
-                                if ($file !== $old) return $ref;
-                                $changed = true;
-                                return $new;
-                            });
-                            if ($changed) $files[$name] = $updated;
+                            $files[$name] = ShadowrocketProfile::renameList($name,$raw,$old,$new);
                         }
                     }
                     unset($files[$old]);

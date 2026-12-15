@@ -257,25 +257,30 @@ foreach (['ru', 'en'] as $lang) {
 
     // ── 8. Relay-подписки пользователя ──────────────────────────────────────
     $bot->conf['relays']['empty'] = ['address' => '', 'portmap' => []];
-    $bot->click('/userRelay 0');
+    $clickClient = function (string $command) use ($bot) {
+        $cb = $bot->xrayIdentityKeyboard([[['callback_data'=>$command]]])[0][0]['callback_data'];
+        rmCheck($cb !== $command && strlen($cb) <= 64, 'relay uses a bounded client identity');
+        $bot->click($cb);
+    };
+    $clickClient('/userRelay 0');
     [$text, $cbs] = rmScreen($bot, "$lang relay-подписки");
     rmCheck(str_contains($text, 'Ann &amp; &lt;b&gt;'), "$lang: имя пользователя экранировано");
     rmCheck(in_array("/relaySub 0_$name", $cbs, true) && in_array('/relaySub 0_udp', $cbs, true) && !in_array('/relaySub 0_empty', $cbs, true), "$lang: в списке только relay с каналами подписки");
     rmCheck(in_array('/menuhelp relay_user 0 0', $cbs, true) && end($cbs) === '/userXr 0', "$lang: справка и назад");
-    $bot->click("/relaySub 0_$name");
+    $clickClient("/relaySub 0_$name");
     [$text, $cbs] = rmScreen($bot, "$lang relay-подписка");
     rmCheck(str_contains($text, 'relay.example.test · 443→8443') && str_contains($text, 'AnyTLS → <code>mod.example.test:10443</code>'), "$lang: что идёт через relay");
     rmCheck(substr_count($text, 'import://') === 12 && str_contains($text, 'import://Happ') && str_contains($text, 'import://Prizrak-Box') && substr_count($text, '<pre><code>') === 5, "$lang: ссылки импорта и пять адресов подписки");
     rmCheck(!str_contains($text, 'http://') && !str_contains($text, '⚠️'), "$lang: с сертификатом только https и без предупреждения");
     $bot->cert = '';
-    $bot->click("/relaySub 0_$name");
+    $clickClient("/relaySub 0_$name");
     [$text] = rmScreen($bot, "$lang relay-подписка без сертификата");
     rmCheck(!str_contains($text, 'http://') && str_contains($text, 'https://') && str_contains($text, $bot->subPlaintextWarning()), "$lang: без сертификата — только HTTPS и подсказка о сертификате");
     $bot->cert = 'letsencrypt';
-    $bot->click('/relaySub 0_udp');
+    $clickClient('/relaySub 0_udp');
     [$text] = rmScreen($bot, "$lang relay без VLESS");
     rmCheck(str_contains($text, $lang === 'ru' ? 'напрямую на сервер' : 'directly to the server'), "$lang: VLESS без канала честно идёт напрямую");
-    $bot->click('/relaySub 0_empty');
+    $clickClient('/relaySub 0_empty');
     rmCheck(str_contains($bot->screen[0], 'relay') && in_array('/relaySub 0_udp', $bot->callbacks(), true), "$lang: relay без каналов возвращает к списку");
 
     // ── 9. Базовая подписка: удалённый relay, истёкший пользователь ─────────

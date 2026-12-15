@@ -97,7 +97,11 @@ trait BotAccessPolicies
         $this->captureAccessGroupUsage();
         $this->withLock('access-policies', function () use ($now) {
             $file = dirname($this->protocolModulesFile) . '/access-alerts.json';
-            $seen = is_file($file) ? ManagedProtocol::readJson($file) : [];
+            try { $seen = is_file($file) ? ManagedProtocol::readJson($file) : []; }
+            catch (RuntimeException | InvalidArgumentException $error) {
+                error_log('access policies: alert history unavailable');
+                $seen = [];
+            }
             $keep = []; $admins = null;
             foreach (['hy', ...array_keys(ManagedProtocol::NAMES)] as $scope) {
                 $store = $this->accessStore($scope);
@@ -106,7 +110,12 @@ trait BotAccessPolicies
                 // A broken service must not prevent maintenance of other services.
                 try {
                     $state = $store->change(static function (&$state) use ($now) { return (bool) AccessPolicy::resetDue($state, $now); });
-                    $usage = $store->usage(); $status = $store->status();
+                    try { $usage = $store->usage(); $status = $store->status(); }
+                    catch (RuntimeException | InvalidArgumentException $error) {
+                        // No quota estimates from a missing ledger. Expiry is independent.
+                        $usage = $status = [];
+                        error_log('access policies: ' . $scope . ' usage unavailable');
+                    }
                     $fresh = ($status['time'] ?? 0) >= $now - 15 && !empty($status['running']) && empty($status['error']);
                     $fresh = $fresh && ($status['stats_time'] ?? 0) >= $now - 15;
                     foreach ($state['users'] as $id => $user) {

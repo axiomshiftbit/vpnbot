@@ -17,11 +17,14 @@ final class ComposePorts
         return $port > 0 && $port <= 65535 ? $port : null;
     }
 
-    public static function forTarget(array $entries, int $target): ?int
+    public static function forTarget(array $entries, int $target, ?string $protocol = null): ?int
     {
         foreach ($entries as $entry) {
             $matches = is_array($entry) ? (string) ($entry['target'] ?? '') === (string) $target
                 : is_string($entry) && preg_match('~(?:^|:)' . $target . '(?:/[a-z]+)?$~D', $entry);
+            $transport = is_array($entry) ? ($entry['protocol'] ?? 'tcp')
+                : (is_string($entry) && str_contains($entry, '/') ? explode('/', $entry, 2)[1] : 'tcp');
+            if ($protocol !== null && $transport !== $protocol) continue;
             if ($matches && ($port = self::published($entry)) !== null) return $port;
         }
         return null;

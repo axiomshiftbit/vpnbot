@@ -243,6 +243,27 @@ final class ShadowrocketProfile
         return true;
     }
 
+    public static function renameList(string $name, string $raw, string $old, string $new): string
+    {
+        $refs = [];
+        self::profile($name,$raw,'',static function ($file,$ref) use ($old,&$refs) {
+            if ($file===$old) $refs[$ref]=true;
+            return $ref;
+        });
+        if (!$refs) return $raw;
+        // Выдача нормализует формат. В исходнике меняем лишь распознанные ссылки
+        // до комментария, включая вложенные условия, оставляя переводы строк и BOM.
+        $parts = preg_split('/(\r\n|\r|\n)/',$raw,-1,PREG_SPLIT_DELIM_CAPTURE);
+        foreach (self::lines($raw) as $n=>$line) {
+            $replaced = preg_replace_callback('~(\b(?:RULE|DOMAIN)-SET\s*,\s*)([^,()]+?)(?=\s*[,)]|$)~i',
+                static fn($m)=>isset($refs[$m[2]]) ? $m[1].$new : $m[0], $line);
+            if ($line===$replaced) continue;
+            $i = ($n-1)*2;
+            $parts[$i] = substr_replace($parts[$i],$replaced,strpos($parts[$i],$line),strlen($line));
+        }
+        return implode('',$parts);
+    }
+
     // Одно и то же распознавание ссылок при проверке, переименовании и выдаче.
     public static function profile(string $name, string $raw, string $update, callable $list): string
     {

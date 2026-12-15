@@ -102,10 +102,16 @@ trait BotOperators
             if (preg_match('~^/(?:start|menu|op)(?:@[a-zA-Z0-9_]+)?$~D',$cmd)) { $this->operatorHome(); $this->operatorAudit('status','','completed'); return; }
             if (preg_match('~^/op page ([0-9]{1,5})$~D',$cmd,$m)) { $this->operatorHome((int)$m[1]); return; }
             if ($cmd === '/op request') { $this->operatorRequestPrompt(); return; }
-            if (preg_match('~^/op apply ([a-f0-9]{24})$~D',$cmd,$m)) {
-                $preview=$this->takeAdminReview('operator_review',$m[1]);
+            if (preg_match('~^/op (apply|cancel) ([a-f0-9]{24})$~D',$cmd,$m)) {
+                $preview=$this->takeAdminReview('operator_review',$m[2]);
                 if (!$preview || ($preview['version']??'')!==$this->adminVersion || ($preview['channel']??'')!==$this->operatorChannel()) throw new DomainException('Stale review');
                 $action=$preview['action']; $target=$preview['target'];
+                if ($m[1]==='cancel') {
+                    $this->operatorAudit($action,$target,'cancelled');
+                    $this->update($this->input['chat'],$this->input['message_id'],$this->t('Отменено.','Cancelled.'),
+                        [$this->operatorButton($this->t('Меню', 'Menu'),'/op')]);
+                    return;
+                }
                 $pending = $this->operatorCommit($action,$target,$preview['value'],$preview['fingerprint']);
                 $this->operatorAudit($action,$target,$pending ? 'delivery_pending' : 'completed');
                 if ($pending) {
@@ -125,6 +131,11 @@ trait BotOperators
             }
             $this->operatorPrepare($action,$target,null);
         } catch (Throwable $e) {
+            if ($e instanceof AdguardClientSyncException) {
+                $this->operatorAudit($action,$target,'unavailable','service');
+                $this->operatorNotice($e->getMessage(),[$this->operatorButton($this->t('Меню', 'Menu'),'/op')]);
+                return;
+            }
             $reason = match ($e->getMessage()) {
                 'Stale review', 'Stale form', 'Stale subject', 'Stale client', 'Administrative permission changed' => 'stale',
                 'Outside assignment', 'Unassigned node', 'Unassigned template', 'Operator required' => 'scope',
@@ -151,7 +162,23 @@ trait BotOperators
                     if (in_array(AdminAccess::clientGroup($pac, $actor, (string) $key), $p['groups'], true) && preg_match(AdminAccess::CLIENT,(string)$key)) $targets[]=(string)$key;
                 }
             }
-            foreach(array_values(array_unique($targets)) as $key) $rows[]=$this->operatorButton($key,"/op view $key");
+            // Состав группы и явные назначения могут пережить удаление записи.
+            // Один снимок на службу, повторная проверка прав и объекта при выборе.
+            $available = [];
+            foreach (array_unique($targets) as $key) {
+                if (!preg_match(AdminAccess::CLIENT,$key)) continue;
+                [$kind,$id]=explode('.',$key,2);
+                if ($kind==='xr' || $kind==='device') {
+                    $xr ??= $this->getXray();
+                    $available['xr'] ??= $this->uniqueGroupXrayClients($xr['inbounds'][0]['settings']['clients'] ?? []);
+                    $available['device'] ??= $xr['vpnbot_devices'] ?? [];
+                } else {
+                    $available[$kind] ??= $this->accessStore($kind)->read()['users'] ?? [];
+                }
+                if (isset($available[$kind][$id]) && !isset($available[$kind][$id]['xray_source'])) {
+                    $rows[]=$this->operatorButton($key,"/op view $key");
+                }
+            }
             foreach($p['nodes'] as $node) $rows[]=$this->operatorButton($this->t('Нода ', 'Node ').$node,"/op view node.$node");
             foreach($p['templates'] as $name=>$tpl) {
                 $a=$tpl['protocol']==='device'?'device':'create';
@@ -162,7 +189,9 @@ trait BotOperators
             if($page>0)$rows[]=$this->operatorButton('←','/op page '.($page-1));
             if(($page+1)*12<$count)$rows[]=$this->operatorButton('→','/op page '.($page+1));
             $rows[] = $this->operatorButton($this->t('Запрос владельцу', 'Request owner review'), '/op request');
-            $this->operatorNotice($this->t('Бот доступен. Кабинет оператора поддержки.','Bot online. Support operator console.').($count?'':$this->t("\nНазначенных объектов нет.","\nNo assigned resources.")),$rows);
+            $this->operatorNotice($this->t('Бот доступен. Кабинет оператора поддержки.','Bot online. Support operator console.').
+                ($p['templates'] ? $this->t("\nИстёкшие места учитываются до удаления.","\nExpired places count until removed.") : '').
+                ($count?'':$this->t("\nНазначенных объектов нет.","\nNo assigned resources.")),$rows);
         });
     }
 
@@ -192,7 +221,7 @@ trait BotOperators
             $value=$this->operatorValue($action,$input,$p,$row);
             $token=$this->rememberAdminReview('operator_review',['action'=>$action,'target'=>$target,'value'=>$value,'fingerprint'=>$row['fingerprint'],'version'=>$this->adminVersion,'channel'=>$this->operatorChannel()]);
             $this->operatorNotice(self::esc($this->operatorTask($action,$target)).' · '.self::esc($row['name'])."\n<code>".self::esc($target).'</code>'.($input!==null?"\n".self::esc($input):''),
-                [$this->operatorButton($this->t('Подтвердить', 'Confirm'),"/op apply $token"),$this->operatorButton($this->t('Отмена', 'Cancel'),'/op')]);
+                [$this->operatorButton($this->t('Подтвердить', 'Confirm'),"/op apply $token"),$this->operatorButton($this->t('Отмена', 'Cancel'),"/op cancel $token")]);
         });
     }
 
@@ -250,7 +279,7 @@ trait BotOperators
         }
         $text=$this->t('Права оператора ','Operator policy ').'<code>'.$id.'</code>'
             ."\n".$this->t('Клиенты — устойчивые ID, группы и ноды — их ID. Права действий: ','Clients use stable IDs. Groups and nodes use their IDs. Available permissions: ').implode(', ',AdminAccess::ACTIONS)
-            ."\n".$this->t('max_days — срок от сегодня, max_bytes — общая квота, max_places — число активных созданных мест. recipients связывает ID клиента с Telegram ID получателя. Пример шаблона: ','max_days is a term from today; max_bytes is a total quota; max_places is the number of active created places. recipients maps client IDs to Telegram recipients. Template example: ')
+            ."\n".$this->t('max_days — срок от сегодня, max_bytes — общая квота, max_places — число созданных мест. Даже после истечения срока место занято до удаления. recipients связывает ID клиента с Telegram ID получателя. Пример шаблона: ','max_days is a term from today; max_bytes is a total quota; max_places counts created places. Expired places are counted until removed. recipients maps client IDs to Telegram recipients. Template example: ')
             .'<code>"office":{"group":"0123456789","protocol":"device","route":"","recipient":"123"}</code>';
         $r=$this->send($this->input['chat'],$text,reply:$this->t('Полный JSON политики текстом или файлом','Full JSON policy as text or document'));
         $this->stashReply($r,['callback'=>'operatorSavePolicy','args'=>[$id,AdminAccess::version($config,$id)],'start_message'=>$this->input['message_id']]);

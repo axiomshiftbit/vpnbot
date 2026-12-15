@@ -203,6 +203,14 @@ $result = $bot->call('restoreBackupPorts', ['services' => ['wg' => ['51996:51820
 $check($result === 'queued', 'audit 34: a written apply request is reported as queued');
 $check($bot->call('restoreBackupPorts', ['services' => ['wg' => ['51996:51820/udp']], 'override' => [], 'env' => []]) === 'unchanged', 'audit 34: nothing to change is reported as unchanged');
 
+file_put_contents($f, "services:\n  ad:\n    ports: [53:53]\n    restart: no\n    environment: {MODE: off, TIME: 12:34.00}\n");
+$bot->turnEnsurePort();
+$other = yaml_parse_file($f)['services']['ad'];
+$check($other === ['ports'=>['53:53'], 'restart'=>'no', 'environment'=>['MODE'=>'off','TIME'=>'12:34.00']], 'Compose strings survive TURN port change');
+$check(ComposePorts::forTarget(['5353:53/tcp'], 53, 'udp') === null
+    && ComposePorts::forTarget(['127.0.0.1:5353:53/udp'], 53, 'udp') === 5353
+    && ComposePorts::forTarget([['target'=>443,'protocol'=>'udp','published'=>9443]],443,'tcp') === null,
+    'Only the expected transport selects a binding');
 exec('rm -rf ' . escapeshellarg($root));
 echo "compose_ports_audit_test: " . ($count - $failed) . "/$count passed\n";
 exit($failed ? 1 : 0);

@@ -42,6 +42,13 @@ try {
     $store->restore($snapshot);
     $check($store->read()['users'][$id] === $user, 'Бэкап возвращает точные реквизиты, срок, off и квоту');
     $check($store->read()['restore_usage']['users'][$id]['download'] === 456, 'Бэкап передаёт расход контроллеру');
+    $receipt = $store->read()['restore_usage']['id'];
+    ManagedProtocol::writeJson("$root/runtime/restore-applied.json", ['id' => $receipt]);
+    unlink("$root/runtime/usage.json");
+    try { $store->snapshot(); throw new LogicException('Утрата счётчиков вернула старый расход'); }
+    catch (RuntimeException) {}
+    $store->restore($snapshot);
+    $check($store->snapshot()['usage']['users'][$id]['download'] === 456, 'Разрешено новое явное восстановление');
     $store->edit($id, 'reset');
     $check($store->read()['users'][$id]['reset'] !== $user['reset'], 'Сброс создаёт новый период');
     try { $store->snapshot(); throw new RuntimeException('Неприменённый сброс попал в бэкап'); }

@@ -494,8 +494,12 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None, e
             if enabled(s, service): prepare_dirs(Path.cwd(), service)
     result = subprocess.run(["docker", "compose"] + files + ["--env-file", ".env", "--env-file", "override.env"] + arguments,
                             env=env, capture_output=capture, input=input_data, check=False)
-    if starting and result.returncode == 0 and '--no-deps' not in arguments:
-        subprocess.run([sys.executable, str(host_setup), 'finalize', '--bot-dir', str(Path.cwd())], check=True)
+    if starting and result.returncode == 0 and env.get('VPNBOT_HOST_SERVICES') != 'off':
+        action = 'sync_origin' if '--no-deps' in arguments else 'finalize'
+        guard = subprocess.run([sys.executable, str(host_setup), action, '--bot-dir', str(Path.cwd())],
+                               capture_output=capture, check=False)
+        if guard.returncode:
+            return guard  # Включая откат порта при неготовом интерфейсе.
     return result
 
 
@@ -903,6 +907,74 @@ def apply_port_service(root, current, service):
     return {'state': 'failed', 'ports': sorted(map(list, previous))}
 
 
+# Read-only comparison of the stock manual DNAT profile and current Docker
+# bindings. No credentials, host addresses or rule text go into bot status.
+DNAT_TARGETS = {'ng': 2, 'wg': 4, 'ad': 5, 'ss': 6, 'up': 10, 'wg1': 14, 'dnstt': 16,
+                'hy': 17, 'tt': 18, 'telemt': 20, 'ipsec': 21, 'mieru': 23, 'tuic': 24,
+                'shadowtls': 25, 'snolc': 26, 'masque': 27, 'turn': 28}
+
+
+def dnat_differences(chain, running):
+    rows = []
+    for name, octet in DNAT_TARGETS.items():
+        address = f'10.10.0.{octet}'
+        actual = set()
+        for entry in chain:
+            expr = entry.get('rule', {}).get('expr', [])
+            dest = next((x['dnat'] for x in expr if x.get('dnat', {}).get('addr') == address), None)
+            if dest is None: continue
+            target = dest.get('port')
+            if not isinstance(target, int):
+                rows.append([name, 'unknown', 0, ''])
+                continue
+            for part in expr:
+                match = part.get('match', {})
+                field = match.get('left', {}).get('payload', {})
+                if field.get('field') == 'dport' and match.get('op') == '==' and isinstance(match.get('right'), int):
+                    actual.add((match['right'], field['protocol'], target))
+                    break
+            else:
+                rows.append([name, 'unknown', 0, ''])
+        addresses, ports = running.get(name, ([], set()))
+        if name in running and address not in addresses:
+            rows.append([name, 'unknown', 0, ''])
+            continue
+        expected = set()
+        for host, port, inner, protocol in ports:
+            if host not in ('', '0.0.0.0'):
+                rows.append([name, 'unknown', 0, ''])
+                continue
+            expected.add((int(port), protocol, inner))
+        for port, proto, _ in sorted(expected - actual): rows.append([name, 'missing', port, proto])
+        for port, proto, _ in sorted(actual - expected): rows.append([name, 'extra', port, proto])
+    return rows
+
+
+def firewall_report(root, force=False):
+    path = root / 'config/port-apply.firewall.json'
+    try:
+        if not force and not path.is_symlink() and path.is_file() and 0 <= time.time() - path.stat().st_mtime < 60:
+            return
+        def read(*args):
+            return subprocess.run(args, capture_output=True, check=True, text=True, timeout=8).stdout
+        chain = json.loads(read('nft', '-j', '-n', 'list', 'chain', 'ip', 'dockernat', 'prerouting'))['nftables']
+        ids = read('docker', 'ps', '-q', '--filter', 'label=com.docker.compose.project.working_dir=' + str(root)).split()
+        if not ids: raise ValueError
+        fmt = ('[{{json (index .Config.Labels "com.docker.compose.service")}},'
+               '[{{range .NetworkSettings.Networks}}{{json .IPAddress}},{{end}}null],'
+               '{{json .HostConfig.PortBindings}}]')
+        running = {}
+        for line in read('docker', 'inspect', '--format', fmt, *ids).splitlines():
+            name, addresses, bindings = json.loads(line)
+            if name not in DNAT_TARGETS: continue
+            if name in running: raise ValueError
+            running[name] = addresses, inspect_bindings(bindings)
+        report = {'state': 'manual', 'rows': dnat_differences(chain, running)}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        report = {'state': 'unknown'}
+    write_status(path, report | {'at': int(time.time())})
+
+
 def apply_ports(root):
     # Пульс для бота: цикл жив, ждать итога смены порта имеет смысл. Проход
     # идёт не реже раза в 10 с; mtime меняется без перезаписи содержимого.
@@ -911,6 +983,7 @@ def apply_ports(root):
     else: write_status(status_path, {})
     request_path = root / PORT_REQUEST
     if not request_path.exists():
+        firewall_report(root)
         return
     try:
         request = json.loads(request_path.read_text())
@@ -923,6 +996,7 @@ def apply_ports(root):
     try: previous = json.loads(status_path.read_text()) if status_path.exists() else {}
     except (OSError, ValueError): previous = {}
     if previous.get('request') == rid:
+        firewall_report(root)
         return
     current = settings(root)
     results = {}
@@ -931,6 +1005,7 @@ def apply_ports(root):
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             results[service] = {'state': 'failed'}
     write_status(status_path, {'request': rid, 'results': results, 'at': int(time.time())})
+    firewall_report(root, force=True)
 
 
 def confirm_snolc_port(root):

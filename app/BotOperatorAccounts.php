@@ -65,7 +65,9 @@ trait BotOperatorAccounts
         $actions=$kind==='device'?['deliver']:['rename','extend','quota','pause','resume','revoke','replace','deliver'];
         $recipient=AdminAccess::id($policy['recipients'][$target]??$pac['operator_places'][$target]['recipient']??null);
         if ($recipient===null || ($kind==='device' && AdminAccess::id($u['owner']??null)!==$recipient)) $actions=array_values(array_diff($actions,['deliver','replace']));
-        $summary=($enabled?$this->t('Включён', 'Enabled'):$this->t('Выключен', 'Disabled')).$this->t("\nСрок: ", "\nExpiry: ").($expires?gmdate('Y-m-d H:i',$expires).' UTC':$this->t('без срока', 'no expiry')).$this->t("\nКвота: ", "\nQuota: ").($quota?$this->getBytes($quota):$this->t('без лимита', 'unlimited'));
+        $status = $expires && $expires <= time() ? $this->t('Срок истёк', 'Expired')
+            : ($enabled?$this->t('Включён', 'Enabled'):$this->t('Выключен', 'Disabled'));
+        $summary=$status.$this->t("\nСрок: ", "\nExpiry: ").($expires?gmdate('Y-m-d H:i',$expires).' UTC':$this->t('без срока', 'no expiry')).$this->t("\nКвота: ", "\nQuota: ").($quota?$this->getBytes($quota):$this->t('без лимита', 'unlimited'));
         return compact('kind','id','name','expires','quota','enabled','group','actions','recipient','summary') + ['index'=>$index??null,'fingerprint'=>hash('sha256',serialize([$u,$group,$recipient]))];
     }
 
@@ -162,7 +164,8 @@ trait BotOperatorAccounts
         };
         if ($action === 'replace') $this->applyHwidMoves([[$hwidFrom, self::hwidUid($u)]], $apply);
         else $apply();
-        if ($action === 'rename') $this->adguardXrayClients();
+        if ($action === 'replace') $this->syncAdguardIdentities([[$hwidFrom, self::hwidUid($u)]]);
+        elseif (in_array($action, ['rename', 'pause', 'resume'], true)) $this->adguardXrayClients();
     }
 
     private function operatorSwitchXray(array &$user, bool $enable, string $source, int $index): void
@@ -243,6 +246,7 @@ trait BotOperatorAccounts
                     if(($pac['transport']??'')==='trojan-grpc')$u['password']=bin2hex(random_bytes(16));
                     $x['inbounds'][0]['settings']['clients'][]=$u;
                     if($this->restartXray($x)===false)throw new RuntimeException('Client setup unconfirmed');
+                    $this->adguardXrayClients();
                 }
             }
         } catch(Throwable $error) {
@@ -399,6 +403,13 @@ trait BotOperatorAccounts
             $clients = $this->uniqueGroupXrayClients($this->getXray()['inbounds'][0]['settings']['clients'] ?? []);
             $user = $clients[$id][1] ?? null;
             if (!$user || !empty($user['off']) || empty($user['subtoken']) || (!empty($user['time']) && $user['time'] <= time())) throw new DomainException('Inactive profile');
+            $pac = $this->getPacConf();
+            if (!$this->operatorRouteAllowed($user, $pac, $user['operator_route'] ?? '')) throw new DomainException('Profile route unavailable');
+            if ($this->subscriptionDeviceLimit($user, $pac)) {
+                // This page offers only supported, encrypted imports or the
+                // key setup instructions. A normal t=s link cannot be used.
+                return $base . '/sub?id=' . rawurlencode($user['subtoken']);
+            }
             $query = ['t'=>'s', 's'=>$user['subtoken']];
             if (!empty($user['operator_route'])) $query['relay'] = $user['operator_route'];
             return $base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);

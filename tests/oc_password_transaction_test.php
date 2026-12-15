@@ -47,6 +47,16 @@ try {
     $raw = 'synthetic-user:*:' . crypt($old, '$6$synthetic$') . "\n";
     $seed = static function () use ($bot, $initial, $passwordFile, $raw) { $bot->setPacConf($initial); file_put_contents($passwordFile, $raw); };
     $seed();
+    $bot->setPacConf(['ocserv_users' => $initial['ocserv_users'] + ['second' => $next]]);
+    file_put_contents($passwordFile, str_replace('synthetic-user:', 'second:', $raw), FILE_APPEND);
+    $assert(count($bot->recover()) === 2, 'a stale list cannot prune a new account');
+    unlink($passwordFile);
+    try { $bot->recover(); $assert(false, 'a missing passwd file is not an empty database'); }
+    catch (RuntimeException) {}
+    $assert(count($bot->getPacConf()['ocserv_users']) === 2, 'failed read preserves both accounts');
+    file_put_contents($passwordFile, '');
+    $assert($bot->recover() === [], 'verified empty database is accepted');
+    $seed();
     $before = $bot->getPacConf();
     $assert(!$bot->changeExisting('removed-fixture', $next), 'a user removed before the write lock is never re-created');
     $assert(file_get_contents($passwordFile) === $raw && $bot->getPacConf() === $before, 'stale target preserves both files');

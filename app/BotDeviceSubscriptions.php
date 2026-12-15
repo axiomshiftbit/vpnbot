@@ -172,6 +172,11 @@ trait BotDeviceSubscriptions
         return $code >= 400 && $code < 500 ? false : null;
     }
 
+    private static function deviceInvitationExpired(array $place): bool
+    {
+        return in_array($place['state'], ['invited','pending'], true) && $place['expires'] <= time();
+    }
+
     private function devicePage(array $devices, int $page, int $size, string $command): array
     {
         $pages = max(1, (int) ceil(count($devices) / $size));
@@ -198,7 +203,8 @@ trait BotDeviceSubscriptions
         foreach ($places as $slot => $d) {
             $route = $d['relay'] === '' ? $this->t('основной сервер', 'main server') : self::esc($d['relay']);
             $who = '<code>' . self::esc($d['owner']) . '</code>' . (($label = $this->deviceOwnerLabel($d)) !== $d['owner'] ? ' ' . self::esc($label) : '');
-            $lines[] = '• ' . $who . ' · ' . self::esc($d['name']) . ' · ' . $route . ' · ' . ($states[$d['state']] ?? self::esc($d['state']));
+            $status = self::deviceInvitationExpired($d) ? $this->t('Срок приглашения истёк', 'Invitation expired') : ($states[$d['state']] ?? self::esc($d['state']));
+            $lines[] = '• ' . $who . ' · ' . self::esc($d['name']) . ' · ' . $route . ' · ' . $status;
             $buttons[] = [['text' => $this->t('Удалить место · ', 'Remove place · ') . $d['name'] . ' · ' . $this->deviceOwnerLabel($d), 'callback_data' => "dev:x:$slot:a$page"]];
         }
         if (count($lines) === 2) $lines[] = $this->t('Мест пока нет.', 'No places yet.');
@@ -702,6 +708,7 @@ trait BotDeviceSubscriptions
             unset($d['expires'], $d['fingerprint'], $d['notice_id']);
             $x['vpnbot_devices'][$slot] = $approve ? $d : self::deviceIdle($d);
             $this->saveXray($x);
+            if ($index !== null) $this->adguardXrayClients();
             return true;
         });
         if ($changed) $this->dismissDeviceNotice($place);
@@ -910,17 +917,19 @@ trait BotDeviceSubscriptions
             $name = self::esc($d['name']);
             $route = $d['relay'] === '' ? $this->t('основной сервер', 'main server') : self::esc($d['relay']);
             $lines[] = "\n<b>$name</b> · $route";
-            $expired = in_array($d['state'], ['invited','pending'], true) && $d['expires'] <= time();
+            $expired = self::deviceInvitationExpired($d);
+            if ($expired) $lines[] = $this->t('Срок приглашения истёк', 'Invitation expired');
             $paused = !$expired && isset($d['kind']) && !$this->deviceKindAllowed($d['kind'], $pac);
             if ($paused) $lines[] = $this->t('Выдача приостановлена. При обязательном HWID доступны Happ и Prizrak-Box.', 'Downloads are paused. Mandatory HWID supports Happ and Prizrak-Box.');
             if ($d['state'] === 'idle' || $expired) {
                 $lines[] = $this->t('Выберите приложение. Доступ появится после вашего подтверждения.', 'Choose the app. Access starts after your approval.');
-                $buttons[] = [['text' => 'Prizrak-Box · HWID + age', 'callback_data' => 'dev:p:' . $slot]];
-                $buttons[] = [['text' => 'Happ · crypt4', 'callback_data' => 'dev:h:' . $slot],
-                    ['text' => 'Happ · Xray JSON', 'callback_data' => 'dev:j:' . $slot]];
+                $label = ' · ' . $d['name'];
+                $buttons[] = [['text' => 'Prizrak-Box · HWID + age' . $label, 'callback_data' => 'dev:p:' . $slot]];
+                $buttons[] = [['text' => 'Happ · crypt4' . $label, 'callback_data' => 'dev:h:' . $slot],
+                    ['text' => 'Happ · Xray JSON' . $label, 'callback_data' => 'dev:j:' . $slot]];
                 // Mandatory HWID offers only encrypted profiles.
-                if (empty($pac['hwid_limit_enabled'])) $buttons[] = [['text' => 'MiHomo · age', 'callback_data' => 'dev:m:' . $slot],
-                    ['text' => $this->t('Другой клиент с HWID', 'Other HWID client'), 'callback_data' => 'dev:g:' . $slot]];
+                if (empty($pac['hwid_limit_enabled'])) $buttons[] = [['text' => 'MiHomo · age' . $label, 'callback_data' => 'dev:m:' . $slot],
+                    ['text' => $this->t('Другой клиент с HWID', 'Other HWID client') . $label, 'callback_data' => 'dev:g:' . $slot]];
             } elseif ($d['state'] === 'invited') {
                 if (!$paused) {
                     $lines[] = $this->t('Включите отправку HWID и импортируйте подписку. Затем откройте /devices.', 'Enable HWID in the app and import the subscription. Then open /devices.');
@@ -1117,7 +1126,8 @@ trait BotDeviceSubscriptions
             } elseif (preg_match('~^/(deviceage|deviceprizrak)(?: |$)~D', $cmd, $m)) {
                 $args = explode(' ', $cmd, 3);
                 $slot = preg_match('~^[a-f0-9]{16}$~D', $args[1] ?? '') ? $args[1] : $this->t('НОМЕР_МЕСТА', 'PLACE_NUMBER');
-                $this->deviceView($owner, $this->publicAgeKeyHint() . "\n" . $this->publicAgeKeyCommand($m[1], $slot));
+                $back = preg_match('~^[a-f0-9]{16}$~D',$slot) ? 'dev:place:'.$slot : 'dev:list';
+                $this->deviceView($owner, $this->publicAgeKeyHint() . "\n" . $this->publicAgeKeyCommand($m[1], $slot), [$this->deviceBack($back)]);
                 return true;
             } elseif (preg_match('~^dev:l:([a-f0-9]{16}):([a-f0-9]{16})$~D', $cmd, $m)) {
                 $link = $this->refreshDeviceLink($m[1], $m[2]);
@@ -1160,7 +1170,11 @@ trait BotDeviceSubscriptions
                 'Encrypted HWID profile required' => $this->t('Включён обязательный HWID: выберите Happ или Prizrak-Box.', 'Mandatory HWID is enabled: choose Happ or Prizrak-Box.'),
                 $this->t('Для регистрации устройств нужен HTTPS.', 'Device registration requires HTTPS.') => $this->t('Для регистрации устройств нужен HTTPS-сертификат бота.', 'Device registration requires the bot’s HTTPS certificate.'),
             ];
-            $this->deviceView($owner, $known[$error->getMessage()] ?? $this->t('Действие не подтверждено. Проверьте HTTPS, публичный ключ, имя релея и текущее состояние в /devices.', 'Action unconfirmed. Check HTTPS, public recipient, relay name and current state in /devices.'), [$this->deviceBack($this->admin && str_starts_with($cmd, 'dev:x:') ? '/deviceAdmin' : 'dev:list')]);
+            $back = $this->admin && str_starts_with($cmd, 'dev:x:') ? '/deviceAdmin' : 'dev:list';
+            if (preg_match('~^(?:/device(?:age|prizrak|hwid) |dev:[a-z]:)([a-f0-9]{16})(?:[ :]|$)~D',$cmd,$place) && $back === 'dev:list') {
+                $back = 'dev:place:'.$place[1];
+            }
+            $this->deviceView($owner, $known[$error->getMessage()] ?? $this->t('Действие не подтверждено. Проверьте HTTPS, публичный ключ, имя релея и текущее состояние в /devices.', 'Action unconfirmed. Check HTTPS, public recipient, relay name and current state in /devices.'), [$this->deviceBack($back)]);
         }
         return true;
     }

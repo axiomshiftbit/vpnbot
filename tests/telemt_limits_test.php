@@ -171,6 +171,9 @@ try {
     $old = new TelemtLimitsBot($root . '/old', $i); $old->version = '3.5.14';
     $old->conf = $b->conf; $old->telemtQuotaWrite($b->telemtQuotaRead($b->conf));
     $check(!str_contains($old->telemtToml(), 'user_quota_periods'), 'Старое ядро не получает неизвестную таблицу');
+    $old->telemtUserLimits('alice');
+    $check(str_contains($old->screen['text'], $old->i18n('telemt limits period need core'))
+        && !str_contains($old->screen['text'], $old->i18n('telemt limits period monthly')), 'При откате ядра недоступный период отмечен в карточке');
     $reject(fn() => $old->telemtChangeLimit('alice', 'period', 'daily', $fp), 'Старое ядро: период не включается');
     $check($old->conf['telemt_user_limits']['alice']['period'] === 'monthly', 'Отказ не меняет PAC');
     unlink($old->telemtQuotaPath()); rmdir($root . '/old');
@@ -221,6 +224,13 @@ try {
     $backup['telemt_quota']['users']['alice']['used_bytes'] = 123;
     $b->telemtQuotaRestore($backup['telemt_quota'], $backup['pac']);
     $check($b->telemtQuotaRead($b->conf)['users']['alice']['used_bytes'] === 123,'Восстановленный расход не затирается старым процессом');
+    foreach (json_decode(file_get_contents(__DIR__ . '/telemt_period_cases.json'), true) as [$extra, $valid]) {
+        $candidate = $backup['telemt_quota'];
+        $candidate['users']['alice'] = $extra + ['used_bytes' => 123, 'last_reset_epoch_secs' => 1];
+        try { $b->telemtValidateQuotaState($candidate, $backup['pac']); $accepted = true; }
+        catch (RuntimeException) { $accepted = false; }
+        $check($accepted === $valid, 'Совместимость календаря с помощником TeleMT');
+    }
     $missing = $backup['telemt_quota']; unset($missing['users']['alice']);
     $reject(fn()=>$b->telemtQuotaRestore($missing,$backup['pac']),'Неполная копия отклонена');
     $check($b->telemtQuotaRead($b->conf)['users']['alice']['used_bytes'] === 123,'Отказ копии сохраняет расход');

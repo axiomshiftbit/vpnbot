@@ -385,7 +385,7 @@ class Panel
                 return $this->diag();
 
             case 'dismiss':
-                return $this->dismiss();
+                return $this->serial(fn () => $this->dismiss());
 
             case 'click':
                 return $this->serial(fn () => $this->click());
@@ -400,9 +400,10 @@ class Panel
                 return $this->file();
 
             case 'reset':
-                $this->store->reset();
-
-                return $this->json(['ok' => true]);
+                return $this->serial(function () {
+                    $this->store->reset();
+                    return $this->json(['ok' => true]);
+                });
         }
 
         http_response_code(404);
@@ -624,6 +625,8 @@ class Panel
         ['ru' => '"от "', 'en' => '"as "'],
         ['ru' => '"сессия: "', 'en' => '"session: "'],
         ['ru' => '"очистить ленту панели? (на настройках бота не сказывается)"', 'en' => '"clear the panel feed? (bot settings are not affected)"'],
+        ['ru' => '"Выход не подтверждён. Повторите выход."', 'en' => '"Sign-out not confirmed. Please try signing out again."'],
+        ['ru' => '"Сеанс уже истёк."', 'en' => '"Session already expired."'],
         ['ru' => '"скопировано"', 'en' => '"copied"'],
         ['ru' => '"действовать как "', 'en' => '"act as "'],
         ['ru' => '"слишком много попыток, подождите"', 'en' => '"too many attempts, please wait"'],
@@ -691,6 +694,7 @@ class Panel
         $since = (int) ($_GET['since'] ?? 0);
         $s     = $this->store->since($since);
         foreach ($s['messages'] as &$m) {
+            if (!empty($m['deleted'])) continue;
             $m['html'] = self::renderText((string) ($m['text'] ?? ''));
             foreach ($m['buttons'] ?? [] as $ri => $row) {
                 foreach ($row as $bi => $b) {
@@ -912,13 +916,13 @@ class Panel
     private function tload()
     {
         $ty = (is_string($_POST['ty'] ?? null) && preg_match('~^\w+$~', $_POST['ty'])) ? $_POST['ty'] : '';
-        if ('' === $ty) {
+        if (!in_array($ty, ['sing','v2ray','clash'], true)) {
             return $this->json(['status' => false]);
         }
         $te = is_string($_POST['te'] ?? null) ? $_POST['te'] : '';
         $t  = '' !== $te
-            ? ($this->bot->getPacConf()["{$ty}templates"][$te] ?? null)
-            : json_decode((string) @file_get_contents("/config/$ty.json"), true);
+            ? Bot::templateForExport($this->bot->getPacConf(),$ty,$te)
+            : json_decode((string) @file_get_contents("/config/$ty.json"));
 
         return $this->json([
             'status' => (bool) $t,
@@ -1095,17 +1099,18 @@ class Panel
         // Имя в хранилище работает как file_id: обработчики импорта берут
         // содержимое через getFile() + Bot::$file, который в панель-режиме
         // указывает в ту же папку.
-        try { $id = $this->store->storeFile($body, $name); }
-        catch (PanelStoreWriteException $error) {
+        try {
+            return $this->store->withUpload($body,$name,function ($id) use ($name) {
+                $caption = (string) ($_POST['caption'] ?? '');
+                return $this->dispatch($this->userMessage([
+                    'document' => ['file_id' => $id, 'file_name' => $name],
+                    'caption'  => $caption,
+                    'text'     => '',
+                ], (int) ($_POST['reply_to'] ?? 0), '📎 ' . $name . ($caption ? " ($caption)" : '')));
+            });
+        } catch (PanelStoreWriteException $error) {
             return $this->json(['ok' => false, 'error' => 'storage unavailable'], 500);
         }
-        $caption = (string) ($_POST['caption'] ?? '');
-
-        return $this->dispatch($this->userMessage([
-            'document' => ['file_id' => $id, 'file_name' => $name],
-            'caption'  => $caption,
-            'text'     => '',
-        ], (int) ($_POST['reply_to'] ?? 0), '📎 ' . $name . ($caption ? " ($caption)" : '')));
     }
 
     /** Реальный потолок загрузки: меньшее из наших 20 МиБ и лимитов php.ini. */

@@ -146,6 +146,10 @@ trait BotProtocolSubscriptions
             $store->change(static function (&$state) use ($source) {
                 $changed = false;
                 foreach ($state['users'] as &$user) if (isset($user['xray_source']) && ($source === null || $source === $user['xray_source'])) {
+                    // A stopped module has no supervisor to rotate its counters.
+                    // Tie the requested reset to an existing, known ledger row.
+                    if (!$state['enabled']) $user['offline_reset_from'] ??= $user['reset'];
+                    else unset($user['offline_reset_from']);
                     $user['reset'] = bin2hex(random_bytes(8)); $changed = true;
                 }
                 return $changed;

@@ -37,8 +37,15 @@ foreach (['ru', 'en'] as $language) {
         $bot = new ManagedPeerFixture(); $bot->managedNodePeerAction($id, $key, $action);
         $check(!$bot->requests, 'peer mutation waits for button confirmation');
         $bot->managedNodePeerAction($id, $key, $action, true);
-        $peers = end($bot->requests)['request']['value'];
-        $check(match ($action) { 'off' => !$peers[0]['enabled'], 'on' => $peers[0]['enabled'], 'rotate' => $peers[0]['id'] !== $uuid, 'delete' => $peers === [] }, 'peer operation submitted correctly');
+        $request = end($bot->requests)['request'];
+        if ($action === 'rotate') {
+            $check($request['operation'] === 'rotate' && $request['value'] === $uuid && $request['generation'] === str_repeat('b',32),
+                'rotate the specific peer without submitting a new list that could activate a paused channel');
+            $check(($bot->pacState['managed_nodes'][$id]['job']['subject'] ?? '') === 'peer', 'job history omits peer credential');
+            continue;
+        }
+        $peers = $request['value'];
+        $check(match ($action) { 'off' => !$peers[0]['enabled'], 'on' => $peers[0]['enabled'], 'delete' => $peers === [] }, 'peer operation submitted correctly');
     }
     foreach (['link', 'json', 'sub'] as $format) {
         $bot = new ManagedPeerFixture(); $bot->managedNodePeerExport($id, $key, $format);

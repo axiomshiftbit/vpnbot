@@ -2,14 +2,7 @@
 
 // Отбор образов для cleanDocker().
 //
-// Проверка была прибита к литералу «^mercurykd/vpnbot» и после перехода на
-// ghcr.io/axiomshiftbit/vpnbot-* (aca3ea2) не совпадала ни с чем. Массив совпадений
-// оставался неинициализированным, array_diff(null, …) выбрасывал TypeError, и
-// service.php умирал на 26-й строке: dnsttStart, restartHysteria, restartTt,
-// setUpstreamDomain/Naive/Ocserv, syncOcservCamouflage и xrayUpdateRules не
-// выполнялись ни при одном старте контейнера — молча, фатал уходил только в
-// php_error. Тест фиксирует, что отбор переживает смену реестра и владельца
-// и при этом не цепляет чужие образы.
+// Автоматическая очистка ограничена полными ссылками выпуска этой установки.
 
 require_once __DIR__ . '/../app/bot.php';
 
@@ -24,16 +17,11 @@ function t(bool $cond, string $msg): void
     }
 }
 
-// Наши образы — во всех вариантах именования, что были в истории проекта.
+// Только полные имена управляемых пакетов.
 $ours = [
     'ghcr.io/axiomshiftbit/vpnbot-php:latest',   // текущий боевой (aca3ea2)
     'ghcr.io/axiomshiftbit/vpnbot-xr:dev',
     'ghcr.io/axiomshiftbit/vpnbot-wg:2.30',
-    'mercurykd/vpnbot:latest',             // апстрим, до миграции
-    'mercurykd/vpnbot-ng:latest',
-    'vpnbot-php:latest',                   // локальная сборка без реестра
-    'vpnbot',
-    'registry.example.com:5000/team/vpnbot-ss:1.0',
 ];
 foreach ($ours as $name) {
     t(Bot::isVpnbotImage($name), "должен опознаваться как наш: $name");
@@ -42,6 +30,15 @@ foreach ($ours as $name) {
 // Чужие образы трогать нельзя: cleanDocker удаляет всё, что опознал и что не
 // занято контейнером. Особенно важен «myvpnbot» — без якоря (^|/) он бы попал.
 $others = [
+    'mercurykd/vpnbot:latest',             // апстрим, до миграции
+    'mercurykd/vpnbot-ng:latest',
+    'vpnbot-php:latest',                   // локальная сборка без реестра
+    'vpnbot',
+    'registry.example.com:5000/team/vpnbot-ss:1.0',
+    'example.invalid/team/vpnbot-reporting:stable',
+    'example.invalid/vpnbot/analytics:stable',
+    'ghcr.io/axiomshiftbit/vpnbot-reporting:stable',
+    'ghcr.io/axiomshiftbit/vpnbot-php/foo:stable',
     'someone/myvpnbot:latest',
     'myvpnbot',
     'notvpnbot-php',
@@ -79,39 +76,46 @@ t(strpos($src, "public const DOCKER_PROXY = 'http://dockerproxy:2375'") !== fals
     'dockerApi() ходит в брокер по HTTP');
 
 // Allowlist: ровно те пять эндпоинтов, что зовёт cleanDocker(), и ровно теми
-// методами. Регрессия «добавили location без limit_except» открывает демон.
-$allow = [
-    'location = /images/json'                 => 'GET',
-    'location = /containers/json'             => 'GET',
-    'location = /images/prune'                => 'POST',
-    'location = /build/prune'                 => 'POST',
-    'location ~ "^/images/[A-Za-z0-9:_.@-]+$"' => 'DELETE',
-];
-foreach ($allow as $loc => $method) {
-    $re = '~' . preg_quote($loc, '~') . '\s*\{\s*limit_except ' . $method . ' \{ deny all; \}~';
-    t((bool) preg_match($re, $conf), "брокер: $loc разрешён только методом $method");
-}
-t(substr_count($conf, 'location ') === count($allow) + 1,
-    'в конфиге брокера нет локаций сверх allowlist (плюс catch-all)');
-t((bool) preg_match('~location / \{\s*deny all;~', $conf),
-    'всё остальное Docker API закрыто catch-all');
-t(strpos($conf, 'allow 10.10.0.7;') !== false && strpos($conf, 'allow 10.10.0.15;') !== false,
-    'до брокера допущены только php и service');
-// Конфиг nginx локально не проверить (бинаря нет), но незакрытая скобка —
-// самая вероятная опечатка, а ценой ей будет неподнявшийся контейнер.
-t(substr_count($conf, '{') === substr_count($conf, '}'), 'скобки в конфиге брокера сбалансированы');
+// методами, которые были нужны до ограничения очистки. Для двух прежних
+// глобальных операций проверяем полный запрет, для остальных — точный метод.
+function checkProxyAllowlist(string $conf, string $src): void
+{
+    foreach (['/images/prune', '/build/prune'] as $blocked) {
+        t(!str_contains($conf, $blocked) && !str_contains($src, $blocked), "Глобальная очистка $blocked недоступна");
+    }
+    t(Bot::DOCKER_PROXY === 'http://dockerproxy:2375' && str_contains($src, 'CURLOPT_URL => self::DOCKER_PROXY . $url'),
+        'dockerApi() использует адрес брокера для запроса по HTTP');
+    $allow = [
+        'location = /images/json'                 => 'GET',
+        'location = /containers/json'             => 'GET',
+        'location ~ "^/images/sha256:[a-f0-9]{64}$"' => 'DELETE',
+    ];
+    foreach ($allow as $loc => $method) {
+        $re = '~' . preg_quote($loc, '~') . '\s*\{\s*limit_except ' . $method . ' \{ deny all; \}~';
+        t((bool) preg_match($re, $conf), "брокер: $loc разрешён только методом $method");
+    }
+    t(substr_count($conf, 'location ') === count($allow) + 1,
+        'в конфиге брокера нет локаций сверх allowlist (плюс catch-all)');
+    t((bool) preg_match('~location / \{\s*deny all;~', $conf),
+        'всё остальное Docker API закрыто catch-all');
+    t(strpos($conf, 'allow 10.10.0.7;') !== false && strpos($conf, 'allow 10.10.0.15;') !== false,
+        'до брокера допущены только php и service');
+    // Конфиг nginx локально не проверить (бинаря нет), но незакрытая скобка —
+    // самая вероятная опечатка, а ценой ей будет неподнявшийся контейнер.
+    t(substr_count($conf, '{') === substr_count($conf, '}'), 'скобки в конфиге брокера сбалансированы');
 
-// cleanDocker() не должен звать ничего сверх allowlist: новый вызов мимо
-// списка молча вернул бы 403 и «очистка» перестала бы чистить.
-preg_match_all('~dockerApi\(\s*"([^"$]*)~', $src, $m1);
-preg_match_all("~dockerApi\(\s*'([^']*)~", $src, $m2);
-$called = array_unique(array_merge($m1[1], $m2[1]));
-foreach ($called as $path) {
-    $ok = in_array($path, ['/images/json', '/containers/json?all=1', '/images/prune', '/build/prune'], true)
-        || str_starts_with($path, '/images/');
-    t($ok, "вызов dockerApi('$path') должен быть в allowlist брокера");
+    // cleanDocker() не должен звать ничего сверх allowlist: новый вызов мимо
+    // списка молча вернул бы 403 и «очистка» перестала бы чистить.
+    preg_match_all('~dockerApi\(\s*"([^"$]*)~', $src, $m1);
+    preg_match_all("~dockerApi\(\s*'([^']*)~", $src, $m2);
+    $called = array_unique(array_merge($m1[1], $m2[1]));
+    foreach ($called as $path) {
+        $ok = in_array($path, ['/images/json', '/containers/json?all=1'], true)
+            || str_starts_with($path, '/images/');
+        t($ok, "вызов dockerApi('$path') должен быть в allowlist брокера");
+    }
 }
-
+checkProxyAllowlist($conf, $src);
 
 // Реальная очистка с Docker API на границе: активный/предыдущий/подготовленный
 // комплект должен пережить отключение всех использующих его контейнеров.
@@ -131,6 +135,7 @@ class CleanDockerFixture extends Bot
 $dir = sys_get_temp_dir() . '/vpnbot-clean-' . bin2hex(random_bytes(6));
 mkdir($dir, 0700);
 $b = (new ReflectionClass(CleanDockerFixture::class))->newInstanceWithoutConstructor();
+$id = static fn(string $name) => 'sha256:' . hash('sha256', $name);
 $b->update = $dir . '/json';
 $names = ['ng','php','wg','ad','telemt','xr','oc','np','ss','dnstt','ovpn','ipsec','tt','hysteria','protocol','mieru','snolc','masque','turn','call'];
 // Образов, которых не было в прежних выпусках (17 образов в комплекте).
@@ -143,14 +148,19 @@ try {
         foreach ($file === 'image-bundle.previous.json' ? array_diff($names, $absent) : $names as $name) {
             $ref = 'ghcr.io/axiomshiftbit/vpnbot-' . $name . '@' . $digest;
             $images[$name] = $ref;
-            $b->inventory[] = ['Id' => $name . $index, 'RepoTags' => null, 'RepoDigests' => [$ref]];
+            $b->inventory[] = ['Id' => $id($name . $index), 'RepoTags' => null, 'RepoDigests' => [$ref]];
         }
         file_put_contents($dir . '/' . $file, json_encode(['schema' => 1, 'images' => $images]));
     }
-    $b->inventory[] = ['Id' => 'obsolete', 'RepoTags' => ['ghcr.io/axiomshiftbit/vpnbot-wg:old']];
+    $retired = 'ghcr.io/axiomshiftbit/vpnbot-wg@sha256:' . str_repeat('4',64);
+    $b->inventory[] = ['Id' => $id('obsolete'), 'RepoTags' => ['ghcr.io/axiomshiftbit/vpnbot-wg:old'], 'RepoDigests' => [$retired]];
+    $b->inventory[] = ['Id' => $id('other'), 'RepoTags' => ['thirdparty/vpnbot/analytics:stable']];
+    $b->inventory[] = ['Id' => $id('mixed'), 'RepoTags' => ['thirdparty/team:stable'], 'RepoDigests' => [$retired]];
+    $b->inventory[] = ['Id' => $id('used'), 'RepoDigests' => [$retired]];
+    $b->inventory[] = ['Id' => $id('tagOnly'), 'RepoTags' => ['ghcr.io/axiomshiftbit/vpnbot-wg:local']];
     $b->inventory[] = ['Id' => 'running', 'RepoTags' => ['vpnbot-php:local']];
     $b->inventory[] = ['Id' => 'foreign', 'RepoTags' => ['alpine:3.24']];
-    $b->containers = [['ImageID' => 'running']];
+    $b->containers = [['ImageID' => 'running'], ['ImageID' => $id('used')]];
     $held = fopen($dir . '/image-bundle.lock', 'c');
     flock($held, LOCK_EX);
     $b->cleanDocker();
@@ -159,10 +169,10 @@ try {
     fclose($held);
     $b->cleanDocker();
     $deleted = array_values(array_filter($b->calls, static fn($x) => $x[1] === 'DELETE'));
-    $previous = array_map(static fn($name) => ['/images/' . $name . '1', 'DELETE'], array_values(array_diff($names, $absent)));
-    sort($deleted); $expected = array_merge([['/images/obsolete', 'DELETE']], $previous); sort($expected);
+    $previous = array_map(static fn($name) => ['/images/' . $id($name . '1'), 'DELETE'], array_values(array_diff($names, $absent)));
+    sort($deleted); $expected = array_merge([['/images/' . $id('obsolete'), 'DELETE']], $previous); sort($expected);
     t($deleted === $expected, 'сохраняются 40 digest активного и подготовленного комплектов, используемый и чужой образы; удаляются устаревший и 17 образов предыдущего комплекта');
-    t(!in_array(['/images/prune', 'POST'], $b->calls, true), 'глобальный prune не удаляет digest выключенных протоколов');
+    t(!array_filter($b->calls, static fn($call) => $call[1] === 'POST'), 'глобальный prune не удаляет digest выключенных протоколов');
     $tooMany = json_encode(['schema' => 1, 'images' => array_fill_keys(array_merge($names, ['extra']), 'ghcr.io/axiomshiftbit/vpnbot-x@sha256:' . str_repeat('9', 64))]);
     foreach (['{', '{"schema":1,"images":[]}', '{"schema":2,"images":{}}', $tooMany] as $broken) {
         file_put_contents($dir . '/image-bundle.pending.json', $broken);
@@ -178,7 +188,7 @@ try {
     $b->unavailable = false;
     $b->calls = [];
     $b->cleanDocker();
-    t(in_array(['/images/prune', 'POST'], $b->calls, true), 'прежняя очистка остаётся для установки без манифестов');
+    t(!array_filter($b->calls, static fn($call) => $call[1] !== 'GET'), 'без манифеста удаление запрещено');
 } finally {
     foreach (glob($dir . '/*') as $file) { unlink($file); }
     rmdir($dir);

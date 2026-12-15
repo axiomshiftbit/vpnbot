@@ -11,6 +11,29 @@ function routeCheck(bool $ok, string $case): void
 }
 
 $bot = new RoutesBehaviorBot();
+$bot->conf['includelist'] = ['old.example' => false, 'domain:two.example' => false];
+$bot->addExternalFilter('data://text/plain,domain:old.example%0Atwo.example%0Aadded.example');
+routeCheck($bot->conf['includelist'] === [
+    'added.example' => true, 'domain:two.example' => false, 'old.example' => false,
+], 'Внешний список включил локально выключенные записи');
+$pacFile = tempnam(sys_get_temp_dir(), 'old-lists-');
+try {
+    $reader = (new ReflectionClass(Bot::class))->newInstanceWithoutConstructor();
+    $reader->pac = $pacFile;
+    foreach ([false, '', null, []] as $empty) {
+        $copy = ['includelist' => $empty, 'blocklist' => $empty, 'tunprocess' => $empty];
+        $bot->conf = $bot->preserveBackupSettings($copy, []);
+        routeCheck($bot->conf['blocklist'] === [] && $bot->conf['tunprocess'] === [], 'Пустые списки при восстановлении');
+        $bot->addInclude('one.example', 'includelist');
+        $bot->addExternalFilter('data://text/plain,two.example');
+        routeCheck($reader->setPacConf($bot->conf) && count($reader->getPacConf()['includelist']) === 2, 'Повторная загрузка после редактирования');
+        file_put_contents($pacFile, json_encode($copy));
+        routeCheck($reader->getPacConf()['includelist'] === [], 'Старая уже установленная копия');
+    }
+} finally {
+    unlink($pacFile);
+}
+$bot = new RoutesBehaviorBot();
 $bot->addInclude("full: example.com, keyword: reddit\r\ndomain: vk.com regexp:^two  words{1,3}  end$", 'includelist');
 routeCheck(array_keys($bot->conf['includelist']) === [
     'domain:vk.com', 'full:example.com', 'keyword:reddit', 'regexp:^two  words{1,3}  end$',

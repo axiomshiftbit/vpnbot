@@ -11,6 +11,9 @@ function sslCheck(bool $ok, string $message): void {
     if (!$ok) throw new RuntimeException($message);
 }
 class SslLifecycleBot extends Bot {
+    public bool $ttActive = false;
+    public function protocolModuleEnabled(string $module): bool { return $module === 'tt'; }
+    public function getClientsTt() { return $this->ttActive ? [['username'=>'test']] : []; }
     public ?Closure $duringDownload = null;
     public array $reply = [];
     public array $messages = [];
@@ -26,7 +29,7 @@ class SslLifecycleBot extends Bot {
     }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->messages[] = $text; }
     public function menu($type = false, $arg = false, $return = false) {}
-    public function adguardSync() {} public function cloakNginx() {} public function restartTt() {} public function telemtWebSync(): void {}
+    public function adguardSync() {} public bool $reload = true; public function cloakNginx() {return $this->reload;} public function restartTt() {} public function telemtWebSync(): void {}
 }
 $root = sys_get_temp_dir() . '/ssl-lifecycle-' . bin2hex(random_bytes(6));
 mkdir("$root/certs", 0700, true);
@@ -79,6 +82,17 @@ try { $b->deleteSSL(true); } catch (RuntimeException $e) { $blocked = true; }
 sslCheck($blocked && file_get_contents("$root/certs/cert_public") === $oldCert && file_get_contents("$root/certs/cert_private") === $oldKey,
     'deletion waits for backup and leaves both files intact on lock timeout');
 flock($held, LOCK_UN); fclose($held);
+$b->ttActive = true;
+$failed = false;
+try { $b->deleteSSL(true); } catch (RuntimeException $e) { $failed = str_contains($e->getMessage(), 'TrustTunnel'); }
+sslCheck($failed && file_get_contents("$root/certs/cert_public") === $oldCert, 'active TrustTunnel requires the original certificate');
+$b->ttActive = false;
+$b->reload = false;
+$failed = false;
+try { $b->deleteSSL(true); } catch (RuntimeException $e) { $failed = true; }
+sslCheck($failed && file_get_contents("$root/certs/cert_public") === $oldCert && file_get_contents("$root/certs/cert_private") === $oldKey
+    && $b->getPacConf()['letsencrypt'] === 'letsencrypt', 'failed reload restores both files and mode');
+$b->reload = true;
 $b->deleteSSL(true);
 sslCheck(!is_file("$root/certs/cert_public") && !is_file("$root/certs/cert_private") && !isset($b->getPacConf()['letsencrypt']), 'deletion removes pair and SSL mode');
 $b->deleteSSL(true);

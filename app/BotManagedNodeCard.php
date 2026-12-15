@@ -167,8 +167,8 @@ trait BotManagedNodeCard
             $state = [];
             if (is_int($tcp) && $tcp > 0) $state[] = 'TCP ' . $tcp;
             if ($udp === true) $state[] = 'UDP WG/AWG';
-            // No TCP and an unreadable UDP table: a WireGuard/AmneziaWG peer may still be connected.
-            $partial = !$online && !$unknown && $udp === null;
+            // Idle is known only when both connection tables were readable.
+            $partial = !$online && !$unknown && (!is_int($tcp) || !is_bool($udp));
             if (!$online && !$unknown && !$partial) {
                 $idle[] = ($server['role'] === 'main' ? $this->t('основной бот ', 'main bot ') : '') . '<code>' . self::esc($server['address']) . '</code>';
                 continue;
@@ -177,7 +177,8 @@ trait BotManagedNodeCard
                 . ($server['role'] === 'main' ? $this->t('основной бот ', 'main bot ') : $this->t('VPN-сервер ', 'VPN server '))
                 . '<code>' . self::esc($server['address']) . '</code> — '
                 . ($unknown ? $this->t('нет данных', 'no data') : ($online ? implode(', ', $state)
-                    : ($partial ? $this->t('TCP-соединений нет; UDP: нет данных', 'no TCP connections; UDP: no data') : $this->t('нет соединений', 'no connections'))));
+                    : (is_int($tcp) ? $this->t('TCP-соединений нет; UDP: нет данных', 'no TCP connections; UDP: no data')
+                        : $this->t('TCP: нет данных, UDP-соединений нет', 'TCP: no data, no UDP connections'))));
         }
         if ($idle) $lines[] = '⚫ ' . $this->t('без соединений: ', 'no connections: ') . implode(', ', $idle);
         if (count($servers) > self::NODE_CARD_SERVERS) $lines[] = $this->t('…и ещё ', '…and ') . (count($servers) - self::NODE_CARD_SERVERS) . $this->t(' (список — в «Серверы для VPN»)', ' more (see VPN servers)');
@@ -327,8 +328,8 @@ trait BotManagedNodeCard
     {
         if (!isset($this->managedNodes()[$id])) return;
         if (!$this->managedNodePrivateChat()) { $this->managedNodeMaintenance($id, $this->managedNodePrivateOnly()); return; }
-        $this->exitPrompt($this->t('пришлите файл копии этой ноды (.json из «Скачать копию ноды»). Сохранённая копия останется прежней до успешного восстановления; ноду бот изменит только после вашего подтверждения. Сообщение с файлом будет удалено.',
-            'send this node’s snapshot file (.json from Download node snapshot). The saved snapshot stays as it is until the restore succeeds; the node changes only after you confirm. The message with the file is deleted.'), 'managedNodeImportFile', [$id]);
+        $this->exitPrompt($this->t('пришлите файл копии этой ноды (.json из «Скачать копию ноды»). Сохранённая копия останется прежней до успешного восстановления; ноду бот изменит только после вашего подтверждения. Бот попробует удалить сообщение с файлом.',
+            'send this node’s snapshot file (.json from Download node snapshot). The saved snapshot stays as it is until the restore succeeds; the node changes only after you confirm. The bot will try to delete the file message.'), 'managedNodeImportFile', [$id]);
     }
 
     // The file from Telegram; tests replace it.
@@ -363,6 +364,10 @@ trait BotManagedNodeCard
     public function managedNodeImportFile($text, $id): void
     {
         $id = (string) $id;
+        if (!empty($this->input['reply']) && !empty($this->input['file_id']) && !$this->replyMessageDeleted) {
+            $this->send($this->input['chat'], $this->t('⚠️ Удаление сообщения с копией не подтверждено. Удалите его вручную.',
+                '⚠️ Deleting the snapshot message was not confirmed. Delete it manually.'));
+        }
         if (!isset($this->managedNodes()[$id])) return;
         // A reply in a group is never read: its members could take the keys from the file.
         if (!$this->managedNodePrivateChat()) { $this->managedNodeMaintenance($id, $this->managedNodePrivateOnly()); return; }

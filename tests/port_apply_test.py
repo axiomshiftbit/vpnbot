@@ -57,6 +57,7 @@ class FakeDocker:
         raise AssertionError(arguments)
 
     def run(self, args, **kwargs):
+        if args[0] == 'nft': raise FileNotFoundError
         if args[:2] == ['docker', 'inspect']:
             service = args[-1].removeprefix('id-')
             bindings = {}
@@ -69,6 +70,18 @@ class FakeDocker:
 
 
 class PortApplyTests(unittest.TestCase):
+    def test_old_manual_dnat_is_reported_even_after_unpublish(self):
+        chain = [{'rule': {'expr': [
+            {'match': {'left': {'payload': {'protocol': 'tcp', 'field': 'dport'}}, 'op': '==', 'right': 9443}},
+            {'dnat': {'addr': '10.10.0.20', 'port': 443}}]}}]
+        extra = ['telemt', 'extra', 9443, 'tcp']
+        def check(port):
+            return modules.dnat_differences(chain, {'telemt': (['10.10.0.20'], {('', str(port), 443, 'tcp')})})
+        self.assertEqual(check(9443), [])
+        self.assertEqual(check(19443), [['telemt', 'missing', 19443, 'tcp'], extra])
+        self.assertEqual(modules.dnat_differences(chain, {}), [extra])
+
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

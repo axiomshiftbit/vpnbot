@@ -74,6 +74,7 @@ elif a[0]=='rm':pass
 elif a[0]=='compose':
  if 'config' in a:print(json.dumps({'services':{'php':{'image':'ghcr.io/axiomshiftbit/vpnbot-php:dev'}}}))
  elif 'pull' in a:raise SystemExit(1 if mode=='image-failure' else 0)
+ elif 'up' in a and mode=='start-failure':raise SystemExit(7)
  elif 'up' in a or 'down' in a:pass
  else:raise SystemExit(2)
 else:raise SystemExit(2)
@@ -111,6 +112,9 @@ else:raise SystemExit(2)
                 if not command.startswith('auto:'):
                     self.wait_for(lambda: self.events.stat().st_size > 0)
                 self.wait_for(lambda: not (self.root / 'update/pipe').read_text().strip())
+                if self.mode.read_text() == 'start-failure':
+                    self.assertNotEqual(process.wait(timeout=10), 0)
+                    self.assertEqual(int((self.root / 'update/start-result').read_text()), process.returncode)
                 time.sleep(.1)
             finally:
                 try: os.killpg(process.pid, signal.SIGTERM)
@@ -151,6 +155,31 @@ else:raise SystemExit(2)
         down = next(i for i, args in enumerate(events) if 'down' in args)
         self.assertLess(pull, down)
         self.assertTrue(any('up' in args and '--no-build' in args for args in events))
+
+    def test_cancelled_runtime_save_never_activates_manual_import(self):
+        ident = 'b' * 24
+        snapshot = self.root / ('update/json.manual-' + ident)
+        snapshot.write_text('{}')
+        (self.root / 'scripts/preserve_update_state.sh').unlink()
+        events = self.run_update('manual:' + ident)
+        self.assertTrue(any('down' in args for args in events))
+        self.assertFalse(snapshot.exists())
+        self.assertFalse((self.root / 'update/json').exists())
+
+    def test_failed_start_records_nonzero_status(self):
+        self.mode.write_text('start-failure')
+        events = self.run_update()
+        self.assertTrue(any('up' in args for args in events))
+
+    def test_cancelled_manual_snapshot_cannot_be_reused(self):
+        self.mode.write_text('registry-failure')
+        ident = 'f' * 24
+        snapshot = self.root / ('update/json.manual-' + ident)
+        snapshot.write_text('{}')
+        events = self.run_update('manual:' + ident)
+        self.assertFalse(any('down' in args for args in events))
+        self.assertFalse(snapshot.exists())
+        self.assertFalse((self.root / 'update/json').exists())
 
     def test_failed_download_keeps_working_services_and_source(self):
         for mode, command in (('registry-failure', '1'), ('image-failure', '1'), ('image-failure', '2')):

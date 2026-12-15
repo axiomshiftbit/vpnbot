@@ -27,9 +27,11 @@ trait BotServiceDiagnostics
         $store = $this->accessStore($scope); $state = $store->read(); $status = $store->status();
         $name = $scope === 'hy' ? 'Hysteria' : ManagedProtocol::NAMES[$scope];
         $lines = [$name . $this->t(' → Диагностика', ' → Diagnostics')];
-        $fresh = ($status['time'] ?? 0) >= time() - 15;
+        $fresh = self::hyStatusFresh($status);
+        $applied = $fresh && ($status['revision'] ?? null) === $state['revision'] && !empty($status['running']) && empty($status['error']);
+        if ($scope === 'hy') $applied = $applied && self::hyStatusApplied($status, (string) @hash_file('sha256', $this->hysteriaConf));
         $lines[] = $this->t('Состояние: ', 'State: ') . (!$fresh ? $this->t('нет свежего ответа контроллера', 'no fresh answer from the controller') : (!empty($status['running']) ? $this->t('работает', 'running') : $this->t('остановлен', 'stopped')));
-        $lines[] = $this->t('Применение настроек: ', 'Applying settings: ') . (($status['revision'] ?? null) === $state['revision'] ? $this->t('завершено', 'done') : $this->t('ожидается', 'pending'));
+        $lines[] = $this->t('Применение настроек: ', 'Applying settings: ') . ($applied ? $this->t('завершено', 'done') : $this->t('ожидается', 'pending'));
         $lines[] = $this->t('Ошибка: ', 'Error: ') . self::serviceErrorText((string) ($status['error'] ?? ''));
         foreach (['last_validation' => $this->t('Последняя успешная проверка', 'Last successful check'), 'last_success' => $this->t('Последнее успешное применение', 'Last successful apply')] as $field => $label) {
             $lines[] = $label . ' (UTC): ' . (!empty($status[$field]) ? gmdate('Y-m-d H:i:s', $status[$field]) : $this->t('ещё нет данных', 'no data yet'));

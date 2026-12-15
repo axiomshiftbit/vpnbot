@@ -161,6 +161,9 @@ final class ManagedProtocol
                 $state['settings']['ss_server_key'] = base64_encode(random_bytes(16));
             }
             if ($edit($state) === false) return $state;
+            if ($state['enabled']) {
+                foreach ($state['users'] as $id => $_) unset($state['users'][$id]['offline_reset_from']);
+            }
             $state['revision']++;
             $this->validate($state);
             $state['config'] = $this->serverConfig($state);
@@ -389,11 +392,43 @@ final class ManagedProtocol
         });
     }
 
+    public static function checkPendingRestore(string $root, array $pending): void
+    {
+        $path = $root . '/restore-applied.json';
+        if (!file_exists($path) && !is_link($path)) return;
+        $id = is_file($path) && !is_link($path) ? (self::readJson($path)['id'] ?? null) : null;
+        if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id) || $id === $pending['id']) {
+            throw new RuntimeException(Lang::t('Восстановленные счётчики утрачены', 'Restored counters are missing'));
+        }
+    }
+
     public function usage(): array
     {
         $file = $this->directory() . '/runtime/usage.json';
-        if (is_file($file)) return self::readJson($file);
         $state = $this->read();
+        if (is_file($file)) {
+            $usage = self::readJson($file);
+            if (!$state['enabled'] && array_column($state['users'], 'offline_reset_from')) {
+                $status = dirname($this->root) . '/protocol-services.status.json';
+                $host = is_file($status) ? self::readJson($status) : [];
+                // Require host acknowledgement of Docker stop/rm. Do not
+                // change the supervisor's ledger or grant unknown usage.
+                if (($host['settings'][$this->protocol] ?? null) === false
+                    && !isset($host['errors'][$this->protocol])
+                    && abs(time() - (int) ($host['checked_at'] ?? 0)) <= 90) {
+                    foreach ($state['users'] as $id => $user) {
+                        $row = $usage['users'][$id] ?? null;
+                        if (!isset($user['xray_source'], $user['offline_reset_from']) || !empty($user['enabled'])
+                            || ($row['reset'] ?? null) !== $user['offline_reset_from']
+                            || !is_int($row['upload'] ?? null) || $row['upload'] < 0
+                            || !is_int($row['download'] ?? null) || $row['download'] < 0) continue;
+                        $usage['users'][$id] = ['reset' => $user['reset'], 'upload' => 0, 'download' => 0];
+                    }
+                }
+            }
+            return $usage;
+        }
+        if (!empty($state['restore_usage'])) self::checkPendingRestore(dirname($file), $state['restore_usage']);
         if ($this->protocol !== 'snolc' && $state['users'] && empty($state['restore_usage'])) {
             throw new RuntimeException(Lang::t('Отсутствуют счётчики протокола; восстановите их из резервной копии',
                 'Protocol counters are missing; restore them from a backup'));
@@ -409,10 +444,12 @@ final class ManagedProtocol
         if (isset($state['restore_usage']) && ($usage['restored'] ?? '') !== $state['restore_usage']['id']) {
             // Выключенный supervisor ещё не перенёс восстановленные счётчики
             // в runtime. Повторный бэкап обязан сохранить именно их.
+            self::checkPendingRestore($this->directory() . '/runtime', $state['restore_usage']);
             $usage = $state['restore_usage'];
             unset($usage['id']);
         }
         unset($state['config'], $state['restore_usage']);
+        foreach ($state['users'] as $id => $_) unset($state['users'][$id]['offline_reset_from']);
         unset($usage['restored']);
         foreach (array_keys($usage['users'] ?? []) as $id) unset($usage['users'][$id]['last']);
         $snapshot = ['state' => $state, 'usage' => $usage];
@@ -456,6 +493,7 @@ final class ManagedProtocol
         $this->change(function (&$state) use ($snapshot) {
             $revision = $state['revision'];
             $state = $snapshot['state'];
+            foreach ($state['users'] as $id => $_) unset($state['users'][$id]['offline_reset_from']);
             unset($state['config'], $state['restore_usage']);
             $state['revision'] = $revision;
             // Only the supervisor writes usage; restore closes active sessions first.

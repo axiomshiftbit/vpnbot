@@ -12,6 +12,29 @@ $buttons=json_encode(end($b->screens)[1],JSON_UNESCAPED_UNICODE);
 $check(str_contains($buttons,'Обновить с ветки master'),'master branch label');
 $check(str_contains($buttons,'Создать копию ноды'),'explicit snapshot action');
 $check(str_contains($buttons,'Справка'),'maintenance help');
+foreach (['renew','renew_force'] as $operation) {
+    $b = new ManagedFixtureBot();
+    $b->pacState['managed_nodes']['aabbccdd']['job']['operation'] = $operation;
+    $b->remoteStatus['pending'] = null;
+    $b->remoteJob = ['state'=>'done','result'=>['certificate_result'=>'unchanged']];
+    $b->probePass = false;
+    $b->managedNodePoll('aabbccdd');
+    $check(!empty($b->managedNodes()['aabbccdd']['job']), 'brief traffic outage retries');
+    $b->pacState['managed_nodes']['aabbccdd']['job']['started'] -= 180;
+    $b->managedNodePoll('aabbccdd');
+    $n = $b->managedNodes()['aabbccdd'];
+    $check(!$n['job'] && $n['error'] === 'unchanged_traffic_unavailable' && empty($n['backup_stale']),
+        'unchanged certificate ends job and allows backup despite traffic warning');
+}
+$b = new ManagedFixtureBot();
+$b->pacState['managed_nodes']['aabbccdd']['job'] = null;
+$b->pacState['exits']['aabbccdd']['enabled'] = 0;
+try { $b->managedNodeSubmit('aabbccdd','rotate','controller'); } catch (RuntimeException $error) {}
+$check(!in_array('submit',$b->events,true) && !$b->pacState['exits']['aabbccdd']['enabled'], 'disabled route cannot confirm rotation, remains disabled');
+$b->managedNodeMenu('aabbccdd');
+$check(str_contains(end($b->screens)[0], 'Включите выход'), 'disabled route has a specific notice');
+$b->saveExitName('Renamed','aabbccdd');
+$check($b->pacState['managed_nodes']['aabbccdd']['name'] === 'Renamed' && $b->pacState['exits']['aabbccdd']['name'] === 'Renamed', 'exit and card names committed together');
 echo "PASS node maintenance feedback\n";
 
 foreach (['renewed','issued','mismatch','expired','failed'] as $case) {

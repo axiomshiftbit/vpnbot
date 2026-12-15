@@ -145,14 +145,78 @@ PAC;
 
 function start()
 {
-    global $bot, $source, $res, $load, $text;
+    global $bot, $text;
+    $conf = $bot->getPacConf();
+    $result = publishPacFiles(__DIR__ . '/zapretlists', $conf, generatePacFiles($conf));
+    if ($result) endScript($text);
+}
+
+// Генерация может идти долго. Блокируем pac.json только на время проверки снимка
+// и замены готового комплекта. Имена временных файлов с ".." запрещены в HTTP.
+function publishPacFiles(string $dir, array $conf, array $outputs): bool
+{
+    global $bot;
+    $names = ['mpac', 'pac', 'rpac', 'rmpac'];
+    $tmp = "$dir/..pac-" . bin2hex(random_bytes(12));
+    try {
+        foreach ($names as $name) {
+            if (isset($outputs[$name]) && file_put_contents("$tmp.$name", $outputs[$name]) !== strlen($outputs[$name])) {
+                throw new RuntimeException('PAC write failed');
+            }
+        }
+        $result = $bot->withLock('pac', function () use ($bot, $dir, $tmp, $names, $conf, $outputs) {
+            $current = $bot->getPacConf();
+            foreach (['includelist', 'reverselist', 'subzoneslist'] as $field) {
+                if (($current[$field] ?? []) !== ($conf[$field] ?? [])) return false;
+            }
+            clearstatcache();
+            $saved = $changed = [];
+            try {
+                foreach ($names as $name) {
+                    $path = "$dir/$name";
+                    if (is_link($path)) throw new RuntimeException('Unexpected PAC link');
+                    if (!file_exists($path)) continue;
+                    if (!is_file($path) || !link($path, "$tmp.old.$name")) throw new RuntimeException('PAC backup failed');
+                    $saved[$name] = true;
+                }
+                foreach ($names as $name) {
+                    $path = "$dir/$name";
+                    if (isset($outputs[$name])) {
+                        if (!rename("$tmp.$name", $path)) throw new RuntimeException('PAC publish failed');
+                    } elseif (isset($saved[$name])) {
+                        if (!unlink($path)) throw new RuntimeException('PAC removal failed');
+                    } else continue;
+                    $changed[] = $name;
+                }
+            } catch (Throwable $e) {
+                foreach ($changed as $name) {
+                    $path = "$dir/$name";
+                    if (isset($saved[$name])) {
+                        if (!rename("$tmp.old.$name", $path)) unset($saved[$name]); // сохранить резерв при сбое отката
+                    } else unlink($path);
+                }
+                throw $e;
+            } finally {
+                foreach ($saved as $name => $_) if (is_file("$tmp.old.$name")) unlink("$tmp.old.$name");
+            }
+            return true;
+        });
+        if ($result === null) throw new RuntimeException('PAC lock failed');
+        return $result;
+    } finally {
+        foreach ($names as $name) if (is_file("$tmp.$name")) unlink("$tmp.$name");
+    }
+}
+
+function generatePacFiles(array $conf): array
+{
+    global $bot, $load, $text;
+    $outputs = [];
 
     // $tail присваивается только внутри цикла ПРЯМОГО PAC. Если includelist
     // пуст, а reverselist нет, выполнение уходит в ветку «Empty domains», и
     // ниже, в reverse-ветке, чтение $tail давало «Undefined variable».
     $tail = '';
-
-    $conf = $bot->getPacConf();
 
     $zones = array_keys(array_filter($conf['subzoneslist'] ?? []));
     $exclude = $zones ? excludePattern($zones) : null;
@@ -163,13 +227,6 @@ function start()
     }
     if (empty($domains)) {
         $text = "Empty domains. Delete pac files";
-        // is_file: на первом запуске файлов ещё нет, и голый unlink() писал по
-        // два warning'а в лог.
-        foreach (['mpac', 'pac'] as $name) {
-            if (is_file($p = __DIR__ . "/zapretlists/$name")) {
-                unlink($p);
-            }
-        }
     } else {
         $domains = array_keys($domains);
 
@@ -193,38 +250,23 @@ function start()
             $pattern = pacAddRule($bot, $rules, $v, $exclude);
             if ($pattern !== null) $acl .= $pattern . "\n";
         }
-        $pac = pacScript($rules, false);
-        file_put_contents(__DIR__ . '/zapretlists/mpac', $acl);
-        file_put_contents(__DIR__ . '/zapretlists/pac', $pac);
+        $outputs['mpac'] = $acl;
+        $outputs['pac'] = pacScript($rules, false);
         $text .= $tail ? "$tail\n" : '';
         $text .= "Create pac 100%\n";
-    }
-    // Удаляем устаревший rmpac даже при непустом reverselist.
-    if (is_file($stale = __DIR__ . '/zapretlists/rmpac')) {
-        unlink($stale);
     }
     unset($domains);
     if (!empty($conf['reverselist'])) {
         $domains = array_filter($conf['reverselist'], fn($x) => $x == true);
     }
-    if (empty($domains)) {
-
-        // $text .= "Empty reverse domains. Delete reverse pac files";
-        foreach (['rpac'] as $name) {   // rmpac уже снят выше
-            if (is_file($p = __DIR__ . "/zapretlists/$name")) {
-                unlink($p);
-            }
-        }
-    } else {
-        $domains = array_keys($domains);
-
+    if (!empty($domains)) {
         $rules = [];
-        foreach ($domains as $v) pacAddRule($bot, $rules, $v);
-        file_put_contents(__DIR__ . '/zapretlists/rpac', pacScript($rules, true));
+        foreach (array_keys($domains) as $v) pacAddRule($bot, $rules, $v);
+        $outputs['rpac'] = pacScript($rules, true);
         $text .= 'Create reverse pac 100%';
     }
 
-    endScript($text);
+    return $outputs;
 }
 
 function endScript($text)

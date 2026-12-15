@@ -6,6 +6,7 @@ have separate UIDs, no capabilities, bounded descriptors and no writable state.
 No shell, arbitrary target, SOCKS server or kernel TUN is exposed.
 """
 import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import node_awg
 
 ROOT = Path('/run/vpnbot-amnezia')
 CONFIG = Path('/xray.json')
+MAX_CONFIG = 32 * 1024 * 1024  # same bound as the controller's Xray writer
 BINARY = '/usr/bin/wireproxy-node'
 
 
@@ -44,11 +46,25 @@ def metadata(value):
 def read_config():
     descriptor = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as source:
+        fcntl.flock(source, fcntl.LOCK_SH | fcntl.LOCK_NB)
         info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 8*1024*1024:
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_CONFIG:
             raise ValueError('invalid Xray configuration file')
-        value = json.loads(source.read(8*1024*1024+1))
+        data = source.read(MAX_CONFIG+1)
+        if len(data) != info.st_size:
+            raise ValueError('Xray configuration changed during read')
+    value = json.loads(data)
+    if not isinstance(value, dict) or ('_vpnbot_amnezia' not in value and not isinstance(value.get('outbounds'), list)):
+        raise ValueError('invalid Xray configuration')
     return metadata(value.get('_vpnbot_amnezia', {}))
+
+
+def next_slots(previous):
+    try:
+        return read_config()
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        # A failed/torn read does not mean the controller removed all slots.
+        return previous
 
 
 def restrict(uid):
@@ -134,11 +150,9 @@ def main():
     signal.signal(signal.SIGTERM, finish)
     signal.signal(signal.SIGINT, finish)
     try:
+        desired = {}
         while running:
-            try:
-                desired = read_config()
-            except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-                desired = {}
+            desired = next_slots(desired)
             carriers.sync(desired)
             time.sleep(.5)
     finally:

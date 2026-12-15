@@ -59,6 +59,14 @@ frCheck(rawurldecode(parse_url($clTunnel['dns']['nameserver'][0], PHP_URL_FRAGME
 $amp = ['proxies' => [['name' => 'a&b', 'type' => 'vless', 'server' => 'relay.example']]];
 frCheck($build->invokeArgs($b, [&$amp, 'clash', $b->pacState, 'uid', 'test', 0, true]) && str_ends_with($amp['dns']['nameserver'][0], '#DIRECT'), 'An unusable proxy name keeps the strict direct route');
 
+$mixed = ['outbounds' => [
+    ['type'=>'selector', 'tag'=>'proxy', 'default'=>'carrier', 'outbounds'=>['carrier','tuic']],
+    ['type'=>'tuic','tag'=>'tuic','server'=>'relay.example'],
+    ['type'=>'vless','tag'=>'carrier','server'=>'controller.example'],
+]];
+frCheck($build->invokeArgs($b, [&$mixed, 'sing', $b->pacState, 'uid', 'test', 0, true])
+    && (array_column($mixed['dns']['servers'], null, 'tag')['vpnbot-full-dns']['detour'] ?? '') === 'carrier',
+    'mixed sing-box profile retains the tunnel via its original VPN outbound');
 // sing-box: every strict server detours through the carrier; endpoints never resolve through themselves.
 $pac = $b->pacState + ['relays' => ['spb' => ['address' => '198.51.100.7']]];
 $sing = ['outbounds' => [['type' => 'vless', 'tag' => 'proxy', 'server' => '198.51.100.7'], ['type' => 'vless', 'tag' => 'main', 'server' => 'controller.example'], ['type' => 'vless', 'tag' => 'cdn', 'server' => 'cdn.example', 'domain_resolver' => 'template'],

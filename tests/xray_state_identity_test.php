@@ -11,7 +11,9 @@ class XrayStateFixture extends Bot {
         $this->language = 'ru'; $this->i18n = $strings; $this->admin = true;
         $this->input = ['chat' => 90001, 'from' => 90001, 'message_id' => 1, 'callback_id' => 'synthetic', 'callback' => '', 'message' => '', 'username' => 'synthetic'];
     }
-    public function getPacConf() { return self::PAC_DEFAULTS; }
+    public array $pacState=[];
+    public function getPacConf() { return $this->pacState + self::PAC_DEFAULTS; }
+    public function setPacConf(array $conf) { return true; }
     public function getWgMsg() { return null; }
     public function getXray() {
         $conf = parent::getXray();
@@ -30,6 +32,9 @@ class XrayStateFixture extends Bot {
     // Native application is excluded here; persistence and all Bot mutation methods are real.
     public function restartXray($conf, $norestart = false) { return $this->writeXrayJson(json_encode($conf, JSON_THROW_ON_ERROR)); }
     public function saveXray(array $config): void { if (!$this->writeXrayJson(json_encode($config, JSON_THROW_ON_ERROR))) throw new RuntimeException('fixture write'); }
+    public int $exports = 0;
+    public function dw($u, $t) { $this->exports++; }
+    public function qrXray($i, $s = false) { $this->exports++; }
     public function extUser($i, string $notice = '') {}
     public function readClients(): array { return [['interface' => ['PrivateKey' => 'synthetic-wg-private']]]; }
     public function userXr($i) {}
@@ -102,12 +107,69 @@ try {
     $bot->writeXrayJson(json_encode($withExt)); $bot->input['callback'] = $oldExtButton; $bot->action();
     $result = $bot->getXray()['inbounds'][0]['settings']['clients'];
     $check(!empty($result[1]['ext'][0]['off']) && empty($result[2]['ext'][0]['off']), 'fresh external row callback positive control');
-    $oldLinkButton = $button($bot, '/setVlessLink 1_0_0', $config);
+    $link = (new ReflectionMethod(Bot::class, 'wgClientButton'))->invoke($bot, $bot->readClients()[0], '/setVlessLink 1_0_0');
+    $oldLinkButton = $button($bot, $link, $config);
     $bot->writeXrayJson(json_encode($reindexed)); $bot->input['callback'] = $oldLinkButton; $bot->action();
     $check($bot->getXray() === $reindexed, 'stale WireGuard link cannot target replacement Xray user');
     $bot->writeXrayJson(json_encode($config)); $bot->input['callback'] = $oldLinkButton; $bot->action();
     $result = $bot->getXray()['inbounds'][0]['settings']['clients'];
     $check(($result[1]['awg'] ?? '') === 'synthetic-wg-private' && !isset($result[2]['awg']), 'fresh WireGuard link positive control');
+    foreach (['/dw 1 cl', '/dw 1 si', '/dw 1 clj', '/dw 1 s', '/dw 1 uri', '/qrXray 1', '/qrXray 1_1', '/qrXray 1_2'] as $cmd) {
+        $tokened = $button($bot, $cmd, $config);
+        $bot->exports = 0;
+        $bot->writeXrayJson(json_encode($reindexed));
+        foreach ([$cmd, $tokened] as $callback) { $bot->input['callback'] = $callback; $bot->action(); }
+        $check($bot->exports === 0, 'stale file/QR ignored ' . $cmd);
+        $bot->writeXrayJson(json_encode($config));
+        $bot->input['callback'] = $tokened; $bot->action();
+        $check($bot->exports === 1, 'fresh file/QR dispatched exactly once ' . $cmd);
+    }
+    $sameName=$clients[1];
+    $sameName['id']='new-synthetic-id';
+    $sameName['protocol_source']=str_repeat('d',32);
+    foreach ([
+        'inserted'=>[$clients[0],$sameName,$clients[1],$clients[2]],
+        'reordered'=>[$clients[1],$clients[0],$clients[2]],
+        'same-name'=>[$clients[0],$sameName,$clients[2]],
+        'ambiguous'=>[$clients[0],$clients[1],$clients[1]],
+        'paused'=>[$clients[0],$clients[1]+['off'=>'paused'],$clients[2]],
+        'device'=>[$clients[0],$clients[1]+['device_slot'=>'bound'],$clients[2]],
+        'missing-relay'=>[$clients[0],$clients[1]+['operator_route'=>'gone'],$clients[2]],
+        'revoked'=>$clients,
+    ] as $scenario=>$rows) {
+        $changed=$config;
+        $changed['inbounds'][0]['settings']['clients']=$rows;
+        $bot->writeXrayJson(json_encode($changed));
+        $bot->admin=$scenario!=='revoked';
+        $bot->exports=0;
+        foreach (['/dw 1 cl','/dw 1 s','/qrXray 1','/qrXray 1_1'] as $cmd) {
+            $bot->input['callback']=$button($bot,$cmd,$config);
+            $bot->action();
+        }
+        $check($bot->exports===0,"no stale client export after $scenario");
+    }
+    $bot->admin=true;
+    $cmd = '/choiceTemplate v2ray_1_' . base64_encode('origin');
+    $bot->writeXrayJson(json_encode($reindexed));
+    $bot->input['callback'] = $cmd; $bot->action();
+    $check($bot->getXray() === $reindexed, 'legacy numeric v2ray button cannot select a different client');
+    $bot->input['callback'] = $button($bot,$cmd,$config); $bot->action();
+    $rows = $bot->getXray()['inbounds'][0]['settings']['clients'];
+    $check(($rows[0]['v2raytemplate'] ?? '') === base64_encode('origin') && !isset($rows[1]['v2raytemplate']), 'v2ray template follows identity after reindexing');
+    foreach (['sing','clash','v2ray'] as $type) {
+        $saved=$button($bot,"/choiceTemplate ".$type.'_1_'.base64_encode('origin'),$config);
+        $changed=$config;
+        $changed['inbounds'][0]['settings']['clients'][1]=$sameName;
+        $bot->writeXrayJson(json_encode($changed));
+        $bot->input['callback']=$saved;
+        $bot->action();
+        $check($bot->getXray()===$changed,"removed user not replaced by name in $type selection");
+        $bot->writeXrayJson(json_encode($reindexed));
+        $bot->input['callback']=$saved;
+        $bot->action();
+        $after=$bot->getXray()['inbounds'][0]['settings']['clients'];
+        $check(($after[0][$type.'template']??'')===base64_encode('origin') && $after[1]===$clients[2],"only original user edited in $type");
+    }
     if (method_exists($bot, 'xrayIdentityButtons')) {
         $cb = $button($bot, '/choiceTemplate sing_1_' . base64_encode('synthetic long template name'), $config);
         $check(strlen($cb) <= 64, 'compact template identity fits callback limit');

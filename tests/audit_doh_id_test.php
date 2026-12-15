@@ -113,7 +113,7 @@ dohAssert(str_contains($src, "'migrateDohClientIds',"),
     'и стоит в шагах cron: selfUpdate мог оборваться раньше своей последней строки');
 // Персональные записи клиентов AdGuard тоже переезжают: по ним раздаётся
 // per-client политика, и адрес из DoH-пути должен с ними совпадать.
-$mig = substr($src, strpos($src, 'public function migrateDohClientIds('), 4000);
+$mig = explode('public function adgFillAllowedClients(', substr($src, strpos($src, 'public function migrateDohClientIds(')), 2)[0];
 dohAssert(str_contains($mig, "\$c['clients']['persistent']"),
     'миграция переписывает и persistent-клиентов, а не только allowed_clients');
 $mergeCheck = Bot::adguardMergeClients([], [['id' => 'd0b8f2a4-1c3e-4f5a-9b7d-2e6c8a0f4b11', 'email' => 'm']],

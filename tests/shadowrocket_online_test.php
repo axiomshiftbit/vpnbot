@@ -238,6 +238,36 @@ try {
     $db->restore($backup['shadowrocket'],$backup['shadowrocket_online']);
     verifySr($db->backup()===$backup && !array_sum(array_column($db->sources(),'enabled'))
         && !$db->pending(time()+20*86400),'backup restores sources without authorizing network activity');
+    foreach ([1, 3] as $writer) {
+        foreach ([false, true] as $remove) {
+            $shared = new ShadowrocketStore("$root/shadowrocket/shared-$writer-".(int)$remove.".sqlite");
+            $sync = static function ($version) use ($shared) {
+                $src = $shared->pending(time());
+                [$files,$manifest] = ShadowrocketGithub::collect($src,$shared->files(),static fn($url) => [
+                    str_ends_with($url,'.list') ? "DOMAIN,$version.example\n" : "[Rule]\nRULE-SET,shared.list,PROXY\nFINAL,DIRECT\n", []
+                ]);
+                $run = $shared->finish($src,$files,$manifest);
+                return $run['results'][0]['error'];
+            };
+            for ($k=1;$k<=3;$k++) {
+                $shared->addSource("https://raw.githubusercontent.com/example/repo/main/p$k.conf");
+                verifySr($sync('a')==='','initial shared list');
+            }
+            $reader = 4-$writer;
+            $shared->editSource($reader,'pause');
+            $shared->requestCheck($writer);
+            verifySr($sync('b')==='','second shared version');
+            if ($remove) $shared->editSource($writer,'remove');
+            $shared->editSource($reader,'resume');
+            $shared->requestCheck($reader);
+            verifySr($sync('c')==='' && $shared->files()['shared.list']==="DOMAIN,c.example\n",'third version after resume or owner removal');
+            $shared->change($shared->stamp(),'upload',['shared.list'=>"DOMAIN,manual.example\n"]);
+            $shared->change($shared->stamp(),'publish');
+            $shared->requestCheck(2);
+            verifySr($sync('d')!=='' && $shared->files()['shared.list']==="DOMAIN,manual.example\n",'preserve genuine local edit');
+            unset($sync, $shared);
+        }
+    }
 } finally {
     unset($db);
     foreach (glob("$root/shadowrocket/*") as $file) unlink($file);

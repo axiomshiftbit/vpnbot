@@ -182,7 +182,11 @@ def checkout_source(root):
     archive of an installation without .git (GitHub ZIP comment)."""
     root = Path(root)
     marker = root / ARCHIVE_SOURCE
-    if (root / '.git').exists() or not marker.is_file():
+    # A bind mount of ./.git creates an empty directory on ZIP installs.
+    # A real checkout, a symlink or even a partial checkout must still use Git.
+    git = root / '.git'
+    if (not marker.is_file() or marker.is_symlink() or git.is_symlink()
+            or (git.exists() and (not git.is_dir() or any(git.iterdir())))):
         return command('git', '-C', str(root), 'rev-parse', 'HEAD')
     value = marker.read_text().strip()
     if not COMMIT.fullmatch(value):

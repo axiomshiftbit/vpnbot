@@ -107,9 +107,10 @@ ocAssert($updated === $commands . "route = 10.0.0.0/24\n" . $hosts,
 ocAssert(Bot::ocservRouteConf($updated, ['10.0.0.0/24']) === $updated, 'повторная запись маршрутов не меняет конфиг');
 
 // Мусор в списке подсетей в конфиг не уезжает.
-foreach (['10.0.0.0/24 foo', '999.1.1.1/24', '10.0.0.0/33', 'вообще не подсеть'] as $bad) {
-    $t = Bot::ocservRouteConf($base, [$bad]);
-    ocAssert(str_contains($t, 'route = default') && !str_contains($t, $bad),
+foreach (['10.0.0.0/24 foo', '999.1.1.1/24', '10.0.0.0/33', '10.0.0.1', '2001:db8::/32', 'вообще не подсеть'] as $bad) {
+    $prior = "route = 192.168.0.0/16\n";
+    $t = Bot::ocservRouteConf($prior, [$bad]);
+    ocAssert($t === $prior && Bot::ocservRouteConf($prior, ['10.0.0.0/8', $bad]) === $prior,
         "мусор «{$bad}» отброшен: " . json_encode($t));
 }
 ocAssert(str_contains(Bot::ocservRouteConf($base, []), 'route = default'),

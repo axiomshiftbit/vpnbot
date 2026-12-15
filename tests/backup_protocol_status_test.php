@@ -8,6 +8,7 @@ class BackupStatusBot extends Bot {
     public array $commands = [];
     public array $blockers = [];
     public bool $managed = true;
+    public bool $warpUp = false;
     public bool $stopFails = false;
     public bool $startFails = false;
     public function __construct(public string $root, array $translations) {
@@ -33,6 +34,9 @@ class BackupStatusBot extends Bot {
         $this->commands[]=[$service,$cmd]; $this->sshFailed=false;
         if (!$this->protocolModuleEnabled($service)) return parent::ssh($cmd,$service,$wait,$log);
         if (str_contains($cmd,'VPNBOT_SERVICE_READY')) return $this->startFails ? '' : 'VPNBOT_SERVICE_READY';
+        if ($service==='wp' && $this->warpUp && str_contains($cmd,'VPNBOT_WARP_OK')) {
+            return str_contains($cmd, 'warp_probe.sh') ? '' : 'VPNBOT_WARP_OK';
+        }
         if ($service==='hy') return $this->managed ? 'managed' : '';
         if ($service==='tt' && str_contains($cmd,'service_supervisor.sh stop')) return $this->stopFails ? '' : 'VPNBOT_SERVICE_STOPPED:trusttunnel';
         if ($service==='tt') return $this->stopFails || $this->startFails ? '' : 'VPNBOT_SERVICE_READY:trusttunnel';
@@ -97,6 +101,12 @@ try {
     }
     file_put_contents($b->update,json_encode(['extra_files'=>['stlsserver.json'=>base64_encode('{}'),'warp/wgcf-profile.conf'=>base64_encode('fixture')]]));
     protocolStatusCheck($b->importFile($b->update)===false && str_contains(end($b->messages),'❌ WARP:') && str_contains(end($b->messages),'❌ simple-tls:'),'Оба дополнительных сервиса сообщают отдельные ошибки');
+    $b->warpUp = true;
+    $b->commands = [];
+    file_put_contents($b->update,json_encode(['extra_files'=>['warp/wgcf-profile.conf'=>base64_encode('fixture')]]));
+    protocolStatusCheck($b->importFile($b->update)===false && str_contains(end($b->messages),'❌ WARP:')
+        && str_contains(implode(' ',array_column($b->commands,1)),'warp_probe.sh'),
+        'Успешный запуск WARP без рабочего канала не подтверждает импорт');
     $log=file_get_contents("$root/errors.log");
     protocolStatusCheck(str_contains($log,'Hysteria') && !str_contains($log,'synthetic-secret'),'Журнал называет протокол без секретов');
     echo "backup_protocol_status_test OK\n";

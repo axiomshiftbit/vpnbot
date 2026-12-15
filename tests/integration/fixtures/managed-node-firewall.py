@@ -240,7 +240,10 @@ try:
         cover_options = options | {'cover': True, 'domain': 'node.example.test'}
         run(['nft', '-f', '-'], input='delete table inet vpnbot_node\n'+node.firewall(cover_options, host), check=True)
         check(f'family{family}-core-to-cover-only-port', connect('127.0.0.1', 9443, uid=995))
+        check(f'family{family}-reality-unneeded-cover-to-core', not connect('127.0.0.1', 9444, uid=997))
+        run(['nft', '-f', '-'], input='delete table inet vpnbot_node\n'+node.firewall(cover_options | {'transport':'ws'}, host), check=True)
         check(f'family{family}-cover-to-core-only-port', connect('127.0.0.1', 9444, uid=997))
+        check(f'family{family}-ws-unneeded-core-to-cover', not connect('127.0.0.1', 9443, uid=995))
         check(f'family{family}-core-loopback-still-protected', not connect('127.0.0.1', 9444, uid=995))
         check(f'family{family}-cover-host-ssh-denied', not connect('127.0.0.1', 2222, uid=997))
         for target in ('11.77.0.128', '2620:fe::fe', '10.77.0.2', 'fd42::2'):

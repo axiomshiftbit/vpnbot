@@ -94,7 +94,7 @@ trait BotManagedNodePeers
         }
         $peers[] = ['id' => self::xrayUuid(), 'name' => $name, 'enabled' => !$paused];
         try { $this->managedNodeSubmit($id, 'peers', $peers, (string) ($status['generation'] ?? '')); $this->managedNodeMenu($id); }
-        catch (Throwable $e) { $this->managedNodePeersMenu($id, $this->t('Не удалось создать подключение. Обновите состояние ноды и повторите.', 'Could not create the connection. Refresh the node status and retry.')); }
+        catch (Throwable $e) { $this->managedNodePeersMenu($id, $this->nodeRoutesError($e) ?: $this->t('Не удалось создать подключение. Обновите состояние ноды и повторите.', 'Could not create the connection. Refresh the node status and retry.')); }
     }
 
     public function managedNodePeerAction(string $id, string $key, string $action, bool $confirmed = false): void
@@ -122,17 +122,24 @@ trait BotManagedNodePeers
         }
         $peers = [];
         $status = $this->managedNodes()[$id]['status'] ?? [];
+        $found = false;
         foreach ($this->managedNodePeers($id, $status) as $item) {
             if ($item['id'] === $peer['id']) {
-                if ($action === 'delete') continue;
-                if ($action === 'rotate') $item['id'] = self::xrayUuid();
-                elseif (in_array($action,['vless','wireguard','amnezia'],true)) $item['channel']=$action;
+                $found = true;
+                if ($action === 'delete' || $action === 'rotate') continue;
+                if (in_array($action,['vless','wireguard','amnezia'],true)) $item['channel']=$action;
                 else $item['enabled'] = $action === 'on';
             }
             $peers[] = $item;
         }
-        try { $this->managedNodeSubmit($id, 'peers', $peers, (string) ($status['generation'] ?? '')); $this->managedNodeMenu($id); }
-        catch (Throwable $e) { $this->managedNodePeersMenu($id, $this->t('Операция не запущена. Обновите состояние ноды и повторите.', 'Operation not started. Refresh the node status and retry.')); }
+        try {
+            if (!$found) throw new RuntimeException('Peer changed');
+            // Replacing the list would treat a rotated peer as a new activation on a paused channel.
+            $this->managedNodeSubmit($id, $action === 'rotate' ? 'rotate' : 'peers',
+                $action === 'rotate' ? $peer['id'] : $peers, (string) ($status['generation'] ?? ''));
+            $this->managedNodeMenu($id);
+        }
+        catch (Throwable $e) { $this->managedNodePeersMenu($id, $this->nodeRoutesError($e) ?: $this->t('Операция не запущена. Обновите состояние ноды и повторите.', 'Operation not started. Refresh the node status and retry.')); }
     }
 
     public function managedNodePeerResetFinish(string $token, bool $apply): void

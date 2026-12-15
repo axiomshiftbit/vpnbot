@@ -38,7 +38,7 @@ class ProtocolMenuBot extends Bot
     }
     public function getPorts()
     {
-        return array_fill_keys(['wg', 'wg1', 'hy', 'ad', 'ss', 'dnstt', 'telemt'], ['enable' => true, 'port' => 12345]);
+        return array_fill_keys(['wg', 'wg1', 'hy', 'ad', 'ss', 'dnstt', 'telemt', 'turn'], ['enable' => true, 'port' => 12345]);
     }
 }
 

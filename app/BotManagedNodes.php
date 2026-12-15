@@ -382,6 +382,7 @@ trait BotManagedNodes
     {
         $node = $this->managedNodes()[$id] ?? null;
         if (!$node || !$node['connected'] || $node['job']) throw new RuntimeException('Node is not ready');
+        if (empty($this->exitNodes()[$id]['enabled'])) throw new NodeRoutesException('disabled');
         if ($operation === 'configure' && !empty($value['xray']['block_torrent']) && !self::managedNodePayloadSniffing($value)) {
             throw new DomainException('torrent_sniffing');
         }
@@ -421,6 +422,14 @@ trait BotManagedNodes
             $value['policy'] = $this->nodeRoutesPolicy($node, is_array($value['policy'] ?? null) ? $value['policy'] : null);
             $listsSent = self::nodeRoutesDigest($this->nodeRoutesSource($node));
         }
+        $options = $operation === 'restore' ? ($value['options'] ?? []) : ($operation === 'configure' ? $value : []);
+        $warp = ($options['warp_mode'] ?? 'off') !== 'off';
+        if ($warp) {
+            $policy = $options['policy'] ?? [];
+            // Configures use the current controller blocks below. The snapshot's own list applies only on restore.
+            if ($operation === 'configure') unset($policy['controller_ips']);
+            $this->nodeRoutesCheckWarp($id, $policy);
+        }
         if ($operation === 'configure' && is_array($value['policy']['routes'] ?? null) && $byDigest
             && self::nodeRoutesDigest($value['policy']['routes']) === ($running['routes_digest'] ?? null)) {
             $value['policy']['routes_digest'] = $running['routes_digest'];
@@ -438,7 +447,9 @@ trait BotManagedNodes
         if ($operation === 'configure' && !empty($node['status']['controller_ip_guard'])) {
             $config = $this->getXray();
             if (!is_array($config) || !isset($config['routing']['rules'])) throw new RuntimeException('Controller rules unavailable');
-            $value = $this->withControllerIps($value, $this->controllerBlockedIps($config), $byDigest ? self::policyIpsDigest($running) : null);
+            $ips = $this->controllerBlockedIps($config);
+            if ($warp && $this->nodeRoutesBlocksProbe([], $ips, true)) throw new NodeRoutesException('warp_probe');
+            $value = $this->withControllerIps($value, $ips, $byDigest ? self::policyIpsDigest($running) : null);
         } elseif ($operation === 'configure' && isset($value['policy']['controller_ips_digest'])) {
             // The digest is local bookkeeping; a node without the guard never received the list.
             $value = $this->withControllerIps($value, []);
@@ -469,7 +480,7 @@ trait BotManagedNodes
         $before = array_intersect_key($exit, array_flip(['link', 'managed_profile', 'policy']));
         $draft = $usesDraft ? array_intersect_key($node, array_flip(['draft', 'draft_generation'])) : [];
         $origin = array_intersect_key($this->input ?? [], array_flip(['chat','message_id']));
-        $subject = $operation === 'rotate' && is_string($value) ? $value : '';
+        $subject = $operation === 'rotate' && is_string($value) ? (str_contains($value, '-') ? 'peer' : $value) : '';
         $this->managedNodeWrite($id, static function (&$node) use ($job, $before, $operation, $origin, $subject, $draft, $listsSent, $autoLists, $authority) {
             $node['job'] = ['id' => $job['job'], 'operation' => $operation, 'authority' => $authority, 'before' => $before, 'phase' => 'waiting', 'started' => time(), 'origin' => $origin, 'subject' => $subject, 'draft' => $draft];
             if ($listsSent !== null) $node['job']['lists_sent'] = $listsSent;
@@ -477,6 +488,16 @@ trait BotManagedNodes
             if ($draft && ($node['draft'] ?? null) === $draft['draft']) unset($node['draft'], $node['draft_generation']);
             unset($node['error'], $node['error_reason']);
         });
+    }
+
+    private function managedNodeVerifyProfile(string $id, array $status, bool $settled): void
+    {
+        $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
+        $exit = $this->exitNodes()[$id] ?? [];
+        $current = $settled && ($exit['managed_profile'] ?? null) === $profile
+            && ($exit['policy'] ?? null) === ($status['options']['policy'] ?? null);
+        if (!$current && $this->managedNodeUseProfile($id, $profile, $status['options'] ?? []) !== '') throw new RuntimeException('Client configuration rejected');
+        if (!$this->managedNodeTrafficReady($id)) throw new RuntimeException('Node traffic probe failed');
     }
 
     /** Confirm only after real traffic passes through the main bot's Xray. */
@@ -504,10 +525,12 @@ trait BotManagedNodes
                 });
                 return;
             }
-            $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
-            if ($this->managedNodeUseProfile($id, $profile, $status['options'] ?? []) !== '' || !$this->managedNodeTrafficReady($id)) {
-                $this->managedNodeRestoreClient($id, $saved['before']);
-                throw new RuntimeException('Current node generation is not reachable');
+            try { $this->managedNodeVerifyProfile($id, $status, true); }
+            catch (Throwable $error) {
+                if (time() - (int) ($saved['started'] ?? 0) >= 120) {
+                    $this->managedNodeFinishUnverified($id, $saved, $status, 'confirmed_traffic_unavailable');
+                }
+                return;
             }
             $snapshot = $this->managedNodeTakeSnapshot($id, $status['generation'] ?? '');
             $this->managedNodeWrite($id, static function (&$node) use ($status, $snapshot) {
@@ -518,7 +541,11 @@ trait BotManagedNodes
             return;
         }
         $pending = $job['result']['pending'] ?? null;
-        if (($job['state'] ?? '') !== 'done' || ($pending && empty($status['pending']) && ($status['generation'] ?? '') !== $pending['after'])) {
+        if ($pending && !empty($status['pending']) && (($pending['nonce'] ?? null) !== ($status['pending']['nonce'] ?? '')
+            || ($pending['after'] ?? null) !== ($status['generation'] ?? ''))) return;
+        $settled = $pending && empty($status['pending']);
+        $reverted = $settled && ($status['generation'] ?? '') === ($pending['before'] ?? null);
+        if (($job['state'] ?? '') !== 'done' || $reverted) {
             $this->managedNodeRestoreClient($id, $saved['before']);
             // The code phase of a full update stopped before any image change.
             $stage = ($job['error'] ?? '') === 'code_upgrade_failed' ? (preg_match('~^[a-z_]{1,24}$~D', (string) ($job['stage'] ?? '')) ? $job['stage'] : 'unexpected') : '';
@@ -538,16 +565,29 @@ trait BotManagedNodes
         }
         if ($pending) {
             if ($saved['phase'] === 'wait_rollback' && !empty($status['pending'])) return;
-            $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
+            $confirmed = ($status['generation'] ?? '') === $pending['after']
+                || ($job['result']['confirmed_generation'] ?? '') === $pending['after'];
             try {
-                if ($this->managedNodeUseProfile($id, $profile, $status['options'] ?? []) !== '') throw new RuntimeException('Client configuration rejected');
-                if (!$this->managedNodeTrafficReady($id)) throw new RuntimeException('Node traffic probe failed');
+                $this->managedNodeVerifyProfile($id, $status, $settled);
                 if (isset($job['result']['certificate_result']) && $this->managedNodeCertificateResult($job, $status) === 'unverified') throw new RuntimeException('Installed certificate not verified');
             } catch (Throwable $error) {
+                // No pending transaction means no future automatic rollback.
+                // Never reinstall the old credentials after a lost confirm reply.
+                if ($settled) {
+                    if (time() - (int) ($saved['started'] ?? 0) < 120) return;
+                    $this->managedNodeFinishUnverified($id, $saved, $status, 'confirmed_traffic_unavailable');
+                    return;
+                }
                 $this->managedNodeRestoreClient($id, $saved['before']);
                 $this->managedNodeWrite($id, static function (&$node) {
                     $node['job']['phase'] = 'wait_rollback'; $node['error'] = 'probe_failed'; unset($node['error_reason']);
                 });
+                return;
+            }
+            if ($settled && !$confirmed) {
+                // Older nodes have no receipt. We verified the current profile,
+                // but cannot attribute the generation change to this operation.
+                $this->managedNodeFinishUnverified($id, $saved, $status, 'generation_changed');
                 return;
             }
             // A lost confirmation reply is ambiguous. Keep the job: the next
@@ -564,20 +604,26 @@ trait BotManagedNodes
                 }
                 if (!$this->managedNodeTrafficReady($id)) throw new RuntimeException('Restarted node traffic probe failed');
             } catch (Throwable $error) {
-                if (($saved['operation'] ?? '') !== 'restart' || ($job['result']['restarted'] ?? false) !== true || !empty($status['pending'])) throw $error;
-                // A restart has no generation to confirm. Allow time for the data path to reconnect.
+                $restart = ($saved['operation'] ?? '') === 'restart' && ($job['result']['restarted'] ?? false) === true;
+                $unchanged = in_array($saved['operation'] ?? '', ['renew','renew_force'], true)
+                    && ($job['result']['certificate_result'] ?? '') === 'unchanged';
+                if ((!$restart && !$unchanged) || !empty($status['pending'])) throw $error;
+                // Both jobs have no generation to confirm. Allow time for the data path to reconnect.
                 if (time() - (int) ($saved['started'] ?? 0) < 120) return;
-                $this->managedNodeFinish($id, $saved, static function (&$node) use ($status) {
+                $this->managedNodeFinish($id, $saved, static function (&$node) use ($status, $unchanged) {
                     $node['job'] = null;
                     $node['status'] = $status;
                     $node['checked'] = time();
-                    $node['error'] = 'restart_traffic_unavailable';
+                    $node['error'] = $unchanged ? 'unchanged_traffic_unavailable' : 'restart_traffic_unavailable';
                     unset($node['error_stage'], $node['error_reason']);
                 });
                 return;
             }
         }
+        $verified = $status['generation'] ?? null;
         $status = $this->managedNodeRpc($id, ['action' => 'status']);
+        // A concurrent renewal or another operation needs its own verification.
+        if (!empty($status['pending']) || ($status['generation'] ?? null) !== $verified) return;
         // The change is confirmed: report it now. A failed copy keeps the previous one and
         // the scheduled backup refresh retries; it must not hold the result screen back.
         try { $snapshot = $this->managedNodeTakeSnapshot($id, $status['generation'] ?? ''); }
@@ -597,6 +643,18 @@ trait BotManagedNodes
             // A restored snapshot brings its own lists: the controller copy is not on the node until applied again.
             if (($saved['operation'] ?? '') === 'restore') unset($node['recovery_required']);
             if (in_array($saved['operation'] ?? '', ['restore', 'rollback'], true)) unset($node['lists_sent']);
+        });
+    }
+
+    private function managedNodeFinishUnverified(string $id, array $saved, array $status, string $error): void
+    {
+        $this->managedNodeFinish($id, $saved, static function (&$node) use ($status, $error) {
+            $node['job'] = null;
+            $node['status'] = $status;
+            $node['checked'] = time();
+            $node['error'] = $error;
+            if (empty($node['recovery_required'])) $node['backup_stale'] = true;
+            unset($node['error_stage'], $node['error_reason'], $node['lists_sent']);
         });
     }
 
@@ -622,6 +680,18 @@ trait BotManagedNodes
     /** What the node or the traffic check refused, and what to do about it. */
     private function managedNodeFailureText(array $node): string
     {
+        if (($node['error'] ?? '') === 'generation_changed') {
+            return $this->t('Нода перешла на другую конфигурацию. Трафик проверен, результат последней операции неизвестен. Проверьте состояние ноды.',
+                'The node changed configuration. Traffic passed but the last operation is unverified. Check the node state.');
+        }
+        if (($node['error'] ?? '') === 'confirmed_traffic_unavailable') {
+            return $this->t('Ожидающего изменения на ноде нет. Не удалось проверить текущий профиль и трафик. Проверьте связь и последнюю конфигурацию.',
+                'No change is pending on the node. The current profile and traffic could not be verified. Check connectivity and current settings.');
+        }
+        if (($node['error'] ?? '') === 'unchanged_traffic_unavailable') {
+            return $this->t('Сертификат не изменился. Проверка трафика через ноду не прошла. Проверьте соединение.',
+                'The certificate is unchanged. Traffic verification failed. Check connectivity.');
+        }
         if (($node['error'] ?? '') === 'restart_traffic_unavailable') {
             return $this->t('Нода перезапущена, но трафик через неё недоступен. Проверьте соединение или восстановите настройки из копии.',
                 'The node restarted, but traffic through it is unavailable. Check connectivity or restore the saved settings.');
@@ -826,6 +896,7 @@ trait BotManagedNodes
                 . ' · ' . (!empty($node['status_attempt']) ? $this->t('проверено ', 'checked ') . self::managedNodeTime((int) $node['status_attempt'], true)
                     : $this->t('проверка ожидается', 'check pending')) . $this->t(' (каждую минуту)', ' (every minute)');
             $alerts = [];
+            if (empty($this->exitNodes()[$id]['enabled'])) $alerts[] = $this->managedNodeDisabledNotice();
             if ($node['job']) $alerts[] = $this->managedNodeOperationLabel($node['job']) . ': ' . $this->t('⏳ выполняется изменение. Подтверждение — после проверки трафика; при отказе нода откатится автоматически.',
                 '⏳ a change is in progress. It is confirmed after a traffic test; the node rolls back automatically on failure.');
             if (($node['error'] ?? '') === 'code_upgrade_failed') $alerts[] = $this->managedNodeUpgradeFailure((string) ($node['error_stage'] ?? ''));
@@ -1023,10 +1094,11 @@ trait BotManagedNodes
             // The node renews 30 days ahead on its own; 14 days left means its
             // daily attempts have failed for about two weeks.
             $expires = $status['certificate']['expires'] ?? null;
-            $expiring = is_int($expires) && $expires > 0 && $expires - time() < 14*86400;
+            $usesCertificate = ($status['options']['transport'] ?? '') !== 'reality' || !empty($status['options']['cover']);
+            $expiring = $usesCertificate && is_int($expires) && $expires > 0 && $expires - time() < 14*86400;
             $alert = $failed = null;
-            $this->managedNodeWrite($id, static function (&$node) use ($status, $expiring, &$alert, &$failed) {
-                if (($status['renewal_failed'] ?? false) !== true) unset($node['renewal_alert']);
+            $this->managedNodeWrite($id, static function (&$node) use ($status, $usesCertificate, $expiring, &$alert, &$failed) {
+                if (!$usesCertificate || ($status['renewal_failed'] ?? false) !== true) unset($node['renewal_alert']);
                 elseif (!$expiring && time() - (int) ($node['renewal_alert'] ?? 0) >= 86400) {
                     $node['renewal_alert'] = time();
                     $failed = (string) $node['name'];
@@ -1074,6 +1146,7 @@ trait BotManagedNodes
         $labels = ['restart'=>['ru'=>'перезапуск','en'=>'restart'], 'configure'=>['ru'=>'настройки','en'=>'settings'], 'peers'=>['ru'=>'внешние подключения','en'=>'external connections'],
             'update'=>['ru'=>'обновление комплекта','en'=>'bundle update'], 'upgrade'=>['ru'=>'обновление кода и образов','en'=>'code and image update'], 'renew'=>['ru'=>'сертификат','en'=>'certificate'], 'rollback'=>['ru'=>'откат','en'=>'rollback'], 'restore'=>['ru'=>'восстановление','en'=>'restore'],
             'renew_force'=>['ru'=>'принудительный выпуск сертификата','en'=>'forced certificate issuance'], 'certificate_delete'=>['ru'=>'удаление сертификата','en'=>'certificate deletion'],
+            'rotate_peer'=>['ru'=>'ключ внешнего подключения','en'=>'external peer identity'],
             'rotate_controller'=>['ru'=>'ключ клиента основного бота','en'=>'main bot client identity'], 'rotate_reality'=>['ru'=>'ключи REALITY','en'=>'REALITY keys'],
             'rotate_encryption'=>['ru'=>'ключи VLESS Encryption','en'=>'VLESS Encryption keys'], 'rotate_mldsa'=>['ru'=>'ключи ML-DSA','en'=>'ML-DSA keys'],
             'rotate_wireguard'=>['ru'=>'ключи WireGuard','en'=>'WireGuard keys'], 'rotate_amnezia'=>['ru'=>'ключи AmneziaWG','en'=>'AmneziaWG keys'],
@@ -1109,12 +1182,13 @@ trait BotManagedNodes
                     ? $this->t('✅ Завершено: ', '✅ Completed: ').self::esc($this->managedNodeOperationLabel($job))
                     : match ($node['error']) {
                         'code_upgrade_failed' => $this->managedNodeUpgradeFailure((string) ($node['error_stage'] ?? '')),
-                        'restart_traffic_unavailable' => $this->managedNodeFailureText($node),
+                        'restart_traffic_unavailable', 'unchanged_traffic_unavailable', 'confirmed_traffic_unavailable', 'generation_changed' => $this->managedNodeFailureText($node),
                         default => $this->t('↩️ Не применено, нода вернула прежнее состояние: ', '↩️ Not applied, the node restored its previous state: ').self::esc($this->managedNodeOperationLabel($job)),
                     }));
             } else {
                 $this->managedNodeMenu($id);
             }
+            if (($node['error'] ?? '') === 'unchanged_traffic_unavailable') return;
             if (!empty($node['error']) && in_array($job['operation'] ?? '', ['renew','renew_force','certificate_delete'],true)) {
                 $this->send($this->input['chat'], self::esc($node['name'])."\n".$this->t('❌ Операция с сертификатом не подтверждена. Проверьте состояние ноды; сообщение об успешном обновлении не выдано.',
                     '❌ Certificate operation was not confirmed. Check node status; renewal success was not reported.'));
@@ -1183,7 +1257,8 @@ trait BotManagedNodes
             return;
         }
         try { $this->managedNodeSubmit($id, ...$operations[$action]); $this->managedNodeMenu($id); }
-        catch (Throwable $error) { $this->managedNodeMenu($id, $this->t('Операция не запущена: нода недоступна или занята.', 'Operation not started: node unavailable or busy.')); }
+        catch (Throwable $error) { $this->managedNodeMenu($id, $error instanceof NodeRoutesException ? '' :
+            $this->t('Операция не запущена: нода недоступна или занята.', 'Operation not started: node unavailable or busy.')); }
     }
 
     public function managedNodeRestore(string $id, string $hash = ''): void
@@ -1192,6 +1267,12 @@ trait BotManagedNodes
             $this->managedNodeLocked($id, function () use ($id, $hash) {
                 $node = $this->managedNodes()[$id] ?? null;
                 if (!$node || !$node['connected'] || $node['job']) throw new RuntimeException('Node not ready');
+                if (isset($node['draft'])) {
+                    $this->managedNodeMenu($id, $this->t('Перед восстановлением примените или отмените черновик настроек.',
+                        'Apply or discard the settings draft before restoring.'));
+                    return;
+                }
+                if (empty($this->exitNodes()[$id]['enabled'])) { $this->managedNodeMenu($id); return; }
                 // Read the chosen backup before asking the remote for current
                 // state. Refreshing a backup here would destroy the restore source.
                 // An uploaded copy waits beside the confirmed one and is restored first.
@@ -1226,7 +1307,12 @@ trait BotManagedNodes
                 if (!hash_equals($saved['hash'], $hash)) throw new RuntimeException('Snapshot changed');
                 $status = $this->managedNodeRpc($id, ['action' => 'status']);
                 if (!empty($status['pending'])) throw new RuntimeException('Node awaits confirmation');
-                $this->managedNodeSubmitLocked($id, 'restore', $saved['snapshot'], (string) ($status['generation'] ?? ''));
+                try {
+                    $this->managedNodeSubmitLocked($id, 'restore', $saved['snapshot'], (string) ($status['generation'] ?? ''));
+                } catch (NodeRoutesException $error) {
+                    $this->managedNodeMenu($id, $this->nodeRoutesError($error));
+                    return;
+                }
                 $this->managedNodeMenu($id);
             });
         } catch (Throwable $error) {

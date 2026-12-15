@@ -41,6 +41,17 @@ try {
         $pending->restore($empty);
         $pending->user($uid, ['name' => 'Edited with counters']);
         mpCheck($pending->read()['restore_usage']['users'][$uid] === $empty['usage']['users'][$uid], "$protocol: накопленный расход не меняется");
+        if ($protocol === 'snolc') continue; // Собственная база.
+        $runtime = $pending->directory() . '/runtime';
+        $receipt = $pending->read()['restore_usage']['id'];
+        ManagedProtocol::writeJson("$runtime/restore-applied.json", ['id' => $receipt]);
+        ManagedProtocol::writeJson("$runtime/usage.json", ['restored' => $receipt, 'users' => [$uid => ['upload' => 100] + $empty['usage']['users'][$uid]]]);
+        mpCheck($pending->snapshot()['usage']['users'][$uid]['upload'] === 100, "$protocol: снимок содержит текущий расход");
+        unlink("$runtime/usage.json");
+        try { $pending->snapshot(); throw new LogicException("$protocol: повтор старых счётчиков"); }
+        catch (RuntimeException) {}
+        $pending->restore($empty);
+        mpCheck($pending->snapshot()['usage']['users'][$uid]['upload'] === 17, "$protocol: новое явное восстановление");
     }
     $m = new ManagedProtocol('anytls', $root);
     mpCheck(!$m->read()['enabled'], 'Новая установка не активирует протокол');

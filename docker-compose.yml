@@ -624,6 +624,9 @@ services:
             - ./logs/core:/logs/core:ro
         cap_drop: [NET_RAW]
         hostname: xray
+        # SOCKS5 UDP в этом контейнере использует только высокие порты.
+        sysctls:
+            net.ipv4.ip_local_port_range: "32768 60999"
         container_name: xray-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.
         restart: unless-stopped

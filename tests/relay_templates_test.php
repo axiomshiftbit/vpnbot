@@ -37,6 +37,8 @@ class RelayTemplatesBot extends Bot {
     public function subscriptionCompatibilityError(array $xr, array $pac, string $type): string { return ''; }
     public function smuxActive(?array $p = null): bool { return false; }
     public function subTemplate(string $template, string $type, array $pac) { return $this->tpl; }
+    public array $files = [];
+    public function sendFile($chat, $file, $caption = false, $to = false) { $this->files[] = $file; }
     public array $updated = [];
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->updated[] = [$text, $button]; return ['ok' => true]; }
     public function getDomain($cdn = false) { return 'vpn.example.test'; }
@@ -113,6 +115,21 @@ try {
             $format = basename(dirname($file)) === 'sing' ? 'si' : 'clj';
             $_GET = ['s' => $client['subtoken'], 't' => $format];
             $result = $bot->subscription(true);
+            if ($relays) {
+                $bot->xr['inbounds'][0]['settings']['clients'][0]['operator_route'] = 'relay';
+                $_GET = ['s'=>$client['subtoken'], 't'=>$format, 'relay'=>'relay'];
+                $assigned = json_decode($bot->subscription(true), true, 512, JSON_THROW_ON_ERROR);
+                $local = 0;
+                foreach ($assigned['route']['rule_set'] ?? $assigned['rule-providers'] ?? [] as $item) {
+                    $path = parse_url($item['url'] ?? '', PHP_URL_PATH);
+                    if (!str_starts_with($path, '/pacfixture/')) continue;
+                    $request = unserialize(base64_decode(strtr(substr($path, strlen('/pacfixture/')), '-_', '+/')), ['allowed_classes'=>false]);
+                    rtCheck(($request['relay'] ?? '') === 'relay', 'Local rules use the assigned relay');
+                    $local++;
+                }
+                rtCheck($local > 0, 'Local rules exercised for ' . basename($file));
+                unset($bot->xr['inbounds'][0]['settings']['clients'][0]['operator_route']);
+            }
             if ($output = getenv('VPNBOT_TEST_OUTPUT')) {
                 if (!is_dir($output)) mkdir($output, 0700, true);
                 file_put_contents($output . '/' . (empty($relays) ? 'empty-' : 'relay-') . basename($file), $result);
@@ -213,6 +230,22 @@ try {
     rtCheck(!str_contains(json_encode(end($bot->updated)[1]), '/resetTemplate'), 'После замены кнопки нет');
     $bot->resetTemplate('sing', base64_encode('mine'), true);
     rtCheck($bot->getPacConf()['singtemplates']['mine'] === ['custom' => true], 'Свой шаблон без штатного не заменяется');
+
+    $long = 'Домашний профиль ☁️';
+    $raw = '{"settings":{},"rules":[],"numeric":{"0":{}}}';
+    rtCheck($bot->saveTemplate($long,'v2ray',$raw)['status'], 'Save long template');
+    $bot->templates('v2ray');
+    $commands = array_column(array_merge(...end($bot->updated)[1]), 'callback_data');
+    rtCheck(max(array_map('strlen',$commands)) <= 64, 'Unicode callbacks fit Telegram');
+    $download = array_values(preg_grep('~^/downloadTemplate ~', $commands))[0];
+    $handle = explode(' ', $download, 3)[2];
+    $bot->downloadTemplate('v2ray', $handle);
+    rtCheck(json_decode($bot->files[0]->data) == json_decode($raw), 'Preserve map and array shape');
+    $bot->defaultTemplate('v2ray', $handle);
+    rtCheck($bot->getPacConf()['defaultv2raytemplate'] === base64_encode($long), 'Stable compact handle selects template');
+    $bot->delTemplate('v2ray', $handle);
+    $bot->downloadTemplate('v2ray', $handle);
+    rtCheck(count($bot->files) === 1, 'Stale button cannot export null');
 
     file_put_contents("$root/pac.json", '{broken');
     try { (new RelayTemplatesBot($root))->ensureDefaultTemplates(); rtCheck(false, 'Повреждённый pac должен отклоняться'); }

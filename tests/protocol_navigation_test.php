@@ -40,7 +40,7 @@ class ProtocolChatBot extends Bot {
     public function getSSConfig() { return []; }
     public function getCloakConfig() { return []; }
     public function getStlsConfig() { return []; }
-    public function getPorts() { return array_fill_keys(['wg', 'wg1', 'telemt', 'ss', 'hy'], ['enable' => true, 'port' => 24440]); }
+    public function getPorts() { return array_fill_keys(['wg', 'wg1', 'telemt', 'ss', 'hy', 'ad', 'dnstt', 'turn'], ['enable' => true, 'port' => 24440]); }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { return ''; }
     public function nginxGetTypeCert() { return false; }
     public function subscription($return = false) { return $_GET['t'] === 'cl' ? "proxies: []\n" : '{"outbounds":[]}'; }
@@ -256,7 +256,8 @@ try {
     $bot->conf['transport'] = 'Websocket';
     $bot->xr['inbounds'][0]['settings']['clients'] = [$client]; $bot->syncXrayProtocolUsers();
     foreach (['cl' => '_mihomo.yaml', 'clj' => '_mihomo.json', 'si' => '_singbox.json', 's' => '_v2ray.json'] as $format => $suffix) {
-        chatClick($bot, "/dw 0 $format");
+        $download = $bot->xrayIdentityButtons([[['callback_data'=>"/dw 0 $format"]]], $bot->xr);
+        chatClick($bot, $download[0][0]['callback_data']);
         $files = array_values(array_filter($bot->transport->messages, static fn($message) => isset($message['document'])));
         chatCheck(count($files) === 1 && count($bot->transport->messages) === 2, 'Скачивание общего профиля через callback заменяет предыдущий файл');
         chatCheck($files[0]['document']->postname === $client['email'] . $suffix, 'Callback отдаёт файл запрошенного формата');
