@@ -276,7 +276,11 @@ try:
 
     # ── редактор шаблонов ─────────────────────────────────────────────────────
     j = json.loads(post(C, 'tload', {'ty': 'xray'})[3])
-    check('template-load-xray', j.get('status') and 'inbounds' in j.get('json', {}))
+    # Конфигурация сервера не является шаблоном клиента.
+    check('template-server-config-refused', j == {'status': False})
+    for ty, section in [('sing', 'route'), ('v2ray', 'routing'), ('clash', 'proxy-groups')]:
+        j = json.loads(post(C, 'tload', {'ty': ty})[3])
+        check('template-load-' + ty, j.get('status') and section in j.get('json', {}))
     check('template-save-type-traversal-refused', json.loads(post(C, 'tsave', {'name': 'origin', 'type': '../app/x', 'json': '{}'})[3]).get('status') is False)
     s, _, _, body = req('GET', P + '/editor?ty=sing&te=%3C%2Fscript%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E', headers={'Cookie': C})
     check('editor-name-cannot-close-script', s == 200 and b'</script><script>alert(1)' not in body)
