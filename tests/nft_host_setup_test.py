@@ -55,6 +55,22 @@ HOST = dict(interface='ens3', public4='11.77.0.4', public6='2606:4700:4700::1111
 
 
 class HostFirewallTest(unittest.TestCase):
+    def test_live_drift_is_order_sensitive_and_ignores_counters(self):
+        chain = {'family': 'ip', 'table': 'filter', 'name': 'input', 'policy': 'drop'}
+        def doc(*ports):
+            return {'nftables': [{'chain': chain.copy()}] + [
+                {'rule': {'family':'ip', 'table':'filter', 'chain':'input',
+                          'expr':[{'dport': p}, {'counter': {'packets': n}}]}}
+                for n,p in enumerate(ports)]}
+        want = doc(10890, 8081)
+        for other in [doc(10890), doc(8081, 10890), doc(10890, 8081, 8081), doc(10890, 8081, 8082)]:
+            self.assertTrue(nft.live_drift(want, other))
+        live = doc(10890, 8081)
+        live['nftables'][1]['rule']['expr'][1]['counter']['packets'] += 1
+        self.assertFalse(nft.live_drift(want, live))
+        live['nftables'][0]['chain']['policy'] = 'accept'
+        self.assertTrue(nft.live_drift(want, live))
+
     def test_stale_table_does_not_claim_an_existing_foreign_set(self):
         table = {'table': {'family': 'ip', 'name': 'filter'}}
         entry = {'set': {'family': 'ip', 'table': 'filter', 'name': 'node4_sources', 'type': 'ipv4_addr'}}

@@ -453,6 +453,18 @@ def profile_rules(document, text):
     return {'nftables': selected}
 
 
+def live_drift(candidate, live):
+    # Сравниваем также порядок и политику. Чужие цепочки и счётчики не участвуют.
+    def chains(document):
+        result = {key(c): [clean(c)] for c in objects(document, 'chain')}
+        for rule in objects(document, 'rule'):
+            if key(rule) in result:
+                result[key(rule)].append(clean(rule))
+        return result
+    actual = chains(live)
+    return any(actual.get(name) != rules for name, rules in chains(candidate).items())
+
+
 def ensure(path, host, mode, check=False):
     path = Path(path).absolute()
     sets.trusted(path)
@@ -472,7 +484,11 @@ def ensure(path, host, mode, check=False):
         if any((x['family'], x['name']) in existing for x in objects(candidate, 'table')): raise
         original = {'nftables': []}
     change, reverse = delta(original, candidate, live)
-    if not change['nftables'] and before == after: return False
+    if not change['nftables'] and before == after:
+        if live_drift(candidate, live):
+            print('[WARNING] nftables: активные цепочки отличаются от файла профиля. '
+                  'Правила оставлены администратору, проверьте их вручную.')
+        return False
     run(['nft', '-j', '-c', '-f', '-'], json.dumps(change))
     def warn_legacy():
         if not legacy: return

@@ -278,6 +278,11 @@ try:
     ports=[(80,'tcp'),(443,'tcp'),(443,'udp'),(9443,'tcp'),(5443,'udp'),(51820,'udp'),(51821,'udp'),(2443,'tcp'),(2443,'udp'),(1194,'tcp'),(1194,'udp'),(500,'udp'),(4500,'udp'),(8388,'tcp'),(8388,'udp'),(7443,'tcp'),(3443,'tcp'),(24445,'tcp'),(24445,'udp'),(9443,'udp'),(24447,'tcp'),(24448,'tcp'),(24449,'tcp'),(24449,'udp')]
     # TURN (UDP 56000) принимает трафик серверов звонков VK, а не клиентов:
     # фильтра ASN нет, blacklist действует. В общий список ports не входит.
+    check_published_ports('main-default-no-turn', ports)
+    check('main-turn-disabled',wan,'11.77.0.2','11.77.0.10',56000,'udp')
+    text,count = re.subn(r'^#( +.*comment "vpnbot-turn-(?:forward|prerouting|output)")$',r'\1',text,flags=re.M)
+    assert count==3
+    nft(text); witness()
     turn=[(56000,'udp')]
     check_published_ports('main-all-published-dnat-ports-covered', ports+turn)
     for tag,src,allow in [('asn','11.77.0.2',True),('own','11.77.0.3',True),('alien','11.77.0.200',True),('blacklisted-asn','11.77.0.4',False),('own-blacklist-override','11.77.0.6',True)]:
@@ -487,7 +492,7 @@ try:
         check('main-origin-ndp-'+label,bad,local6,'ff02::1',proto='icmp6',type=136,hop=hop,nd_target=target,dmac=good['mac'],origin_drop=denied)
     check('main-origin-router-advert-block',bad,local6,'ff02::1',proto='icmp6',type=134,hop=255,dmac=good['mac'],origin_drop=True)
     # Enable the documented optional services only in this disposable namespace.
-    optional = source('nftables')
+    optional = text
     optional = re.sub(r'^#(?=(?:define HYSTERIA_HOP_RANGE| +(?:ip daddr|iifname).*?(?:\$DNSTT_|\$DOT_|\$HYSTERIA_HOP_RANGE)))','',optional,flags=re.M)
     optional = re.sub(r'^#(?= +meta mark \$ASN (?:tcp dport \{ 21115|udp dport 21116))','',optional,flags=re.M)
     nft(optional); witness()

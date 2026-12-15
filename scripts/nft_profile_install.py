@@ -21,6 +21,7 @@ VPNBOT_NFT_PUBLIC6, VPNBOT_NFT_SSH_PORT, VPNBOT_NFT_ADMINS. Применение
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -334,12 +335,34 @@ def confirmed(seconds, stream=sys.stdin):
     return False
 
 
-def docker_rules(settings=DOCKER_SETTINGS):
+def file_stamp(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else '-'
+
+
+def finish_services():
+    pending = BACKUPS / 'pending-services'
+    if not pending.exists():
+        return
+    state = json.loads(pending.read_text())
+    if state['profile'] != file_stamp(CONFIG) or file_stamp(DAEMON) not in state['daemon']:
+        raise ValueError('После подтверждения настройки изменены, требуется проверка администратора')
+    run(['systemctl', 'enable', 'nftables.service'])
+    run(['systemctl', 'is-enabled', '--quiet', 'nftables.service'])
+    docker_rules(pending=pending)
+    run(['systemctl', 'is-active', '--quiet', 'docker.service'])
+    pending.unlink()
+
+
+def docker_rules(settings=DOCKER_SETTINGS, pending=None):
     """Docker не создаёт свои цепочки: сеть контейнеров обслуживает профиль."""
     value = json.loads(DAEMON.read_text()) if DAEMON.exists() else {}
     if not isinstance(value, dict):
         raise ValueError('/etc/docker/daemon.json не JSON-объект')
     if all(value.get(k) is v for k, v in settings.items()):
+        # Запись daemon.json уже могла пройти при неудачном restart.
+        if pending and len(json.loads(pending.read_text())['daemon']) > 1:
+            run(['systemctl', 'restart', 'docker.service'], timeout=180)
+            return True
         return False
     # daemon.json может хранить, например, реквизиты прокси: права не расширяются,
     # новый файл и копия доступны только root.
@@ -350,7 +373,12 @@ def docker_rules(settings=DOCKER_SETTINGS):
         if not backup.exists():
             sets.atomic(backup, DAEMON.read_text(), 0o600)
     DAEMON.parent.mkdir(mode=0o755, exist_ok=True)
-    sets.atomic(DAEMON, json.dumps(value | settings, indent=2, sort_keys=True) + '\n', mode)
+    body = json.dumps(value | settings, indent=2, sort_keys=True) + '\n'
+    if pending:
+        state = json.loads(pending.read_text())
+        state['daemon'] = [state['daemon'][0], hashlib.sha256(body.encode()).hexdigest()]
+        sets.atomic(pending, json.dumps(state), 0o600)
+    sets.atomic(DAEMON, body, mode)
     run(['systemctl', 'restart', 'docker.service'], timeout=180)
     return True
 
@@ -442,6 +470,10 @@ def apply_full(values, directory, lock):
                     publish_lists(stage, directory)
                     sets.atomic(CONFIG, text, 0o600)
                     CANDIDATE.unlink(missing_ok=True)
+                    # Подтверждение SSH останавливает сторожа. Готовность служб
+                    # записывается отдельно, чтобы повтор не дал ложного успеха.
+                    sets.atomic(BACKUPS / 'pending-services', json.dumps({
+                        'profile': file_stamp(CONFIG), 'daemon': [file_stamp(DAEMON)]}), 0o600)
                     (directory / 'confirmed').write_text('1\n')
                     ok = True
                     for marker in directory.glob('pending-list-*'):
@@ -457,8 +489,7 @@ def apply_full(values, directory, lock):
     if not ok:
         print('[INFO] Подтверждения нет: прежние правила восстановлены, профиль не установлен.')
         return False
-    run(['systemctl', 'enable', 'nftables.service'], check=False)
-    docker_rules()
+    finish_services()
     print('[OK] Профиль nftables установлен; прежние правила сохранены в ' + str(directory))
     return True
 
@@ -499,6 +530,10 @@ def main():
         parser.error('--mode full|node')
     state = profile_state(CONFIG, args.mode)
     if state == 'ok':
+        if args.mode == 'full' and (BACKUPS / 'pending-services').exists():
+            with (BACKUPS / 'install.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finish_services()
         secure_previous_docker_files(args.mode)
         print('[OK] /etc/nftables.conf уже содержит профиль VPNBot — адреса согласует установщик')
         return True

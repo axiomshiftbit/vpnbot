@@ -223,6 +223,29 @@ class Apply(Base):
         self.assertIn('198.51.100.7/32', (self.lists / 'my_server/geoip-ipv4.nft').read_text())
         self.assertTrue(any(p.name == 'confirmed' for p in self.backups.rglob('*')))
 
+    def test_interrupted_service_setup_retries_before_reporting_success(self):
+        self.start(self.prepare())
+        original = installer.run
+        for action in ('enable', 'restart'):
+            self.daemon.unlink(missing_ok=True)
+            def failing(args, *a, **kw):
+                if args[:2] == ['systemctl', action]:
+                    raise ValueError('service error')
+                return original(args, *a, **kw)
+            with patch.object(installer, 'confirmed', return_value=True), patch.object(installer, 'run', failing):
+                with self.assertRaisesRegex(ValueError, 'service error'):
+                    installer.install_full(True)
+            pending = self.backups / 'pending-services'
+            self.assertTrue(pending.exists())
+            self.calls.clear()
+            installer.finish_services()
+            self.assertIn(['systemctl', 'restart', 'docker.service'], self.calls)
+            self.assertIn(['systemctl', 'is-active', '--quiet', 'docker.service'], self.calls)
+            self.assertFalse(pending.exists())
+            self.calls.clear()
+            installer.finish_services()
+            self.assertFalse(self.calls)
+
     def test_failed_load_restores_and_reports(self):
         self.start(self.prepare())
         original = installer.run
