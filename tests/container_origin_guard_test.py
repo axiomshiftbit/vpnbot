@@ -63,6 +63,24 @@ class OriginTest(unittest.TestCase):
         self.assertIn('nd-neighbor-advert jump denied', text)
         self.assertIn('nd-router-advert, nd-redirect', text)
 
+    def test_telemt_decoy_reaches_only_the_gateway_decoy_port(self):
+        telemt = self.endpoint(service='telemt', ipv4=['10.10.0.120'])
+        rules = origin.render(origin.BRIDGES, [telemt])
+        protected = rules.split(' chain protected {')[1].split('\n }')[0]
+        rule = 'ip saddr { 10.10.0.120 } ip daddr 10.10.0.1 tcp dport 8081 return'
+        self.assertIn(rule, protected)
+        self.assertLess(protected.index(rule), protected.index('fib daddr type local counter drop'))
+        # Ни других портов хоста, ни общих 80/443, как у php и service.
+        self.assertEqual(1, protected.count('10.10.0.120'))
+        self.assertEqual(8081, origin.TELEMT_DECOY_PORT)
+
+    def test_internal_tls_admits_cover_sites_but_not_masque(self):
+        peers, _ = origin.service_policy(origin.BRIDGES, [])
+        line = next(x for x in peers if 'tcp dport { 10443 }' in x and '10.10.0.9' in x)
+        self.assertIn('10.10.0.22', line)
+        self.assertIn('10.10.0.25', line)
+        self.assertNotIn('10.10.0.27', line)
+
     def test_boot_baseline_has_no_endpoint_permissions(self):
         text = origin.baseline(origin.BRIDGES)
         self.assertNotIn('jump endpoint', text)

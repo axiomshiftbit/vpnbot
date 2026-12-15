@@ -30,6 +30,8 @@ PROGRAM = Path('/usr/local/sbin/vpnbot-origin')
 UNIT = Path('/etc/systemd/system/vpnbot-origin.service')
 BRIDGES = ('br-vpnbot0', 'br-vpnbot1', 'br-vpnbot6')
 PREFIXES = ('10.10.0.0/23', 'fd42:7662:6::/64')
+# Порт своего сайта-приманки TeleMT на шлюзе 10.10.0.1 (единственный разрешённый).
+TELEMT_DECOY_PORT = 8081
 INCLUDES = ('include "/etc/nftables.d/vpnbot-origin.nft"',
             'include "/etc/nftables.d/vpnbot-origin*.nft"')
 DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
@@ -179,7 +181,8 @@ def service_policy(bridges, endpoints):
         allow('up', 'tt', '8443', proto)
         allow('up', 'ovpn', '1194', proto)
     allow('xr', 'ng', '443')
-    allow('xr shadowtls anytls masque', 'ng', '10443')
+    # Внутренний TLS nginx: DoH Xray и сайт прикрытия AnyTLS/ShadowTLS. MASQUE туда не ходит.
+    allow('xr shadowtls anytls', 'ng', '10443')
     allow('wg wg1', 'xr', '10808')
     allow('telemt', 'up', '443')
     allow('telemt', 'ad', '853')
@@ -200,6 +203,11 @@ def service_policy(bridges, endpoints):
     if admins:
         host += [f'  ip saddr {{ {admins} }} ip daddr 10.10.0.1 tcp dport 10890 return',
                  f'  ip saddr {{ {admins} }} tcp dport {{ 80, 443 }} return']
+    # Свой сайт-приманка TeleMT на самом сервере: только шлюз и один
+    # постоянный порт, без настроек бота (см. Bot::TELEMT_WEB_DECOY_GATEWAY_PORT).
+    telemt = ips('telemt')
+    if telemt:
+        host += [f'  ip saddr {{ {telemt} }} ip daddr 10.10.0.1 tcp dport {TELEMT_DECOY_PORT} return']
     host += ['  fib daddr type local counter drop', ' }',
              ' chain routed {', '  type filter hook forward priority 5; policy accept;',
              *(f'  iifname {interface(b)} oifname {interface(b)} return' for b in sorted(set(bridges))),

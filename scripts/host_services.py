@@ -4,7 +4,10 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -18,27 +21,69 @@ def same(a, b):
     return a.is_file() and b.is_file() and hashlib.sha256(a.read_bytes()).digest() == hashlib.sha256(b.read_bytes()).digest()
 
 
-def supported():
+def setting(root=None):
     # Explicit root-process opt-out for disposable CI stands, which intentionally
     # attach test peers and must not install persistent services on their runner.
-    value = os.environ.get('VPNBOT_HOST_SERVICES', 'on')
+    key = 'VPNBOT_HOST_SERVICES'
+    if key in os.environ or root is None:
+        return os.environ.get(key, 'on')
+    # Отключить защиту может только владелец запуска. Не читаем ссылки,
+    # устройства и каналы и не принимаем небезопасный файл с настройкой.
+    try:
+        fd = os.open(Path(root) / 'override.env', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 'on'
+    with os.fdopen(fd, errors='replace') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError('Для override.env нужен обычный файл')
+        text = stream.read()
+    if key not in text:
+        return 'on'
+    value = 'on'
+    for line in text.splitlines():
+        # Не принимать за настройку строку внутри многострочного значения.
+        try:
+            shlex.split(line, comments=True)
+        except ValueError:
+            raise RuntimeError('Проверьте кавычки в override.env перед изменением VPNBOT_HOST_SERVICES') from None
+        if not re.match(r'\s*(?:export\s+)?VPNBOT_HOST_SERVICES\b', line):
+            continue
+        match = re.fullmatch(r"""\s*(?:export\s+)?VPNBOT_HOST_SERVICES\s*=\s*(['"]?)(on|off)\1(?:\s+#.*)?\s*""", line)
+        if not match:
+            raise RuntimeError('VPNBOT_HOST_SERVICES допускает только on или off')
+        value = match[2]
+    if value == 'off' and (info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_nlink != 1):
+        raise RuntimeError('Для отключения защиты проверьте владельца и права записи override.env')
+    return value
+
+
+def supported(root=None):
+    value = setting(root)
     if value not in ('on', 'off'):
         raise RuntimeError('VPNBOT_HOST_SERVICES допускает только on или off')
     if value == 'off':
         return False
     if os.geteuid() != 0 or not Path('/run/systemd/system').is_dir():
-        raise RuntimeError('Для запуска с защитой контейнеров требуются root и systemd')
+        raise RuntimeError('Для запуска с защитой контейнеров требуются root и systemd. На сервере без systemd '
+                           'добавьте строку VPNBOT_HOST_SERVICES=off в override.env каталога бота и повторите запуск: '
+                           'защита контейнеров и окно ACME тогда не устанавливаются')
     return True
 
 
 def prepare(root):
-    if not supported():
+    if not supported(root):
         print('[INFO] Автоустановка хостовых служб явно отключена')
         return
     if not all(shutil.which(x) for x in ('nft', 'ip', 'nsenter', 'systemctl')):
         raise RuntimeError('Для защиты контейнеров нужны nftables, iproute2, util-linux и systemd')
-    if run([sys.executable, root / 'scripts/nft_host_setup.py']).returncode:
+    result = run([sys.executable, root / 'scripts/nft_host_setup.py'])
+    if result.returncode:
         raise RuntimeError('Не удалось согласовать адреса основного firewall; проверьте /etc/nftables.conf и сеть сервера')
+    # Предупреждения согласования — постоянный текст без адресов — администратору.
+    for line in (result.stdout or '').splitlines():
+        if line.startswith('[WARNING] '):
+            print(line)
     if run([sys.executable, root / 'scripts/nft_node_sets.py']).returncode:
         raise RuntimeError('Не удалось создать пустые IPv6-наборы; существующие адреса и правила сохранены')
     guard = root / 'scripts/container_origin_guard.py'
@@ -58,7 +103,7 @@ def prepare(root):
 
 
 def finalize(root):
-    if not supported():
+    if not supported(root):
         return
     # Network addresses must have converged after the final Compose operation.
     for attempt in range(15):

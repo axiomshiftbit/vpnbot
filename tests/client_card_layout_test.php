@@ -142,6 +142,8 @@ foreach ([['off', false], ['x25519', false], ['mlkem768', false], ['off', true],
 }
 
 $bot = new CardLayoutBot($i, 'off', false);
+$bot->admin = true;
+$bot->adminRole = 'owner';
 $bot->testPac['hwid_limit_enabled'] = false;
 $assignedRelay = 'Реле & # 🇷🇺';
 $bot->testXr['inbounds'][0]['settings']['clients'][0]['operator_route'] = $assignedRelay;
@@ -181,9 +183,15 @@ foreach (['', 'incomplete', 'age1py' . str_repeat('q', 50) . 'q8r66x'] as $recip
     $bot->relaySub(0, 'Реле & # 🇷🇺');
     $mainButtons = array_merge(...json_decode($capture->calls[0][1]['reply_markup'], true)['inline_keyboard']);
     cardAssert(in_array('/qrXray 0', array_column($mainButtons, 'callback_data'), true), 'администратору доступен QR прямого подключения');
-    foreach ($capture->calls as [, $card]) {
+    foreach ($capture->calls as $n => [, $card]) {
         $text = html_entity_decode($card['text'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $buttons = array_merge(...json_decode($card['reply_markup'], true)['inline_keyboard']);
+        // Основная карточка: прямая ссылка, как в QR «short», с предупреждением; relay-карточка — без неё.
+        if ($n === 0) {
+            cardAssert(substr_count($text, 'vless://') === 1 && str_contains($text, 'не проходит проверку HWID')
+                && strpos($text, 'не проходит проверку HWID') < strpos($text, 'vless://'), 'прямая ссылка при HWID показана с предупреждением');
+            $text = preg_replace('~vless://\S+~', '', $text);
+        }
         cardAssert(!str_contains($text, 'vless://') && !str_contains($text, 'xray config:') && !str_contains($text, 'Happ / v2rayNG')
             && !array_filter($buttons, static fn($b) => isset($b['web_app']) || str_starts_with($b['callback_data'] ?? '', '/qrXray 0_')), 'защищённые карточки содержат только подходящие подписки');
         cardAssert(substr_count($text, 'import://') === (int) $hasKey && str_contains($text, 'import://Prizrak-Box') === $hasKey
@@ -193,6 +201,20 @@ foreach (['', 'incomplete', 'age1py' . str_repeat('q', 50) . 'q8r66x'] as $recip
         if ($hasKey) cardAssert(substr_count($text, 'relay=' . rawurlencode($assignedRelay)) === 2,
             'автоматический и ручной импорт в основной и relay-карточках сохраняют назначенный релей');
     }
+}
+
+$bot->adminRole = 'operator';
+$bot->admin = false;
+$capture->calls = [];
+$bot->userXr(0);
+$card = $capture->calls[0][1];
+cardAssert(!str_contains($card['text'], 'vless://') && !str_contains($card['reply_markup'], 'qrXray')
+    && !str_contains($card['reply_markup'], 'dw 0 uri'), 'оператору не показывается прямое подключение при HWID');
+$capture->calls = [];
+$bot->qrXray(0);
+$bot->dw(0, 'uri');
+foreach ($capture->calls as [$method]) {
+    cardAssert($method === 'answerCallbackQuery', 'старая кнопка не выдаёт оператору прямой QR или файл при HWID');
 }
 
 $bot = new CardLayoutBot($i, 'mlkem768', true);

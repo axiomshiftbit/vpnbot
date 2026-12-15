@@ -455,8 +455,13 @@ def compose_files(env):
 def host_addresses(primary):
     # The host firewall sees direct connections, but not destinations inside
     # an encrypted exit tunnel. Supply the same local addresses before routing.
-    links = json.loads(subprocess.check_output(
-        ['ip', '-j', 'address', 'show', 'scope', 'global'], timeout=5))
+    try:
+        links = json.loads(subprocess.check_output(
+            ['ip', '-j', 'address', 'show', 'scope', 'global'], timeout=5))
+    except FileNotFoundError:
+        # Без ip допустим только явный отказ от служб в override.env.
+        # Обязательная проверка prepare ниже иначе остановит запуск.
+        links = []
     values = {ipaddress.ip_address(a['local']) for link in links for a in link['addr_info']}
     if primary:
         values.add(ipaddress.ip_address(primary))

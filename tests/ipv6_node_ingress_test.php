@@ -22,6 +22,10 @@ $check(($six['listen'] ?? '') === Bot::EXIT_IPV6_SOURCE && ($six['port'] ?? 0) =
 $check(empty($six['streamSettings']['tcpSettings']['acceptProxyProtocol']) && empty($six['streamSettings']['sockopt']['acceptProxyProtocol']), 'direct IPv6 does not require or trust a PROXY header');
 $check(($base['inbounds'][0]['listen'] ?? '') === '0.0.0.0' && $base['inbounds'][0]['streamSettings']['sockopt']['acceptProxyProtocol'], 'IPv4 upstream retains PROXY protocol');
 $check($six['settings'] === $base['inbounds'][0]['settings'], 'client authorization is identical');
+$legacy = $base;
+$legacy['inbounds'][0]['streamSettings']['realitySettings']['dest'] = 'cover.example.test:443';
+$b->ensureNode6Inbound($legacy, $p + ['domain' => 'cover.example.test']);
+$check($legacy['inbounds'][1]['streamSettings']['realitySettings']['dest'] === '10.10.1.2:443', 'IPv6 listener also migrates the own-domain cover');
 $first = $base; $b->ensureNode6Inbound($base, $p); $check($first === $base, 'repeat is idempotent');
 $guarded = $base;
 $guarded['outbounds'] = [['tag' => 'direct', 'protocol' => 'freedom']];

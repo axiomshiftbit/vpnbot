@@ -46,6 +46,22 @@ case "$action" in
         while IFS= read -r -d '' path; do
             rm -f -- "$path"
         done < "$state/deleted"
+        # Только при откате старой версии нужен прежний путь. Переносим
+        # обычный файл без второй рабочей копии и без записи по ссылке.
+        current=config/adguard/AdGuardHome.yaml
+        legacy=config/AdGuardHome.yaml
+        if [[ ! -L config && ! -L config/adguard && ! -L "$current" && -f "$current" && -f docker-compose.yml ]]; then
+            # Штатные пути именно службы ad. У PHP и service корнем
+            # монтируется config/ в обеих версиях.
+            mount=$(awk '
+                /^    [a-zA-Z0-9_-]+:/ { ad = ($1 == "ad:") }
+                ad && $1 == "-" && $2 ~ /:\/config\/?$/ { print $2 }
+            ' docker-compose.yml)
+            case "$mount" in
+                ./config/:/config/) mv -fT -- "$current" "$legacy" ;;
+                ./config/adguard:/config) if [[ -L "$legacy" ]]; then rm -f -- "$legacy"; fi ;;
+            esac
+        fi
         # service.php не должен поверх точной копии повторно импортировать JSON.
         touch update/state-restored
         # Один последний снимок остаётся для восстановления, без роста архива.

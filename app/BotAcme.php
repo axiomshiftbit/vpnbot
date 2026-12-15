@@ -484,6 +484,7 @@ trait BotAcme
                 if (($current['transport'] ?? '') === 'Reality' && $this->mldsaReady($current)) {
                     $target = $current['reality']['destination'] ?? '';
                     if ($target === '') $target = self::realityDest($this->getXray()['inbounds'][0]['streamSettings']['realitySettings'] ?? []);
+                    $target = $this->realitySelfDest($target, $current, (int) ($current['reality']['xver'] ?? 0));
                     if (in_array($target, ['10.10.1.2:443', '10.10.0.2:443'], true) && !self::localRealityChainFits($public)) return false;
                 }
                 $previous = $current;

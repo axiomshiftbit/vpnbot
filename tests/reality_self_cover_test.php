@@ -38,5 +38,26 @@ $bot->selfFakeDomain();
 $check($bot->p === $p && $bot->x === $x, 'failed NGINX change restores main bot cover settings');
 $bot = new SelfCoverFixture(); $bot->realityMaskProbe('10.10.0.2:443', 'cover.example.test');
 $check(str_contains(end($bot->commands), '10.10.1.2:443'), 'self-cover probe uses equivalent TLS listener without PROXY header');
+// Имя самого сервера, введённое вручную: тот же внутренний вход, не публичный IP хоста.
+foreach (['cover.example.test' => '10.10.1.2:443', 'COVER.example.test' => '10.10.1.2:443', 'alias.example.test' => '10.10.1.2:443',
+          'www.cover.example.test' => 'www.cover.example.test:443', 'other.example.test' => 'other.example.test:443'] as $name => $dest) {
+    $bot = new SelfCoverFixture(); $bot->p['domain_aliases'] = ['alias.example.test'];
+    $bot->setFakeDomain($name);
+    $rs = $bot->x['inbounds'][0]['streamSettings']['realitySettings'];
+    $check($rs['dest'] === $dest && $bot->p['reality']['destination'] === $dest && $rs['serverNames'][0] === $name, "manual mask $name -> $dest");
+    $check(str_contains(end($bot->commands), escapeshellarg($dest === '10.10.1.2:443' ? '10.10.1.2:443' : $dest)), "manual mask $name probe target");
+}
+$bot = new SelfCoverFixture();
+foreach ([['cover.example.test:443', 0, '10.10.1.2:443'], ['cover.example.test.:443', 1, '10.10.0.2:443'], ['cover.example.test:8443', 0, 'cover.example.test:8443'],
+          ['sub.cover.example.test:443', 0, 'sub.cover.example.test:443'], ['10.10.1.2:443', 0, '10.10.1.2:443'], ['', 0, '']] as [$in, $xver, $out]) {
+    $check($bot->realitySelfDest($in, $bot->p, $xver) === $out, "realitySelfDest $in xver=$xver");
+}
+// Прежний конфиг с маской на своём имени переносится при пересборке параметров REALITY.
+$rs = ['dest' => 'cover.example.test:443', 'serverNames' => ['cover.example.test']];
+$bot->applyRealityServerExtras($rs, $bot->p);
+$check($rs['dest'] === '10.10.1.2:443', 'legacy own-name mask migrates to the internal listener');
+$rs = ['target' => 'cover.example.test:443']; $p = $bot->p; $p['reality']['xver'] = 1;
+$bot->applyRealityServerExtras($rs, $p);
+$check($rs['dest'] === '10.10.0.2:443' && !isset($rs['target']), 'legacy own-name target migrates with PROXY listener');
 if ($emit) { echo json_encode($results, JSON_THROW_ON_ERROR); exit(0); }
 exit($failed ? 1 : 0);

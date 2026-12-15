@@ -3730,6 +3730,9 @@ class Bot
     // — шлюз docker-сети — и прочие приватные адреса.
     public const TELEMT_WEB_DECOY_NAME_MIN     = '3.5.14';
     public const TELEMT_WEB_DECOY_GATEWAY      = '10.10.0.1';
+    // На шлюз (сам хост) защита контейнеров пускает telemt только на этот порт:
+    // остальные службы хоста из контейнера недоступны (container_origin_guard.py).
+    public const TELEMT_WEB_DECOY_GATEWAY_PORT = 8081;
     public const TELEMT_WEB_DECOY_RESOLVE_SECS = 2;
 
     public static function telemtWebDecoyAddressOk(string $ip): bool
@@ -3747,8 +3750,10 @@ class Bot
         }
         $raw = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? inet_pton($ip) : false;
 
-        // fc00::/7. IPv4-mapped адреса (::ffff:a.b.c.d) telemt приватными не считает.
-        return $raw !== false && (ord($raw[0]) & 0xfe) === 0xfc;
+        // fc00::/7 без IPv6-сети самой сборки fd42:7662:6::/64. IPv4-mapped
+        // адреса (::ffff:a.b.c.d) telemt приватными не считает.
+        return $raw !== false && (ord($raw[0]) & 0xfe) === 0xfc
+            && substr($raw, 0, 8) !== substr(inet_pton('fd42:7662:6::'), 0, 8);
     }
 
     // Разбор по правилам telemt (config/load/decoy_dns.rs), но строже. URL-парсер
@@ -3796,8 +3801,8 @@ class Bot
             }
             $name = true;
         }
-        if (!$name && !self::telemtWebDecoyAddressOk($ip)) {
-            return ['error' => 'telemt web decoy not private'];
+        if (!$name && ($error = self::telemtDecoyAddressError([$ip], $port)) !== '') {
+            return ['error' => $error];
         }
 
         return [
@@ -3821,29 +3826,55 @@ class Bot
         return isset($decoy['error']) ? null : $decoy;
     }
 
-    // Проверка изнутри контейнера telemt — оттуда же пойдут запросы: куда
-    // разрешается имя и отвечает ли адрес по HTTP. Отдельным методом — тест
-    // подменяет только его.
+    private static function telemtDecoyAddressError(array $addresses, int $port): string
+    {
+        foreach ($addresses as $ip) {
+            if (!is_string($ip) || !self::telemtWebDecoyAddressOk($ip)) return 'telemt web decoy not private';
+            if ($ip === self::TELEMT_WEB_DECOY_GATEWAY && $port !== self::TELEMT_WEB_DECOY_GATEWAY_PORT) {
+                return 'telemt web decoy gateway port';
+            }
+        }
+        return '';
+    }
+
+    // Литерал проверен при разборе URL. Для имени сначала проверяем ВСЕ
+    // ответы DNS из telemt, затем соединяемся по проверенному IP без повторного
+    // разрешения имени. Заголовок Host оставляем таким же, как у telemt.
     public function telemtWebDecoyProbe(array $decoy): ?array
     {
-        $code = 'import socket,sys,json,http.client' . "\n"
-            . 'h,p,a=sys.argv[1],int(sys.argv[2]),sys.argv[3]' . "\n"
-            . 'o={"addresses":[],"status":0,"location":""}' . "\n"
-            . 'try:' . "\n"
-            . ' for x in socket.getaddrinfo(h,p,type=socket.SOCK_STREAM):' . "\n"
-            . '  if x[4][0] not in o["addresses"]:o["addresses"].append(x[4][0])' . "\n"
-            . 'except OSError:pass' . "\n"
-            . 'if o["addresses"]:' . "\n"
-            . ' try:' . "\n"
-            . '  c=http.client.HTTPConnection(o["addresses"][0],p,timeout=3);c.request("GET","/",headers={"Host":a})' . "\n"
-            . '  r=c.getresponse();o["status"]=r.status;o["location"]=r.getheader("Location") or ""' . "\n"
-            . ' except Exception:pass' . "\n"
-            . 'print(json.dumps(o))';
-        $out = $this->ssh('python3 -c ' . escapeshellarg($code) . ' ' . escapeshellarg($decoy['host']) . ' '
+        $addresses = [$decoy['host']];
+        if ($decoy['name']) {
+            $resolve = <<<'PYTHON'
+import socket,sys,json
+try:
+    addresses = list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(sys.argv[1],None,type=socket.SOCK_STREAM)))
+except OSError:
+    addresses = []
+print(json.dumps(addresses))
+PYTHON;
+            $out = $this->ssh('python3 -c ' . escapeshellarg($resolve) . ' ' . escapeshellarg($decoy['host']), 'telemt');
+            $addresses = $this->sshFailed ? null : json_decode((string) $out, true);
+            if (!is_array($addresses) || !array_is_list($addresses)) return null;
+            if (!$addresses || self::telemtDecoyAddressError($addresses, $decoy['port']) !== '') {
+                return ['addresses' => $addresses, 'status' => 0, 'location' => ''];
+            }
+        }
+        $code = <<<'PYTHON'
+import sys,json,http.client
+o = {"status":0,"location":""}
+try:
+    c = http.client.HTTPConnection(sys.argv[1],int(sys.argv[2]),timeout=3)
+    c.request("GET","/",headers={"Host":sys.argv[3]})
+    r = c.getresponse()
+    o.update(status=r.status,location=r.getheader("Location") or "")
+except (OSError,http.client.HTTPException):
+    pass
+print(json.dumps(o))
+PYTHON;
+        $out = $this->ssh('python3 -c ' . escapeshellarg($code) . ' ' . escapeshellarg($addresses[0]) . ' '
             . (int) $decoy['port'] . ' ' . escapeshellarg(substr($decoy['origin'], 7)), 'telemt');
-        $probe = $this->sshFailed ? null : json_decode(trim((string) $out), true);
-
-        return is_array($probe) && is_array($probe['addresses'] ?? null) ? $probe : null;
+        $probe = $this->sshFailed ? null : json_decode((string) $out, true);
+        return is_array($probe) ? ['addresses' => $addresses] + $probe : null;
     }
 
     // Сохраняет свой сайт-приманку ('' — вернуть встроенную страницу) и
@@ -3868,11 +3899,8 @@ class Bot
             if (!$probe['addresses']) {
                 return 'telemt web decoy unresolved';
             }
-            foreach ($probe['addresses'] as $address) {
-                if (!is_string($address) || !self::telemtWebDecoyAddressOk($address)) {
-                    return 'telemt web decoy not private';
-                }
-            }
+            $error = self::telemtDecoyAddressError($probe['addresses'], $decoy['port']);
+            if ($error !== '') return $error;
             if (empty($probe['status'])) {
                 return 'telemt web decoy no answer';
             }
@@ -4564,6 +4592,24 @@ class Bot
     // голове списка тут только мешало бы читать конфиг.
     public const GUARD_EXEMPT_TAGS = ['api'];
 
+    // HTTPS своего сервера через туннель: сайт, подписки, AdGuard, панель
+    // Mini App. Соединение уходит на тот же вход nginx без PROXY, что и маска
+    // REALITY «свой домен» (xr → 10.10.1.2:443 разрешён защитой контейнеров).
+    // nginx на 443 внутренним адресам не доверяет: ограничения по адресу там
+    // только на 10443, DoH от внутренних соседей получает адрес RFC 6666.
+    // Остальные порты, UDP и SSH хоста из туннеля по-прежнему закрыты.
+    public const HOST_WEB_TAG   = 'vpnbot-host-web';
+    public const HOST_WEB_RULE  = 'vpnbot:host-web:';
+    public const HOST_WEB_NGINX = '10.10.1.2:443';
+
+    public static function hostWebOutbound(): array
+    {
+        [$ip, $port] = explode(':', self::HOST_WEB_NGINX);
+        return ['tag' => self::HOST_WEB_TAG, 'protocol' => 'freedom', 'settings' => ['redirect' => self::HOST_WEB_NGINX,
+            'finalRules' => [['action' => 'allow', 'network' => 'tcp', 'port' => $port, 'ip' => [$ip . '/32']],
+                ['action' => 'block', 'ip' => ['0.0.0.0/0', '::/0']]]]];
+    }
+
     private function tunnelHostAddresses(): array
     {
         $ips = [$this->ip, $this->exitIpv6Network()['public'] ?? null, ...explode(' ', (string) getenv('VPNBOT_HOST_ADDRS'))];
@@ -4632,7 +4678,8 @@ class Bot
         $unavailable = [];
         foreach (($c['routing']['rules'] ?? []) as $r) {
             if (in_array($r['ruleTag'] ?? '', ['vpnbot:ipv6:relay-guard', 'vpnbot:exit:full-guard', 'vpnbot:host-ip', 'vpnbot:host-name'], true)
-                || str_starts_with((string) ($r['ruleTag'] ?? ''), self::FULL_DNS_RULE)) continue;
+                || str_starts_with((string) ($r['ruleTag'] ?? ''), self::FULL_DNS_RULE)
+                || str_starts_with((string) ($r['ruleTag'] ?? ''), self::HOST_WEB_RULE)) continue;
             if (str_starts_with($r['ruleTag'] ?? '', self::EXIT_UNAVAILABLE)) { $unavailable[] = $r; continue; }
             $in  = (array) ($r['inboundTag'] ?? []);
             $ip  = (array) ($r['ip'] ?? []);
@@ -4655,7 +4702,7 @@ class Bot
         }
 
         if (isset($c['outbounds']) && is_array($c['outbounds'])) {
-            $c['outbounds'] = array_values(array_filter($c['outbounds'], static fn($o) => ($o['tag'] ?? '') !== self::FULL_DNS_SERVER_TAG));
+            $c['outbounds'] = array_values(array_filter($c['outbounds'], static fn($o) => !in_array($o['tag'] ?? '', [self::FULL_DNS_SERVER_TAG, self::HOST_WEB_TAG], true)));
         }
         if (empty($tags)) {
             $c['routing']['rules'] = array_merge($unavailable, $rules);
@@ -4699,20 +4746,29 @@ class Bot
         // Before user/balancer routes, including a remote exit. The dedicated
         // full DNS redirect above terminates on the filtered local TLS listener.
         $addresses = $this->tunnelHostAddresses();
-        if ($addresses) {
-            $guards[] = ['type' => 'field', 'ruleTag' => 'vpnbot:host-ip', 'inboundTag' => $tags,
-                'ip' => $addresses, 'outboundTag' => 'block'];
-        }
         $pac = $this->getPacConf();
+        // Домен для ссылок (linkdomain) — обычно CDN: его адреса не наши, а если
+        // он указывает на сам сервер, адрес поймают правила по IP ниже и
+        // finalRules выхода после разрешения имени.
         $names = [];
-        foreach (array_merge($this->dnsDomains($pac), [$pac['linkdomain'] ?? '']) as $name) {
+        foreach ($this->dnsDomains($pac) as $name) {
             $name = $this->hostCanon((string) $name);
             if ($name !== '' && !filter_var($name, FILTER_VALIDATE_IP) && filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
                 $names[] = 'full:' . $name;
             }
         }
+        $names = array_values(array_unique($names));
+        // До запретов ниже: только TCP 443 и только в nginx этого сервера.
+        $web = ['type' => 'field', 'inboundTag' => $tags, 'network' => 'tcp', 'port' => '443', 'outboundTag' => self::HOST_WEB_TAG];
+        if ($names) $guards[] = ['ruleTag' => self::HOST_WEB_RULE . 'name'] + $web + ['domain' => $names];
+        if ($addresses) $guards[] = ['ruleTag' => self::HOST_WEB_RULE . 'ip'] + $web + ['ip' => $addresses];
+        if ($names || $addresses) $c['outbounds'][] = self::hostWebOutbound();
+        if ($addresses) {
+            $guards[] = ['type' => 'field', 'ruleTag' => 'vpnbot:host-ip', 'inboundTag' => $tags,
+                'ip' => $addresses, 'outboundTag' => 'block'];
+        }
         if ($names) $guards[] = ['type' => 'field', 'ruleTag' => 'vpnbot:host-name', 'inboundTag' => $tags,
-            'domain' => array_values(array_unique($names)), 'outboundTag' => 'block'];
+            'domain' => $names, 'outboundTag' => 'block'];
         array_push($guards, ...self::warpClientRules($warpTags, $warpSocksIp));
         $guards[] = [
                 'type'        => 'field',
@@ -9762,7 +9818,18 @@ NFT;
     {
         $undoPorts = null;
         try { return $this->applyBackup($file, $undoPorts); }
-        finally { if ($undoPorts) $undoPorts(); }
+        finally {
+            // Сбой отката портов не подменяет итог восстановления и его
+            // сообщение: о нём отдельное предупреждение.
+            if ($undoPorts) {
+                try { $undoPorts(); }
+                catch (Throwable $error) {
+                    error_log('restoreBackup: port rollback ' . get_class($error) . ' at ' . basename($error->getFile()) . ':' . $error->getLine());
+                    try { $this->send($this->input['chat'] ?? 0, '⚠️ ' . $this->i18n('backup ports undo failed')); }
+                    catch (Throwable) {}
+                }
+            }
+        }
     }
 
     private function applyBackup($file, ?callable &$undoPorts): bool
@@ -10141,6 +10208,7 @@ NFT;
             return;
         }
         if ($t === 'uri') {
+            if (!$this->canShowXrayUri($this->subscriptionDeviceLimit($c, $pac))) return;
             $link = $this->linkXray($u);
             if ($link === '') {
                 $this->answer($this->input['callback_id'], $this->i18n('vless encryption unavailable'), true);
@@ -12749,10 +12817,16 @@ NFT;
             $this->t('Ссылка длиннее одного сообщения Telegram — она в файле целиком.', 'The link is longer than one Telegram message, so it is in the file in full.'));
     }
 
+    private function canShowXrayUri(int $hwidLimit): bool
+    {
+        return !$hwidLimit || ($this->admin && $this->adminRole === 'owner');
+    }
+
     public function qrXray($i, $s = false)
     {
         $client = $this->getXray()['inbounds'][0]['settings']['clients'][$i] ?? null;
-        if ($s && $client && $this->subscriptionDeviceLimit($client, $this->getPacConf())) {
+        $limit = $client ? $this->subscriptionDeviceLimit($client, $this->getPacConf()) : 0;
+        if ($limit && ($s || !$this->canShowXrayUri($limit))) {
             $this->answer($this->input['callback_id'] ?? '', $this->t('Для клиента включён HWID. Откройте карточку, чтобы получить защищённую подписку.', 'HWID is enabled for this client. Open the client card to get a protected subscription.'), true);
             return;
         }
@@ -21050,7 +21124,7 @@ DNS-over-HTTPS with IP:
         if ($action === 'ask') {
             $r = $this->send(
                 $this->input['chat'],
-                $this->t("@{$this->input['username']} введите адрес сайта-приманки, например http://", "@{$this->input['username']} enter decoy origin, e.g. http://") . self::TELEMT_WEB_DECOY_GATEWAY . ":8081",
+                $this->t("@{$this->input['username']} введите адрес сайта-приманки, например http://", "@{$this->input['username']} enter decoy origin, e.g. http://") . self::TELEMT_WEB_DECOY_GATEWAY . ':' . self::TELEMT_WEB_DECOY_GATEWAY_PORT,
                 $this->input['message_id'],
                 reply: $this->t('введите адрес сайта-приманки', 'enter decoy origin'),
             );
@@ -30188,6 +30262,20 @@ DNS-over-HTTPS with IP:
         return (string) ($rs['target'] ?? $rs['dest'] ?? '');
     }
 
+    // Маска REALITY на имени самого сервера (домен установки или алиас): адрес
+    // «имя:443» — публичный IP хоста, куда защита контейнеров xr не пускает.
+    // Тот же сайт доступен изнутри — штатный вход nginx, как у кнопки «свой
+    // домен». Поддомены не трогаем: они могут указывать на другой сервер.
+    public function realitySelfDest(string $dest, array $p, int $xver): string
+    {
+        if (!preg_match('~^([^:]+):443$~D', $dest, $m)) return $dest;
+        $name = strtolower(rtrim($m[1], '.'));
+        foreach ($this->dnsDomains($p) as $own) {
+            if ($name === strtolower(rtrim(trim($own), '.'))) return $xver ? '10.10.0.2:443' : '10.10.1.2:443';
+        }
+        return $dest;
+    }
+
     // Пул shortId в том виде, какой примет ядро: строки hex чётной длины до 16.
     public static function realityShortIdPool($ids): array
     {
@@ -30265,6 +30353,7 @@ DNS-over-HTTPS with IP:
             $rs['dest'] = self::realityDest($rs);
             unset($rs['target']);
         }
+        if (is_string($rs['dest'] ?? null)) $rs['dest'] = $this->realitySelfDest($rs['dest'], $p, $rs['xver']);
         if (in_array($rs['dest'] ?? '', ['10.10.1.2:443', '10.10.0.2:443'], true)) {
             // Оба адреса — один штатный сайт: первый без PROXY, второй с ним.
             $rs['dest'] = $rs['xver'] ? '10.10.0.2:443' : '10.10.1.2:443';
@@ -33145,10 +33234,13 @@ DNS-over-HTTPS with IP:
         $text[] = "<a href='$scheme://{$domain}/pac$hash/sub?id={$stok}'>subscription</a>";
         if ($hwidLimit) {
             array_push($text, ...$this->protectedSubscriptionLinks($c, "$scheme://{$domain}/pac$hash", $stok, (string) ($c['operator_route'] ?? '')));
-        } else {
+        }
+        if ($this->canShowXrayUri($hwidLimit)) {
+            if ($hwidLimit) $text[] = '⚠️ ' . $this->i18n('hwid raw link');
             $linkIndex = count($text);
             $text[] = '<pre><code>' . self::esc($this->linkXray($i)) . "</code></pre>\n";
-
+        }
+        if (!$hwidLimit) {
             $text[] = $this->t('<b>Импорт в приложения</b>', '<b>Import into apps</b>');
             array_push($text, ...$this->subscriptionImportLinks("$scheme://{$domain}/pac$hash", $stok, $c['email']));
 
@@ -33315,7 +33407,7 @@ DNS-over-HTTPS with IP:
             $qrButtons[] = ['text' => $this->i18n('qr v2ray'), 'callback_data' => "/qrXray {$i}_1"];
             $qrButtons[] = ['text' => $this->i18n('qr singbox'), 'callback_data' => "/qrXray {$i}_2"];
         }
-        $data[] = $qrButtons;
+        if ($this->canShowXrayUri($hwidLimit)) $data[] = $qrButtons;
         $data[] = [
             [
                 'text'          => $this->i18n('hwid limit') . ' ' . $this->i18n($hwidLimit ? 'on' : 'off')
@@ -39175,10 +39267,25 @@ DNS-over-HTTPS with IP:
         if ($guard !== $content && preg_match_all('~^(?:services|"services"|\'services\')[ \t]*:~m', $content) !== 1) {
             throw new RuntimeException('compose override: duplicate services');
         }
-        if (preg_match('~(?:^|[\\s:,\\[])\\{\\s*\\}|(?:^|\\s)!(?!override(?:\\s|$))\\S+~m', $guard)) {
-            throw new RuntimeException('compose override: unsupported mapping or tag');
+        // libyaml теряет неизвестные теги и превращает пустую карту в список.
+        // Подставной тег обрабатывает сам YAML-парсер. В комментариях, строках
+        // и блочных скалярах его callback не срабатывает.
+        $parse = ['!override' => static fn($value) => [$mark => $value]];
+        $probe = preg_replace(
+            ['~(?<![^\s,:\[\{])!(?!override(?:\s|$))(?:<[^>\r\n]+>|[^\s,\[\]{}"\']*)~m', '~(?<![^\s,:\[])\{\s*\}~'],
+            ['!vpnbotUnsupported', '!vpnbotUnsupported {}'], $guard);
+        if ($probe === null) throw new RuntimeException('compose override unreadable');
+        if (str_contains($probe, '!vpnbotUnsupported')) {
+            $unsupported = false;
+            $parse['!vpnbotUnsupported'] = static function ($value) use (&$unsupported) {
+                $unsupported = true;
+                return $value;
+            };
+            if (@yaml_parse($probe, -1, $docs, $parse) === false || $unsupported) {
+                throw new RuntimeException('compose override: unsupported mapping or tag');
+            }
         }
-        $documents = @yaml_parse($content, -1, $docs, ['!override' => static fn($value) => [$mark => $value]]);
+        $documents = @yaml_parse($content, -1, $docs, $parse);
         if (!is_array($documents) || count($documents) !== 1) throw new RuntimeException('compose override unreadable');
         $c = $documents[0];
         if ($c === null) return [[], []];
@@ -40100,6 +40207,8 @@ DNS-over-HTTPS with IP:
             );
             return $this->xray();
         }
+        // Имя самого сервера, введённое вручную, — тот же штатный сайт.
+        $self = $self || $this->realitySelfDest("$domain:443", $this->getPacConf(), 0) !== "$domain:443";
         // Маску проверяем до применения: с непригодной текущее ядро REALITY
         // отвергло бы всех клиентов (см. realityMaskRefusal()).
         $refusal = self::realityMaskRefusal($this->realityMaskProbe($self ? '10.10.1.2:443' : "$domain:443", $domain), $this->realityAcksServerName(), $this->mldsaReady($this->getPacConf()));
@@ -40175,7 +40284,7 @@ DNS-over-HTTPS with IP:
         $p['reality']['domain']      = $p['reality']['domain'] ?: $this->defaultFakeDomain();
         $p['reality']['destination'] = $p['reality']['destination'] ?: $p['reality']['domain'] . ':443';
         if ($transport === 'Reality' && ($previousPac['transport'] ?? '') !== 'Reality') {
-            $refusal = self::realityMaskRefusal($this->realityMaskProbe($p['reality']['destination'], $p['reality']['domain']), $this->realityAcksServerName(), $this->mldsaReady($p));
+            $refusal = self::realityMaskRefusal($this->realityMaskProbe($this->realitySelfDest($p['reality']['destination'], $p, (int) ($p['reality']['xver'] ?? 0)), $p['reality']['domain']), $this->realityAcksServerName(), $this->mldsaReady($p));
             if ($refusal !== '') {
                 $this->answer($this->input['callback_id'], mb_substr(html_entity_decode(strip_tags(sprintf($this->i18n($refusal), $p['reality']['domain'])), ENT_QUOTES), 0, 200), true);
                 return $this->xray();

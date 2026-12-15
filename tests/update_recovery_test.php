@@ -145,6 +145,61 @@ try {
     recoveryAssert((fileperms("$repo/certs/cert_private") & 0777) === 0600, 'Права секрета сохранены');
     recoveryAssert(is_file("$repo/update/state-restored") && is_dir("$repo/update/runtime-state.last"), 'Результат восстановления и последний снимок сохранены');
 
+    // Откат на версию до переноса настроек AdGuard в config/adguard/: прежний
+    // путь получает рабочую копию, а не шаблон из Git и не удаление.
+    $ad = "$tmp/adguard";
+    mkdir($ad, 0700);
+    foreach (['config', 'update'] as $dir) mkdir("$ad/$dir", 0700);
+    file_put_contents("$ad/docker-compose.yml", "services:\n    ad:\n        volumes:\n            - ./config/:/config/\n");
+    file_put_contents("$ad/.gitignore", "update/*\nconfig/adguard/\n");
+    file_put_contents("$ad/config/AdGuardHome.yaml", "template: factory\n");
+    recoveryRun(['git', 'init', '-q', '-b', 'dev'], $ad);
+    recoveryRun(['git', 'config', 'user.name', 'axiomshiftbit'], $ad);
+    recoveryRun(['git', 'config', 'user.email', '227203165+axiomshiftbit@users.noreply.github.com'], $ad);
+    recoveryRun(['git', 'add', '.gitignore', 'config', 'docker-compose.yml'], $ad);
+    recoveryRun(['git', 'commit', '-qm', 'Synthetic AdGuard fixture'], $ad);
+    mkdir("$ad/config/adguard", 0700);
+    rename("$ad/config/AdGuardHome.yaml", "$ad/config/adguard/AdGuardHome.yaml");
+    file_put_contents("$ad/config/adguard/AdGuardHome.yaml", "filters: [synthetic]\n");
+    recoveryRun(['bash', $helper, 'save', $ad], $ad);
+    recoveryRun(['git', 'reset', '-q', '--hard'], $ad);
+    recoveryRun(['git', 'clean', '-fdq', '-e', '/update/'], $ad);
+    recoveryRun(['bash', $helper, 'restore', $ad], $ad);
+    recoveryAssert(file_get_contents("$ad/config/AdGuardHome.yaml") === "filters: [synthetic]\n", 'Откат получает рабочие настройки AdGuard по прежнему пути');
+    recoveryAssert(!file_exists("$ad/config/adguard/AdGuardHome.yaml"), 'При возврате на новую версию нет устаревшей копии');
+    if (!is_dir("$ad/config/adguard")) mkdir("$ad/config/adguard", 0700, true);
+    // Повторное обновление берёт свежие настройки из config/adguard/, а не устаревшую копию.
+    file_put_contents("$ad/config/adguard/AdGuardHome.yaml", "filters: [updated]\n");
+    recoveryRun(['rm', '-rf', 'update/runtime-state.last'], $ad);
+    recoveryRun(['bash', $helper, 'save', $ad], $ad);
+    recoveryRun(['git', 'reset', '-q', '--hard'], $ad);
+    recoveryRun(['bash', $helper, 'restore', $ad], $ad);
+    recoveryAssert(file_get_contents("$ad/config/AdGuardHome.yaml") === "filters: [updated]\n", 'Копия для отката обновляется при каждом снимке');
+    // На новой версии конфигурация остаётся только в отдельном каталоге.
+    rename("$ad/config/AdGuardHome.yaml", "$ad/config/adguard/AdGuardHome.yaml");
+    file_put_contents("$ad/untouched", "untouched\n");
+    symlink("$ad/untouched", "$ad/config/AdGuardHome.yaml");
+    recoveryRun(['bash', $helper, 'save', $ad], $ad);
+    recoveryAssert(file_get_contents("$ad/untouched") === "untouched\n", 'Снимок не пишет по ссылке старого пути');
+    recoveryRun(['git', 'reset', '-q', '--hard'], $ad);
+    file_put_contents("$ad/docker-compose.yml", "services:\n    ad:\n        volumes:\n            - ./config/adguard:/config\n");
+    recoveryRun(['bash', $helper, 'restore', $ad], $ad);
+    recoveryAssert(!file_exists("$ad/config/AdGuardHome.yaml") && !is_link("$ad/config/AdGuardHome.yaml")
+        && file_get_contents("$ad/config/adguard/AdGuardHome.yaml") === "filters: [updated]\n", 'Обновление не оставляет второй копии настроек');
+    // Общий каталог PHP не определяет раскладку AdGuard в пользовательском Compose.
+    recoveryRun(['bash', $helper, 'save', $ad], $ad);
+    file_put_contents("$ad/docker-compose.yml", "services:\n    php:\n        volumes:\n            - ./config/:/config/\n");
+    recoveryRun(['bash', $helper, 'restore', $ad], $ad);
+    recoveryAssert(is_file("$ad/config/adguard/AdGuardHome.yaml"), 'Посторонний bind не вызывает откат AdGuard');
+    // Ссылка вместо файла настроек не копируется: путь остаётся удалённым.
+    unlink("$ad/config/adguard/AdGuardHome.yaml");
+    symlink('/etc/hostname', "$ad/config/adguard/AdGuardHome.yaml");
+    recoveryRun(['bash', $helper, 'save', $ad], $ad);
+    recoveryRun(['git', 'reset', '-q', '--hard'], $ad);
+    recoveryRun(['rm', '-rf', 'update/runtime-state.last'], $ad);
+    recoveryRun(['bash', $helper, 'restore', $ad], $ad);
+    recoveryAssert(!file_exists("$ad/config/AdGuardHome.yaml") && !is_link("$ad/config/AdGuardHome.yaml"), 'Ссылка не становится настройками AdGuard');
+
     // Исполняем сам service.php в отдельном PHP-процессе, подменяя только Bot.
     $boot = "$tmp/boot";
     mkdir($boot, 0700);

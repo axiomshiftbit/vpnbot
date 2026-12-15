@@ -31,7 +31,20 @@ foreach (['host-ip','host-name'] as $kind) {
     isolationCheck(($rule['outboundTag'] ?? '') === 'block' && $rule['inboundTag'] === ['main','wg-in','xdrive'], $kind);
 }
 isolationCheck($rules['vpnbot:host-ip']['ip'] === ['192.0.2.32','2001:db8::4','192.0.2.50'], 'IPv4 and IPv6');
-isolationCheck($rules['vpnbot:host-name']['domain'] === ['full:primary.example.test','full:alias.example.test','full:subscriptions.example.test'], 'Domains');
+// Домен ссылок — обычно CDN, его адреса не наши: он больше не блокируется по имени.
+isolationCheck($rules['vpnbot:host-name']['domain'] === ['full:primary.example.test','full:alias.example.test'], 'Domains');
+// HTTPS своего сервера: только TCP 443, только в nginx без PROXY, до запретов.
+$tags = array_column($c['routing']['rules'], 'ruleTag');
+foreach (['name' => ['domain', $rules['vpnbot:host-name']['domain']], 'ip' => ['ip', $rules['vpnbot:host-ip']['ip']]] as $kind => [$field, $value]) {
+    $web = $rules['vpnbot:host-web:'.$kind] ?? [];
+    isolationCheck(($web['outboundTag'] ?? '') === Bot::HOST_WEB_TAG && $web['network'] === 'tcp' && $web['port'] === '443'
+        && $web['inboundTag'] === ['main','wg-in','xdrive'] && $web[$field] === $value, 'Host web '.$kind);
+    isolationCheck(array_search('vpnbot:host-web:'.$kind, $tags, true) < array_search('vpnbot:host-ip', $tags, true), 'Host web before blocks: '.$kind);
+}
+$web = array_values(array_filter($c['outbounds'], static fn($o) => ($o['tag'] ?? '') === Bot::HOST_WEB_TAG));
+isolationCheck(count($web) === 1 && $web[0]['protocol'] === 'freedom' && $web[0]['settings']['redirect'] === '10.10.1.2:443'
+    && $web[0]['settings']['finalRules'] === [['action'=>'allow','network'=>'tcp','port'=>'443','ip'=>['10.10.1.2/32']], ['action'=>'block','ip'=>['0.0.0.0/0','::/0']]],
+    'Host web outbound reaches only nginx 443');
 isolationCheck(end($c['routing']['rules'])['outboundTag'] === 'direct', 'Placement before user routes');
 $last = $c['outbounds'][0]['settings']['finalRules'][0];
 isolationCheck($last['action'] === 'block' && $last['ip'] === $rules['vpnbot:host-ip']['ip'], 'Final DNS guard');

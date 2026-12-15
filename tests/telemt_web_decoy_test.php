@@ -89,6 +89,11 @@ $accepted = [
 ];
 foreach ($accepted as $value => [$origin, $name, $port]) {
     $r = Bot::telemtWebDecoyParse($value);
+    // У шлюза неявный HTTP-порт 80 больше не разрешён.
+    if ($origin === 'http://' . Bot::TELEMT_WEB_DECOY_GATEWAY) {
+        wdAssert($r === ['error' => 'telemt web decoy gateway port'], 'на хосте нужен явный порт приманки');
+        continue;
+    }
     wdAssert(($r['origin'] ?? null) === $origin && $r['name'] === $name && $r['port'] === $port,
         "принят «{$value}»: " . json_encode($r));
 }
@@ -116,6 +121,14 @@ foreach ($refused as $error => $values) {
         wdAssert(Bot::telemtWebDecoyParse($value) === ['error' => $error], "отклонён «{$value}» как $error: "
             . json_encode(Bot::telemtWebDecoyParse($value)));
     }
+}
+foreach ([22, 80, 443, 8082, 8090, 10890] as $port) {
+    $gateway = 'http://' . Bot::TELEMT_WEB_DECOY_GATEWAY . ':' . $port;
+    wdAssert(Bot::telemtWebDecoyParse($gateway) === ['error' => 'telemt web decoy gateway port'], "порт $port хоста закрыт");
+}
+foreach (['fd42:7662:6::1', 'fd42:7662:6::9', 'FD42:7662:6:0:ffff::1'] as $address) {
+    wdAssert(Bot::telemtWebDecoyParse("http://[$address]:8081") === ['error' => 'telemt web decoy not private'],
+        'собственная IPv6-сеть недоступна для приманки');
 }
 // Каждый статический адрес сервисов из docker-compose обязан отклоняться: новый
 // сервис с адресом вне DOCKER_NET сломает этот тест, а не безопасность молча.
@@ -202,6 +215,12 @@ foreach ([['10.10.0.7'], ['127.0.0.1'], ['192.168.7.10', '10.10.0.5'], ['192.168
     wdAssert($error === 'telemt web decoy not private' && !isset($b->pacFake['telemt_web_decoy']),
         'имя с недопустимым адресом отклонено: ' . json_encode($addresses));
 }
+// Имя, ведущее на хост (шлюз), допустимо только с портом 8081.
+[$error, $b] = $apply('http://site.lan:81', ['probe' => ['addresses' => ['10.10.0.1'], 'status' => 200, 'location' => '']]);
+wdAssert($error === 'telemt web decoy gateway port' && !isset($b->pacFake['telemt_web_decoy']) && $b->restarts === 0,
+    'имя на шлюз с другим портом отклонено: ' . $error);
+[$error, $b] = $apply('http://site.lan:8081', ['probe' => ['addresses' => ['10.10.0.1'], 'status' => 200, 'location' => '']]);
+wdAssert($error === '' && ($b->pacFake['telemt_web_decoy'] ?? '') === 'http://site.lan:8081', 'имя на шлюз с портом 8081 принято: ' . $error);
 [$error, $b] = $apply('http://site.lan:81', ['probe' => ['addresses' => ['192.168.7.10'], 'status' => 302, 'location' => 'https://other.example/x']]);
 wdAssert($error === '' && isset($b->pacFake['telemt_web_decoy']), 'перенаправление на другой хост петлёй не считается');
 [$error, $b] = $apply('http://site.lan:81', ['probe' => ['addresses' => ['192.168.7.10'], 'status' => 404, 'location' => '']]);
@@ -238,7 +257,7 @@ $screen = end($b->screens);
 wdAssert(str_contains($screen['text'], 'decoy: встроенная страница') && str_contains($screen['text'], 'ℹ Сайт-приманка изменён.'),
     'сброс возвращает встроенную страницу');
 foreach (['telemt web decoy', 'telemt web decoy builtin', 'telemt web decoy ask', 'telemt web decoy setup', 'telemt web decoy changed',
-    'telemt web decoy bad url', 'telemt web decoy own port', 'telemt web decoy not private', 'telemt web decoy need version',
+    'telemt web decoy bad url', 'telemt web decoy gateway port', 'telemt web decoy own port', 'telemt web decoy not private', 'telemt web decoy need version',
     'telemt web decoy unchecked', 'telemt web decoy unresolved', 'telemt web decoy no answer', 'telemt web decoy redirect',
     'telemt web decoy reverted'] as $key) {
     foreach (['ru', 'en'] as $language) {
@@ -357,6 +376,17 @@ PY;
             proc_close($process);
         }
     }
+    $blocked = new class extends TelemtDecoyProbeBot {
+        public int $calls = 0;
+        public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null')
+        {
+            $this->calls++;
+            if (str_contains($cmd, 'HTTPConnection')) throw new RuntimeException('HTTP до проверки всех адресов');
+            return '["192.168.7.10","10.10.0.1"]';
+        }
+    };
+    $result = $blocked->telemtWebDecoyProbe(Bot::telemtWebDecoyParse('http://site.lan:8090'));
+    wdAssert($blocked->calls === 1 && $result['status'] === 0 && count($result['addresses']) === 2, 'все ответы DNS проверяются до HTTP');
     $result = $probeBot->telemtWebDecoyProbe(['origin' => 'http://nonexistent.invalid:81', 'host' => 'nonexistent.invalid', 'port' => 81, 'name' => true]);
     wdAssert($result === ['addresses' => [], 'status' => 0, 'location' => ''], 'неразрешимое имя — пустой список адресов: ' . json_encode($result));
     $result = $probeBot->telemtWebDecoyProbe(['origin' => 'http://127.0.0.1:1', 'host' => '127.0.0.1', 'port' => 1, 'name' => false]);

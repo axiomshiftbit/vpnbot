@@ -370,6 +370,21 @@ class ProtocolModulesTests(unittest.TestCase):
         with patch.object(modules.subprocess, 'check_output', return_value=json.dumps(links)):
             self.assertEqual('1.1.1.1 192.0.2.5 2001:4860:4860::8888', modules.host_addresses('192.0.2.5'))
 
+    def test_explicit_opt_out_can_start_without_iproute2(self):
+        previous = modules.os.getcwd()
+        modules.os.chdir(self.root)
+        self.addCleanup(modules.os.chdir, previous)
+        (self.root / 'override.env').write_text('VPNBOT_HOST_SERVICES=off\n')
+        (self.root / 'override.env').chmod(0o600)
+        done = subprocess.CompletedProcess([], 0)
+        with patch.dict(modules.os.environ, {'VER': 'test', 'IP': '192.0.2.5'}, clear=True), \
+                patch.object(modules.subprocess, 'check_output', side_effect=FileNotFoundError), \
+                patch.object(modules.subprocess, 'run', return_value=done) as run, \
+                patch.object(modules, 'prepare_mounts'), patch.object(modules, 'prepare_dirs'):
+            modules.compose(modules.DEFAULTS, ['up', '-d', '--no-deps', 'oc'])
+            self.assertIn('prepare', run.call_args_list[0].args[0])
+            self.assertEqual('192.0.2.5', run.call_args.kwargs['env']['VPNBOT_HOST_ADDRS'])
+
     @patch.object(modules, 'host_addresses', return_value='192.0.2.5')
     def test_compose_prepares_directories_only_of_the_services_it_starts(self, _addresses):
         import os

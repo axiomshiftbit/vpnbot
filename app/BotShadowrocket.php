@@ -127,12 +127,14 @@ NGINX;
             $this->subRateLimit($grant['id'], $list ? 'sr-list' : 'sr-conf');
             $base = $this->shadowBase();
             if (!$base) return;
-            // Use the same lock order as client deletion, reissue and backup restore.
-            $body = $this->withLock('xray', function () use ($store,$grant,$path,$base,$method) {
-                $found = $this->shadowClient($grant['source']);
-                $label = $found && $this->shadowEligible(...$found) ? mb_substr($this->xrayClientLabel($found[1]),0,64) : null;
-                return $store->download($grant,$path,$this->key,$base,$label,self::shadowIp($_SERVER),$method === 'HEAD');
-            }, 5);
+            // Без общей блокировки xray: публичная загрузка не задерживает
+            // операции администратора. Клиента берём из снимка xray.json (чтение
+            // под общим замком файла), а download() заново проверяет доступ под
+            // замком хранилища. Удаление клиента отзывает доступ после записи
+            // xray.json, поэтому гонка даёт либо 404, либо профиль до удаления.
+            $found = $this->shadowClient($grant['source']);
+            $label = $found && $this->shadowEligible(...$found) ? mb_substr($this->xrayClientLabel($found[1]),0,64) : null;
+            $body = $store->download($grant,$path,$this->key,$base,$label,self::shadowIp($_SERVER),$method === 'HEAD');
             if (!is_string($body)) return;
             header('Content-Disposition: inline; filename="' . ($list ? 'rules.list' : 'profile.conf') . '"');
             http_response_code(200);

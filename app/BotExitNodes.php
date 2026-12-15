@@ -195,6 +195,14 @@ trait BotExitNodes
             }
             unset($main['_vpnbot_node6_listen']);
         }
+        // Перенос делаем до копирования основного входа, в том числе без IPv6.
+        if (is_array($main['streamSettings']['realitySettings'] ?? null)) {
+            $rs = &$main['streamSettings']['realitySettings'];
+            foreach (['target', 'dest'] as $key) {
+                if (is_string($rs[$key] ?? null)) $rs[$key] = $this->realitySelfDest($rs[$key], $p, (int) ($rs['xver'] ?? 0));
+            }
+            unset($rs);
+        }
         if (empty($this->exitIpv6Network()['enabled']) || ($main['protocol'] ?? '') !== 'vless'
             || ($main['streamSettings']['security'] ?? '') !== 'reality' || (int) ($main['port'] ?? 0) !== 443) return;
         $listen = $main['listen'] ?? '';

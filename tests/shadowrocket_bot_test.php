@@ -60,6 +60,10 @@ try {
     $list = $m[1];
     verifySr($bot->get($list,['HTTPS'=>'','REMOTE_ADDR'=>'10.10.0.2','HTTP_X_FORWARDED_PROTO'=>'https','HTTP_X_REAL_IP'=>'192.0.2.5'])==="DOMAIN-SUFFIX,example.com\n",'proxy');
     verifySr(!$bot->get($url,['REQUEST_METHOD'=>'HEAD']) && http_response_code()===200, 'HEAD');
+    // Аудит 15.12 Н9: занятая блокировка xray не задерживает и не обрывает выдачу.
+    $held = fopen($bot->root.'/.lock.xray','c'); flock($held,LOCK_EX); $start = microtime(true);
+    verifySr(!$bot->get($url,['REQUEST_METHOD'=>'HEAD']) && http_response_code()===200 && microtime(true)-$start < 2, 'download while the xray lock is held');
+    flock($held,LOCK_UN); fclose($held);
     verifySr($db->totals($source)===['profiles'=>1,'lists'=>1] && $bot->lookups===0,'GET only, no geo on download');
     $events = $db->log('','',90,'all',0)[1];
     verifySr(array_column($events,'ip')===['192.0.2.5','2606:4700:4700::1111'],'trusted IP');

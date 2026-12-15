@@ -230,8 +230,8 @@ $i = [
         'en' => 'Set address',
     ],
     'telemt web decoy setup' => [
-        'ru' => 'Запрос к WEB-хосту без секрета получает встроенную страницу. Вместо неё TeleMT может передавать такие запросы на ваш сайт во внутренней сети: <code>http://адрес[:порт]</code>, без пути. Сайт на самом сервере доступен по адресу шлюза <code>10.10.0.1</code>. С TeleMT 3.5.14 вместо IP можно указать имя хоста: оно разрешается при запуске TeleMT и закрепляется до следующего перезапуска.' . "\n\n" . '⚠ Всё, что отвечает по этому адресу, станет доступно из интернета под именем WEB-хоста. Служебные адреса сборки (<code>10.10.x.x</code>, кроме шлюза), loopback и публичные адреса не принимаются. Пока имя хоста не разрешается, TeleMT не запускается целиком — для независимости от DNS указывайте IP. Активный TeleMT перезапускается; ссылки остаются прежними.',
-        'en' => 'A request to the WEB host without a secret gets the built-in page. Instead, TeleMT can pass such requests to your site on the internal network: <code>http://address[:port]</code>, no path. A site on the server itself is reachable at the gateway <code>10.10.0.1</code>. Since TeleMT 3.5.14 a host name may replace the IP: it is resolved when TeleMT starts and pinned until the next restart.' . "\n\n" . '⚠ Whatever answers at this address becomes reachable from the internet under the WEB host name. Service addresses of this stack (<code>10.10.x.x</code> except the gateway), loopback and public addresses are refused. While the host name does not resolve, TeleMT does not start at all — use an IP to stay independent of DNS. Active TeleMT restarts; links stay the same.',
+        'ru' => 'Запрос к WEB-хосту без секрета получает встроенную страницу. Вместо неё TeleMT может передавать такие запросы на ваш сайт во внутренней сети: <code>http://адрес[:порт]</code>, без пути. Сайт на самом сервере доступен по адресу шлюза <code>10.10.0.1</code> и только на порту <code>8081</code>: другие порты хоста закрыты для контейнеров. Пусть сайт слушает лишь этот адрес или локальную сеть, а не весь интернет. С TeleMT 3.5.14 вместо IP можно указать имя хоста: оно разрешается при запуске TeleMT и закрепляется до следующего перезапуска.' . "\n\n" . '⚠ Всё, что отвечает по этому адресу, станет доступно из интернета под именем WEB-хоста. Служебные адреса сборки (<code>10.10.x.x</code>, кроме шлюза), loopback и публичные адреса не принимаются. Пока имя хоста не разрешается, TeleMT не запускается целиком — для независимости от DNS указывайте IP. Активный TeleMT перезапускается; ссылки остаются прежними.',
+        'en' => 'A request to the WEB host without a secret gets the built-in page. Instead, TeleMT can pass such requests to your site on the internal network: <code>http://address[:port]</code>, no path. A site on the server itself is reachable at the gateway <code>10.10.0.1</code> and only on port <code>8081</code>: other host ports are closed to containers. Bind the site to that address or the local network rather than to the whole internet. Since TeleMT 3.5.14 a host name may replace the IP: it is resolved when TeleMT starts and pinned until the next restart.' . "\n\n" . '⚠ Whatever answers at this address becomes reachable from the internet under the WEB host name. Service addresses of this stack (<code>10.10.x.x</code> except the gateway), loopback and public addresses are refused. While the host name does not resolve, TeleMT does not start at all — use an IP to stay independent of DNS. Active TeleMT restarts; links stay the same.',
     ],
     'telemt web decoy changed' => [
         'ru' => 'Сайт-приманка изменён.',
@@ -248,6 +248,10 @@ $i = [
     'telemt web decoy not private' => [
         'ru' => 'Адрес не принят: нужен приватный адрес вне сети сборки (10.10.x.x, кроме шлюза 10.10.0.1), не loopback и не link-local.',
         'en' => 'Address refused: a private address outside the stack network (10.10.x.x except the gateway 10.10.0.1) is required, not loopback or link-local.',
+    ],
+    'telemt web decoy gateway port' => [
+        'ru' => 'На хосте (шлюз 10.10.0.1) приманка доступна только на порту 8081: остальные порты хоста закрыты для контейнеров. Запустите сайт на 8081.',
+        'en' => 'On the host (gateway 10.10.0.1) the decoy can only use port 8081: other host ports are closed to containers. Run the site on 8081.',
     ],
     'telemt web decoy need version' => [
         'ru' => 'Имя хоста поддерживает TeleMT 3.5.14 и новее. Обновите образ или укажите IP.',
@@ -304,6 +308,14 @@ $i = [
     'backup create failed' => [
         'ru' => '❌ Не удалось создать или отправить резервную копию. Предыдущая копия сохранена. Повторите попытку.',
         'en' => '❌ Could not create or send the backup. The previous backup is preserved. Try again.',
+    ],
+    'hwid raw link' => [
+        'ru' => 'Прямая ссылка ниже не проходит проверку HWID и не занимает место устройства. Передавайте её только своему доверенному устройству.',
+        'en' => 'The direct link below bypasses the HWID check and takes no device slot. Give it only to your own trusted device.',
+    ],
+    'backup ports undo failed' => [
+        'ru' => 'Порты из копии не отменены: прежние настройки портов вернуть не удалось. Проверьте меню портов и docker-compose.override.yml.',
+        'en' => 'Ports from the backup were not reverted: the previous port settings could not be restored. Check the ports menu and docker-compose.override.yml.',
     ],
     'backup restore interrupted' => [
         'ru' => 'Восстановление прервано.',

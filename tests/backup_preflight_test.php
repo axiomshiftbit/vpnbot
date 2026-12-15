@@ -99,6 +99,25 @@ try {
         if ($b->importFile($b->update)!==$ok || str_contains(end($b->messages),'✅ Восстановление завершено.')!==$ok) $failed[]="ports-$case";
         if (!$ok && $b->importFile($b->update)!==false) $failed[]="retry-$case";
     }
+    // Аудит 15.12 Н7: сбой отката портов не подменяет итог восстановления.
+    $b = new class($root,$i) extends BackupPreflightBot {
+        public function verifyBackupServices(array $json): array { return []; }
+        // Отказ раздела после записи портов, плюс чужая правка файла до отката:
+        // откат портов обязан отказать.
+        public function dnsttStart() {
+            file_put_contents($this->backupComposeFile, "services:\n  wg:\n    ports: ['51999:51820/udp']\n");
+            return false;
+        }
+    };
+    $b->backupEnvFile="$root/ports"; $b->backupComposeFile="$root/compose"; $b->portApplyWait=0;
+    file_put_contents($b->backupComposeFile,"services:\n  wg:\n    ports: ['51820:51820/udp']\n");
+    file_put_contents($b->update,json_encode(['pac'=>['language'=>'ru','limitpage'=>5],
+        'ports'=>['services'=>['wg'=>['51821:51820/udp']],'env'=>[]]]));
+    $b->messages=[];
+    $result=$b->importFile($b->update);
+    $text=implode("\n",$b->messages);
+    if ($result!==false || !str_contains($text,'Порты из копии не отменены') || str_contains($text,'Восстановление прервано')
+        || count(array_filter($b->messages, static fn($m) => str_contains($m, 'Порты из копии не отменены')))!==1) $failed[]='ports-undo-failure';
     $b = new class($root,$i) extends BackupPreflightBot {
         public function protocolModuleEnabled(string $service): bool { return $service==='ovpn'; }
         public function importOvpnPki(array $files, bool $locked=false) { return true; }

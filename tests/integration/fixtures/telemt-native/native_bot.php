@@ -27,7 +27,7 @@ class NativeLimitsBot extends Bot {
  public function cloakNginx(){}
  public function ssh($cmd,$service='wg',$wait=true,$log='/dev/null'){
   $this->sshFailed=false;
-  if(str_starts_with($cmd,'python3 -c ')&&str_contains($cmd,'getaddrinfo')){exec($cmd.' 2>/dev/null',$lines);return implode("\n",$lines);}
+  if(str_starts_with($cmd,'python3 -c ')&&(str_contains($cmd,'getaddrinfo')||str_contains($cmd,'http.client.HTTPConnection'))){exec($cmd.' 2>/dev/null',$lines);return implode("\n",$lines);}
   if(preg_match('~^sleep (\d+); pgrep -x telemt$~D',$cmd,$m)){sleep((int)$m[1]);$cmd='while [ $i -lt 3 ]';}
   if(preg_match('~^(?:RUST_LOG=(\S+) )?telemt run ~',$cmd,$m)){$action='start';$arg=$m[1]??'';}
   elseif(str_contains($cmd,'while [ $i -lt 3 ]'))$action='probe';

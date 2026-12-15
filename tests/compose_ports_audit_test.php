@@ -148,12 +148,29 @@ foreach ([
     "services: {}\nnetworks:\n  extra: {}\n",
     "services:\n  wg:\n    restart: always\nservices: {}\n",
     "services:\n  ad:\n    ports: !reset []\n",
+    "services:\n  ad:\n    labels: [!reset a]\n",
+    "services:\n  ad:\n    labels: [one,!reset two]\n",
+    "services:\n  ad:\n    privileged: !reset false\n",
+    "services:\n  ad:\n    privileged: !vpnbotUnsupported false\n",
+    "services:\n  ad:\n    scale: !reset 123\n",
+    "services:\n  ad:\n    labels: !other 1.5\n",
     "networks:\n  isolated: {}\n",
     "services:\n  ad:\n    restart: always\n---\nvolumes:\n  cache: {}\n",
+    "services:\n  ad:\n    labels:\n      a: !foo bar\n",
+    "services:\n  ad:\n    labels:\n      a: !foo\n",
+    "services:\n  ad:\n    command: [ !tag x ]\n",
+    "services:\n  ad:\n    environment: { }\n",
+    "!doc\nservices:\n  ad:\n    restart: always\n",
 ] as $unsupported) {
     file_put_contents($f, $unsupported);
     $check($throws(fn() => $bot->turnEnsurePort()) && file_get_contents($f) === $unsupported, 'unsupported YAML left intact');
 }
+// «!» и «{}» в комментарии, строке или блочном тексте — не теги и не пустые карты.
+file_put_contents($f, "# !important keep {}\nservices:\n  ad:\n    restart: always # {} !note\n    labels:\n      note: \"x !y {}\"\n      plain: a !b\n      text: |\n        free !text {}\n");
+$check(!$throws(fn() => $bot->turnEnsurePort()), 'comment, string and block text with ! and {} are accepted');
+$after = yaml_parse_file($f)['services'];
+$check(($after['ad']['labels'] ?? null) === ['note' => 'x !y {}', 'plain' => 'a !b', 'text' => "free !text {}\n"] && isset($after['turn']['ports']),
+    'text with ! and {} survives the rewrite');
 file_put_contents($f, "services:\n  ad:\n    restart: always\n");
 $bot->interleave = fn() => (new ComposeAuditBot($root))->turnEnsurePort();
 $bot->setPort('53909', 'hy');
