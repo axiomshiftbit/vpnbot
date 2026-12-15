@@ -49,7 +49,7 @@ final class TurnCallHelp
                 . "• The call is needed only for TURN access; nobody has to be in it.\n"
                 . "• VK limits one stream to about 5 Mbit/s, so the client opens several streams (the <code>-n</code> option).")],
             [$t('Настройка в боте', 'Setup in the bot'), $t(
-                "<b>1. Порт.</b> При первом включении бот публикует UDP 56000. Другой порт — кнопкой «Порт» в меню TURN или в «Настройки → Порты», без перезапуска проекта. Порт должен быть открыт в firewall: профиль nftables репозитория уже содержит правила (<code>vpnbot-turn-*</code>), в своём профиле добавьте проброс UDP на 10.10.0.28:56000.\n"
+                "<b>1. Порт.</b> При первом включении бот публикует UDP 56000. Другой порт — кнопкой «Порт» в меню TURN или в «Настройки → Порты», без перезапуска проекта. В ручном профиле nftables проверьте <code>TURN_INPUT</code>. В новом шаблоне выключены три правила <code>vpnbot-turn-forward</code>, <code>vpnbot-turn-prerouting</code> и <code>vpnbot-turn-output</code>. Включайте их только на время работы TURN. Бот показывает расхождения DNAT в меню портов и не правит firewall.\n"
                 . "\n"
                 . "<b>2. Назначение.</b> Кнопка «Назначение» выбирает WireGuard или WireGuard 1: туда контейнер передаёт трафик. Смена подхватывается сама. Если инстанс работает как AmneziaWG, клиентам нужен клиент AmneziaWG или AmneziaVPN.\n"
                 . "\n"
@@ -60,7 +60,7 @@ final class TurnCallHelp
                 . "<b>Профиль «без VK»</b> исключает из AllowedIPs диапазон звонков VK <code>$range</code>. Он нужен, если приложение клиента нельзя вывести из туннеля (iOS, часть клиентов Android).\n"
                 . "\n"
                 . "<b>Резервная копия</b> несёт назначение, порт и ссылку на звонок.",
-                "<b>1. Port.</b> On first enable the bot publishes UDP 56000. Change it with “Port” in the TURN menu or in “Settings → Ports”, without restarting the project. The port must be open in the firewall: the repository nftables profile already has the rules (<code>vpnbot-turn-*</code>); in your own profile forward UDP to 10.10.0.28:56000.\n"
+                "<b>1. Port.</b> On first enable the bot publishes UDP 56000. Change it with “Port” in the TURN menu or in “Settings → Ports”, without restarting the project. Check <code>TURN_INPUT</code> in your manual nftables profile. The new template disables <code>vpnbot-turn-forward</code>, <code>vpnbot-turn-prerouting</code> and <code>vpnbot-turn-output</code> by default. Enable all three only while using TURN. The bot reports DNAT differences in the port menu and leaves firewall changes to you.\n"
                 . "\n"
                 . "<b>2. Destination.</b> “Destination” picks WireGuard or WireGuard 1: the container hands the traffic there. The change is picked up automatically. If the instance runs AmneziaWG, users need an AmneziaWG or AmneziaVPN client.\n"
                 . "\n"

@@ -252,6 +252,17 @@ try {
         }
         chatClick($bot, '/ports');
     }
+    $rows = array_map(static fn($p) => ['ss','extra',$p,'tcp'], range(21000,21015));
+    $rows[] = ['turn','missing',56000,'udp'];
+    $report = "$root/port-apply.firewall.json";
+    file_put_contents($report, json_encode(['state'=>'manual','at'=>time(),'rows'=>$rows]));
+    $screen = chatClick($bot, '/ports');
+    chatCheck(str_contains($screen['text'], 'turn 56000/udp') && str_contains($screen['text'], '1/2')
+        && in_array('/ports 1',array_column(chatButtons($screen),'callback_data'),true), 'Отсутствующие DNAT видны первыми');
+    $screen = chatClick($bot, '/ports 1');
+    chatCheck(str_contains($screen['text'], 'ss 21015/tcp') && str_contains($screen['text'], '2/2'), 'Ручной DNAT виден до последней строки');
+    unlink($report);
+
     $client = ['id'=>Bot::xrayUuid(),'subtoken'=>bin2hex(random_bytes(16)),'email'=>'Общий пользователь'];
     $bot->conf['transport'] = 'Websocket';
     $bot->xr['inbounds'][0]['settings']['clients'] = [$client]; $bot->syncXrayProtocolUsers();

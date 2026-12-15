@@ -6,6 +6,9 @@ class TransportStateBot extends Bot
 {
     public string $plugin = '', $server = 'vpn.example.test';
     public bool $reload = true;
+    public bool $tls = true;
+    public string $domain = 'site.example.test';
+    public function getHashBot($notset = false) { return 'fixture'; }
     public array $xr, $errors = [];
     public function __construct(string $root) {
         $this->language = 'ru'; $this->admin = true; $this->ip = '192.0.2.23';
@@ -13,7 +16,7 @@ class TransportStateBot extends Bot
         $this->protocolRoot = "$root/protocols"; $this->protocolModulesFile = "$root/modules.json";
         $this->upstreamFile = "$root/upstream.conf";
     }
-    public function getPacConf() { return ['domain' => 'site.example.test'] + self::PAC_DEFAULTS; }
+    public function getPacConf() { return ['domain' => $this->domain] + self::PAC_DEFAULTS; }
     public function getXray() { return $this->xr; }
     public function getXrayStats() { return []; }
     public function protocolMenu(string $protocol, string $id = '', int $page = 0): void {}
@@ -23,7 +26,7 @@ class TransportStateBot extends Bot
     public function getStlsConfig() { return ['Enabled'=>$this->plugin === 'simple-tls']; }
     public function getCloakConfig() { return ['Enabled'=>$this->plugin === 'cloak']; }
     public function getPorts() { return ['ss'=>['port'=>8388]]; }
-    public function nginxGetTypeCert() { return 'letsencrypt'; }
+    public function nginxGetTypeCert() { return $this->tls ? 'letsencrypt' : false; }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         if (str_contains($cmd, 'VPNBOT_STAGED')) return 'VPNBOT_STAGED';
         if (str_contains($cmd, 'VPNBOT_VALID')) return 'VPNBOT_VALID';
@@ -130,6 +133,16 @@ try {
             $port = match ($plugin) { 'plain'=>8388, 'v2ray'=>443, 'cloak'=>(int)(getenv('CKPORT') ?: 7443), default=>(int)(getenv('STLSPORT') ?: 3443) };
             return ($uri['host'] ?? '') === (str_contains($server, ':') ? "[$server]" : $server) && $uri['port'] === $port;
         });
+    }
+    $bot->plugin = 'v2ray';
+    $bot->server = 'vpn.example.test';
+    foreach ([[true,''], [false,'vpn.example.test'], [true,'vpn.example.test']] as [$bot->tls,$bot->domain]) {
+        $valid = $bot->tls && $bot->domain !== '';
+        $menu = $bot->menuSS();
+        $test('SS-2 TLS prerequisites', fn() => ($bot->buildSSLink() !== '') === $valid
+            && str_contains($menu['text'],'server: <code>') === $valid
+            && str_contains($menu['text'],'options: <code>') === $valid
+            && str_contains(json_encode($menu['data']), 'qrSS') === $valid);
     }
 } finally {
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

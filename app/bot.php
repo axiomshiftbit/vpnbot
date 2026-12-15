@@ -1657,8 +1657,9 @@ class Bot
             case preg_match('~^/autoupdate$~', $this->input['callback'], $m):
                 $this->autoupdate();
                 break;
-            case preg_match('~^/ports$~', $this->input['callback'], $m):
-                $this->ports();
+            case preg_match('~^/ports(?: (\d{1,5}))?$~', $this->input['callback'], $m):
+                if (isset($m[1])) $this->portScreen('', (int) $m[1]);
+                else $this->ports();
                 break;
             case preg_match('~^/analysisIp(?:\s(\d+))?$~', $this->input['callback'], $m):
                 $this->analysisIp(($m[1] ?? '') ?: 0);
@@ -15330,6 +15331,7 @@ NFT;
         $byId = [];
         $active = [];
         $retired = [];
+        $aliases = [];
         foreach ($previous as $i => $entry) {
             $uid = (string) ($entry['uid'] ?? '');
             if ($uid === '') continue;
@@ -15349,9 +15351,15 @@ NFT;
             $uid = self::hwidUid($user);
             if ($uid === '') continue;
             $id = $this->dohClientId($uid);
+            $aliases[$uid] = true; // Сырой UUID не должен оставаться пропуском в DNS.
             if (isset($byId[$id])) $previous[$byId[$id]]['uid'] = $uid;
             if (empty($user['off'])) $active[$id] = true;
-            else $retired[$id] = true;
+            else {
+                $retired[$id] = true;
+                if (!empty($user['id'])) {
+                    foreach ($this->adguardAccessIds($user['id']) as $alias) $aliases[$alias] = true;
+                }
+            }
         }
         $next   = self::adguardMergeClients(
             $previous,
@@ -15378,8 +15386,7 @@ NFT;
         $allowed = $ad['dns']['allowed_clients'] ?? null;
         if (is_array($allowed) && $allowed) {
             $ids = array_diff_key($active,$manual);
-            $aliases = [];
-            foreach (array_diff_key($retired,$ids) as $id=>$_) {
+            foreach (array_diff_key($retired + $active, $ids) as $id=>$_) {
                 $old = substr($id,4);
                 $aliases[$old] = $aliases[implode(':',str_split($old,2))] = true;
             }
@@ -15412,6 +15419,13 @@ NFT;
         return $managed;
     }
 
+    // Все формы, в которых идентификатор мог попасть в разрешающий список.
+    private function adguardAccessIds(string $uid): array
+    {
+        $old = $this->legacyDohClientId($uid);
+        return [$uid, $this->dohClientId($uid), $old, implode(':', str_split($old, 2))];
+    }
+
     // Идентификатор, который выдаёт бот (dohClientId): «doh-» и 16 hex.
     public static function adguardBotClientId(string $id): bool
     {
@@ -15439,6 +15453,14 @@ NFT;
                 continue;
             }
             $uids[$uid] = true;
+            // Старые версии записывали политику на временный id паузы.
+            // Переносим только запись с выданным ему ботом идентификатором.
+            if (!isset($byUid[$uid]) && !empty($v['off']) && !empty($v['id'])) {
+                $temporary = $byUid[$v['id']] ?? null;
+                if (in_array($dohId($v['id']), (array) ($temporary['ids'] ?? []), true)) {
+                    $byUid[$uid] = $temporary;
+                }
+            }
             $client = $byUid[$uid] ?? [
                 'safe_search' => [
                     'enabled'    => true,
@@ -20477,7 +20499,7 @@ DNS-over-HTTPS with IP:
             $port            = $stPort;
             $activeTransport = 'simple-tls';
         } elseif (!empty($ss['plugin'])) {
-            $port            = $ssl ? 443 : 80;
+            $port            = 443;
             $activeTransport = 'v2ray-plugin';
         } else {
             $port            = $p['ss']['port'];
@@ -20505,7 +20527,7 @@ DNS-over-HTTPS with IP:
         $text[]  = 'Menu -> ShadowSocks';
         $text[]  = '';
         $text[]  = $this->t('<b>Подключение</b>', '<b>Connection</b>');
-        $text[]  = "server: <code>$domain:$port</code>";
+        if ($ss_link !== '') $text[] = "server: <code>$domain:$port</code>";
         $text[]  = "transport: <code>$activeTransport</code>";
         $text[]  = $this->t('включено: <code>', 'enabled: <code>') . implode(', ', $enabledTransports) . '</code>';
         $text[]  = 'dns: <code>10.10.0.5</code>';
@@ -20515,7 +20537,7 @@ DNS-over-HTTPS with IP:
         $text[]  = "password: <span class='tg-spoiler'>" . htmlspecialchars($ss['password'] ?? '', ENT_QUOTES) . '</span>';
         $text[]  = $ss_link === '' ? $this->t('⚠️ Для v2ray-plugin нужен домен с TLS.', '⚠️ v2ray-plugin requires a domain with TLS.')
             : 'link: <code>' . htmlspecialchars($ss_link, ENT_QUOTES) . '</code>';
-        if (!empty($ss['plugin'])) {
+        if (!empty($ss['plugin']) && $ssl && !empty($this->getPacConf()['domain'])) {
             $text[] = '';
             $text[] = '<b>v2ray-plugin</b>';
             $text[] = "options: <code>$options</code>";
@@ -20554,7 +20576,7 @@ DNS-over-HTTPS with IP:
             $text[] = "port: <code>$stPort</code>";
         }
 
-        $data[] = [
+        if ($ss_link !== '') $data[] = [
             [
                 'text'          => $this->i18n('show QR'),
                 'callback_data' => "/qrSS",
@@ -39052,14 +39074,26 @@ DNS-over-HTTPS with IP:
         $uuidMap      = [];
         $legacyMap    = [];
         $legacyAlias  = [];
+        $allowed = array_fill_keys((array) ($c['dns']['allowed_clients'] ?? []), true);
+        $denied = array_fill_keys((array) ($c['dns']['disallowed_clients'] ?? []), true);
+        $records = array_column((array) ($c['clients']['persistent'] ?? []), null, 'uid');
         foreach (($this->getXray()['inbounds'][0]['settings']['clients'] ?? []) as $v) {
             $id = self::hwidUid($v);
-            if (!empty($v['off']) && !in_array($this->dohClientId($id),$c['dns']['disallowed_clients'] ?? [],true)) {
-                $this->adguardXrayClients();
-                return true;
+            $new = $this->dohClientId($id);
+            if (!empty($v['off']) || isset($denied[$new])) {
+                // Непустой allowed_clients имеет приоритет над запретами.
+                // Не превращать старые UUID и HMAC в новый пропуск при повторе.
+                $temporary = !empty($v['off']) ? (string) ($v['id'] ?? '') : '';
+                $forms = $this->adguardAccessIds($id);
+                if ($temporary !== '') $forms = array_merge($forms, $this->adguardAccessIds($temporary));
+                if (!isset($denied[$new]) || array_intersect_key(array_flip($forms), $allowed)
+                    || ($temporary !== '' && in_array($this->dohClientId($temporary), (array) ($records[$temporary]['ids'] ?? []), true))) {
+                    $this->adguardXrayClients();
+                    return true;
+                }
+                continue;
             }
             if ($id !== '') {
-                $new    = $this->dohClientId($id);
                 $legacy = $this->legacyDohClientId($id);
                 // Две формы одного и того же старого идентификатора: сырые
                 // 16 hex, как они уходили в DoH-URL, и EUI-64 — в этот вид
@@ -39652,6 +39686,11 @@ DNS-over-HTTPS with IP:
 
     public function ports(string $notice = '')
     {
+        $this->portScreen($notice, 0);
+    }
+
+    private function portScreen(string $notice, int $page): void
+    {
         // Смена порта из меню TURN возвращает в меню TURN, а не в общий список портов.
         if ($this->portsReturnTurn) {
             if ($notice !== '') $this->send($this->input['chat'], self::esc($notice));
@@ -39673,7 +39712,7 @@ DNS-over-HTTPS with IP:
         } elseif (!empty($stCfg['Enabled'])) {
             $ssPort = $this->envPort('STLSPORT', 3443);
         } elseif (!empty($ssCfg['plugin'])) {
-            $ssPort = $this->nginxGetTypeCert() ? 443 : 80;
+            $ssPort = $this->nginxGetTypeCert() && !empty($pac['domain']) ? 443 : '⚠️ TLS';
         } else {
             $ssPort = (int) $p['ss']['port'];
         }
@@ -39739,7 +39778,19 @@ DNS-over-HTTPS with IP:
         } else {
             $text[] = $this->t('Ручной DNAT. Сверены привязки Docker и стандартные правила входа. Доступ извне проверяет администратор.',
                 'Manual DNAT. Docker bindings compared with standard ingress rules. Administrator must check external access.');
-            foreach (array_slice((array) ($firewall['rows'] ?? []), 0, 14) as $row) {
+            $rows = (array) ($firewall['rows'] ?? []);
+            $missing = static fn($row) => ($row[1] ?? '') === 'missing';
+            usort($rows, static fn($a, $b) => $missing($b) <=> $missing($a));
+            $last = intdiv(max(0, count($rows)-1), 14);
+            $page = min($page, $last);
+            if ($last) {
+                $text[] = $this->t('Расхождений', 'Differences') . ' ' . count($rows) . ' · ' . ($page+1) . '/' . ($last+1);
+                $nav = [];
+                if ($page > 0) $nav[] = ['text'=>'←', 'callback_data'=>'/ports ' . ($page-1)];
+                if ($page < $last) $nav[] = ['text'=>'→', 'callback_data'=>'/ports ' . ($page+1)];
+                $data[] = $nav;
+            }
+            foreach (array_slice($rows, $page*14, 14) as $row) {
                 if (!is_array($row) || count($row) !== 4) continue;
                 [$service, $kind, $port, $proto] = array_values($row);
                 if (!is_string($service) || !preg_match('/^[a-z0-9]{1,14}$/D', $service)) continue;

@@ -119,6 +119,57 @@ try {
     adgAssert($byName['kids-tablet']['parental_enabled'] === true && $byName['kids-tablet']['ids'] === ['192.0.2.77'], 'клиент, заведённый в панели, потерян');
     adgAssert(Bot::adguardMergeClients($merged, [['id' => $u1, 'email' => 'alice'], ['id' => $u2, 'email' => 'bob']], $doh, 'UTC') === $merged, 'повторное сведение меняет список');
 
+    // В прежних версиях переименование соседа во время паузы записывало
+    // политику на временный UUID. Только совпадения UUID недостаточно.
+    $pausedUsers = [['id'=>$gone, 'off'=>$u1, 'email'=>'alice'], ['id'=>$u2, 'email'=>'bob']];
+    $temporary = ['uid'=>$gone, 'ids'=>[$doh($gone)], 'name'=>'before', 'parental_enabled'=>true];
+    $stable = ['uid'=>$u1, 'ids'=>[$doh($u1)], 'name'=>'alice', 'parental_enabled'=>false];
+    $manual = ['uid'=>$gone, 'ids'=>['192.0.2.80'], 'name'=>'manual', 'parental_enabled'=>true];
+    $merged = Bot::adguardMergeClients([$temporary,$stable], $pausedUsers, $doh, 'UTC');
+    adgAssert(count($merged)===2 && !$merged[0]['parental_enabled'], 'приоритет постоянной записи над временной');
+    $merged = Bot::adguardMergeClients([$manual], $pausedUsers, $doh, 'UTC');
+    adgAssert(!$merged[0]['parental_enabled'] && $merged[2]===$manual, 'ручная запись с временным UUID не переносится');
+
+    $bot = $new();
+    $id1 = $bot->dohClientId($u1); $id2 = $bot->dohClientId($u2); $idGone = $bot->dohClientId($gone);
+    $old = $bot->legacyDohClientId($u1); $eui = implode(':', str_split($old, 2));
+    foreach ([false,true] as $manualDeny) {
+        file_put_contents($bot->pac, '{}');
+        $bot->xrayFake['inbounds'][0]['settings']['clients'] = $pausedUsers;
+        $temporary['ids'] = [$idGone, '192.0.2.51'];
+        $c = $base;
+        $c['clients']['persistent'] = [$temporary];
+        $c['dns']['allowed_clients'] = ['my-key', $u1, $id1, $old, $eui, $gone, $idGone, $id2];
+        $c['dns']['disallowed_clients'] = $manualDeny ? ['manual-block',$id1] : ['manual-block'];
+        yaml_emit_file($bot->adguard,$c);
+        adgAssert($bot->migrateDohClientIds(), 'миграция старого профиля на паузе');
+        $saved = $yaml();
+        $first = $saved['clients']['persistent'][0];
+        adgAssert($first['uid']===$u1 && $first['ids']===[$id1,'192.0.2.51'] && $first['parental_enabled'],
+            'перенос прежних настроек с временного UUID на постоянный');
+        adgAssert($saved['dns']['allowed_clients']===['my-key',$id2]
+            && in_array($id1,$saved['dns']['disallowed_clients'],true), 'на паузе исключены UUID и обе формы старого DNS-имени');
+        $starts = $bot->starts;
+        adgAssert(!$bot->migrateDohClientIds() && $yaml()===$saved && $bot->starts===$starts, 'повторная миграция не возвращает право доступа');
+        $saved['dns']['allowed_clients'][] = $u1;
+        yaml_emit_file($bot->adguard,$saved);
+        adgAssert($bot->migrateDohClientIds() && $yaml()['dns']['allowed_clients']===['my-key',$id2],
+            'оставшийся старый UUID не превращается в разрешённый ClientID при уже установленном запрете');
+        $bot->xrayFake['inbounds'][0]['settings']['clients'][0] = ['id'=>$u1,'email'=>'alice'];
+        $bot->adguardXrayClients();
+        $resumed = $yaml();
+        adgAssert($resumed['clients']['persistent'][0]['parental_enabled'] && in_array($id1,$resumed['dns']['allowed_clients'],true)!==$manualDeny
+            && in_array($id1,$resumed['dns']['disallowed_clients'],true)===$manualDeny
+            && in_array('manual-block',$resumed['dns']['disallowed_clients'],true), 'возобновление сохраняет перенесённые настройки и ручной запрет');
+    }
+
+    $c = $base;
+    $c['dns']['allowed_clients'] = [$u1, $old, $eui, $id2];
+    $c['dns']['disallowed_clients'] = [$id1];
+    yaml_emit_file($bot->adguard,$c);
+    adgAssert($bot->migrateDohClientIds() && $yaml()['dns']['allowed_clients']===[$id2]
+        && !$bot->migrateDohClientIds(), 'старые формы без постоянной записи не обходят ручной запрет');
+
     // ── adguardXrayClients: список разрешённых и лишние перезапуски ─────────
     $bot = $new();
     $id1 = $bot->dohClientId($u1); $id2 = $bot->dohClientId($u2); $idGone = $bot->dohClientId($gone);
