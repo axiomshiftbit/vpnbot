@@ -275,10 +275,12 @@ try:
     text=source('nftables')
     run(['nft','-c','-f','-'],input=text); nft(text); witness()
     rows.append(dict(case='main-full-profile-load',passed=True))
-    ports=[(80,'tcp'),(443,'tcp'),(443,'udp'),(9443,'tcp'),(5443,'udp'),(51820,'udp'),(51821,'udp'),(2443,'tcp'),(2443,'udp'),(1194,'tcp'),(1194,'udp'),(500,'udp'),(4500,'udp'),(8388,'tcp'),(8388,'udp'),(7443,'tcp'),(3443,'tcp'),(24445,'tcp'),(24445,'udp'),(9443,'udp'),(24447,'tcp'),(24448,'tcp'),(24449,'tcp'),(24449,'udp')]
+    ports=[(80,'tcp'),(443,'tcp'),(443,'udp'),(9443,'tcp'),(5443,'udp'),(51820,'udp'),(51821,'udp'),(2443,'tcp'),(2443,'udp'),(1194,'tcp'),(1194,'udp'),(500,'udp'),(4500,'udp'),(8388,'tcp'),(8388,'udp'),(7443,'tcp'),(3443,'tcp'),(24445,'tcp'),(24445,'udp'),(9443,'udp'),(24447,'tcp'),(24449,'tcp'),(24449,'udp')]
     # TURN (UDP 56000) принимает трафик серверов звонков VK, а не клиентов:
     # фильтра ASN нет, blacklist действует. В общий список ports не входит.
     check_published_ports('main-default-no-turn', ports)
+    for proto in ('tcp','udp'):
+        check('main-retired-snolc-'+proto,wan,'11.77.0.2','11.77.0.10',24448,proto)
     check('main-turn-disabled',wan,'11.77.0.2','11.77.0.10',56000,'udp')
     text,count = re.subn(r'^#( +.*comment "vpnbot-turn-(?:forward|prerouting|output)")$',r'\1',text,flags=re.M)
     assert count==3
@@ -316,7 +318,7 @@ try:
     services = {80:'http-acme',443:'upstream',51820:'wireguard',51821:'amneziawg',
                 1194:'openvpn',2443:'trusttunnel',5443:'hysteria',8388:'shadowsocks',
                 3443:'stls',7443:'cloak',500:'ipsec',4500:'ipsec',24445:'mieru',
-                24447:'shadowtls',24448:'snolc',24449:'masque'}
+                24447:'shadowtls',24449:'masque'}
     for port, proto in ports:
         service = ('telemt' if proto=='tcp' else 'tuic') if port==9443 else services[port]
         marked_service(service, port, proto)
