@@ -19,6 +19,17 @@ class NativeManagedBot extends Bot {
     }
     public function restartXray($c, $norestart = false) {
         $this->ensureExitNodes($c, $this->getPacConf());
+        // These two HTTP echo targets exercise the ordinary data path and the
+        // node's destination lists. The diagnostic login is restricted to HTTPS.
+        foreach ($c['routing']['rules'] as $i => $rule) {
+            if (($rule['ruleTag'] ?? '') !== self::EXIT_RULE . 'aabbccdd:probe') continue;
+            array_splice($c['routing']['rules'], $i, 0, [[
+                'type' => 'field', 'ruleTag' => self::EXIT_RULE . 'aabbccdd:fixture-http',
+                'inboundTag' => [self::EXIT_PROBE_TAG . 'aabbccdd'], 'network' => 'tcp', 'port' => '18089',
+                'ip' => ['11.77.0.128/32', '11.77.0.200/32'], 'outboundTag' => self::EXIT_TAG . 'aabbccdd',
+            ]]);
+            break;
+        }
         $c['log'] = ['loglevel' => 'debug', 'error' => '/work/client.log'];
         file_put_contents('/work/candidate.json', json_encode($c, JSON_THROW_ON_ERROR));
         exec('/lab/x31 run -test -c /work/candidate.json >/dev/null 2>&1', $unused, $code);
