@@ -209,7 +209,7 @@ def bootstrap(checkout, candidate, client_image):
             text += '    volumes:\n      - ' + str(ca) + ':/test-ca.pem:ro\n'
         if name == 'wp':
             text += '    volumes:\n      - ' + str(warp) + ':/etc/warp\n'
-        if name in ('anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque'):
+        if name in ('anytls', 'mieru', 'tuic', 'shadowtls', 'masque'):
             text += '    networks:\n      default: {}\n      protocol_test: {}\n'
     text += '''  tg-audit:
     image: ''' + candidate['images']['php'] + '''
@@ -240,7 +240,7 @@ networks:
     run('python3', 'scripts/protocol_modules.py', 'fresh-minimal', cwd=BOT)
     if json.loads((BOT / 'config/protocol-services.json').read_text()) != {
             n: n == 'telemt' for n in ('oc', 'ovpn', 'tt', 'hy', 'ss', 'dnstt', 'telemt', 'ipsec', 'ikev2', 'l2tp',
-                                       'anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque', 'turn', 'call')}:
+                                       'anytls', 'mieru', 'tuic', 'shadowtls', 'masque', 'turn', 'call')}:
         raise RuntimeError('fresh installation must enable TeleMT only')
     config = json.loads(run('docker', 'compose', '--profile', '*', '--env-file', '.env',
                             '--env-file', 'override.env', 'config', '--format', 'json', cwd=BOT))
@@ -302,7 +302,7 @@ def compose_services():
 
 def enable_protocols_after_fresh_install():
     classic = ['oc', 'ovpn', 'tt', 'hy', 'ss', 'dnstt', 'ipsec']
-    managed = ['anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque']
+    managed = ['anytls', 'mieru', 'tuic', 'shadowtls', 'masque']
     # Only TeleMT of the protocol containers runs after the clean installation.
     running = compose_services()
     if running & set(classic + managed) or 'telemt' not in running:
@@ -330,7 +330,7 @@ echo "enabled\n";'''
     # Optional managed cores stay synthetic input, configured by the suites.
     # TURN and Call are off by default; the stand runs every image of the bundle.
     run('docker', 'exec', 'php-audit', 'php', '-r', "require '/app/ProtocolModules.php'; (new ProtocolModules())->setMany("
-        + "array_fill_keys(['anytls', 'mieru', 'tuic', 'shadowtls', 'snolc', 'masque', 'turn', 'call'], true));")
+        + "array_fill_keys(['anytls', 'mieru', 'tuic', 'shadowtls', 'masque', 'turn', 'call'], true));")
     run('python3', 'scripts/protocol_modules.py', 'compose', 'up', '-d', '--no-build', '--pull', 'never', cwd=BOT, timeout=500)
     wait_frontend()
     print('Protocols enabled after the fresh installation', flush=True)
@@ -366,6 +366,5 @@ def prepare_users():
 $b=new Bot($c['key'],$i);$m=$b->protocolStore('masque');
 $m->configure(['host'=>'127.0.0.1','sni'=>'masque.test','port'=>24449,
 'certificate'=>'/certs/vpnbot-migration/server.crt','private_key'=>'/certs/vpnbot-migration/server.key'],true);
-$b->protocolStore('snolc')->configure(['host'=>'127.0.0.1','port'=>24448],true);
 $b->syncXrayProtocolUsers();$b->syncManagedUpstreams();"""
     run('docker', 'exec', 'php-audit', 'php', '-r', code)

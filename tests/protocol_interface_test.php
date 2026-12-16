@@ -79,8 +79,18 @@ try {
     $bot->upstreamFile = "$root/upstream.conf"; $bot->composeFile = "$root/compose";
     file_put_contents($bot->upstreamFile, "#anytls\n# disabled\n#anytls\n");
     $modules = new ProtocolModules($bot->protocolModulesFile);
+    // Старый флаг не активирует снятый с поставки протокол.
+    ManagedProtocol::writeJson($bot->protocolModulesFile, ['snolc' => 'yes']);
+    snolcDeniedUi(fn() => $modules->read(), 'Испорченный старый флаг отклоняется и ботом, и службой хоста');
+    ManagedProtocol::writeJson($bot->protocolModulesFile, ['snolc' => true, 'telemt' => false]);
+    uiCheck(!$modules->enabled('snolc') && !$modules->enabled('telemt') && !isset($modules->read()['snolc']), 'Старый флаг игнорируется, другие настройки действуют');
+    snolcDeniedUi(fn() => $modules->set('snolc', true), 'Нельзя включить недоступный модуль');
+    snolcDeniedUi(fn() => $bot->protocolStore('snolc'), 'Старый архив клиента не выдаётся');
+    $modules->set('telemt', true);
+    uiCheck(!isset(ManagedProtocol::readJson($bot->protocolModulesFile)['snolc']), 'После записи флаг исключён');
     $bot->protocolModulesMenu(); [$text, $buttons] = uiLast($bot);
-    foreach (array_diff_key(ManagedProtocol::NAMES, ['snolc' => true, 'masque' => true]) as $key => $label) uiCheck(in_array("/protocol $key", uiCallbacks($buttons), true), "$key: настройка доступна до включения");
+    uiCheck(!str_contains($text . json_encode($buttons), 'snolc'), 'В меню протоколов нет отключённого модуля');
+    foreach (array_diff_key(ManagedProtocol::NAMES, ['masque' => true]) as $key => $label) uiCheck(in_array("/protocol $key", uiCallbacks($buttons), true), "$key: настройка доступна до включения");
     $statusFile = dirname($bot->protocolModulesFile) . '/protocol-services.status.json';
     $wanted = $modules->read();
     foreach (['operation_pending', 'operation_failed'] as $error) {
@@ -121,7 +131,7 @@ try {
         uiCheck($modules->read() === $before && count($bot->transport->calls) === $calls, 'Неверный callback не меняет модули');
     }
     $bot->input['callback'] = false;
-    foreach (array_diff_key(ManagedProtocol::NAMES, ['snolc' => true, 'masque' => true]) as $key => $label) {
+    foreach (array_diff_key(ManagedProtocol::NAMES, ['masque' => true]) as $key => $label) {
         $store = $bot->protocolStore($key);
         $bot->protocolCommand($key); [$text, $buttons] = uiLast($bot);
         uiCheck(str_contains(json_encode($buttons, JSON_UNESCAPED_UNICODE), 'Включить сервис'), "$key: выключенный сервис");
@@ -235,56 +245,6 @@ try {
         $bot->protocolCommand($key, 'delete', $id);
         uiCheck(!isset($store->read()['users'][$id]), "$key: удаление возвращает в список");
     }
-    $snolc = $bot->protocolStore('snolc');
-    $bot->protocolReply('vpn.example.test 24448', 'snolc', 'settings');
-    uiCheck($snolc->read()['settings']['host'] === 'vpn.example.test', 'snolc: адрес без SNI сохраняется');
-    $seed = $snolc->read()['settings']['server_seed'];
-    $bot->protocolPortReply('24449', 'snolc');
-    uiCheck($snolc->read()['settings']['port'] === 24449 && $snolc->read()['settings']['listen_port'] === 24448,
-        'snolc: Ports меняет только внешний TCP-порт');
-    uiCheck($snolc->read()['settings']['server_seed'] === $seed, 'snolc: Ports сохраняет ключи сервера');
-    $bot->protocolPortReply('22', 'snolc');
-    uiCheck($snolc->read()['settings']['port'] === 24449, 'snolc: Ports отклоняет служебный порт');
-    $bot->protocolPortReply('24448', 'snolc');
-    $bot->input['callback'] = '/protocol snolc toggle'; $bot->action(); $bot->input['callback'] = false;
-    uiCheck($modules->enabled('snolc') && $snolc->read()['enabled'], 'snolc: callback включает контейнерный модуль');
-    $id = managedProtocolFixtureUser($snolc, 'Нативный клиент');
-    $bot->protocolCommand('snolc'); [$text, $buttons] = uiLast($bot);
-    $callbacks = uiCallbacks($buttons);
-    uiCheck(!in_array('/po snolc', $callbacks, true) && !in_array('/protocol snolc egress', $callbacks, true), 'snolc: нет неподдерживаемых настроек');
-    uiCheck(str_contains($text, 'SSH + Noise') && str_contains($text, 'Linux x86_64'), 'snolc: клиент и режим указаны');
-    $bot->protocolCommand('snolc', 'user', $id); [$text, $buttons] = uiLast($bot);
-    uiCheck(in_array("/protocol snolc export $id native", uiCallbacks($buttons), true), 'snolc: нативный архив доступен');
-    uiCheck(!in_array("/protocol snolc yaml $id", uiCallbacks($buttons), true), 'snolc: нет ложного Mihomo YAML');
-    $bot->input['callback'] = "/protocol snolc export $id native"; $bot->action(); $bot->input['callback'] = false;
-    [, , $file, $method] = uiLast($bot);
-    uiCheck($method === 'sendDocument' && $file['document']->mime === 'application/zip' && str_starts_with($file['document']->data, 'PK'), 'snolc: кнопка отправляет полноценный ZIP');
-    $bot->protocolRelay('snolc', $id); [$text] = uiLast($bot);
-    uiCheck(!str_contains($text, '❌'), 'snolc: меню relay проверяет нативный доступ');
-    $bot->protocolSubscriptions('snolc', $id); [$text, $buttons] = uiLast($bot);
-    uiCheck(str_contains($text, '/native') && !str_contains(json_encode($buttons), 'provider'), 'snolc: HTTP-архив без ложного provider');
-    $before = $snolc->read();
-    $bot->protocolCommand('snolc', 'toggle');
-    uiCheck(!$modules->enabled('snolc') && !$snolc->read()['enabled'], 'snolc: выключение снимает оба флага — контейнер и протокол');
-    uiCheck($snolc->read()['users'] === $before['users'] && $snolc->read()['settings'] === $before['settings'], 'snolc: выключение сохраняет всех пользователей и ключи');
-    $bot->protocolCommand('snolc'); [$text, $buttons] = uiLast($bot);
-    uiCheck(str_contains(json_encode($buttons, JSON_UNESCAPED_UNICODE), 'Включить сервис'), 'snolc: карточка выключенного сервиса предлагает включение');
-    snolcDeniedUi(fn() => $snolc->profileDocument($id, 'native'), 'snolc: выключенный сервис не выдаёт ZIP');
-    // Кнопка из старого сообщения (/protocolModules snolc) не переключает управляемый протокол.
-    $bot->input['callback'] = '/protocolModules snolc'; $bot->action(); $bot->input['callback'] = false;
-    uiCheck(!$modules->enabled('snolc') && !$snolc->read()['enabled'], 'snolc: устаревшая кнопка списка модулей ничего не меняет');
-    $bot->protocolCommand('snolc', 'toggle');
-    uiCheck($modules->enabled('snolc') && $snolc->read()['enabled'], 'snolc: включение ставит оба флага');
-    uiCheck($snolc->read()['settings'] === $before['settings'] && $snolc->read()['users'] === $before['users'], 'snolc: включение сохраняет ключи сервера и пользователей');
-    uiCheck($snolc->profileDocument($id, 'native')['extension'] === 'zip', 'snolc: после включения ZIP снова выдаётся');
-    // Настройки модулей не записались: флаг протокола возвращается, состояния не расходятся.
-    $file = $bot->protocolModulesFile; $bot->protocolModulesFile = "$root/absent-directory/modules.json";
-    $bot->protocolCommand('snolc', 'toggle');
-    $bot->protocolModulesFile = $file;
-    uiCheck($modules->enabled('snolc') && $snolc->read()['enabled'], 'snolc: сбой записи модулей откатывает флаг протокола');
-    $bot->admin = false; $before = $snolc->read();
-    $bot->protocolCommand('snolc', 'toggle');
-    uiCheck($snolc->read() === $before, 'snolc: неадминистратор не меняет модуль');
     $bot->admin = false; $count = count($bot->transport->calls);
     $bot->protocolCommand('mieru', 'toggle'); $bot->protocolReply('Чужой', 'mieru', 'add'); $bot->protocolModulesToggle('oc');
     uiCheck(count($bot->transport->calls) === $count, 'Неадминистратор не выполняет действия');

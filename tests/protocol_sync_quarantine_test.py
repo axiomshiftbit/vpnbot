@@ -15,7 +15,6 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from protocol_service import Supervisor, atomic_json
 from mieru_service import MieruSupervisor
 from masque_service import MasqueSupervisor
-from snolc_service import SnolcSupervisor
 
 
 class ProtocolQuarantineTest(unittest.TestCase):
@@ -122,10 +121,10 @@ class ProtocolQuarantineTest(unittest.TestCase):
                     child.wait(timeout=5)
 
     def test_quarantine_marker_is_enforced_by_every_native_adapter(self):
-        for protocol in ('anytls', 'tuic', 'shadowtls', 'mieru', 'masque', 'snolc'):
+        for protocol in ('anytls', 'tuic', 'shadowtls', 'mieru', 'masque'):
             with self.subTest(protocol=protocol), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                factory = {'mieru': MieruSupervisor, 'masque': MasqueSupervisor, 'snolc': SnolcSupervisor}.get(protocol)
+                factory = {'mieru': MieruSupervisor, 'masque': MasqueSupervisor}.get(protocol)
                 service = factory(root) if factory else Supervisor(root, protocol=protocol)
                 # No desired parsing is allowed while quarantined; marker content
                 # is intentionally invalid to prove that presence is sufficient.
@@ -144,21 +143,6 @@ class ProtocolQuarantineTest(unittest.TestCase):
                 finally:
                     if child.poll() is None: child.kill()
                     child.wait(timeout=5)
-
-    def test_snolc_bootstrap_does_not_require_or_reset_a_fake_zero_json_ledger(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            atomic_json(root / 'desired.json', {'users': {'a' * 16: {'quota': 100, 'reset': 'b' * 16}}})
-            service = SnolcSupervisor(root)
-            self.assertFalse((root / 'usage.json').exists())
-            self.assertFalse(service.database().exists())
-            admin = {'seq': 1, 'users': {'a' * 16: {'native': 3}}}
-            atomic_json(root / 'admin.json', admin)
-            with self.assertRaisesRegex(ValueError, '^missing_policy_database$'):
-                SnolcSupervisor(root)
-            self.assertEqual(admin, json.loads((root / 'admin.json').read_text()))
-            self.assertFalse((root / 'usage.json').exists())
-
 
 if __name__ == '__main__':
     unittest.main()

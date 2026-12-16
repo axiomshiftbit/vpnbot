@@ -28,7 +28,7 @@ $root = sys_get_temp_dir() . '/vpnbot-managed-' . bin2hex(random_bytes(6)); mkdi
 try {
     foreach (array_keys(ManagedProtocol::NAMES) as $protocol) {
         $pending = new ManagedProtocol($protocol, $root . '/pending');
-        $pending->configure(['host' => 'vpn.example.test', 'sni' => $protocol === 'snolc' ? '' : 'vpn.example.test'], true);
+        $pending->configure(['host' => 'vpn.example.test', 'sni' => 'vpn.example.test'], true);
         $uid = managedProtocolFixtureUser($pending, 'Unused profile');
         $empty = $pending->snapshot();
         $pending->restore($empty);
@@ -41,7 +41,6 @@ try {
         $pending->restore($empty);
         $pending->user($uid, ['name' => 'Edited with counters']);
         mpCheck($pending->read()['restore_usage']['users'][$uid] === $empty['usage']['users'][$uid], "$protocol: накопленный расход не меняется");
-        if ($protocol === 'snolc') continue; // Собственная база.
         $runtime = $pending->directory() . '/runtime';
         $receipt = $pending->read()['restore_usage']['id'];
         ManagedProtocol::writeJson("$runtime/restore-applied.json", ['id' => $receipt]);

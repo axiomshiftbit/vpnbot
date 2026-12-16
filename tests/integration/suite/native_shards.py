@@ -41,7 +41,7 @@ STAND = {
 }
 ISOLATED = {
     'isolated-backup-upgrade': ('backup-node-cold', 'naive-upgrade', 'mieru-idle', 'ocserv-upgrade'),
-    'isolated-telemt-snolc': ('telemt-native', 'snolc-native'),
+    'isolated-telemt': ('telemt-native',),
     'isolated-masque-hysteria': ('masque-native', 'hysteria-native'),
     'isolated-managed-node': ('managed-node',),
 }

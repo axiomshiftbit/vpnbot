@@ -4,7 +4,7 @@
 Trivy видит пакеты Alpine и модули внутри Go-бинарников. Он не видит программы,
 собранные из исходников на C (nginx, strongSwan, pppd, ocserv), готовые
 бинарники на Rust (TeleMT, shadowsocks-rust) и уязвимости самих приложений,
-объявленные их авторами. snolc и TrustTunnel собираются cargo auditable:
+объявленные их авторами. TrustTunnel собирается cargo auditable:
 зависимости проверяет Trivy. Этот скрипт сверяет закреплённые версии с NVD (по
 CPE продукта) и с объявлениями безопасности репозиториев GitHub.
 
@@ -30,20 +30,19 @@ GHSA-8xv2-p3c9-j63f, из-за которого вышел AdGuard Home v1.0.2, 
 исправление безопасности (раздел Security/Vulnerabilities, CVE, GHSA,
 «security fix»), блокирует допуск, как пометка [SECURITY] у ocserv.
 
-Компиляторы Go и Rust, snolc, базовый Alpine и инструменты сборки проверяются
+Компиляторы Go и Rust, базовый Alpine и инструменты сборки проверяются
 только на свежесть (release/toolchain/git/alpine): уязвимости стандартной
 библиотеки Go и пакетов Rust находит Trivy в собранных бинарниках. У тех, что
 выпускаются на GitHub (release), сверяются ещё и описания новых выпусков:
 объявленное исправление безопасности блокирует допуск. Недоступная свежесть
 только печатается, а непрочитанные описания выпусков — неполная проверка
-безопасности. До 19.12.2026 UTC для snolc 0.0.4 при HTTP 404 первой страницы
-вместо ленты обязательны проверка архивов и патчей, NVD, GHSA и OSV.
+безопасности: находка release-notes-unavailable блокирует допуск до повторной
+успешной проверки или исключения в ci_vuln_waivers.json.
 
 Каждая закреплённая версия (`*_VERSION`, `*_REF` в .env и ARG Dockerfile)
 обязана быть в COMPONENTS или в UNCHECKED с причиной — это проверяет тест.
 Перед полным прогоном: `make versions`.
 """
-import hashlib
 import http.client
 import json
 import os
@@ -98,11 +97,9 @@ COMPONENTS = [
     dict(name='Go', pin='PROTOCOL_GO_VERSION', toolchain='go'),
     dict(name='Go (Caddy)', pin='CADDY_GO_VERSION', toolchain='go'),
     dict(name='Go (MASQUE)', pin='MASQUE_GO_VERSION', toolchain='go'),
-    dict(name='Rust (snolc)', pin='dockerfile/snolc.dockerfile:RUST_VERSION', release='rust-lang/rust'),
     dict(name='Rust (TrustTunnel)', pin='dockerfile/trusttunnel.dockerfile:RUST_VERSION', release='rust-lang/rust'),
     dict(name='Rust (TeleMT)', pin='dockerfile/telemt.dockerfile:RUST_VERSION', release='rust-lang/rust'),
     dict(name='Rust (shadowsocks)', pin='dockerfile/shadowsocks.dockerfile:RUST_VERSION', release='rust-lang/rust'),
-    dict(name='snolc', pin='dockerfile/snolc.dockerfile:SNOLC_VERSION', release='owenewans/snolc'),
     # TURN и call: только свежесть, у проектов нет CPE и объявлений GitHub.
     dict(name='vk-turn-proxy', pin='dockerfile/turn.dockerfile:TURN_VERSION', release='cacggghp/vk-turn-proxy'),
     dict(name='whitelist-bypass', pin='dockerfile/call.dockerfile:CALL_VERSION', release='kulikov0/whitelist-bypass'),
@@ -117,7 +114,6 @@ COMPONENTS = [
     dict(name='Cloak', pin='CLOAK_VERSION', release='cbeuw/Cloak'),
     dict(name='simple-tls', pin='SIMPLE_TLS_VERSION', release='IrineSistiana/simple-tls'),
     dict(name='tun2socks', pin='dockerfile/wireguard.dockerfile:TUN2SOCKS_VERSION', release='xjasonlyu/tun2socks'),
-    dict(name='cargo-auditable', pin='dockerfile/snolc.dockerfile:CARGO_AUDITABLE_VERSION', release='rust-secure-code/cargo-auditable'),
     dict(name='cargo-auditable (TrustTunnel)', pin='dockerfile/trusttunnel.dockerfile:CARGO_AUDITABLE_VERSION', release='rust-secure-code/cargo-auditable'),
     dict(name='cargo-auditable (TeleMT)', pin='dockerfile/telemt.dockerfile:CARGO_AUDITABLE_VERSION', release='rust-secure-code/cargo-auditable'),
     dict(name='cargo-auditable (shadowsocks)', pin='dockerfile/shadowsocks.dockerfile:CARGO_AUDITABLE_VERSION', release='rust-secure-code/cargo-auditable'),
@@ -537,52 +533,6 @@ def alpine_notes(version, eol, today=None):
     return []
 
 
-# Только для проверенного комплекта 0.0.4, пока отсутствует публичный upstream.
-# После 18 декабря по UTC недоступная лента снова блокирует выпуск.
-SNOLC_ARCHIVES = {
-    'snolc-sources/snolc-source.tar.gz': '945144323ac0c1c71cf2a3ea6a5ef082b101baa63ca0a679f357df2130991e0d',
-    'snolc-sources/modules-source.tar.gz': 'f07ae9949c89875365bf65d4eb01d737fc8307f323ac24e4d44af4579c1e3c7e',
-    'snolc-core.patch': 'b1789e0c8d5afd921fe50698c3a8c02981ffcd38788d79900b3ef8506f9977cd',
-    'snolc-modules.patch': '0481d176eeab5199ec49e4eed8a7fc29406ab33d8da2282cb6c540de768a244a',
-}
-SNOLC_COMMITS = ('d71069837c12816b625c09ed0cd6ec1e3b4a7354', 'bdc701687ac4d69961e9d325db6be07d748a6e0a')
-
-
-def osv_commit(commit):
-    request = urllib.request.Request('https://api.osv.dev/v1/query', data=json.dumps({'commit': commit}).encode(),
-                                     headers={'Content-Type': 'application/json', 'User-Agent': 'vpnbot-ci'})
-    with urllib.request.urlopen(request, timeout=40) as response:
-        return json.load(response)
-
-
-def snolc_fallback(root, version, error, token):
-    url = f'https://api.github.com/repos/owenewans/snolc/releases?per_page={RELEASE_PAGE}&page=1'
-    if (version != '0.0.4' or not isinstance(error, urllib.error.HTTPError) or error.code != 404
-            or error.geturl() != url or time.strftime('%Y-%m-%d', time.gmtime()) >= '2026-12-19'):
-        return False
-    try:
-        for name, digest in SNOLC_ARCHIVES.items():
-            path = root / 'dockerfile' / name
-            if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-                return False
-        # Принимаем лишь полные пустые ответы. Любое совпадение требует проверки.
-        data = fetch('https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=snolc&resultsPerPage=100',
-                     os.environ.get('NVD_API_KEY') or None)
-        if (not isinstance(data, dict) or type(data.get('totalResults')) is not int or data['totalResults'] != 0
-                or data.get('startIndex') != 0 or data.get('vulnerabilities') != []):
-            return False
-        if fetch('https://api.github.com/advisories?affects=snolc&per_page=100', token) != []:
-            return False
-        for commit in SNOLC_COMMITS:
-            reply = retrying(osv_commit, commit, errors=(OSError, ValueError, http.client.HTTPException))
-            if reply not in ({}, {'vulns': []}):
-                return False
-    except (OSError, ValueError, http.client.HTTPException):
-        return False
-    return True
-
-
-
 def check(root=ROOT, token=None, freshness=True):
     rows, blocked = [], []
     versions = pins(root)
@@ -610,12 +560,12 @@ def check(root=ROOT, token=None, freshness=True):
                 try:
                     noted = [(ident, level, fixable, 'GitHub releases') for ident, level, fixable
                              in release_notes_findings(item['release'], version, item.get('tag_prefix', ''), token)]
-                except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-                    if name == 'snolc' and not answered and snolc_fallback(root, version, error, token):
-                        notes.append('Лента snolc недоступна (404). Проверены SHA-256 исходников и патчей, NVD, GHSA, OSV.')
-                    else:
-                        noted = [('release-notes-unavailable', 'HIGH', True, 'GitHub releases')]
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    # Свежесть — только сведения, а непрочитанные описания выпусков —
+                    # неполная проверка безопасности: явная блокирующая находка,
+                    # её снимает повторная успешная проверка или исключение.
                     answered = False
+                    noted = [('release-notes-unavailable', 'HIGH', True, 'GitHub releases')]
             rows.append(dict(name=name, version=version, findings=noted, newer=newer_than(item, latest, version), sources=[],
                              freshness=source, unchecked=not answered, notes=notes))
             blocked += [(name, version, *finding) for finding in noted]

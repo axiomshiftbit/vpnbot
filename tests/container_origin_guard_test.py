@@ -78,6 +78,14 @@ class OriginTest(unittest.TestCase):
         self.assertEqual(1, protected.count('10.10.0.120'))
         self.assertEqual(8081, origin.TELEMT_DECOY_PORT)
 
+    def test_retired_address_is_not_reassigned(self):
+        self.assertNotIn('snolc', origin.SERVICES)
+        peers = '\n'.join(origin.service_policy(origin.BRIDGES, [])[0])
+        self.assertNotIn('10.10.0.26', peers)
+        self.assertIn('ip saddr { 10.10.0.28, 10.10.0.29 } ip daddr { 10.10.0.5 } counter drop', peers)
+        self.assertIn('ip saddr { 10.10.0.28 } ip daddr { 10.10.0.14, 10.10.0.4 } udp dport { 51820 } return', peers)
+        self.assertIn('10.10.0.27', next(x for x in peers.splitlines() if 'tcp dport { 1080 }' in x))
+
     def test_internal_tls_admits_cover_sites_but_not_masque(self):
         peers, _ = origin.service_policy(origin.BRIDGES, [])
         line = next(x for x in peers if 'tcp dport { 10443 }' in x and '10.10.0.9' in x)

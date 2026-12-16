@@ -70,9 +70,9 @@ if a[0]=='pull':raise SystemExit(1 if mode=='registry-failure' else 0)
 if a[:2]==['image','inspect']:print('sha256:'+'a'*64)
 elif a[0]=='create':print('fixture-metadata')
 elif a[0]=='cp':shutil.copyfile(b/'candidate.json',a[-1])
-elif a[0]=='rm':pass
+elif a[0] in ('rm','ps'):pass
 elif a[0]=='compose':
- if 'config' in a:print(json.dumps({'services':{'php':{'image':'ghcr.io/axiomshiftbit/vpnbot-php:dev'}}}))
+ if 'config' in a:print(json.dumps({'name':'bot','services':{'php':{'image':'ghcr.io/axiomshiftbit/vpnbot-php:dev'}}}))
  elif 'pull' in a:raise SystemExit(1 if mode=='image-failure' else 0)
  elif 'up' in a and mode=='start-failure':raise SystemExit(7)
  elif 'up' in a or 'down' in a:pass
@@ -194,18 +194,18 @@ else:raise SystemExit(2)
                 self.assertEqual(self.before, self.git('rev-parse', 'HEAD'))
                 self.assertEqual(self.runtime, (self.root / 'config/custom.json').read_text())
 
-    def test_update_from_a_release_without_snolc_keeps_it_as_previous(self):
-        previous = dict(self.value, source=self.before,
-                        images={k: v for k, v in self.value['images'].items() if k != 'snolc'})
+    def test_update_retires_snolc_from_compose_but_keeps_previous_manifest(self):
+        images = dict(self.value['images'], snolc=bundle.REGISTRY + 'snolc@sha256:' + 'd' * 64)
+        previous = dict(self.value, source=self.before, images=images)
         bundle.atomic(self.root / 'update/image-bundle.json', bundle.canonical(previous))
-        # Установленный код без snolc (мост 17b209e) уже записал overlay нового
-        # комплекта по своему списку сервисов: snolc в нём не закреплён.
-        stale = bundle.overlay(self.value); del stale['services']['snolc']
+        stale = bundle.overlay(self.value)
+        stale['services']['snolc'] = {'image': images['snolc']}
         bundle.atomic(self.root / 'update' / ('compose-images-' + bundle.fingerprint(self.value) + '.json'), bundle.canonical(stale))
         events = self.run_update()
         up = [args for args in events if args[0] == 'compose' and 'up' in args][-1]
         overlay = next(arg for arg in up if 'compose-images-' in arg)
-        self.assertEqual(self.value['images']['snolc'], json.loads(Path(overlay).read_text())['services']['snolc']['image'])
+        self.assertNotIn('snolc', json.loads(Path(overlay).read_text())['services'])
+        self.assertNotIn('snolc', json.dumps([args for args in events if args[0] != 'ps']))
         self.assertEqual(self.after, self.git('rev-parse', 'HEAD'))
         self.assertEqual(self.value, bundle.read(self.root / 'update/image-bundle.json'))
         self.assertEqual(previous, bundle.read(self.root / 'update/image-bundle.previous.json', previous=True))

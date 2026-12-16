@@ -10,8 +10,8 @@ from pathlib import Path
 ROOT = Path('/opt/vpnbot-hosted-ci')
 # Order of the former sequential run.
 CASES = ('backup-node-cold', 'naive-upgrade', 'mieru-idle', 'ocserv-upgrade',
-         'telemt-native', 'masque-native', 'hysteria-native', 'snolc-native', 'managed-node')
-NATIVE_MINI = ('telemt-native', 'masque-native', 'hysteria-native', 'snolc-native')
+         'telemt-native', 'masque-native', 'hysteria-native', 'managed-node')
+NATIVE_MINI = ('telemt-native', 'masque-native', 'hysteria-native')
 CLIENT_IMAGE = 'vpnbot-hosted-clients:current'
 
 
@@ -51,8 +51,7 @@ def run_case(name, ctx):
     elif name in NATIVE_MINI:
         extra = {'telemt-native': [images['telemt'], images['php'], images['ng']],
                  'masque-native': [images['masque'], images['php'], str(ROOT / 'tests/xray')],
-                 'hysteria-native': [images['hysteria'], images['php']],
-                 'snolc-native': [images['snolc'], images['php']]}[name]
+                 'hysteria-native': [images['hysteria'], images['php']]}[name]
 
         def attempt():
             result = ROOT / name / 'results.json'

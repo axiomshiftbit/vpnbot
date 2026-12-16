@@ -5,7 +5,7 @@ class BackupReadinessBot extends Bot
 {
     public function __construct(string $root) { $this->protocolRoot = $root; }
     public function getPacConf() { return []; }
-    public function protocolModuleEnabled(string $service): bool { return $service === 'snolc'; }
+    public function protocolModuleEnabled(string $service): bool { return $service === 'mieru'; }
 }
 class ImmediateBackupReadinessBot extends BackupReadinessBot
 {
@@ -25,11 +25,11 @@ mkdir($root, 0700);
 $writer = null;
 try {
     $bot = new BackupReadinessBot($root);
-    $store = $bot->protocolStore('snolc');
+    $store = $bot->protocolStore('mieru');
     $store->restore($store->snapshot());
     $state = $store->read();
     $runtime = $store->directory() . '/runtime';
-    $snapshot = ['managed_protocols' => ['protocols' => ['snolc' => []]]];
+    $snapshot = ['managed_protocols' => ['protocols' => ['mieru' => []]]];
     $ready = ['time' => time(), 'running' => true, 'revision' => $state['revision']];
     $usage = ['restored' => $state['restore_usage']['id']];
     ManagedProtocol::writeJson("$runtime/usage.json", $usage);
@@ -56,11 +56,11 @@ try {
         'остановленный процесс' => ['running' => false],
     ] as $name => $changes) {
         ManagedProtocol::writeJson("$runtime/status.json", array_replace($ready, $changes));
-        readinessCheck($bot->verifyBackupServices($snapshot) === ['snolc'], "Не замечен отказ: $name");
+        readinessCheck($bot->verifyBackupServices($snapshot) === ['mieru'], "Не замечен отказ: $name");
     }
     ManagedProtocol::writeJson("$runtime/status.json", $ready);
     ManagedProtocol::writeJson("$runtime/usage.json", ['restored' => 'previous-restore']);
-    readinessCheck($bot->verifyBackupServices($snapshot) === ['snolc'], 'Расход другого восстановления не подтверждает успех');
+    readinessCheck($bot->verifyBackupServices($snapshot) === ['mieru'], 'Расход другого восстановления не подтверждает успех');
     ManagedProtocol::writeJson("$runtime/usage.json", $usage);
     ManagedProtocol::writeJson("$runtime/status.json", array_replace($ready, ['revision' => $state['revision'] + 1]));
     readinessCheck($bot->verifyBackupServices($snapshot) === [], 'Следующая ревизия cron с тем же восстановленным расходом уже применена');
@@ -68,9 +68,9 @@ try {
     readinessCheck($bot->verifyBackupServices($snapshot) === [], 'Пустой протокол может быть применён без рабочего процесса');
     // Как настоящий ProtocolModules::enabled(): незнакомое имя считается включённым.
     $unknownEnabled = new class($root) extends BackupReadinessBot {
-        public function protocolModuleEnabled(string $service): bool { return $service === 'snolc' || !isset(ProtocolModules::DEFAULTS[$service]); }
+        public function protocolModuleEnabled(string $service): bool { return $service === 'mieru' || !isset(ProtocolModules::DEFAULTS[$service]); }
     };
-    $foreign = ['managed_protocols' => ['protocols' => ['snolc' => [], 'future-protocol' => []]]];
+    $foreign = ['managed_protocols' => ['protocols' => ['mieru' => [], 'snolc' => [], 'future-protocol' => []]]];
     readinessCheck($unknownEnabled->verifyBackupServices($foreign) === [], 'Протокол из копии другой версии пропускается без отказа');
     require __DIR__.'/managed_protocol_fixture.php';
     $store->configure(['host'=>'vpn.example.test'],true);
@@ -78,7 +78,7 @@ try {
     foreach (['idle','disabled'] as $phase) {
         ManagedProtocol::writeJson("$runtime/status.json", ['time'=>time(), 'running'=>false, 'phase'=>$phase,
             'revision'=>$store->read()['revision']]);
-        readinessCheck($bot->verifyBackupServices($snapshot) === ['snolc'], 'У действующего клиента должен работать процесс');
+        readinessCheck($bot->verifyBackupServices($snapshot) === ['mieru'], 'У действующего клиента должен работать процесс');
     }
     echo "backup_readiness_test OK\n";
 } finally {

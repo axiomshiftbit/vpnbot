@@ -1,6 +1,6 @@
 from pathlib import Path
 from optional_matrix import CLIENTS
-import sys,runpy,json,subprocess,time,copy,importlib.util,os,socket,shutil,struct,zipfile
+import json,subprocess,time,os,socket,struct
 r=Path('/opt/vpnbot-hosted-ci/tests');o=r/'optional-native';b=Path('/opt/vpnbot-hosted-ci/stand/bot');rows=[]
 def check(name,ok):
  rows.append({'name':name,'ok':bool(ok)});print(('PASS ' if ok else 'FAIL ')+name,flush=True);(r/'published-optional-results.json').write_text(json.dumps(rows,indent=2))
@@ -80,26 +80,4 @@ for http in ['h2','h3']:
    client_ready(proc);p=run(['curl','--noproxy','','--socks5-hostname','127.0.0.1:1088','--max-time','8','-fsS','http://11.77.0.2:8081/']);(r/f'masque-postrestore-{http}-curl.log').write_text('exit='+str(p.returncode)+'\n'+p.stderr);check('masque/'+http+'/restored-profile-TCP',p.returncode==0 and p.stdout=='VPNBOT-PROTOCOL-TARGET\n')
    check('masque/'+http+'/internal-network-isolated',isolated(1088))
   finally:proc.terminate();proc.wait(timeout=10)
-# snolc: ZIP выдаёт бот после восстановления; клиент для glibc ставится из него
-# и ходит через опубликованный порт стенда 127.0.0.1:24448.
-code="require '/app/ManagedProtocol.php';$s=new ManagedProtocol('snolc','/config/protocols');foreach($s->read()['users'] as $id=>$u){if($s->allowed($u,$id)){file_put_contents('/logs/audit-snolc-afterrestore.zip',$s->profileDocument($id,'native')['body']);exit;}}exit(1);"
-run(['docker','exec','php-audit','php','-r',code]).check_returncode()
-client=r/'snolc-postrestore';shutil.rmtree(client,ignore_errors=True)
-with zipfile.ZipFile(b/'logs/audit-snolc-afterrestore.zip') as bundle:bundle.extractall(client)
-# Без сети: всё нужное для установки обязано лежать в ZIP.
-p=subprocess.run(['unshare','--net',sys.executable,'client.py','--install','--prepare'],cwd=client,capture_output=True,text=True,timeout=60)
-check('snolc/restored-profile-installs-offline',p.returncode==0)
-with (r/'snolc-postrestore.log').open('w') as log:
- proc=subprocess.Popen([sys.executable,str(client/'client.py'),'--socks-port','1089'],cwd=client,stdout=log,stderr=log,start_new_session=True)
- try:
-  client_ready(proc,1089);ok=False
-  for _ in range(20):
-   p=run(['curl','--noproxy','','--socks5-hostname','127.0.0.1:1089','--max-time','8','-fsS','http://11.77.0.2:8081/'])
-   if p.returncode==0 and p.stdout=='VPNBOT-PROTOCOL-TARGET\n':ok=True;break
-   time.sleep(1)
-  check('snolc/restored-profile-TCP',ok)
-  check('snolc/restored-profile-UDP',udp_echo(1089))
-  check('snolc/internal-network-isolated',isolated(1089))
- finally:
-  os.killpg(proc.pid,15);proc.wait(timeout=10)
 print(json.dumps({'passed':sum(x['ok'] for x in rows),'total':len(rows)}))

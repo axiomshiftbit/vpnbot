@@ -39,7 +39,7 @@ $checks=0;$fails=[];$check=static function(bool $ok,string $label)use(&$checks,&
 $sources=[str_repeat('a',32),str_repeat('b',32),str_repeat('c',32)];
 $seed=static function(string $dir)use($sources):SyncFailureBot {
     mkdir($dir,0700);$b=new SyncFailureBot($dir);$modules=new ProtocolModules($b->protocolModulesFile);
-    foreach(array_keys(ManagedProtocol::NAMES)as$p){$b->protocolStore($p)->configure(['host'=>'vpn.example.test','sni'=>in_array($p,['mieru','snolc'],true)?'':'vpn.example.test'],true);$modules->set($p,true);}
+    foreach(array_keys(ManagedProtocol::NAMES)as$p){$b->protocolStore($p)->configure(['host'=>'vpn.example.test','sni'=>$p === 'mieru'?'':'vpn.example.test'],true);$modules->set($p,true);}
     $clients=[];foreach($sources as$i=>$source)$clients[]=['id'=>sprintf('00000000-0000-4000-8000-%012d',$i+1),'protocol_source'=>$source,'email'=>'synthetic-'.$i,'traffic'=>$i===1?1000:0];
     ManagedProtocol::writeJson($b->xrayConf,['inbounds'=>[['settings'=>['clients'=>$clients]]]]);failureSync($b);
     foreach(array_keys(ManagedProtocol::NAMES)as$p){$store=$b->protocolStore($p);$rows=[];foreach($store->read()['users']as$id=>$u)$rows[$id]=['upload'=>10,'download'=>20,'reset'=>$u['reset']];ManagedProtocol::writeJson($store->directory().'/runtime/usage.json',['users'=>$rows]);}
@@ -96,7 +96,7 @@ try {
         if($operation==='delete')array_shift($x['inbounds'][0]['settings']['clients']);ManagedProtocol::writeJson($b->xrayConf,$x);
         $new=proc_open([PHP_BINARY,__FILE__,'worker',$b->fixture,'new'],$desc,$pipes);$oldCode=proc_close($old);$newCode=proc_close($new);
         $check($oldCode===0&&$newCode===0,"$operation parallel workers completed");
-        foreach(['mieru','tuic','shadowtls','snolc','masque']as$p){$u=failureUser($b->protocolStore($p),$sources[0]);$check(match($operation){'delete'=>$u===null,'disable'=>$u!==null&&!$u[1]['enabled'],'rotate'=>$u!==null&&$u[1]['xray_credential']===$epoch},"$operation stale snapshot cannot undo $p update despite unrelated failure");}
+        foreach(['mieru','tuic','shadowtls','masque']as$p){$u=failureUser($b->protocolStore($p),$sources[0]);$check(match($operation){'delete'=>$u===null,'disable'=>$u!==null&&!$u[1]['enabled'],'rotate'=>$u!==null&&$u[1]['xray_credential']===$epoch},"$operation stale snapshot cannot undo $p update despite unrelated failure");}
     }
 } finally {
     $remove=static function(string$path)use(&$remove){if(is_dir($path)&&!is_link($path)){foreach(scandir($path)as$f)if($f!=='.'&&$f!=='..')$remove("$path/$f");rmdir($path);}else unlink($path);};$remove($root);

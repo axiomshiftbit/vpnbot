@@ -178,11 +178,11 @@ class HostedCITests(unittest.TestCase):
             results = Path(directory)
             self.assertEqual(ci.retried_suites(results), [])
             (results / 'retries.json').write_text(json.dumps([
-                'snolc-native', 'native-before-restore/shadowsocks', 'native-after-restore-nginx-transports',
+                'telemt-native', 'native-before-restore/shadowsocks', 'native-after-restore-nginx-transports',
                 'vless://secret@host', 'a b', ['x'], None, 'x' * 41,
             ]))
             self.assertEqual(ci.retried_suites(results), [
-                'snolc-native', 'native-before-restore/shadowsocks', 'native-after-restore-nginx-transports'])
+                'telemt-native', 'native-before-restore/shadowsocks', 'native-after-restore-nginx-transports'])
             for invalid in ('not JSON', '{}'):
                 (results / 'retries.json').write_text(invalid)
                 self.assertEqual(ci.retried_suites(results), [])

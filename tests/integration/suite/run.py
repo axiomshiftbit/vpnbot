@@ -8,7 +8,7 @@ B=Path('/opt/vpnbot-hosted-ci/stand/bot');R=Path('/opt/vpnbot-hosted-ci/tests');
 sys.path.insert(0,str(a.checkout/'scripts'));import image_bundle as ib
 sys.path.append(str(R))
 import optional_matrix
-candidate=ib.read(a.manifest)
+candidate=ib.read(a.manifest,exact=True)
 baseenv={k:os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","SHELL","TERM","TMPDIR") if k in os.environ}
 for n in ('VPNBOT_BUNDLE_FILE','GHCR_TOKEN','GHCR_USER','GITHUB_TOKEN','GH_TOKEN'):baseenv.pop(n,None)
 baseenv.update(VER='audit',COMPOSE_PROJECT_NAME='vpnbot-audit',COMPOSE_FILE='docker-compose.yml:compose.audit.yml:compose.migration.json:compose.fresh.json',COMPOSE_ENV_FILES='.env,override.env',VPNBOT_BUNDLE_FILE=str(O/'baseline.json'))
@@ -238,7 +238,7 @@ python3 scripts/ci_unit_tests.py --stage native --report /results/unit.json --lo
   # Both full off/on cycles, including shared IKEv2/L2TP and deleted TeleMT.
   (R/'module-cycle-results.json').unlink(missing_ok=True)
   run('module-cycles',['python3',str(R/'module-cycles.py')],timeout=1500)
-  rows=json.loads((R/'module-cycle-results.json').read_text());check('modules','full-module-cycles',len(rows)==401 and all(x['ok'] for x in rows));counts['modules']+=len(rows)
+  rows=json.loads((R/'module-cycle-results.json').read_text());check('modules','full-module-cycles',len(rows)==374 and all(x['ok'] for x in rows));counts['modules']+=len(rows)
   verify_images({s:candidate['images'][im] for s,im in ib.SERVICES.items()},'modules')
   # Regression found on a production server: settings/status say ON, Docker container vanished
   # during an external compose deployment. No toggle/settings change is sent.
@@ -348,7 +348,7 @@ python3 scripts/ci_unit_tests.py --stage native --report /results/unit.json --lo
   run('naive-idle',['python3',str(Path(__file__).with_name('naive_idle.py'))],environ=env|{'VPNBOT_TEST_RESULTS':str(O)},timeout=140)
   rows=json.loads((O/'naive-idle.json').read_text());check('native','Naive75-seconds-idle',len(rows)==5 and all(x['ok'] for x in rows));counts['native']+=len(rows)
  for name in ('naive-upgrade','mieru-idle','ocserv-upgrade'):isolated_case(name)
- # Отдельные мини-стенды на настоящих ядрах проверяемых образов Telemt, MASQUE, Hysteria и snolc.
+ # Отдельные мини-стенды на настоящих ядрах проверяемых образов Telemt, MASQUE и Hysteria.
  for name in isolated.NATIVE_MINI:isolated_case(name)
  if block('telegram'):
   # FreeUnit must replace a killed PHP application worker without losing config.

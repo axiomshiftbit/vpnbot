@@ -55,7 +55,6 @@ trait BotServiceDiagnostics
                 $lines[] = 'TLS: ' . $phase . $this->t('; до ', '; until ') . gmdate('Y-m-d H:i', $end) . ' UTC';
             }
         } elseif ($scope === 'mieru') $lines[] = $this->t('TLS: не используется протоколом Mieru', 'TLS: not used by the Mieru protocol');
-        elseif ($scope === 'snolc') $lines[] = $this->t('SSH + Noise: ключи сервера закреплены в профиле; TLS не используется', 'SSH + Noise: the server keys are pinned in the profile; TLS is not used');
         elseif ($scope === 'shadowtls') $lines[] = $this->t('TLS сайта прикрытия проверяется клиентом; локального сертификата нет', 'The cover site TLS is verified by the client; there is no local certificate');
         if ($scope !== 'hy') {
             $file = dirname($this->protocolModulesFile) . '/protocol-services.status.json';

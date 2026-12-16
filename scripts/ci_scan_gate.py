@@ -24,7 +24,6 @@ RUST_TARGETS = {
     'tt': {'usr/local/libexec/trusttunnel_endpoint'},
     'telemt': {'usr/local/bin/telemt'},
     'ss': {'usr/bin/' + name for name in ('sslocal', 'ssserver', 'ssmanager', 'ssservice', 'ssurl')},
-    'snolc': {'opt/snolc/runtime/bin/snolc', 'opt/snolc/sbom/vpnbot-snolc-modules'},
 }
 GO_TARGETS = {
     'php': {'usr/bin/' + name for name in ('dnslookup', 'sing-box', 'mihomo')},

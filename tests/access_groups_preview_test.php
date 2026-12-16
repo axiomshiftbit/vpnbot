@@ -34,6 +34,12 @@ class AccessGroupFixture extends Bot
 }
 $root = sys_get_temp_dir() . '/vpnbot-group-test-' . bin2hex(random_bytes(6)); mkdir($root,0700);
 try {
+    // Retired counters may still belong to a historical member or a linked VLESS account.
+    $retired = 'snolc.' . str_repeat('d',16);
+    Bot::validateAccessGroups(['groups'=>[], 'members'=>[
+        $retired=>['group'=>'-', 'last'=>[$retired=>['initial'=>42]]],
+        ('xr.' . str_repeat('b',32))=>['group'=>'-', 'last'=>[], 'waiting'=>['snolc'=>true]],
+    ]]);
     $_SESSION=[]; $bot = new AccessGroupFixture($root); $hy = $bot->hysteriaUsersStore(); $id = $hy->add('User <A>');
     $read = fn() => $hy->read()['users'][$id];
     $hy->edit($id, 'toggle');

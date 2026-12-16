@@ -102,6 +102,13 @@ class PromoteTest(unittest.TestCase):
             except ValueError as error:
                 return error, calls
 
+    def test_master_cannot_republish_a_retired_image(self):
+        old = bundle()
+        old['images']['snolc'] = bundles.REGISTRY + 'snolc@sha256:' + 'c' * 64
+        error, calls = self.run_promote(found=old)
+        self.assertIsInstance(error, ValueError)
+        self.assertFalse(any('snolc' in part for call in calls for part in call))
+
     def test_master_takes_the_set_admitted_for_its_commit(self):
         result, calls = self.run_promote()
         self.assertIs(result, True)

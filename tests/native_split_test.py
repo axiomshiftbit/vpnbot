@@ -137,6 +137,44 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(sorted(c for group in shards.ISOLATED.values() for c in group), sorted(cases.CASES))
         self.assertTrue(set(cases.NATIVE_MINI) <= set(cases.CASES))
 
+    def test_retired_image_is_never_pulled_even_when_present_in_a_previous_release(self):
+        ref = ci.BUNDLE_REPO.removesuffix('php') + 'snolc@sha256:' + 'd' * 64
+        previous = dict(BUNDLE, run=42, images=dict(BUNDLE['images'], snolc=ref))
+
+        def docker(*args):
+            if args[:2] == ('docker', 'cp'):
+                Path(args[-1]).write_text(json.dumps(previous))
+            return 'id'
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CI_FIRST_RELEASE='0'), \
+                patch.object(ci, 'command', side_effect=docker), patch.object(ci, 'network') as pull, \
+                patch.object(ci, 'rollback_reference', return_value='previous'), \
+                patch.object(ci, 'build_clients'), patch.object(ci, 'client_downloads'), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            root = Path(directory)
+            manifest = root / 'bundle.json'
+            manifest.write_text(json.dumps(previous))
+            with self.assertRaises(ValueError):
+                ci.assets(root, manifest)
+            pull.assert_not_called()
+            manifest.write_text(json.dumps(BUNDLE))
+            ci.assets(root, manifest)
+            self.assertNotIn('snolc', BUNDLE['images'])
+            self.assertCountEqual([call.args[2] for call in pull.call_args_list],
+                                  [*BUNDLE['images'].values(), 'previous', previous['images']['php'], previous['images']['ng']])
+            self.assertEqual(json.loads((root / 'rollback-bundle.json').read_text()), previous)
+            self.assertEqual(json.loads((root / 'rollback-images.json').read_text()),
+                             {k: previous['images'][k] for k in ('php', 'ng')})
+
+            # A stale extra reference in the saved rollback pair must not reach docker pull.
+            pair = {k: previous['images'][k] for k in ('php', 'ng', 'snolc')}
+            (root / 'rollback-images.json').write_text(json.dumps(pair))
+            with patch.object(ci.os, 'geteuid', return_value=0), patch.object(ci, 'ROOT', root / 'stand'), \
+                    patch.object(ci, 'command', return_value=BUNDLE['source']), \
+                    self.assertRaisesRegex(ValueError, 'rollback images'):
+                ci.test(root, manifest, root / 'result.json')
+            self.assertFalse((root / 'stand').exists())
+
     def test_every_block_pass_item_and_suite_runs_exactly_once_on_github(self):
         blocks = [b for name in shards.STAND for b in shards.blocks(name)]
         self.assertEqual(set(blocks), set(shards.BLOCKS))
@@ -413,19 +451,19 @@ class IsolatedCaseTests(unittest.TestCase):
     def test_native_mini_stand_is_retried_once_and_copied(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(cases, 'ROOT', Path(directory) / 'opt'):
             directory = Path(directory)
-            (directory / 'opt/snolc-native').mkdir(parents=True)
+            (directory / 'opt/hysteria-native').mkdir(parents=True)
             attempts = []
 
             def run(name, cmd, timeout=180):
                 attempts.append(cmd)
                 good = len(attempts) > 1
-                (directory / 'opt/snolc-native/results.json').write_text(json.dumps(
+                (directory / 'opt/hysteria-native/results.json').write_text(json.dumps(
                     [{'exit': 0, 'total': 4, 'passed': 4 if good else 3}]))
             ctx, counted, passed, retried = self.context(directory, run)
-            cases.run_case('snolc-native', ctx)
-            self.assertEqual((retried, len(attempts), counted['native']), (['snolc-native'], 2, 4 + 1))
-            self.assertTrue((directory / 'snolc-native.json').is_file())
-            self.assertEqual(attempts[0][2:], [str(directory), BUNDLE['images']['snolc'], BUNDLE['images']['php']])
+            cases.run_case('hysteria-native', ctx)
+            self.assertEqual((retried, len(attempts), counted['native']), (['hysteria-native'], 2, 4 + 1))
+            self.assertTrue((directory / 'hysteria-native.json').is_file())
+            self.assertEqual(attempts[0][2:], [str(directory), BUNDLE['images']['hysteria'], BUNDLE['images']['php']])
 
     def test_node_suite_runs_once_with_the_candidate_manifest(self):
         with tempfile.TemporaryDirectory() as directory:

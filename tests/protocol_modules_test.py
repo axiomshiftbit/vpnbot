@@ -69,6 +69,109 @@ class InventoryTests(unittest.TestCase):
                 full.assert_called_once()
 
 
+class RetiredServiceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.addCleanup(modules.os.chdir, Path.cwd())
+        modules.os.chdir(self.root)
+        (self.root / 'update').mkdir()
+        directory = self.root / 'config/protocols/snolc'
+        directory.mkdir(parents=True)
+        self.saved = directory / 'desired.json'
+        self.saved.write_text('{"settings":{"port":24448}}')
+        self.desired = self.root / 'config/protocol-services.json'
+        self.desired.write_text(json.dumps(modules.FRESH | {'snolc': True}))
+        self.status = self.root / 'config/protocol-services.status.json'
+        self.status.write_text(json.dumps({'settings': modules.FRESH | {'snolc': True}, 'ok': True,
+                              'bindings': {'snolc': 24448}, 'backoff': {'snolc': {}},
+                              'checked_at': modules.time.time()}))
+        env = patch.dict(modules.os.environ, {'COMPOSE_PROFILES': 'snolc', 'VER': 'test'}, clear=True)
+        env.start(); self.addCleanup(env.stop)
+
+    def test_settings_disable_retired_profile_without_rewriting_data(self):
+        current = modules.settings(self.root)
+        self.assertEqual(modules.FRESH, current)
+        self.assertNotIn('snolc', current)
+        self.assertNotIn('snolc', modules.SERVICES)
+        self.assertNotIn('snolc', modules.bindings(self.root))
+        self.assertEqual('telemt', modules.environment(current)['COMPOSE_PROFILES'])
+        self.assertTrue(json.loads(self.desired.read_text())['snolc'])
+        for bad in ({'invalid': False}, {'snolc': 'yes'}):
+            self.desired.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError): modules.settings(self.root)
+
+    def test_stale_status_retires_only_local_managed_container(self):
+        local = str(self.root)
+        rows = [['a' * 64, 'fixture', local, 'snolc', 'False'],
+                ['b' * 64, 'other', local, 'snolc', 'False'],
+                ['c' * 64, 'fixture', local + '-other', 'snolc', 'False'],
+                ['d' * 64, 'fixture', local, 'snolc', 'True'],
+                ['e' * 64, 'fixture', local, 'telemt', 'False']]
+        docker = subprocess.CompletedProcess([], 0, '\n'.join(map(json.dumps, rows)))
+        resolved = subprocess.CompletedProcess([], 0, '{"name":"fixture"}')
+        with patch.object(modules, 'compose', return_value=resolved), \
+             patch.object(modules.subprocess, 'run', return_value=docker) as run:
+            modules.apply_modules(self.root)
+            self.assertEqual(['docker', 'ps'], run.call_args_list[0].args[0][:2])
+            self.assertEqual(['docker', 'stop', '--time', '20', 'a' * 64], run.call_args_list[1].args[0])
+            self.assertEqual(['docker', 'rm', 'a' * 64], run.call_args_list[2].args[0])
+            self.assertEqual(3, run.call_count)
+            run.reset_mock()
+            modules.apply_modules(self.root)
+            run.assert_not_called()
+        self.assertNotIn('snolc', self.status.read_text())
+        self.assertTrue(json.loads(self.status.read_text())['ok'])
+        self.assertEqual('{"settings":{"port":24448}}', self.saved.read_text())
+
+    def test_failed_stop_preserves_status_for_retry(self):
+        before = self.status.read_bytes()
+        old = json.dumps(['a' * 64, 'fixture', str(self.root), 'snolc', 'False'])
+        with patch.object(modules, 'compose', return_value=subprocess.CompletedProcess([], 0, '{"name":"fixture"}')), \
+             patch.object(modules.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, old),
+                     subprocess.CalledProcessError(1, 'docker stop')]) as run:
+            with self.assertRaises(subprocess.CalledProcessError): modules.apply_modules(self.root)
+            self.assertEqual(2, run.call_count)
+        self.assertEqual(before, self.status.read_bytes())
+        self.assertTrue(self.saved.is_file())
+
+    def test_override_cannot_reintroduce_retired_service(self):
+        resolved = subprocess.CompletedProcess([], 0, '{"name":"fixture","services":{"snolc":{}}}')
+        for args in (['up', '-d'], ['start'], ['pull'], ['build'], ['run', 'snolc'], ['up', 'snolc'], ['--profile', '*', 'up']):
+            with self.subTest(args=args), patch.object(modules.subprocess, 'run', return_value=resolved) as run:
+                with self.assertRaises(ValueError):
+                    modules.compose(modules.FRESH, args)
+                for invocation in run.call_args_list:
+                    self.assertIn('config', invocation.args[0])
+                    self.assertIn('*', invocation.args[0])
+        with patch.object(modules.subprocess, 'run', return_value=resolved) as run:
+            modules.compose(modules.FRESH, ['stop', 'snolc'])
+            run.assert_called_once()
+            self.assertEqual(['stop', 'snolc'], run.call_args.args[0][-2:])
+
+    def test_start_retires_an_old_container_even_without_saved_settings(self):
+        self.desired.unlink()
+        self.status.unlink()
+        resolved = subprocess.CompletedProcess([], 0, '{"name":"fixture","services":{"telemt":{}}}')
+        with patch.object(modules.subprocess, 'run', return_value=resolved), \
+             patch.object(modules, 'host_addresses', return_value=''), patch.object(modules, 'prepare_mounts'), \
+             patch.object(modules, 'retire_snolc') as retire:
+            modules.compose(modules.FRESH, ['pull'])
+            modules.compose(modules.FRESH, ['build'])
+            retire.assert_not_called()
+            modules.compose(modules.FRESH, ['up', '-d'])
+            retire.assert_called_once_with(self.root, 'fixture')
+
+    def test_legacy_dnat_is_reported_as_extra(self):
+        chain = [{'rule': {'expr': [{'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'dport'}},
+                                             'right': 24448}}, {'dnat': {'addr': '10.10.0.26', 'port': 24448}}]}}]
+        stale = {'snolc': (['10.10.0.26'], {('', '24448', 24448, 'tcp')})}
+        for actual in ({}, stale):
+            self.assertEqual([['snolc', 'extra', 24448, 'tcp']], modules.dnat_differences(chain, actual))
+            self.assertEqual([], modules.dnat_differences([], actual))
+
+
 class ProtocolModulesTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -78,7 +181,7 @@ class ProtocolModulesTests(unittest.TestCase):
         (self.root / 'update').mkdir()
         self.desired = self.root / 'config/protocol-services.json'
         self.status = self.root / 'config/protocol-services.status.json'
-        self.ports = {'mieru': 24445, 'tuic': 9443, 'shadowtls': 24447, 'snolc': 24448, 'masque': 24449}
+        self.ports = {'mieru': 24445, 'tuic': 9443, 'shadowtls': 24447, 'masque': 24449}
         for name, options in [('bindings', {'return_value': self.ports}), ('sync_certificates', {}),
                               ('check_port', {}), ('prepare_upstream', {})]:
             stub = patch.object(modules, name, **options)
@@ -378,6 +481,7 @@ class ProtocolModulesTests(unittest.TestCase):
         with patch.dict(modules.os.environ, {'VER':'test','VPNBOT_HOST_SERVICES':'on'}, clear=True), \
                 patch.object(modules, 'host_addresses', return_value=''), \
                 patch.object(modules.subprocess, 'run', side_effect=[ok,ok,failed]) as run, \
+                patch.object(modules, 'check_compose_services'), \
                 patch.object(modules, 'prepare_mounts'), patch.object(modules, 'prepare_dirs'):
             result = modules.compose(modules.DEFAULTS, ['up', '-d', '--no-deps', 'oc'])
         self.assertIn('sync_origin', run.call_args.args[0])
@@ -393,6 +497,7 @@ class ProtocolModulesTests(unittest.TestCase):
         with patch.dict(modules.os.environ, {'VER': 'test', 'IP': '192.0.2.5'}, clear=True), \
                 patch.object(modules.subprocess, 'check_output', side_effect=FileNotFoundError), \
                 patch.object(modules.subprocess, 'run', return_value=done) as run, \
+                patch.object(modules, 'check_compose_services'), \
                 patch.object(modules, 'prepare_mounts'), patch.object(modules, 'prepare_dirs'):
             modules.compose(modules.DEFAULTS, ['up', '-d', '--no-deps', 'oc'])
             self.assertIn('prepare', run.call_args_list[0].args[0])
@@ -406,6 +511,7 @@ class ProtocolModulesTests(unittest.TestCase):
         current = modules.DEFAULTS | {'turn': True, 'call': True}
         done = subprocess.CompletedProcess([], 0)
         with patch.object(modules.subprocess, 'run', return_value=done), patch.object(modules, 'prepare_dirs') as prepare, \
+                patch.object(modules, 'check_compose_services'), \
                 patch.object(modules, 'prepare_mounts') as mounts, patch.dict(os.environ, {'VER': 'test'}):
             modules.compose(current, ['up', '-d', '--no-deps', 'oc'])
             mounts.assert_called_once_with(self.root)

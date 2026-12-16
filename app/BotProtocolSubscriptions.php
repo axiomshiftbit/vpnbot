@@ -19,8 +19,8 @@ trait BotProtocolSubscriptions
     public function xrayProtocolUsage(array $client): array
     {
         $source = ManagedProtocol::xraySource($client); $total = ['upload' => 0, 'download' => 0];
-        foreach (array_keys(ManagedProtocol::NAMES) as $protocol) {
-            $store = $this->protocolStore($protocol);
+        foreach (array_keys(self::STORED_PROTOCOLS) as $protocol) {
+            $store = $this->storedProtocol($protocol);
             if (!file_exists($store->directory() . '/desired.json') && !is_link($store->directory() . '/desired.json')) continue;
             $state = $store->read(); $usage = null;
             foreach ($state['users'] as $id => $user) {
@@ -67,8 +67,8 @@ trait BotProtocolSubscriptions
     private function syncXrayProtocolUsersLocked(): void
     {
         $stores = [];
-        foreach (array_keys(ManagedProtocol::NAMES) as $protocol) {
-            $store = $this->protocolStore($protocol);
+        foreach (array_keys(self::STORED_PROTOCOLS) as $protocol) {
+            $store = $this->storedProtocol($protocol);
             if (file_exists($store->directory() . '/desired.json') || is_link($store->directory() . '/desired.json')) $stores[$protocol] = $store;
         }
         if (!$stores) return;
@@ -83,6 +83,7 @@ trait BotProtocolSubscriptions
             try { $states[$protocol] = $store->read(); }
             catch (Throwable $error) {
                 $unknownAll = true; $failed = true; $errors[$protocol] = 'state_unavailable';
+                if ($store->archived) continue;
                 try { $store->quarantineXraySync(); } catch (Throwable $failure) { $errors[$protocol] = 'quarantine_unconfirmed'; }
                 continue;
             }
@@ -98,7 +99,7 @@ trait BotProtocolSubscriptions
         try { $stats = $this->getXrayStats(); if (!is_array($stats)) throw new RuntimeException('Xray usage unavailable'); }
         catch (Throwable $error) { $stats = []; $unknownAll = true; $errors['xray'] = 'usage_unavailable'; }
         foreach ($stores as $protocol => $store) {
-            if (!isset($states[$protocol])) continue;
+            if ($store->archived || !isset($states[$protocol])) continue;
             try {
                 $entries = []; $state = $states[$protocol];
                 $active = $state['enabled'] && $this->protocolModuleEnabled($protocol);
@@ -140,8 +141,8 @@ trait BotProtocolSubscriptions
     public function resetXrayProtocolUsage(?array $client = null): void
     {
         $source = $client === null ? null : ManagedProtocol::xraySource($client);
-        foreach (array_keys(ManagedProtocol::NAMES) as $protocol) {
-            $store = $this->protocolStore($protocol);
+        foreach (array_keys(self::STORED_PROTOCOLS) as $protocol) {
+            $store = $this->storedProtocol($protocol);
             if (!is_file($store->directory() . '/desired.json')) continue;
             $store->change(static function (&$state) use ($source) {
                 $changed = false;
@@ -184,7 +185,7 @@ trait BotProtocolSubscriptions
             }
             $text = [$this->t('Протоколы в подписке · ', 'Protocols in the subscription · ') . self::esc($this->xrayClientLabel($client)),
                 $this->t('Используются прежние ссылки и выбранные шаблоны Mihomo / sing-box: DNS, Fake IP, правила и rule-set сохраняются. В группе основного подключения можно выбрать VLESS или новый протокол; по умолчанию остаётся прежнее подключение.', 'The previous links and the selected Mihomo / sing-box templates are used: DNS, Fake IP, rules and rule-set stay. In the main connection group you can choose VLESS or a new protocol; the previous connection stays the default.'),
-                $this->t('Новые протоколы доступны после включения сервиса. Mieru доступен только в Mihomo; MASQUE выдаётся JSON для Xray 26.9.30+, snolc — отдельным ZIP в карточке подключений. Связанные пользователи имеют общий срок, выключатель и лимит трафика; секреты у каждого протокола свои.', 'New protocols are available after their service is enabled. Mieru is available only in Mihomo; MASQUE is issued as JSON for Xray 26.9.30+, snolc as a separate ZIP in the connections card. Linked users share the expiry, switch and traffic limit; each protocol has its own secrets.'),
+                $this->t('Новые протоколы доступны после включения сервиса. Mieru доступен только в Mihomo; MASQUE выдаётся JSON для Xray 26.9.30+. Связанные пользователи имеют общий срок, выключатель и лимит трафика; секреты у каждого протокола свои.', 'New protocols are available after their service is enabled. Mieru is available only in Mihomo; MASQUE is issued as JSON for Xray 26.9.30+. Linked users share the expiry, switch and traffic limit; each protocol has its own secrets.'),
                 $this->t('После изменения обновите подписку в клиенте. Учёт общего лимита обновляется службой бота примерно раз в 10 секунд.', 'After a change refresh the subscription in the client. The shared limit accounting is updated by the bot service about every 10 seconds.'),
                 $this->t('Если VLESS несовместим с обычным sing-box (XHTTP, новый REALITY или VLESS Encryption), в его подписке останутся только совместимые новые протоколы. Шаблон с цепочкой через такой VLESS требует совместимого транспорта VLESS.', 'If VLESS is incompatible with ordinary sing-box (XHTTP, new REALITY or VLESS Encryption), its subscription keeps only the compatible new protocols. A template chaining through such VLESS needs a compatible VLESS transport.')];
             $buttons = [];
@@ -238,7 +239,7 @@ trait BotProtocolSubscriptions
         $resolver = $primary['domain_resolver'] ?? $config['route']['default_domain_resolver'] ?? null;
         $bootstrap = null;
         foreach (ManagedProtocol::NAMES as $protocol => $label) {
-            if (in_array($protocol, ['snolc', 'masque'], true)) continue; // Separate native profiles; bundled Mihomo/sing-box do not support them.
+            if ($protocol === 'masque') continue; // Separate native profile for Xray.
             if (($client['managed_protocols'][$protocol] ?? true) === false || ($type === 'si' && $protocol === 'mieru') || !$this->protocolModuleEnabled($protocol)) continue;
             $store = $this->protocolStore($protocol); $state = $store->read();
             if (!$state['enabled']) continue;

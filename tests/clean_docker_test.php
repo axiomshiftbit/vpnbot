@@ -137,15 +137,20 @@ mkdir($dir, 0700);
 $b = (new ReflectionClass(CleanDockerFixture::class))->newInstanceWithoutConstructor();
 $id = static fn(string $name) => 'sha256:' . hash('sha256', $name);
 $b->update = $dir . '/json';
-$names = ['ng','php','wg','ad','telemt','xr','oc','np','ss','dnstt','ovpn','ipsec','tt','hysteria','protocol','mieru','snolc','masque','turn','call'];
-// Образов, которых не было в прежних выпусках (17 образов в комплекте).
-$absent = ['snolc', 'turn', 'call'];
+$names = ['ng','php','wg','ad','telemt','xr','oc','np','ss','dnstt','ovpn','ipsec','tt','hysteria','protocol','mieru','masque','turn','call'];
+// В самых ранних поддерживаемых выпусках было 17 образов.
+$absent = ['turn', 'call'];
 try {
     foreach (['image-bundle.json','image-bundle.previous.json','image-bundle.pending.json'] as $index => $file) {
         $digest = 'sha256:' . str_repeat((string) ($index + 1), 64);
         $images = [];
-        // Предыдущий комплект мог быть выпущен без snolc, turn и call (17 образов).
-        foreach ($file === 'image-bundle.previous.json' ? array_diff($names, $absent) : $names as $name) {
+        // Переход с 20 образов на 19 при подготовленном обновлении.
+        $packages = match ($file) {
+            'image-bundle.json' => [...$names, 'snolc'],
+            'image-bundle.previous.json' => array_diff($names, $absent),
+            default => $names,
+        };
+        foreach ($packages as $name) {
             $ref = 'ghcr.io/axiomshiftbit/vpnbot-' . $name . '@' . $digest;
             $images[$name] = $ref;
             $b->inventory[] = ['Id' => $id($name . $index), 'RepoTags' => null, 'RepoDigests' => [$ref]];
@@ -171,10 +176,11 @@ try {
     $deleted = array_values(array_filter($b->calls, static fn($x) => $x[1] === 'DELETE'));
     $previous = array_map(static fn($name) => ['/images/' . $id($name . '1'), 'DELETE'], array_values(array_diff($names, $absent)));
     sort($deleted); $expected = array_merge([['/images/' . $id('obsolete'), 'DELETE']], $previous); sort($expected);
-    t($deleted === $expected, 'сохраняются 40 digest активного и подготовленного комплектов, используемый и чужой образы; удаляются устаревший и 17 образов предыдущего комплекта');
+    t($deleted === $expected, 'сохраняются 39 digest активного и подготовленного комплектов, используемый и чужой образы; удаляются устаревший и 17 образов предыдущего комплекта');
     t(!array_filter($b->calls, static fn($call) => $call[1] === 'POST'), 'глобальный prune не удаляет digest выключенных протоколов');
     $tooMany = json_encode(['schema' => 1, 'images' => array_fill_keys(array_merge($names, ['extra']), 'ghcr.io/axiomshiftbit/vpnbot-x@sha256:' . str_repeat('9', 64))]);
-    foreach (['{', '{"schema":1,"images":[]}', '{"schema":2,"images":{}}', $tooMany] as $broken) {
+    $foreign = json_encode(['schema' => 1, 'images' => $images + ['snolc' => 'ghcr.io/other/vpnbot-snolc@' . $digest]]);
+    foreach (['{', '{"schema":1,"images":[]}', '{"schema":2,"images":{}}', $tooMany, $foreign] as $broken) {
         file_put_contents($dir . '/image-bundle.pending.json', $broken);
         $b->calls = [];
         $b->cleanDocker();

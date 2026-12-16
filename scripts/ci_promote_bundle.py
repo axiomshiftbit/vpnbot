@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from ci_retry import retrying
-from image_bundle import BUNDLE_REPO, command, fetch_reference, source_reference
+from image_bundle import BUNDLE_REPO, command, fetch_reference, source_reference, validate
 import ci_release_policy as release_policy
 
 
@@ -54,6 +54,7 @@ def promote():
     if candidate is None:
         return False
     bundle, reference = candidate
+    validate(bundle, exact=True)
     for ref in bundle['images'].values():
         network('docker', 'buildx', 'imagetools', 'inspect', ref)
     def move_channel():

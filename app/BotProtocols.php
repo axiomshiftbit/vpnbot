@@ -98,6 +98,15 @@ trait BotProtocols
         return $buttons;
     }
 
+    // Only backups and aggregate ledgers can see the retired service's data.
+    private const STORED_PROTOCOLS = ManagedProtocol::NAMES + ['snolc' => null];
+
+    private function storedProtocol(string $protocol): ManagedProtocol
+    {
+        return $protocol === 'snolc' ? new ManagedProtocol($protocol, $this->protocolRoot, archived: true)
+            : $this->protocolStore($protocol);
+    }
+
     public function protocolStore(string $protocol): ManagedProtocol
     {
         return new ManagedProtocol($protocol, $this->protocolRoot);
@@ -114,7 +123,6 @@ trait BotProtocols
             $transport = $protocol === 'tuic' ? 'UDP' : (in_array($protocol, ['mieru', 'masque'], true) ? 'TCP/UDP' : 'TCP');
             $text .= $this->t("Меняется внешний порт $transport в Docker и в выдаваемых профилях. Адрес, SNI и внутренний порт сохраняются. Применение может кратко прервать соединения этого протокола.\n", "The external $transport port changes in Docker and in issued profiles. The address, SNI and internal port stay. Applying may briefly interrupt this protocol's connections.\n")
                 . $this->t('Откройте новый порт в своём внешнем firewall/NAT, затем обновите клиентскую подписку. Переадресация на отдельном relay меняется вручную. 0 не отключает сервис; выключатель находится в настройках протокола.', 'Open the new port in your external firewall/NAT, then refresh the client subscription. Forwarding on a separate relay is changed by hand. 0 does not disable the service; the switch is in the protocol settings.');
-            if ($protocol === 'snolc') $text .= $this->t("\nПри ручном управлении Docker измените публикацию TCP-порта и DNAT на 10.10.0.26:24448. Подтвердите проброс командой python3 scripts/protocol_modules.py confirm-port snolc из каталога установки. Затем скачайте новый ZIP клиента. Внешний UDP-порт не нужен.", "\nWith manual Docker management change the TCP port publishing and the DNAT to 10.10.0.26:24448. Confirm the forwarding with python3 scripts/protocol_modules.py confirm-port snolc from the installation directory. Then download the new client ZIP. No external UDP port is needed.");
         }
         $this->update($this->input['chat'], $this->input['message_id'], self::esc($text), [[['text' => $this->i18n('back'), 'callback_data' => '/ports']]]);
         if ($protocol === 'anytls') return;
@@ -128,7 +136,7 @@ trait BotProtocols
         if (!$this->admin) return;
         try {
             $input = trim((string) $input);
-            if (!in_array($protocol, ['mieru', 'tuic', 'shadowtls', 'snolc', 'masque'], true)
+            if (!in_array($protocol, ['mieru', 'tuic', 'shadowtls', 'masque'], true)
                 || !preg_match('/\A[0-9]{4,5}\z/D', $input) || (int) $input < 1024 || (int) $input > 65535) {
                 throw new InvalidArgumentException($this->t('Внешний порт должен быть целым числом 1024–65535.', 'The external port must be an integer 1024–65535.'));
             }
@@ -147,7 +155,7 @@ trait BotProtocols
     public function managedProtocolVersionCells(): array
     {
         $cells = [];
-        foreach (['anytls' => 'AnyTLS/sb', 'mieru' => 'Mieru', 'tuic' => 'TUIC5/sb', 'shadowtls' => 'ShadowTLS3/sb', 'snolc' => 'snolc', 'masque' => 'MASQUE/Xray'] as $protocol => $label) {
+        foreach (['anytls' => 'AnyTLS/sb', 'mieru' => 'Mieru', 'tuic' => 'TUIC5/sb', 'shadowtls' => 'ShadowTLS3/sb', 'masque' => 'MASQUE/Xray'] as $protocol => $label) {
             if (!$this->protocolModuleEnabled($protocol)) { $cells[] = $this->t("$label выкл.", "$label off."); continue; }
             $status = $this->protocolStore($protocol)->status();
             $version = $status['core_version'] ?? '';
@@ -215,7 +223,7 @@ trait BotProtocols
     {
         $names = [];
         foreach (ManagedProtocol::NAMES as $protocol => $_) {
-            if (in_array($protocol, ['mieru', 'shadowtls', 'snolc'], true)) continue;
+            if (in_array($protocol, ['mieru', 'shadowtls'], true)) continue;
             $state = $this->protocolStore($protocol)->read();
             $sni = $state['settings']['sni'];
             if ($sni !== '' && ManagedProtocol::hostname($sni) && !filter_var($sni, FILTER_VALIDATE_IP)) $names[] = $sni;
@@ -318,8 +326,8 @@ trait BotProtocols
         // них (неизвестный модуль там — отказ). При восстановлении их нет — выключены.
         foreach (self::BACKUP_OPTIONAL_MODULES as $key) if (!$modules[$key]) unset($modules[$key]);
         $out = ['modules' => $modules, 'protocols' => [], 'certificates' => []];
-        foreach (ManagedProtocol::NAMES as $protocol => $_) {
-            $store = $this->protocolStore($protocol);
+        foreach (self::STORED_PROTOCOLS as $protocol => $_) {
+            $store = $this->storedProtocol($protocol);
             if (!is_file($store->directory() . '/desired.json')) continue;
             $out['protocols'][$protocol] = $snapshot = $store->snapshot();
             if (in_array($protocol, ['anytls', 'tuic', 'masque'], true)) {
@@ -382,10 +390,10 @@ trait BotProtocols
     public function validateManagedBackup(array $data): array
     {
         if (!is_array($data['modules'] ?? null) || !is_array($data['protocols'] ?? null)
-            || array_diff_key($data['modules'], ProtocolModules::DEFAULTS)
-            || array_diff_key($data['protocols'], ManagedProtocol::NAMES)) throw new InvalidArgumentException($this->t('Неверная резервная копия модулей', 'Invalid module backup'));
+            || array_diff_key($data['modules'], ProtocolModules::DEFAULTS, ['snolc' => false])
+            || array_diff_key($data['protocols'], self::STORED_PROTOCOLS)) throw new InvalidArgumentException($this->t('Неверная резервная копия модулей', 'Invalid module backup'));
         foreach ($data['modules'] as $value) if (!is_bool($value)) throw new InvalidArgumentException($this->t('Неверное состояние модуля', 'Invalid module state'));
-        foreach ($data['protocols'] as $protocol => $snapshot) $this->protocolStore($protocol)->validateSnapshot($snapshot);
+        foreach ($data['protocols'] as $protocol => $snapshot) $this->storedProtocol($protocol)->validateSnapshot($snapshot);
         $certificates = $data['certificates'] ?? [];
         if (!is_array($certificates)) throw new InvalidArgumentException($this->t('Неверная копия сертификатов', 'Invalid certificate copy'));
         $allowed = []; $material = [];
@@ -417,8 +425,9 @@ trait BotProtocols
         $certificates = [];
         foreach ($material as $path => $body) $certificates[substr($path, 7)] = $body;
         if ($certificates) $this->restoreBackupTree($certificates, $this->protocolCertRoot);
-        foreach ($data['protocols'] as $protocol => $snapshot) $this->protocolStore($protocol)->restore($snapshot);
+        foreach ($data['protocols'] as $protocol => $snapshot) $this->storedProtocol($protocol)->restore($snapshot);
         $modules = new ProtocolModules($this->protocolModulesFile);
+        unset($data['modules']['snolc']);
         $modules->setMany($data['modules'] + array_fill_keys(self::BACKUP_OPTIONAL_MODULES, false));
         if ($syncUpstreams) $this->syncManagedUpstreams();
     }
@@ -628,7 +637,7 @@ trait BotProtocols
         try {
             $store = $this->protocolStore($protocol);
             if (!$this->protocolModuleEnabled($protocol)) throw new RuntimeException($this->t('Протокол отключён', 'Protocol disabled'));
-            $store->profile($id, in_array($protocol, ['snolc', 'masque'], true) ? 'native' : 'mihomo'); // Includes current expiry/quota/revocation checks.
+            $store->profile($id, $protocol === 'masque' ? 'native' : 'mihomo'); // Includes current expiry/quota/revocation checks.
             $relays = [];
             foreach ($this->getPacConf()['relays'] ?? [] as $name => $_) {
                 try { $endpoint = $this->protocolRelayEndpoint($protocol, (string) $name); }
@@ -667,8 +676,8 @@ trait BotProtocols
                 $transport = $protocol === 'tuic' ? 'UDP' : ($protocol === 'masque' ? 'TCP/UDP' : ($protocol === 'mieru' ? $settings['transport'] : 'TCP'));
                 $text[] = self::esc($name) . ': <code>' . self::esc($endpoint['host']) . '</code> · ' . $endpoint['port'] . ' ' . $transport;
                 $text[] = $this->t('Переадресация на <code>', 'Forwarding to <code>') . self::esc($settings['host']) . '</code> · ' . $settings['port'] . ' ' . $transport . '.';
-                if (!in_array($protocol, ['mieru', 'snolc'], true)) $text[] = 'SNI: <code>' . self::esc($settings['sni']) . $this->t('</code>. Проверка сертификата включена.', '</code>. Certificate verification is on.');
-                $text[] = ($protocol === 'snolc' ? $this->t('Relay передаёт SSH без завершения шифрования; ключи сервера сохраняются.', 'The relay forwards SSH without terminating encryption; the server keys stay.') : ($protocol === 'mieru' ? $this->t('Relay передаёт зашифрованный поток Mieru.', 'The relay forwards the encrypted Mieru stream.') : $this->t('Relay передаёт зашифрованный поток без завершения TLS.', 'The relay forwards the encrypted stream without terminating TLS.')))
+                if ($protocol !== 'mieru') $text[] = 'SNI: <code>' . self::esc($settings['sni']) . $this->t('</code>. Проверка сертификата включена.', '</code>. Certificate verification is on.');
+                $text[] = ($protocol === 'mieru' ? $this->t('Relay передаёт зашифрованный поток Mieru.', 'The relay forwards the encrypted Mieru stream.') : $this->t('Relay передаёт зашифрованный поток без завершения TLS.', 'The relay forwards the encrypted stream without terminating TLS.'))
                     . $this->t(' После изменения адреса или порта обновите подписку либо импортируйте профиль заново.', ' After changing the address or port, refresh the subscription or import the profile again.');
                 if (isset($store->formats()['uri'])) {
                     $text[] = '<code>' . self::esc($store->profile($id, 'uri', $state, $endpoint)) . '</code>';
@@ -676,7 +685,7 @@ trait BotProtocols
                 }
                 foreach ($store->formats() as $f => $label) $buttons[] = [['text' => $label . ' · relay', 'callback_data' => "$prefix $key $f"]];
                 $buttons[] = [['text' => $this->t('🔗 Подписки · relay', '🔗 Subscriptions · relay'), 'callback_data' => "/ps $protocol $id $key"]];
-                if (!in_array($protocol, ['snolc', 'masque'], true)) $buttons[] = [['text' => $this->t('Запись прокси · скопировать', 'Proxy entry · copy'), 'callback_data' => "$prefix $key yaml"]];
+                if ($protocol !== 'masque') $buttons[] = [['text' => $this->t('Запись прокси · скопировать', 'Proxy entry · copy'), 'callback_data' => "$prefix $key yaml"]];
                 if ($domain = $this->getDomain()) {
                     $base = 'https://' . $domain . '/pac' . $this->getHashBot() . '/protocol/' . $protocol . '/' . $state['users'][$id]['token'];
                     foreach ($store->formats() as $f => $label) if (!str_contains($f, 'uri')) {
@@ -713,9 +722,9 @@ trait BotProtocols
                     'expires' => $this->t('Срок: дата и время UTC в формате 2026-10-01 12:00, либо 0 без срока:', 'Expiry: UTC date and time as 2026-10-01 12:00, or 0 for no expiry:'),
                     'quota' => $this->t('Лимит в ГиБ (например 10 или 0.5), либо 0 без лимита:', 'Limit in GiB (e.g. 10 or 0.5), or 0 for no limit:'),
                     'rolling' => $this->t('Квота Mieru: число дней и МиБ через пробел, например 30 10240. Либо 0 без периодической квоты:', 'Mieru quota: number of days and MiB separated by a space, e.g. 30 10240. Or 0 for no periodic quota:'),
-                    'settings' => $protocol === 'snolc' ? $this->t('Адрес сервера и TCP-порт через пробел (например vpn.example.com 24448):', 'Server address and TCP port separated by a space (e.g. vpn.example.com 24448):') : ($protocol === 'mieru' ? $this->t('Адрес сервера, порт и транспорт TCP или UDP через пробел (например vpn.example.com 24445 TCP):', 'Server address, port and TCP or UDP transport separated by spaces (e.g. vpn.example.com 24445 TCP):')
+                    'settings' => $protocol === 'mieru' ? $this->t('Адрес сервера, порт и транспорт TCP или UDP через пробел (например vpn.example.com 24445 TCP):', 'Server address, port and TCP or UDP transport separated by spaces (e.g. vpn.example.com 24445 TCP):')
                         : ($protocol === 'shadowtls' ? $this->t('Адрес VPN, домен сайта прикрытия с TLS 1.3 и отдельный порт через пробел (например vpn.example.com www.microsoft.com 24447):', 'VPN address, cover site domain with TLS 1.3 and a separate port, separated by spaces (e.g. vpn.example.com www.microsoft.com 24447):')
-                        : $this->t('Адрес сервера, SNI и порт через пробел (например vpn.example.com vpn.example.com 443):', 'Server address, SNI and port separated by spaces (e.g. vpn.example.com vpn.example.com 443):'))),
+                        : $this->t('Адрес сервера, SNI и порт через пробел (например vpn.example.com vpn.example.com 443):', 'Server address, SNI and port separated by spaces (e.g. vpn.example.com vpn.example.com 443):')),
                 };
                 $r = $this->send($this->input['chat'], $prompt, $this->input['message_id'], reply: $this->t('Введите значение', 'Enter a value'));
                 $this->stashReply($r, ['start_message' => $this->input['message_id'],
@@ -769,7 +778,7 @@ trait BotProtocols
                 try { $this->sendQr($protocol . '-' . $id . ($relayKey === '' ? '' : '-relay-' . $relayKey), $store->profile($id, 'uri', endpoint: $endpoint)); }
                 finally { $this->protocolOutput = false; }
                 return;
-            } elseif ($action === 'egress' && $protocol !== 'snolc') {
+            } elseif ($action === 'egress') {
                 $on = $state['settings']['egress'] === 'direct';
                 $source = match ($protocol) { 'mieru' => '10.10.0.23', 'tuic' => '10.10.0.24', 'shadowtls' => '10.10.0.25', 'masque' => '10.10.0.27', default => '10.10.0.22' };
                 if ($on && !str_contains($this->ssh(self::warpSocksAllowCmd($source, true), 'wp'), self::SS_ACL_PRESENT)) {
@@ -823,10 +832,7 @@ trait BotProtocols
                 $this->accessEditPreview($protocol, $id, 'expires', $input === '0' ? null : $time->getTimestamp()); return;
             } elseif ($action === 'settings') {
                 $parts = preg_split('/\s+/', $input);
-                if ($protocol === 'snolc') {
-                    if (count($parts) !== 2 || !preg_match('/\A[0-9]+\z/D', $parts[1])) throw new InvalidArgumentException($this->t('Нужны адрес и TCP-порт', 'An address and TCP port are needed'));
-                    $settings = ['host' => $parts[0], 'sni' => '', 'port' => (int) $parts[1]];
-                } elseif ($protocol === 'mieru') {
+                if ($protocol === 'mieru') {
                     if (count($parts) !== 3 || !preg_match('/\A[0-9]+\z/D', $parts[1]) || (int) $parts[1] < 1024) throw new InvalidArgumentException($this->t('Нужны адрес, порт 1024–65535 и TCP/UDP', 'An address, port 1024–65535 and TCP/UDP are needed'));
                     $settings = ['host' => $parts[0], 'sni' => '', 'port' => (int) $parts[1], 'transport' => strtoupper($parts[2])];
                 } else {
@@ -895,7 +901,7 @@ trait BotProtocols
                 foreach ($store->formats() as $format => $label) {
                     $buttons[] = [['text' => $label, 'callback_data' => "/protocol $protocol export $id $format"]];
                 }
-                if (!in_array($protocol, ['snolc', 'masque'], true)) $buttons[] = [['text' => $this->t('Запись прокси · скопировать', 'Proxy entry · copy'), 'callback_data' => "/protocol $protocol yaml $id"]];
+                if ($protocol !== 'masque') $buttons[] = [['text' => $this->t('Запись прокси · скопировать', 'Proxy entry · copy'), 'callback_data' => "/protocol $protocol yaml $id"]];
                 $buttons[] = [['text' => '🔗 Relay', 'callback_data' => "/protocol $protocol relays $id"]];
                 $buttons[] = [['text' => $this->t('🔗 Подписки', '🔗 Subscriptions'), 'callback_data' => "/ps $protocol $id"]];
                 $domain = $this->getDomain();
@@ -917,12 +923,12 @@ trait BotProtocols
             $buttons[] = [['text' => $this->i18n('back'), 'callback_data' => "/protocol $protocol"]];
         } else {
             $buttons[] = [['text' => $this->t('Диагностика', 'Diagnostics'), 'callback_data' => "/diag $protocol"]];
-            $text[] = self::esc($s['settings']['host'] . ':' . $s['settings']['port'] . ($protocol === 'snolc' ? ' · TCP' : ($protocol === 'mieru' ? ' · ' . $s['settings']['transport'] : ' · SNI ' . $s['settings']['sni'])));
+            $text[] = self::esc($s['settings']['host'] . ':' . $s['settings']['port'] . ($protocol === 'mieru' ? ' · ' . $s['settings']['transport'] : ' · SNI ' . $s['settings']['sni']));
             if (!empty($s['settings']['self_hosted'])) $text[] = $this->t('Прикрытие собственным сайтом: https://', 'Cover by your own site: https://') . self::esc($protocol === 'anytls' ? $s['settings']['cover_host'] : $s['settings']['sni']) . $this->t('. Домен берётся из настроек этого сервера.', '. The domain is taken from this server\'s settings.');
             if ($protocol === 'anytls' && !empty($s['settings']['self_hosted'])) $text[] = $this->t('Имя поддомена формируется автоматически. Запись DNS (A/AAAA/CNAME или wildcard) должна указывать на этот сервер, а сертификат TLS — включать это имя.', 'The subdomain name is generated automatically. The DNS record (A/AAAA/CNAME or wildcard) must point to this server, and the TLS certificate must include this name.');
-            $text[] = $protocol === 'snolc' ? $this->t('Экспериментальный SSH + Noise; клиент Linux x86_64. Инструкция — в справке и архиве.', 'Experimental SSH + Noise; Linux x86_64 client. Instructions are in the help and the archive.') : ($protocol === 'mieru' ? $this->t('Без TLS; транспорт TCP/UDP. Клиент: Mihomo или нативный Mieru.', 'No TLS; TCP/UDP transport. Client: Mihomo or native Mieru.')
+            $text[] = $protocol === 'mieru' ? $this->t('Без TLS; транспорт TCP/UDP. Клиент: Mihomo или нативный Mieru.', 'No TLS; TCP/UDP transport. Client: Mihomo or native Mieru.')
                 : ($protocol === 'shadowtls' ? $this->t('Прикрытие: сайт с TLS 1.3 на указанном SNI.', 'Cover: a site with TLS 1.3 at the given SNI.')
-                : $this->t('Для TLS требуется действительный сертификат на указанное имя. После добавления имени обновите SSL в настройках.', 'TLS needs a valid certificate for the given name. After adding a name, renew SSL in the settings.')));
+                : $this->t('Для TLS требуется действительный сертификат на указанное имя. После добавления имени обновите SSL в настройках.', 'TLS needs a valid certificate for the given name. After adding a name, renew SSL in the settings.'));
             if ($protocol === 'masque') $text[] = $this->t('HTTP/3 (UDP) и HTTP/2 (TCP). Клиент: Xray 26.9.30+.', 'HTTP/3 (UDP) and HTTP/2 (TCP). Client: Xray 26.9.30+.');
             if ($protocol === 'tuic') {
                 $text[] = $this->t('TUIC v5 требует доступного UDP-порта. Блокировка UDP прерывает и TCP, и UDP приложений. Проверка TLS включена. 0-RTT: ', 'TUIC v5 needs a reachable UDP port. Blocking UDP interrupts both application TCP and UDP. TLS verification is on. 0-RTT: ')
@@ -935,13 +941,13 @@ trait BotProtocols
                 $buttons[] = [['text' => $this->t('UDP через TCP: ', 'UDP over TCP: ') . ($s['settings']['udp_over_tcp'] ? $this->t('включён', 'on') : $this->t('выключен', 'off')), 'callback_data' => "/protocol $protocol udp-mode"]];
             }
             $buttons[] = [['text' => $s['enabled'] ? $this->t('Отключить сервис', 'Disable service') : $this->t('Включить сервис', 'Enable service'), 'callback_data' => "/protocol $protocol toggle"]];
-            $buttons[] = [['text' => $protocol === 'snolc' ? $this->t('Адрес / TCP-порт', 'Address / TCP port') : ($protocol === 'mieru' ? $this->t('Адрес / порт / транспорт', 'Address / port / transport') : $this->t('Адрес / SNI / порт', 'Address / SNI / port')), 'callback_data' => "/protocol $protocol settings"]];
+            $buttons[] = [['text' => $protocol === 'mieru' ? $this->t('Адрес / порт / транспорт', 'Address / port / transport') : $this->t('Адрес / SNI / порт', 'Address / SNI / port'), 'callback_data' => "/protocol $protocol settings"]];
             if (in_array($protocol, ['anytls', 'shadowtls', 'tuic', 'masque'], true)) $buttons[] = [['text' => in_array($protocol, ['tuic', 'masque'], true) ? $this->t('Использовать домен сервера', 'Use the server domain') : $this->t('Прикрытие своим сайтом · авто', 'Cover by own site · auto'), 'callback_data' => "/protocol $protocol auto"]];
-            if ($protocol !== 'snolc') $buttons[] = [['text' => $this->t('Выход: ', 'Egress: ') . $s['settings']['egress'], 'callback_data' => "/protocol $protocol egress"]];
+            $buttons[] = [['text' => $this->t('Выход: ', 'Egress: ') . $s['settings']['egress'], 'callback_data' => "/protocol $protocol egress"]];
             if ($s['settings']['egress'] === 'warp') {
                 $text[] = $this->t('Выход через WARP передаёт TCP и поддерживаемый этим протоколом UDP. Переключатели UDP сохраняют своё действие. При отказе WARP прямой обход не включается.', 'Egress through WARP carries TCP and the UDP this protocol supports. UDP switches keep their effect. If WARP fails, no direct bypass is enabled.');
             }
-            if ($protocol !== 'snolc') $buttons[] = [['text' => $this->t('Дополнительные настройки', 'Advanced settings'), 'callback_data' => "/po $protocol"]];
+            $buttons[] = [['text' => $this->t('Дополнительные настройки', 'Advanced settings'), 'callback_data' => "/po $protocol"]];
             if (in_array($protocol, ['anytls', 'shadowtls'], true)) {
                 $buttons[] = [['text' => 'TLS fingerprint: ' . ($s['settings']['options']['client']['fingerprint'] ?? 'default'),
                     'callback_data' => "/pf $protocol"]];
@@ -1106,8 +1112,8 @@ trait BotProtocols
         try {
             $store = $this->protocolStore($protocol); $state = $store->read();
             if (!$this->protocolModuleEnabled($protocol)) throw new RuntimeException($this->t('Сервис выключен', 'The service is off'));
-            $store->profile($id, in_array($protocol, ['snolc', 'masque'], true) ? 'native' : 'mihomo', $state); // Same access checks as every export.
-            if (in_array($protocol, ['snolc', 'masque'], true) && $action === 'provider') throw new InvalidArgumentException($this->t('Этот протокол не поддерживается Mihomo provider', 'Mihomo provider does not support this protocol'));
+            $store->profile($id, $protocol === 'masque' ? 'native' : 'mihomo', $state); // Same access checks as every export.
+            if ($protocol === 'masque' && $action === 'provider') throw new InvalidArgumentException($this->t('Этот протокол не поддерживается Mihomo provider', 'Mihomo provider does not support this protocol'));
             $domain = $this->getDomain();
             if (!$domain) throw new RuntimeException($this->t('Сначала настройте домен и SSL', 'Set up the domain and SSL first'));
             $relay = '';
@@ -1139,7 +1145,7 @@ trait BotProtocols
                 $text[] = $this->t('Личные ссылки: не публикуйте их. После изменения параметров обновите подписку или скачайте профиль заново. Инструкция — в справке.', 'Personal links: do not publish them. After changing parameters, refresh the subscription or download the profile again. Instructions are in the help.');
             }
             $back = $relay === '' ? "/protocol $protocol user $id" : "/pr $protocol $id $relayKey";
-            $buttons = $action === '' && !in_array($protocol, ['snolc', 'masque'], true) ? [[['text' => $this->t('Подключить provider YAML', 'Add provider YAML'), 'callback_data' => "/ps $protocol $id $relayKey provider"]]] : [];
+            $buttons = $action === '' && $protocol !== 'masque' ? [[['text' => $this->t('Подключить provider YAML', 'Add provider YAML'), 'callback_data' => "/ps $protocol $id $relayKey provider"]]] : [];
             if ($action === '') $buttons[] = $this->menuHelpButton('ps_' . $protocol, $id . '.' . $relayKey);
             $buttons[] = [['text' => $this->i18n('back'), 'callback_data' => $action === '' ? $back : "/ps $protocol $id $relayKey"]];
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n\n", $text), $buttons);
@@ -1155,11 +1161,11 @@ trait BotProtocols
             $store = $this->protocolStore($protocol); $s = $store->read(); $id = null;
             if (!isset($store->formats($s)[$format])) { $this->subRateLimit('', 'miss'); http_response_code(404); return; }
             foreach ($s['users'] as $uid => $u) if (hash_equals($u['token'], $token)) { $id = $uid; break; }
-            if ($id === null || (!in_array($protocol, ['snolc', 'masque'], true) && isset($s['users'][$id]['xray_source'])) || !$this->protocolModuleEnabled($protocol) || !$s['enabled']) {
+            if ($id === null || ($protocol !== 'masque' && isset($s['users'][$id]['xray_source'])) || !$this->protocolModuleEnabled($protocol) || !$s['enabled']) {
                 $this->subRateLimit('', 'miss'); http_response_code(404); return;
             }
             $this->subRateLimit($protocol . ':' . $id);
-            if (in_array($protocol, ['snolc', 'masque'], true) && isset($s['users'][$id]['xray_source'])) {
+            if ($protocol === 'masque' && isset($s['users'][$id]['xray_source'])) {
                 $this->syncXrayProtocolUsers();
                 $s = $store->read();
             }
@@ -1202,8 +1208,7 @@ trait BotProtocols
             if ($u['quota'] !== null) $info[] = 'total=' . $u['quota'];
             if ($u['expires'] !== null) $info[] = 'expire=' . $u['expires'];
             if ($info) header('Subscription-Userinfo: ' . implode('; ', $info));
-            header('Content-Type: ' . $document['mime'] . ($document['extension'] === 'zip' ? '' : '; charset=utf-8'));
-            if ($document['extension'] === 'zip') header('Content-Disposition: attachment; filename="snolc-client.zip"');
+            header('Content-Type: ' . $document['mime'] . '; charset=utf-8');
             echo $document['body'];
         } catch (Throwable $e) {
             http_response_code(503);

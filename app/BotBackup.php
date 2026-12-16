@@ -411,7 +411,7 @@ trait BotBackup
                     && ((($status['running'] ?? null) === true && in_array($status['phase'] ?? 'running', ['running', 'cover_only'], true))
                         || $idle)) {
                     // Older supervisors did not persist a separate receipt.
-                    if ($restoreId !== null && $name !== 'snolc' && !file_exists("$root/restore-applied.json")) {
+                    if ($restoreId !== null && !file_exists("$root/restore-applied.json")) {
                         ManagedProtocol::writeJson("$root/restore-applied.json", ['id' => $restoreId]);
                     }
                     unset($pending[$name]);

@@ -4,8 +4,8 @@ trait BotConnectionExports
 {
     public function connectionFormats(string $protocol): array
     {
+        if ($protocol !== 'vless' && !isset(ManagedProtocol::NAMES[$protocol])) return [];
         if ($protocol === 'masque') return ['native' => $this->t('MASQUE · полный JSON Xray 26.9.30+', 'MASQUE · full JSON for Xray 26.9.30+')];
-        if ($protocol === 'snolc') return ['native' => 'snolc SSH + Noise · ZIP'];
         $formats = ['cl' => 'Mihomo · YAML', 'clj' => 'Mihomo · JSON'];
         if ($protocol !== 'mieru') $formats['si'] = 'sing-box · JSON';
         if ($protocol === 'vless') {
@@ -95,7 +95,6 @@ trait BotConnectionExports
         foreach ($state['users'] as $id => $user) {
             if (($user['xray_source'] ?? '') !== $source || !hash_equals($user['xray_credential'], ManagedProtocol::xrayCredential($client))) continue;
             if ($protocol === 'masque') return $store->profile($id, 'native', $state);
-            if ($protocol === 'snolc') return $store->profileDocument($id, 'native', $state)['body'];
             if ($protocol === 'mieru' && in_array($format, ['native', 'native-uri'], true)) return $store->profile($id, $format, $state);
             if ($format === 'uri') return $store->connectionUri($id, $state);
             $profile = $store->profile($id, $type === 'cl' ? 'mihomo' : 'singbox', $state);
@@ -164,12 +163,10 @@ trait BotConnectionExports
             if ($format !== '') {
                 $value = $this->connectionExport($source, $protocol, $format);
                 $extension = in_array($format, ['uri', 'native-uri', 'sr'], true) ? 'txt' : ($format === 'cl' ? 'yaml' : 'json');
-                if ($protocol === 'snolc') $extension = 'zip';
                 $body = is_string($value) ? $value : ($format === 'cl' ? yaml_emit($value, YAML_UTF8_ENCODING)
                     : json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
                 $filename = self::safeFileName($client['email'], 'client') . "-$protocol-$format.$extension";
                 $mime = $extension === 'yaml' ? 'application/yaml' : ($extension === 'json' ? 'application/json' : 'text/plain');
-                if ($protocol === 'snolc') $mime = 'application/zip';
                 $this->protocolOutput = true;
                 try { $this->sendFile($this->input['chat'], new CURLStringFile($body, $filename, $mime)); }
                 finally { $this->protocolOutput = false; }
@@ -179,9 +176,6 @@ trait BotConnectionExports
                 $this->t('JSON/YAML содержит только подключение в proxies/outbounds, без DNS, маршрутов, rule-set, TUN и локальных портов. Добавьте эти записи в свою конфигурацию и выберите прокси в её группе или правилах.', 'The JSON/YAML contains only the connection in proxies/outbounds, without DNS, routes, rule-set, TUN or local ports. Add these entries to your configuration and select the proxy in its group or rules.'),
                 $this->t('Это файлы для ручного импорта, не подписка. Сохраните файл до следующего нажатия: временные сообщения удаляются.', 'These are files for manual import, not a subscription. Save the file before the next tap: temporary messages are deleted.')];
             if ($protocol === 'mieru') $text[1] = $this->t('Выберите формат для вашего клиента.', 'Choose a format for your client.');
-            if ($protocol === 'snolc') $text = ['snolc SSH + Noise · ' . self::esc($this->xrayClientLabel($client)),
-                $this->t('Архив для нативного клиента Linux x86_64 с glibc и Python 3.11+. Внутри профиль, проверенные версии модулей и инструкция запуска. SOCKS5 передаёт TCP и UDP. Сохраните архив до следующего нажатия.', 'An archive for the native Linux x86_64 client with glibc and Python 3.11+. Inside are the profile, tested module versions and launch instructions. SOCKS5 carries TCP and UDP. Save the archive before the next tap.'),
-                $this->t('В Mihomo, sing-box и текущий импорт snolcNG этот архив не добавляется.', 'This archive is not added to Mihomo, sing-box or the current snolcNG import.')];
             if ($protocol === 'masque') $text = ['MASQUE · ' . self::esc($this->xrayClientLabel($client)),
                 $this->t('Полный профиль для Xray 26.9.30 или новее. Запуск: xray run -config profile.json. Локальный SOCKS5: 127.0.0.1:1080, TCP и UDP. Проверка TLS включена.', 'A full profile for Xray 26.9.30 or newer. Run: xray run -config profile.json. Local SOCKS5: 127.0.0.1:1080, TCP and UDP. TLS verification is on.'),
                 $this->t('HTTP/3 использует UDP, HTTP/2 — TCP. Выбор транспорта и UDP-маскировка находятся в настройках MASQUE. После изменений скачайте профиль заново.', 'HTTP/3 uses UDP, HTTP/2 uses TCP. The transport choice and UDP masking are in the MASQUE settings. After changes download the profile again.')];

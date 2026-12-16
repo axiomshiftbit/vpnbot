@@ -86,7 +86,7 @@ class Supervisor:
             self.usage = read_json(path)
         else:
             state = read_json(self.desired) if self.desired.exists() else {}
-            if self.protocol != "snolc" and state.get("users") and (
+            if state.get("users") and (
                 not state.get("restore_usage") or state["restore_usage"].get("id") == self.last_restore):
                 raise ValueError("missing_usage")
             self.usage = {"users": {}}

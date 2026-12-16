@@ -25,6 +25,13 @@ try {
     accessCheck(AdminAccess::allows($cfg,202,'view',$self) && AdminAccess::allows($cfg,202,'pause',$self), 'assigned action');
     accessCheck(!AdminAccess::allows($cfg,202,'pause',$other) && !AdminAccess::allows($cfg,303,'view',$self), 'independent areas');
     accessCheck(!AdminAccess::allows($cfg,202,'export',$self) && !AdminAccess::allows($cfg,202,'unknown',$self), 'unknown and global actions closed');
+    $retired = 'snolc.' . str_repeat('c',16);
+    $cfg['admin_access'][202]['policy']['clients'][] = $retired;
+    $cfg['admin_access'][202]['policy']['recipients'][$retired] = '303';
+    accessCheck(AdminAccess::allows($cfg,202,'pause',$self) && !AdminAccess::allows($cfg,202,'pause',$retired)
+        && !isset(AdminAccess::policy($cfg,202)['recipients'][$retired]), 'retired grant ignored, existing active grant preserved');
+    try { AdminAccess::normalise(['clients'=>[$retired]]); throw new LogicException('retired grant accepted'); }
+    catch (InvalidArgumentException) {}
     $previous = AdminAccess::version($cfg,202);
     AdminAccess::remove($file,'101','202');
     accessCheck(AdminAccess::version(AdminAccess::read($file),202) === '', 'removal ends session');

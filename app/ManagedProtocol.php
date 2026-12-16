@@ -3,18 +3,17 @@
 require_once __DIR__ . '/Lang.php';
 require_once __DIR__ . '/ProtocolOptions.php';
 require_once __DIR__ . '/AccessPolicy.php';
-require_once __DIR__ . '/SnolcProfile.php';
 require_once __DIR__ . '/MasqueProfile.php';
 
 /** Protocol-specific credentials, linked to Xray users or retained for legacy access. */
 final class ManagedProtocol
 {
-    public const NAMES = ['anytls' => 'AnyTLS', 'mieru' => 'Mieru', 'tuic' => 'TUIC v5', 'shadowtls' => 'ShadowTLS v3 + SS', 'snolc' => 'snolc · SSH + Noise', 'masque' => 'MASQUE'];
+    public const NAMES = ['anytls' => 'AnyTLS', 'mieru' => 'Mieru', 'tuic' => 'TUIC v5', 'shadowtls' => 'ShadowTLS v3 + SS', 'masque' => 'MASQUE'];
 
     public function formats(?array $state = null): array
     {
         if ($this->protocol === 'masque') return ['native' => 'Xray 26.9.30+ · MASQUE JSON'];
-        if ($this->protocol === 'snolc') return ['native' => Lang::t('Нативный клиент snolc · ZIP', 'Native snolc client · ZIP')];
+        if ($this->archived) return [];
         $formats = $this->protocol === 'mieru'
             ? ['native' => 'mieru JSON', 'native-uri' => 'mieru:// TXT', 'uri' => 'mierus:// TXT', 'mihomo' => Lang::t('Полный профиль Mihomo · YAML', 'Full Mihomo profile · YAML')]
             : ['singbox' => Lang::t('sing-box JSON · прокси', 'sing-box JSON · proxy'), 'mihomo' => Lang::t('Полный профиль Mihomo · YAML', 'Full Mihomo profile · YAML')]
@@ -25,9 +24,12 @@ final class ManagedProtocol
         return $formats;
     }
 
-    public function __construct(public readonly string $protocol, public readonly string $root = '/config/protocols')
+    // The removed service has no public store. Its old ledger still counts
+    // towards VLESS quotas and must survive backup/restore and explicit resets.
+    public function __construct(public readonly string $protocol, public readonly string $root = '/config/protocols',
+                                public readonly bool $archived = false)
     {
-        if (!isset(self::NAMES[$protocol])) throw new InvalidArgumentException(Lang::t('Неизвестный протокол', 'Unknown protocol'));
+        if ($archived ? $protocol !== 'snolc' : !isset(self::NAMES[$protocol])) throw new InvalidArgumentException(Lang::t('Неизвестный протокол', 'Unknown protocol'));
     }
 
     public function directory(): string { return $this->root . '/' . $this->protocol; }
@@ -98,6 +100,7 @@ final class ManagedProtocol
         if (!file_exists($path)) return $this->defaults();
         $state = self::readJson($path);
         $this->validate($state);
+        if ($this->archived) $state['enabled'] = false;
         // Old saved states remain manual until the administrator selects auto setup.
         foreach (['self_hosted', 'cover_host', 'options'] as $key) {
             if (array_key_exists($key, $this->defaults()['settings']) && !array_key_exists($key, $state['settings'])) {
@@ -154,13 +157,11 @@ final class ManagedProtocol
             if (!flock($lock, LOCK_EX)) throw new RuntimeException(Lang::t('Не удалось заблокировать состояние', 'Could not lock the state'));
             $state = $this->read();
             $emptyBefore = !$state['users'];
-            if ($this->protocol === 'snolc' && $state['settings']['server_seed'] === '') {
-                $state['settings']['server_seed'] = bin2hex(random_bytes(32));
-            }
             if ($this->protocol === 'shadowtls' && $state['settings']['ss_server_key'] === '') {
                 $state['settings']['ss_server_key'] = base64_encode(random_bytes(16));
             }
             if ($edit($state) === false) return $state;
+            if ($this->archived) $state['enabled'] = false;
             if ($state['enabled']) {
                 foreach ($state['users'] as $id => $_) unset($state['users'][$id]['offline_reset_from']);
             }
@@ -406,19 +407,40 @@ final class ManagedProtocol
     {
         $file = $this->directory() . '/runtime/usage.json';
         $state = $this->read();
-        if (is_file($file)) {
-            $usage = self::readJson($file);
+        $usage = is_file($file) ? self::readJson($file) : null;
+        // A rollback can run the service again and add traffic after the restore.
+        // Use that ledger once applied. Never replay its snapshot if the ledger is lost.
+        if ($this->archived && isset($state['restore_usage'])) {
+            $pending = $state['restore_usage'];
+            $id = $pending['id'] ?? null;
+            if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id) || !is_array($pending['users'] ?? null)) {
+                throw new RuntimeException(Lang::t('Неверные счётчики копии', 'Invalid backup counters'));
+            }
+            if (($usage['restored'] ?? null) !== $id) {
+                $runtime = dirname($file);
+                self::checkPendingRestore($runtime, $pending);
+                if (file_exists("$runtime/policy-$id.redb") || is_link("$runtime/policy-$id.redb")
+                    || (($pending['archive'] ?? false) !== true && ($usage !== null || file_exists("$runtime/admin.json")))) {
+                    throw new RuntimeException(Lang::t('Проверьте счётчики архивного сервиса', 'Check archived service counters'));
+                }
+                $usage = ['users' => $pending['users']];
+            }
+        }
+        if ($usage !== null) {
             if (!$state['enabled'] && array_column($state['users'], 'offline_reset_from')) {
                 $status = dirname($this->root) . '/protocol-services.status.json';
                 $host = is_file($status) ? self::readJson($status) : [];
                 // Require host acknowledgement of Docker stop/rm. Do not
                 // change the supervisor's ledger or grant unknown usage.
-                if (($host['settings'][$this->protocol] ?? null) === false
+                $retired = $this->archived && ($host['ok'] ?? null) === true && is_array($host['settings'] ?? null)
+                    && !array_key_exists($this->protocol, $host['settings'])
+                    && !array_diff_key(ProtocolModules::DEFAULTS, $host['settings']);
+                if (($retired || ($host['settings'][$this->protocol] ?? null) === false)
                     && !isset($host['errors'][$this->protocol])
                     && abs(time() - (int) ($host['checked_at'] ?? 0)) <= 90) {
                     foreach ($state['users'] as $id => $user) {
                         $row = $usage['users'][$id] ?? null;
-                        if (!isset($user['xray_source'], $user['offline_reset_from']) || !empty($user['enabled'])
+                        if (!isset($user['xray_source'], $user['offline_reset_from']) || (!$this->archived && !empty($user['enabled']))
                             || ($row['reset'] ?? null) !== $user['offline_reset_from']
                             || !is_int($row['upload'] ?? null) || $row['upload'] < 0
                             || !is_int($row['download'] ?? null) || $row['download'] < 0) continue;
@@ -441,7 +463,7 @@ final class ManagedProtocol
         $state = $this->read();
         $original = $state;
         $usage = $this->usage();
-        if (isset($state['restore_usage']) && ($usage['restored'] ?? '') !== $state['restore_usage']['id']) {
+        if (!$this->archived && isset($state['restore_usage']) && ($usage['restored'] ?? '') !== $state['restore_usage']['id']) {
             // Выключенный supervisor ещё не перенёс восстановленные счётчики
             // в runtime. Повторный бэкап обязан сохранить именно их.
             self::checkPendingRestore($this->directory() . '/runtime', $state['restore_usage']);
@@ -498,6 +520,7 @@ final class ManagedProtocol
             $state['revision'] = $revision;
             // Only the supervisor writes usage; restore closes active sessions first.
             $state['restore_usage'] = ['id' => bin2hex(random_bytes(16)), 'users' => (object) ($snapshot['usage']['users'] ?? [])];
+            if ($this->archived) $state['restore_usage']['archive'] = true;
             if ($this->protocol === 'mieru') $state['restore_usage']['native_metrics'] = $snapshot['usage']['native_metrics'] ?? '';
         });
     }
@@ -512,6 +535,7 @@ final class ManagedProtocol
 
     public function allowed(array $u, string $id, ?array $usage = null): bool
     {
+        if ($this->archived) return false;
         $usage ??= $this->usage();
         $bytes = $usage['users'][$id] ?? [];
         if (($bytes['reset'] ?? '') !== $u['reset']) $bytes = [];
@@ -523,7 +547,7 @@ final class ManagedProtocol
     {
         $c = $s['settings'];
         if ($this->protocol === 'masque') return MasqueProfile::server($s);
-        if ($this->protocol === 'snolc') return ['listen_port' => 24448, 'transport' => 'ssh', 'protection' => 'noise', 'policy' => 'local'];
+        if ($this->archived) return [];
         if ($this->protocol === 'mieru') {
             $users = [];
             foreach ($s['users'] as $id => $u) if ($u['enabled']) {
@@ -586,7 +610,6 @@ final class ManagedProtocol
     public function profileDocument(string $id, string $format, ?array $state = null, ?array $endpoint = null): array
     {
         $profile = $this->profile($id, $format, $state, $endpoint);
-        if ($this->protocol === 'snolc') return SnolcProfile::document($profile, $this->directory() . '/runtime/client-patches.zip');
         if ($format === 'mihomo') {
             $body = yaml_emit($profile, YAML_UTF8_ENCODING);
             if ($body === false) throw new RuntimeException(Lang::t('Не удалось сформировать YAML', 'Could not build the YAML'));
@@ -604,7 +627,7 @@ final class ManagedProtocol
         $state ??= $this->read();
         if (!isset($this->formats($state)[$format])) throw new InvalidArgumentException(Lang::t('Используйте полный профиль: этот формат не переносит выбранные настройки', 'Use the full profile: this format does not carry the selected settings'));
         $profile = $this->baseProfile($id, $format, $state, $endpoint);
-        return is_array($profile) && !in_array($this->protocol, ['snolc', 'masque'], true) ? ProtocolOptions::profile($this->protocol, $format, $profile, $state['settings']) : $profile;
+        return is_array($profile) && $this->protocol !== 'masque' ? ProtocolOptions::profile($this->protocol, $format, $profile, $state['settings']) : $profile;
     }
 
     // Share URIs carry the protocol's basic connection fields. Client-specific
@@ -612,7 +635,6 @@ final class ManagedProtocol
     public function connectionUri(string $id, ?array $state = null): string
     {
         if ($this->protocol === 'masque') throw new InvalidArgumentException(Lang::t('Для MASQUE скачайте JSON Xray 26.9.30 или новее.', 'For MASQUE download the JSON for Xray 26.9.30 or newer.'));
-        if ($this->protocol === 'snolc') throw new InvalidArgumentException(Lang::t('Для snolc SSH + Noise скачайте нативный архив клиента.', 'For snolc SSH + Noise download the native client archive.'));
         if ($this->protocol === 'shadowtls') throw new InvalidArgumentException(Lang::t('Для связки ShadowTLS + Shadowsocks используйте JSON/YAML: совместимая ссылка импорта не поддерживается.', 'For ShadowTLS + Shadowsocks use JSON/YAML: a compatible import link is not supported.'));
         return $this->baseProfile($id, 'uri', $state);
     }
@@ -631,7 +653,6 @@ final class ManagedProtocol
             $c['host'] = $endpoint['host']; $c['port'] = $endpoint['port'];
         }
         if ($this->protocol === 'masque') return MasqueProfile::client($id, $u, $c);
-        if ($this->protocol === 'snolc') return SnolcProfile::profile($u, $c);
         if ($this->protocol === 'mieru') return $this->mieruProfile($id, $u, $c, $format);
         if ($this->protocol === 'tuic') return $this->tuicProfile($u, $c, $format);
         if ($this->protocol === 'shadowtls') return $this->shadowtlsProfile($u, $c, $format);

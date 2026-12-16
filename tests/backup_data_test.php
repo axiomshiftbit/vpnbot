@@ -39,12 +39,11 @@ try {
     $ids=[];
     foreach (ManagedProtocol::NAMES as $protocol=>$_) {
         $store=$source->protocolStore($protocol);
-        $store->configure(['host'=>"$protocol.example.test",'sni'=>$protocol === 'snolc' ? '' : "$protocol.example.test"], true);
+        $store->configure(['host'=>"$protocol.example.test",'sni'=>"$protocol.example.test"], true);
         $id=managedProtocolFixtureUser($store,'Пользователь '.$protocol); $ids[$protocol]=$id;
         $store->user($id,['quota'=>10000000,'expires'=>2000000000]);
         $state=$store->read();
         $usage=['users'=>[$id=>['upload'=>12345,'download'=>67890,'reset'=>$state['users'][$id]['reset'],'last'=>['upload'=>3]]]];
-        if ($protocol==='snolc') $usage['users'][$id]['charged']=90000;
         if ($protocol==='mieru') $usage['native_metrics']=base64_encode('synthetic-native-history');
         ManagedProtocol::writeJson($store->directory().'/runtime/usage.json',$usage);
     }
@@ -52,7 +51,7 @@ try {
     $backup=$source->exportManagedProtocols(); $dest->importManagedProtocols($backup);
     $again=$dest->exportManagedProtocols();
     dataCheck($again['modules']===$backup['modules'],'Выключатели всех протоколов сохранены');
-    dataCheck(array_keys($again['protocols'])===array_keys(ManagedProtocol::NAMES),'Все шесть протоколов включены в копию');
+    dataCheck(array_keys($again['protocols'])===array_keys(ManagedProtocol::NAMES),'Все управляемые протоколы включены в копию');
     foreach ($ids as $protocol=>$id) {
         $old=$backup['protocols'][$protocol];$new=$again['protocols'][$protocol];
         dataCheck($old['state']['users']===$new['state']['users'],"$protocol: ключи, токены, квоты и срок сохранены");

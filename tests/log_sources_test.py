@@ -31,7 +31,7 @@ class LogSourcesTest(unittest.TestCase):
             'ipsec': 'ipsec.log ipsec-connections.log l2tp.log', 'tt': 'trusttunnel.log',
             'hy': 'hysteria',
         }
-        native = {'anytls', 'mieru', 'tuic', 'masque', 'snolc', 'shadowtls'}
+        native = {'anytls', 'mieru', 'tuic', 'masque', 'shadowtls'}
         self.assertEqual(set(services), set(shared) | native | {'turn', 'call'})
         for name, names in shared.items():
             if name in ('php', 'service'):

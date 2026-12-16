@@ -64,7 +64,7 @@ try {
     $modules = new ProtocolModules($bot->protocolModulesFile); $legacy = [];
     foreach (ManagedProtocol::NAMES as $protocol => $_) {
         $store = $bot->protocolStore($protocol);
-        $store->configure(['host' => 'vpn.example.test', 'sni' => in_array($protocol, ['mieru', 'snolc'], true) ? '' : 'vpn.example.test'], true);
+        $store->configure(['host' => 'vpn.example.test', 'sni' => $protocol === 'mieru' ? '' : 'vpn.example.test'], true);
         $legacy[$protocol] = managedProtocolFixtureUser($store, 'Старый отдельный доступ'); $modules->set($protocol, true);
     }
     $bot->syncXrayProtocolUsers();
@@ -237,6 +237,62 @@ try {
     $bot->syncXrayProtocolUsers();
     sharedCheck(array_sum($bot->xrayProtocolUsage($client)) === 0, 'Старые счётчики не возвращаются после сброса');
     foreach (array_keys(ManagedProtocol::NAMES) as $p) sharedCheck(sharedUser($bot->protocolStore($p), $client)[1]['enabled'], 'Сброс общей квоты восстанавливает доступ');
+    // A retired protocol must not grant back the VLESS quota already spent there.
+    $old = new ManagedProtocol('snolc', $bot->protocolRoot, archived: true);
+    $state = $old->defaults(); $state['enabled'] = true;
+    $state['settings']['host'] = 'vpn.example.test'; $state['settings']['server_seed'] = bin2hex(random_bytes(32));
+    [$uid, $user] = sharedUser($bot->protocolStore('anytls'), $client);
+    $state['users'] = [$uid => $user];
+    $counters = ['users'=>[$uid=>['upload'=>900,'download'=>101,'charged'=>1005,'reset'=>$user['reset']]]];
+    mkdir($old->directory() . '/runtime',0700,true);
+    ManagedProtocol::writeJson($old->directory() . '/desired.json',$state);
+    ManagedProtocol::writeJson($old->directory() . '/runtime/usage.json',$counters);
+    $bot->syncXrayProtocolUsers();
+    sharedCheck(array_sum($bot->xrayProtocolUsage($client)) === 1001, 'Расход снятого модуля продолжает учитываться');
+    sharedCheck(!sharedUser($bot->protocolStore('anytls'), $client)[1]['enabled'], 'Архивный расход ограничивает остальные протоколы');
+    sharedCheck(!isset(ManagedProtocol::NAMES['snolc']) && !$old->read()['enabled'] && !$old->formats() && !$old->allowed($user,$uid),
+        'Архивный учёт не даёт доступа и профилей');
+    sharedCheck(ManagedProtocol::readJson($old->directory() . '/desired.json') === $state, 'Синхронизация не создаёт и не обновляет архивные доступы');
+    $backup = ['modules'=>['snolc'=>true], 'protocols'=>['snolc'=>['state'=>$state,'usage'=>$counters]]];
+    $otherBot = clone $bot;
+    $otherBot->protocolRoot = "$root/archive/protocols";
+    $otherBot->protocolModulesFile = "$root/archive/modules.json";
+    $otherBot->importManagedProtocols($backup, false);
+    $again = $otherBot->exportManagedProtocols();
+    sharedCheck(!isset($again['modules']['snolc']) && !$again['protocols']['snolc']['state']['enabled']
+        && $again['protocols']['snolc']['usage'] === $counters && array_sum($otherBot->xrayProtocolUsage($client)) === 1001,
+        'Копия прежней версии сохраняет расход без включения модуля');
+    // The same archive can come back after a rollback to the working service.
+    $archiveDir = $otherBot->protocolRoot . '/snolc';
+    $saved = ManagedProtocol::readJson($archiveDir . '/desired.json');
+    $pending = $saved;
+    unset($pending['restore_usage']['archive']);
+    ManagedProtocol::writeJson($archiveDir . '/desired.json', $pending);
+    sharedCheck(array_sum($otherBot->xrayProtocolUsage($client)) === 1001, 'Не применённая до обновления копия сохраняет расход');
+    ManagedProtocol::writeJson($archiveDir . '/desired.json', $saved);
+    $applied = $counters + ['restored' => $saved['restore_usage']['id']];
+    $applied['users'][$uid]['upload'] += 300;
+    $applied['users'][$uid]['charged'] += 300;
+    if (!is_dir($archiveDir . '/runtime')) mkdir($archiveDir . '/runtime', 0700);
+    ManagedProtocol::writeJson($archiveDir . '/runtime/usage.json', $applied);
+    sharedCheck(array_sum($otherBot->xrayProtocolUsage($client)) === 1301, 'Расход после отката важнее прежнего снимка');
+    unlink($archiveDir . '/runtime/usage.json');
+    $db = $archiveDir . '/runtime/policy-' . $saved['restore_usage']['id'] . '.redb';
+    touch($db);
+    try { $otherBot->xrayProtocolUsage($client); throw new LogicException('Повторный учёт старого снимка после утраты данных'); }
+    catch (RuntimeException) {}
+    unlink($db);
+    $otherBot->resetXrayProtocolUsage($client);
+    $ack = "$root/archive/protocol-services.status.json";
+    foreach ([['snolc'=>true] + ProtocolModules::DEFAULTS,[],null] as $signals) {
+        ManagedProtocol::writeJson($ack, ['ok'=>true, 'checked_at'=>time(), 'settings'=>$signals]);
+        try { $otherBot->xrayProtocolUsage($client); throw new LogicException('Сброс до подтверждения остановки'); }
+        catch (RuntimeException) {}
+    }
+    ManagedProtocol::writeJson($ack, ['ok'=>true, 'checked_at'=>time(), 'settings'=>ProtocolModules::DEFAULTS]);
+    sharedCheck(array_sum($otherBot->xrayProtocolUsage($client)) === 0, 'Подтверждённый сброс обнуляет архивный расход');
+    sharedCheck($otherBot->exportManagedProtocols()['protocols']['snolc']['usage']['users'][$uid]['upload'] === 0,
+        'Новая копия не возвращает расход после сброса');
     $bot->xr['inbounds'][0]['settings']['clients'] = [$other]; $bot->syncXrayProtocolUsers();
     foreach (array_keys(ManagedProtocol::NAMES) as $p) sharedCheck(count($bot->protocolStore($p)->read()['users']) === 2, 'Удаление общего пользователя удаляет только его связанные доступы');
     echo "protocol_shared_subscription_test: OK ($checks проверок)\n";

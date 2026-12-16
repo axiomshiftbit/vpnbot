@@ -19,8 +19,6 @@ def expected_checks():
         names.update(f'{protocol}/{client}/{check}' for client in clients for check in checks)
     for http in ('h2', 'h3'):
         names.update((f'masque/{http}/restored-profile-TCP', f'masque/{http}/internal-network-isolated'))
-    names.update('snolc/' + check for check in ('restored-profile-installs-offline', 'restored-profile-TCP',
-                                               'restored-profile-UDP', 'internal-network-isolated'))
     return names
 
 

@@ -148,7 +148,7 @@ class ComponentsTest(unittest.TestCase):
         with_repo = sum(bool(item.get(key)) for item in components.COMPONENTS for key in ('repo', 'upstream'))
         self.assertEqual(sum('nvd.nist.gov' in url for url, _ in api.calls), with_cpe)
         self.assertEqual(sum('/security-advisories' in url for url, _ in api.calls), with_repo)
-        # Без источника уязвимостей — только компиляторы, snolc, Alpine и инструменты сборки.
+        # Без источника уязвимостей — только компиляторы, Alpine и инструменты сборки.
         self.assertEqual({row['name'] for row in rows if not row['sources']},
                          {item['name'] for item in components.COMPONENTS if any(item.get(k) for k in components.FRESHNESS_ONLY)})
         self.assertEqual(api.texts.count(components.NGINX_ADVISORIES), 1)
@@ -313,85 +313,29 @@ class ComponentsTest(unittest.TestCase):
         self.assertTrue(next(row for row in rows if row['name'] == 'Cloak')['unchecked'])
         self.assertIn('BLOCK release-notes-unavailable HIGH (GitHub releases)', components.report(rows, blocked))
 
-    def test_toolchains_and_snolc_report_freshness_without_blocking(self):
+    def test_toolchains_report_freshness_without_blocking(self):
         found = components.pins()
-        self.assertEqual(found['snolc'], '0.0.4')
-        self.assertEqual(found['Rust (snolc)'], '1.100.1')
+        self.assertFalse(any('snolc' in name.lower() for name in found))
+        self.assertEqual(found['Rust (TrustTunnel)'], '1.100.1')
         api = Api(go=[{'version': 'go1.99.0rc1', 'stable': False}, {'version': 'go1.98.4', 'stable': True}],
-                  releases={'rust-lang/rust': [('1.200.0', False)], 'owenewans/snolc': [('v0.0.5', False), ('v0.1.0-rc1', True)]})
+                  releases={'rust-lang/rust': [('1.200.0', False)]})
         rows, blocked = self.run_check(api)
         self.assertEqual(blocked, [])
         newer = {row['name']: row['newer'] for row in rows if row['newer']}
         self.assertEqual(newer['Go'], 'go1.98.4')
-        self.assertEqual(newer['Rust (snolc)'], '1.200.0')
-        self.assertEqual(newer['snolc'], 'v0.0.5')
+        self.assertEqual(newer['Rust (TrustTunnel)'], '1.200.0')
         # Уязвимости этих компонентов ищет Trivy в бинарниках: сюда не ходим.
-        self.assertFalse(any('owenewans/snolc/security-advisories' in url or 'rust-lang/rust/security' in url for url, _ in api.calls))
+        self.assertFalse(any('owenewans/snolc' in url or 'rust-lang/rust/security' in url for url, _ in api.calls))
 
     def test_unreachable_freshness_source_is_reported_but_not_fatal(self):
-        api = Api(broken=('go.dev', 'rust-lang/rust/releases', 'owenewans/snolc/releases'))
+        api = Api(broken=('go.dev', 'rust-lang/rust/releases'))
         rows, blocked = self.run_check(api)
-        # Свежесть Go — только сведения; описания выпусков Rust и snolc не прочитаны — блок.
-        self.assertEqual(sorted({b[0] for b in blocked}), sorted(['Rust (snolc)', 'Rust (TrustTunnel)', 'Rust (TeleMT)', 'Rust (shadowsocks)', 'snolc']))
+        # Свежесть Go — только сведения; описания выпусков Rust не прочитаны — блок.
+        self.assertEqual(sorted({b[0] for b in blocked}), sorted(['Rust (TrustTunnel)', 'Rust (TeleMT)', 'Rust (shadowsocks)']))
         self.assertEqual({b[2] for b in blocked}, {'release-notes-unavailable'})
         text = components.report(rows, blocked)
-        for name in ('Go', 'Rust (snolc)', 'snolc'):
+        for name in ('Go', 'Rust (TrustTunnel)'):
             self.assertIn(f"{name} {components.pins()[name]}: источник свежести недоступен", text)
-
-    def snolc_check(self, *, day='2026-12-18', status=404, page=1, version='0.0.4',
-                    nvd=None, github=None, osv=({}, {}), archives_ok=True):
-        item = next(i for i in components.COMPONENTS if i['name'] == 'snolc')
-        api = 'https://api.github.com/repos/owenewans/snolc/releases'
-        def fetch(url, token=None):
-            if url.startswith(api + '?'):
-                raise urllib.error.HTTPError(f'{api}?per_page={components.RELEASE_PAGE}&page={page}', status, '', {}, None)
-            if url.startswith('https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=snolc&'):
-                return nvd if nvd is not None else dict(totalResults=0, startIndex=0, vulnerabilities=[])
-            if url.startswith('https://api.github.com/advisories?affects=snolc&'):
-                return github if github is not None else []
-            raise AssertionError('unexpected endpoint')
-        with patch.object(components, 'COMPONENTS', [item]), patch.object(components, 'pins', return_value={'snolc': version}), \
-                patch.object(components.time, 'strftime', return_value=day), patch.object(components, 'fetch', fetch), \
-                patch.object(ci_retry, 'DELAYS', ()), patch.object(components, 'osv_commit', side_effect=osv) as query, \
-                patch('sys.stdout', io.StringIO()):
-            rows, blocked = components.check(root=ROOT if archives_ok else ROOT / 'tests')
-            return rows, blocked, query.call_count
-
-    def test_snolc_404_uses_only_exact_pins_and_reports_missing_release_feed(self):
-        rows, blocked, queries = self.snolc_check()
-        self.assertFalse(blocked)
-        self.assertEqual(queries, 2)
-        self.assertTrue(rows[0]['unchecked'])
-        self.assertIn('NVD, GHSA, OSV', components.report(rows, blocked))
-        for options in (dict(day='2026-12-19'), dict(version='0.0.5'), dict(status=403),
-                        dict(status=503), dict(page=2), dict(archives_ok=False)):
-            with self.subTest(options=options):
-                _, blocked, queries = self.snolc_check(**options)
-                self.assertEqual(blocked[0][2], 'release-notes-unavailable')
-                self.assertEqual(queries, 0)
-
-    def test_snolc_rejects_modified_archive_or_patch(self):
-        for path in components.SNOLC_ARCHIVES:
-            with self.subTest(path=path), patch.dict(components.SNOLC_ARCHIVES, {path: '0' * 64}):
-                _, blocked, queries = self.snolc_check()
-                self.assertEqual(blocked[0][2], 'release-notes-unavailable')
-                self.assertEqual(queries, 0)
-
-    def test_snolc_fallback_rejects_matches_partial_data_and_network_failure(self):
-        for options in (dict(nvd={}), dict(nvd=dict(totalResults=1, startIndex=0, vulnerabilities=[])),
-                        dict(nvd=dict(totalResults=0, startIndex=0, vulnerabilities=[{}])),
-                        dict(github=[{}]), dict(github={}), dict(osv=({'vulns': [{}]}, {})),
-                        dict(osv=({}, {'next_page_token': 'more'})), dict(osv=({}, {'error': 'bad response'})),
-                        dict(osv=({}, urllib.error.URLError('down')))):
-            with self.subTest(options=options):
-                _, blocked, _ = self.snolc_check(**options)
-                self.assertEqual(blocked[0][2], 'release-notes-unavailable')
-
-    def test_snolc_security_release_still_blocks(self):
-        release = ('v0.0.5', False, '## Security\n- CVE-2099-0042')
-        _, blocked = self.run_check(Api(releases={'owenewans/snolc': [release]}))
-        self.assertEqual([(b[0], b[2]) for b in blocked], [('snolc', 'CVE-2099-0042')])
-
 
     def test_release_notes_beyond_the_page_of_the_pin_are_read(self):
         # № 17: закреплённая версия на первой странице, более новая с исправлением — на второй.

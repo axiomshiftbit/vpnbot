@@ -10,7 +10,6 @@ import ci_scan_gate as scan
 
 SPECS = {
     'telemt': [('rustbinary', 'usr/local/bin/telemt')],
-    'snolc': [('rustbinary', 'opt/snolc/runtime/bin/snolc'), ('rustbinary', 'opt/snolc/sbom/vpnbot-snolc-modules')],
     'ss': [('rustbinary', 'usr/bin/' + n) for n in ('sslocal', 'ssserver', 'ssmanager', 'ssservice', 'ssurl')]
           + [('gobinary', 'usr/bin/' + n) for n in ('ck-client', 'ck-server', 'simple-tls', 'v2ray-plugin')],
     'ad': [('gobinary', 'opt/adguardhome/AdGuardHome'), ('node-pkg', 'Node.js')],
@@ -57,7 +56,7 @@ class DependencyInventoryTest(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, 'package scan missing'): scan.gate(data, image)
 
     def test_wrong_kind_and_empty_or_unversioned_inventory_are_rejected(self):
-        for image in ('telemt', 'ss', 'snolc', 'ad', 'php'):
+        for image in ('telemt', 'ss', 'ad', 'php'):
             for change in ({'Type': 'unknown'}, {'Packages': []}, {'Packages': [{'Name': 'package'}]}):
                 with self.subTest(image=image, change=change):
                     data = report(image); data['Results'][-1].update(change)
@@ -84,7 +83,7 @@ class DependencyInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Go package scan missing'): scan.gate(data, 'php')
 
     def test_real_inventory_does_not_hide_a_fixable_finding(self):
-        for image in ('telemt', 'ss', 'snolc', 'ad', 'php'):
+        for image in ('telemt', 'ss', 'ad', 'php'):
             data = report(image)
             data['Results'][-1]['Vulnerabilities'] = [{'VulnerabilityID': 'SYNTHETIC-HIGH', 'PkgName': 'synthetic-package',
                 'InstalledVersion': '1.0.0', 'Severity': 'HIGH', 'FixedVersion': '1.0.1'}]

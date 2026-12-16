@@ -42,8 +42,8 @@ class ImageBundleTests(unittest.TestCase):
     def test_complete_set_covers_shared_and_optional_containers(self):
         value = candidate()
         overlay = bundle.overlay(value)['services']
-        self.assertEqual(20, len(value['images']))
-        self.assertEqual(28, len(overlay))
+        self.assertEqual(19, len(value['images']))
+        self.assertEqual(27, len(overlay))
         for a, b in [('php', 'service'), ('wg', 'wp'), ('ng', 'dockerproxy'), ('anytls', 'tuic')]:
             self.assertEqual(overlay[a], overlay[b])
 
@@ -130,10 +130,10 @@ class ImageBundleTests(unittest.TestCase):
         overlay = bundle.overlay(new)['services']
         for name in ('turn', 'call'): self.assertEqual(overlay[name]['image'], new['images'][name])
 
-    def test_bundle_without_snolc_is_accepted_only_as_previous(self):
-        # Комплекты, выпущенные до возвращения snolc, нужны только для отката:
-        # текущий комплект обязан закрепить образ каждого сервиса.
-        old = candidate(); del old['images']['snolc']
+    def test_retired_snolc_is_never_selected_for_compose_or_a_new_candidate(self):
+        old = candidate()
+        self.assertNotIn('snolc', old['images'])
+        old['images']['snolc'] = bundle.REGISTRY + 'snolc@sha256:' + 'c' * 64
         active = self.root / 'update/image-bundle.json'
         bundle.atomic(active, bundle.canonical(old))
         new = candidate(); new['run'] += 1
@@ -141,10 +141,11 @@ class ImageBundleTests(unittest.TestCase):
         self.assertEqual(new, bundle.read(active))
         previous = active.with_name('image-bundle.previous.json')
         self.assertEqual(old, bundle.read(previous, previous=True))
-        with self.assertRaises(ValueError): bundle.read(previous)
-        with self.assertRaises(ValueError): bundle.overlay(old)
-        with patch.object(bundle, 'command', return_value=old['source']), self.assertRaises(ValueError):
-            bundle.activate(self.root, old)
+        with self.assertRaises(ValueError): bundle.read(previous, exact=True)
+        self.assertNotIn('snolc', bundle.overlay(old)['services'])
+        self.assertNotIn('snolc', bundle.overlay(new)['services'])
+        statuses = dict.fromkeys(('build', 'tests', 'security', 'native'), 'success')
+        with self.assertRaises(ValueError): bundle.admit(old, self.evidence(old), statuses)
         self.assertEqual(new, bundle.read(active))
         del old['images']['php']
         with self.assertRaises(ValueError): bundle.validate(old, previous=True)
@@ -180,22 +181,35 @@ class ImageBundleTests(unittest.TestCase):
         self.assertEqual('TZ=Europe/Moscow\nPORT=1234\n', override.read_text())
 
     def test_overlay_written_by_previous_code_is_replaced(self):
-        # prepare установленного кода пишет overlay того же комплекта по своему
-        # списку сервисов (мост: без snolc). Новый код не должен его принять.
         value = candidate(); path = self.root / 'update/image-bundle.json'; bundle.atomic(path, bundle.canonical(value))
-        stale = bundle.overlay(value); del stale['services']['snolc']
+        stale = bundle.overlay(value)
+        stale['services']['snolc'] = {'image': bundle.REGISTRY + 'snolc@sha256:' + 'd' * 64}
+        del stale['services']['turn']
         target = self.root / 'update' / ('compose-images-' + bundle.fingerprint(value) + '.json')
         bundle.atomic(target, bundle.canonical(stale))
         with patch.object(bundle, 'command', return_value='a' * 40):
             files = bundle.compose_files(self.root, {})
         self.assertEqual(str(target), files[-1])
-        self.assertEqual(value['images']['snolc'], json.loads(target.read_text())['services']['snolc']['image'])
+        self.assertEqual(bundle.overlay(value), json.loads(target.read_text()))
 
     def test_missing_explicit_bundle_and_explicit_rollback_pin_fail_closed(self):
         with self.assertRaises(ValueError): bundle.compose_files(self.root, {'VPNBOT_BUNDLE_FILE': str(self.root / 'absent')})
         bundle.atomic(self.root / 'update/image-bundle.json', bundle.canonical(candidate()))
         with patch.object(bundle, 'command', return_value='a' * 40), self.assertRaises(ValueError):
             bundle.compose_files(self.root, {'VPNBOT_TAG': 'sha-' + 'a' * 40})
+
+    def test_retired_service_cannot_be_reintroduced_by_local_compose(self):
+        for name, image in [('snolc', 'custom/image:old'), ('alias', bundle.REGISTRY + 'snolc:latest'),
+                            ('alias', bundle.REGISTRY + 'snolc@sha256:' + 'c' * 64)]:
+            data = {'services': {name: {'image': image}}}
+            with self.subTest(name=name), patch.object(bundle.subprocess, 'run') as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = json.dumps(data)
+                with self.assertRaisesRegex(ValueError, 'snolc'):
+                    bundle.check_image_overrides(self.root)
+
+        with self.assertRaisesRegex(ValueError, 'snolc'):
+            bundle.reject_retired_services({'alias': {'build': {'dockerfile': 'dockerfile/snolc.dockerfile'}}})
 
     def test_custom_image_overrides_are_not_silently_replaced(self):
         for image in ('custom/php:tested', bundle.REGISTRY + 'php:sha-' + 'a' * 40,

@@ -343,11 +343,11 @@ def rollback_reference(branch):
 
 
 def assets(checkout, manifest, client_pack=None, client_sha=None):
-    bundle = read(manifest)
+    bundle = read(manifest, exact=True)
     for image in bundle['images'].values():
         network('docker', 'pull', image)
     # The former complete release is a rollback input, never an admission report.
-    # It may lack the snolc image (image_bundle.ABSENT_BEFORE).
+    # Only the previous PHP and NGINX images are pulled, even for a larger legacy set.
     if os.environ.get('CI_FIRST_RELEASE') == '1':
         # Явный флажок первой публикации в новом реестре: прежнего допущенного
         # комплекта ещё нет, откат проверяется на сам кандидат.
@@ -406,9 +406,13 @@ def test(checkout, manifest, output, allow_test_failures=False, name=None):
         raise ValueError('network namespace tests require root on the disposable VM')
     if ROOT.exists():
         raise ValueError('an old test directory exists; refusing to reuse state')
-    bundle = read(manifest)
+    bundle = read(manifest, exact=True)
     if command('git', '-c', 'safe.directory=' + str(checkout), '-C', str(checkout), 'rev-parse', 'HEAD') != bundle['source']:
         raise ValueError('candidate does not match checkout')
+    previous = read(manifest.with_name('rollback-bundle.json'), previous=True)
+    baseline = json.loads(manifest.with_name('rollback-images.json').read_text())
+    if baseline != {name: previous['images'][name] for name in ('php', 'ng')}:
+        raise ValueError('rollback images do not match the previous PHP and NGINX pair')
     output.unlink(missing_ok=True)
     suite = identity(checkout)
     ROOT.mkdir(mode=0o700)
@@ -421,9 +425,7 @@ def test(checkout, manifest, output, allow_test_failures=False, name=None):
     os.environ.clear()
     os.environ.update(bootstrap.ENV)
     command('git', 'config', '--global', '--add', 'safe.directory', str(checkout))
-    baseline = json.loads(manifest.with_name('rollback-images.json').read_text())
     atomic(ROOT / 'rollback-images.json', canonical(baseline))
-    previous = read(manifest.with_name('rollback-bundle.json'), previous=True)
     atomic(ROOT / 'rollback-bundle.json', canonical(previous))
     results = ROOT / 'results'
     results.mkdir(mode=0o700)
@@ -498,7 +500,7 @@ def finish(checkout, manifest, bundle, output, suite, results, timings, name, al
             result = part(bundle, checks, suite, 'stand', name, warnings, blocks, passes)
     if name != SHARDS.ALL:
         result['timings'] = timings
-    if identity(checkout) != suite or bundle != read(manifest):
+    if identity(checkout) != suite or bundle != read(manifest, exact=True):
         raise ValueError('test inputs changed')
     if command('git', '-C', str(checkout), 'rev-parse', 'HEAD') != bundle['source']:
         raise ValueError('checkout changed during tests')
@@ -589,7 +591,7 @@ def main():
         return
     if args.action == 'merge':
         # Only reads shares already produced by the runners of this run.
-        bundle = read(args.manifest.resolve())
+        bundle = read(args.manifest.resolve(), exact=True)
         parts = [json.loads(path.read_text()) for path in sorted(args.parts.glob('*.json'))]
         atomic(args.output.resolve(), canonical(merge(bundle, parts, args.allow_test_failures)))
         print('Native admission merged from', len(parts), 'shares')

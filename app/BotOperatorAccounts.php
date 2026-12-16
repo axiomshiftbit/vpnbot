@@ -419,7 +419,7 @@ trait BotOperatorAccounts
         $user = $state['users'][$id] ?? null;
         if (!$user || isset($user['xray_source']) || empty($state['enabled']) || !$this->protocolModuleEnabled($kind)
             || !$store->allowed($user, $id)) throw new DomainException('Inactive profile');
-        $format = in_array($kind, ['snolc','masque'], true) ? 'native' : 'mihomo';
+        $format = $kind === 'masque' ? 'native' : 'mihomo';
         return $base . '/protocol/' . $kind . '/' . $user['token'] . '/' . $format;
     }
 }

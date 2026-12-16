@@ -87,8 +87,9 @@ try {
     mkdir("$b->hysteriaUsersRoot/runtime", 0700, true);
     file_put_contents("$b->hysteriaUsersRoot/runtime/core.log", "hysteria native log\n");
     file_put_contents("$b->hysteriaUsersRoot/runtime/usage.json", '{"bytes":123}');
-    logCheck(count($b->logFiles()) === 19, 'Доступны плоские журналы, шесть протоколов и нативный журнал Hysteria');
+    logCheck(count($b->logFiles()) === 17, 'Доступны плоские журналы, пять протоколов и нативный журнал Hysteria');
     foreach ($protected as $name => $data) logCheck(!in_array($name, $b->logFiles(), true), "Служебный файл $name скрыт");
+    logCheck(!array_intersect($b->logFiles(), ['snolc.core.log','snolc.core.previous.log']), 'Архивные журналы снятого модуля недоступны');
     $b->getLog('anytls.core.previous.log');
     logCheck($b->files === ['anytls.core.previous.log'] && $b->body === "anytls core.previous.log\n" && !file_exists($b->snapshot), 'Кнопка отдаёт нужный журнал');
     foreach (['../outside', 'linked', 'xray_core', 'anytls.status.json'] as $name) { $b->getLog($name); $b->clearLog($name); $b->delLog($name); }

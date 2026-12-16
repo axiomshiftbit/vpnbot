@@ -14,12 +14,14 @@ trait BotAccessGroups
             if (!preg_match('/^[a-f0-9]{10}$/D', (string) $id) || !is_array($g) || !is_string($g['name'] ?? null)
                 || !preg_match('/\A[^\p{C}]{1,40}\z/uD', $g['name']) || !is_int($g['bytes'] ?? null) || $g['bytes'] < 0 || (isset($g['incomplete']) && !is_bool($g['incomplete']))) $invalid();
         }
+        // Keep historical group members and counter snapshots valid without
+        // registering the retired protocol as an active access target.
         $access = '/^(?:xr[.][a-f0-9]{32}|(?:hy|anytls|mieru|tuic|shadowtls|snolc|masque)[.][a-f0-9]{16})$/D';
         foreach ($state['members'] as $key => $m) {
             if (!preg_match($access, (string) $key) || !is_array($m) || !is_string($m['group'] ?? null)
                 || ($m['group'] !== '-' && !isset($state['groups'][$m['group']])) || !is_array($m['last'] ?? null) || !is_array($m['waiting'] ?? [])) $invalid();
             foreach ($m['waiting'] ?? [] as $counter => $flag) {
-                if ($flag !== true || ($counter !== 'xr' && !isset(ManagedProtocol::NAMES[$counter]) && !preg_match($access, (string) $counter))) $invalid();
+                if ($flag !== true || ($counter !== 'xr' && $counter !== 'snolc' && !isset(ManagedProtocol::NAMES[$counter]) && !preg_match($access, (string) $counter))) $invalid();
             }
             foreach ($m['last'] as $counter => $epochs) {
                 if (($counter !== 'xr' && !preg_match($access, (string) $counter)) || !is_array($epochs)) $invalid();

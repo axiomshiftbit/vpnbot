@@ -5,7 +5,7 @@ final class AdminAccess
 {
     private static array $readSnapshots = [];
     public const ACTIONS = ['create','device','rename','extend','quota','pause','resume','revoke','replace','deliver','diagnose'];
-    public const CLIENT = '~^(?:xr\.[a-f0-9]{32}|(?:hy|anytls|mieru|tuic|shadowtls|snolc|masque|device)\.[a-f0-9]{16})$~D';
+    public const CLIENT = '~^(?:xr\.[a-f0-9]{32}|(?:hy|anytls|mieru|tuic|shadowtls|masque|device)\.[a-f0-9]{16})$~D';
 
     public static function id(mixed $id): ?string
     {
@@ -143,7 +143,16 @@ final class AdminAccess
 
     public static function policy(array $config, mixed $id): array
     {
-        return self::normalise((array) ($config['admin_access'][(string) $id]['policy'] ?? []));
+        $policy = (array) ($config['admin_access'][(string) $id]['policy'] ?? []);
+        // A retired target must not invalidate unrelated permissions in an old roster.
+        $retired = static fn($key) => is_string($key) && preg_match('~^snolc[.][a-f0-9]{16}$~D', $key);
+        if (is_array($policy['clients'] ?? null) && array_is_list($policy['clients'])) {
+            $policy['clients'] = array_values(array_filter($policy['clients'], static fn($key) => !$retired($key)));
+        }
+        if (is_array($policy['recipients'] ?? null)) {
+            foreach ($policy['recipients'] as $key => $_) if ($retired($key)) unset($policy['recipients'][$key]);
+        }
+        return self::normalise($policy);
     }
 
     private static function strings(mixed $items, callable $accept): array

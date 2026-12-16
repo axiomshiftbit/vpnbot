@@ -37,7 +37,7 @@ INCLUDES = ('include "/etc/nftables.d/vpnbot-origin.nft"',
 DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
 NAME = re.compile(r'[A-Za-z0-9_.:-]{1,15}\Z')
 SERVICES = frozenset(('php service dockerproxy ng up xr wg wg1 ad wp proxy ss np oc ovpn '
-                      'hy tt dnstt telemt ipsec anytls mieru tuic shadowtls snolc masque turn call').split())
+                      'hy tt dnstt telemt ipsec anytls mieru tuic shadowtls masque turn call').split())
 # Полная сверка с Docker запускает десятки процессов docker/nsenter/ip. Раньше
 # она шла каждые 2 с и на каждое событие Docker, включая exec_* от healthcheck,
 # и занимала ~20 % ядра. Теперь: по событиям, меняющим endpoint, и раз в
@@ -133,12 +133,13 @@ def service_policy(bridges, endpoints):
     names = ', '.join(interface(x) for x in sorted(set(bridges)))
     # Use the actual Compose addresses, including overrides. Fixed assignments
     # also describe the boot policy before Docker has reported its endpoints.
-    roles = 'ng proxy wg ad ss php dockerproxy xr up oc np wp wg1 service dnstt hy tt ovpn telemt ipsec anytls mieru tuic shadowtls snolc masque turn call'.split()
-    address = {role: {f'10.10.0.{n}'} for n, role in enumerate(roles, 2)}
+    roles = 'ng proxy wg ad ss php dockerproxy xr up oc np wp wg1 service dnstt hy tt ovpn telemt ipsec anytls mieru tuic shadowtls - masque turn call'.split()
+    # .26 is retired. Keep the following service addresses aligned with Compose.
+    address = {role: {f'10.10.0.{n}'} for n, role in enumerate(roles, 2) if role != '-'}
     address['ng'].add('10.10.1.2')
     address['xr'].add('10.10.1.9')
     if any('service' in e for e in endpoints):
-        address = {role: set() for role in roles}
+        address = {role: set() for role in address}
         for ep in endpoints:
             address[ep['service']].update(str(ipaddress.IPv4Address(ip)) for ip in ep['ipv4'])
 

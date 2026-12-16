@@ -167,9 +167,7 @@ fcbf0304af840cdc041b16c09dc2bfb0e78ac0ee5e28b9a0c9997ae3df0682ac  python3-pycach
 cad5fadfeea9087daa99d72e9533810dc2dd7b96c6cf5efc4b4be0b49a307af2  zstd-dev
 36f56fadeb3617d19dfa90e3ed53451db780735b8e04c760aec858a7bac8df62  easyrsa
 4b2c757584013bb06299892fdc1c0a3630695dbf00df59ceabb32016579003c3  easyrsa
-bc4dd5f35cc7cb8547fa85286ee52b7aaff949a06943d4b4f9fcf3d71b526624  snolc
 d95f2c128607b17d61e4e27f71399ba297ca5086e1b61523591cfd916dc42890  easyrsa
-fe410769020ac5214fb717c4c58580840043de549fc16e42538b650feeb93fa8  snolc
 
 # Примеры сетей и резолверов в официальных программах. SHA-256
 # адреса с 12 байтами контекста с каждой стороны действует только в ELF.

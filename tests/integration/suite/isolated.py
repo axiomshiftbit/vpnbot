@@ -24,7 +24,7 @@ spec.loader.exec_module(isolated)
 cases = a.cases.split(',')
 if not cases or len(set(cases)) != len(cases) or not set(cases) <= set(isolated.CASES):
     raise ValueError('unknown or repeated isolated native case')
-candidate = ib.read(a.manifest)
+candidate = ib.read(a.manifest, exact=True)
 O = a.results
 env = {k: os.environ[k] for k in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR') if k in os.environ}
 counts = dict.fromkeys(('unit', 'native', 'modules', 'backup_restore', 'update_rollback', 'faults', 'telegram_http'), 0)

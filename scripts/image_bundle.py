@@ -21,19 +21,17 @@ SERVICES = {
     'xr': 'xr', 'oc': 'oc', 'np': 'np', 'ss': 'ss', 'proxy': 'ss',
     'dnstt': 'dnstt', 'ovpn': 'ovpn', 'ipsec': 'ipsec', 'tt': 'tt',
     'hy': 'hysteria', 'anytls': 'protocol', 'tuic': 'protocol',
-    'shadowtls': 'protocol', 'mieru': 'mieru', 'snolc': 'snolc', 'masque': 'masque',
+    'shadowtls': 'protocol', 'mieru': 'mieru', 'masque': 'masque',
     'turn': 'turn', 'call': 'call',
 }
 IMAGES = sorted(set(SERVICES.values()))
-# Комплекты, выпущенные без snolc (2026-10-06 … 2026-10-16), его образа не
-# содержат; выпуски до TURN и call (до 2026-12) — их образов. Такой комплект
-# допустим только как предыдущий (откат): текущий обязан закрепить digest
-# каждого сервиса.
-ABSENT_BEFORE = {'snolc', 'turn', 'call'}
+# Предыдущие комплекты могут быть выпущены до добавления TURN и call.
+# Старый snolc сохраняется в манифесте для отката, но не попадает в overlay.
+ABSENT_BEFORE = {'turn', 'call'}
 # Образ, которого этот код ещё не знает (новый контейнер следующего выпуска).
 # Обновление и активацию выполняет код УСТАНОВЛЕННОЙ версии: со строгим
 # набором он отклонил бы выпуск с новым образом, и для каждого нового
-# контейнера понадобился бы промежуточный выпуск-мост (как 17b209e для snolc).
+# контейнера понадобился бы промежуточный выпуск-мост.
 # Такой образ принимается, но в Compose не попадает; отсутствие известного
 # образа по-прежнему отказ. Кандидат CI собирается ровно из своего набора.
 UNKNOWN_IMAGE = re.compile(r'[a-z][a-z0-9]{0,15}\Z')
@@ -114,6 +112,16 @@ def command(*args):
     return result.stdout.decode().strip()
 
 
+def reject_retired_services(services):
+    # Override старой установки не должен вернуть снятый сервис под другим именем.
+    for service, config in services.items():
+        image = (config.get('image') or '').rsplit('/', 1)[-1].split('@', 1)[0].split(':', 1)[0]
+        build = config.get('build')
+        dockerfile = build.get('dockerfile') if isinstance(build, dict) else None
+        if service == 'snolc' or image == 'vpnbot-snolc' or (dockerfile and Path(dockerfile).name == 'snolc.dockerfile'):
+            raise ValueError('remove retired snolc service from Compose overrides')
+
+
 def check_image_overrides(root):
     # Let Compose resolve YAML, env files and interpolation itself. Never print
     # the resolved configuration: it can contain installation credentials.
@@ -124,6 +132,7 @@ def check_image_overrides(root):
     if result.returncode:
         raise ValueError('cannot validate local Compose settings')
     services = json.loads(result.stdout)['services']
+    reject_retired_services(services)
     for service, name in SERVICES.items():
         if service not in services:
             continue
@@ -325,6 +334,7 @@ def compose_files(root, env):
 
 
 def admit(bundle, evidence, statuses, *, allow_test_failures=False):
+    validate(bundle, exact=True)
     if set(statuses) != {'build', 'tests', 'security', 'native'} or any(v != 'success' for v in statuses.values()):
         raise ValueError('required checks did not all succeed')
     if evidence.get('source') != bundle['source'] or evidence.get('bundle') != fingerprint(bundle):

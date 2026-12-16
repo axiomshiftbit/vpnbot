@@ -29,7 +29,7 @@ INCLUDE = [
     ('stand/results', ('.log', '.json', '.txt')),
     ('tests', ('results.json', '-results.json')),
     ('masque-native', ('.log', 'results.json')), ('telemt-native', ('.log', 'results.json')),
-    ('hysteria-native', ('.log', 'results.json')), ('snolc-native', ('.log', 'results.json')),
+    ('hysteria-native', ('.log', 'results.json')),
     ('mieru-idle', ('.log', 'results.json')), ('naive-upgrade', ('.log', 'results.json')),
     ('ocserv-upgrade', ('.log', 'results.json')),
 ]

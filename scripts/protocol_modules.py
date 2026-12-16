@@ -14,12 +14,12 @@ import sys
 import time
 import uuid
 
-DEFAULTS = {"oc": True, "ovpn": True, "tt": True, "hy": True, "ss": True, "dnstt": True, "telemt": True, "ipsec": True, "ikev2": True, "l2tp": True, "anytls": False, "mieru": False, "tuic": False, "shadowtls": False, "snolc": False, "masque": False, "turn": False, "call": False}
+DEFAULTS = {"oc": True, "ovpn": True, "tt": True, "hy": True, "ss": True, "dnstt": True, "telemt": True, "ipsec": True, "ikev2": True, "l2tp": True, "anytls": False, "mieru": False, "tuic": False, "shadowtls": False, "masque": False, "turn": False, "call": False}
 # Новая установка (init.sh): только TeleMT, остальные контейнеры протоколов
 # включает администратор в боте. Без файла настроек (установки до появления
 # модулей) по-прежнему действуют DEFAULTS, поэтому работающие серверы это не меняет.
 FRESH = {name: name == "telemt" for name in DEFAULTS}
-SERVICES = ("oc", "ovpn", "tt", "hy", "ss", "dnstt", "telemt", "ipsec", "anytls", "mieru", "tuic", "shadowtls", "snolc", "masque",
+SERVICES = ("oc", "ovpn", "tt", "hy", "ss", "dnstt", "telemt", "ipsec", "anytls", "mieru", "tuic", "shadowtls", "masque",
             "turn", "call")
 # turn и call работают от nobody: каталоги нужны с этим владельцем до того, как
 # Docker создаст отсутствующие от root. cookies call читают только контейнер
@@ -246,7 +246,9 @@ def validate_upstream(root, candidate, service='up'):
     prepare_mounts(root)
     result = compose(current, ['config', '--format', 'json'], capture=True)
     result.check_returncode()
-    upstream = json.loads(result.stdout)['services'][service]
+    services = json.loads(result.stdout)['services']
+    image_bundle().reject_retired_services(services)
+    upstream = services[service]
     image = upstream['image']
     exists = subprocess.run(['docker', 'image', 'inspect', image], capture_output=True)
     if exists.returncode:
@@ -277,7 +279,10 @@ def settings(root):
     if not path.exists():
         return DEFAULTS.copy()
     value = json.loads(path.read_text())
-    if not isinstance(value, dict) or value.keys() - DEFAULTS.keys() or any(type(v) is not bool for v in value.values()):
+    if not isinstance(value, dict) or any(type(v) is not bool for v in value.values()):
+        raise ValueError("invalid module settings")
+    value.pop('snolc', None)  # Настройки прежней версии на диске остаются для отката.
+    if value.keys() - DEFAULTS.keys():
         raise ValueError("invalid module settings")
     return DEFAULTS | value
 
@@ -398,7 +403,7 @@ def environment(s):
 
 def bindings(root):
     ports = {}
-    for service in ("mieru", "tuic", "shadowtls", "snolc", "masque"):
+    for service in ("mieru", "tuic", "shadowtls", "masque"):
         path = root / "config/protocols" / service / "desired.json"
         if path.exists():
             try: port = json.loads(path.read_text())["settings"]["port"]
@@ -442,14 +447,14 @@ def sync_certificates(root, current):
             finally: temporary.unlink(missing_ok=True)
 
 
-def compose_files(env):
+def image_bundle():
     # Import by path as tests and host workers can load this module from outside
     # scripts/. The overlay is also used by the off/on supervisor.
     import importlib.util
     spec = importlib.util.spec_from_file_location('image_bundle', Path(__file__).with_name('image_bundle.py'))
     bundle = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bundle)
-    return bundle.compose_files(Path.cwd(), env)
+    return bundle
 
 
 def host_addresses(primary):
@@ -468,10 +473,41 @@ def host_addresses(primary):
     return ' '.join(sorted(str(a) for a in values if a.is_global or str(a) == primary))
 
 
+def retire_snolc(root, project):
+    """Stop only this project's old managed service. Keep all bind-mounted data."""
+    if not isinstance(project, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project):
+        raise ValueError('invalid Compose project')
+    labels = ('project', 'project.working_dir', 'service', 'oneoff')
+    fmt = '[{{json .ID}},' + ','.join('{{json (.Label "com.docker.compose.' + k + '")}}' for k in labels) + ']'
+    result = subprocess.run(['docker', 'ps', '--all', '--no-trunc',
+                             '--filter', 'label=com.docker.compose.project.working_dir=' + str(root),
+                             '--filter', 'label=com.docker.compose.service=snolc', '--format', fmt],
+                            capture_output=True, check=True, text=True, timeout=15)
+    for line in result.stdout.splitlines():
+        uid, owner, directory, service, oneoff = json.loads(line)
+        if (owner, directory, service) != (project, str(root), 'snolc') or oneoff not in ('False', 'false'):
+            continue
+        if not re.fullmatch('[a-f0-9]{64}', uid): raise ValueError('invalid retired container ID')
+        subprocess.run(['docker', 'stop', '--time', '20', uid], capture_output=True, check=True, timeout=60)
+        subprocess.run(['docker', 'rm', uid], capture_output=True, check=True, timeout=30)
+
+
+def check_compose_services(bundle, command, env, starting):
+    # Resolve the exact files and interpolation used below, including disabled
+    # profiles that Compose can start by service name. Never log resolved data.
+    resolved = subprocess.run(command + ['--profile', '*', 'config', '--format', 'json'],
+                              env=env, capture_output=True, check=True)
+    project = json.loads(resolved.stdout)
+    bundle.reject_retired_services(project['services'])
+    if starting:
+        retire_snolc(Path.cwd(), project['name'])
+
+
 def compose(s, arguments, capture=False, input_data=None, port_overrides=None, extra_files=()):
     env = environment(s)
     for service, port in (port_overrides or {}).items(): env[service.upper() + '_PORT'] = str(port)
-    files = compose_files(env)
+    bundle = image_bundle()
+    files = bundle.compose_files(Path.cwd(), env)
     if extra_files:
         # Явный -f отключает поиск файлов по умолчанию: перечисляем их сами.
         if not files:
@@ -480,7 +516,15 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None, e
         files = files + [part for f in extra_files for part in ('-f', str(f))]
     if files and arguments and arguments[0] == 'up' and '--no-build' not in arguments:
         arguments = [arguments[0], '--no-build'] + arguments[1:]
+    command = ["docker", "compose"] + files + ["--env-file", ".env", "--env-file", "override.env"]
     starting = bool(arguments and arguments[0] == 'up')
+    active = ('up', 'build', 'pull', 'start', 'restart', 'run', 'create', 'watch', 'scale', 'publish')
+    if arguments and arguments[0].startswith('-') and any(a in active for a in arguments):
+        raise ValueError('use project Compose settings')
+    if arguments and arguments[0] in active:
+        if 'snolc' in arguments[1:]:
+            raise ValueError('retired service')
+        check_compose_services(bundle, command, env, starting)
     host_setup = Path(__file__).with_name('host_services.py')
     if starting:
         prepare_mounts(Path.cwd())
@@ -492,7 +536,7 @@ def compose(s, arguments, capture=False, input_data=None, port_overrides=None, e
         named = [item for item in arguments[1:] if item in SERVICES]
         for service in named or SERVICES:
             if enabled(s, service): prepare_dirs(Path.cwd(), service)
-    result = subprocess.run(["docker", "compose"] + files + ["--env-file", ".env", "--env-file", "override.env"] + arguments,
+    result = subprocess.run(command + arguments,
                             env=env, capture_output=capture, input=input_data, check=False)
     if starting and result.returncode == 0 and env.get('VPNBOT_HOST_SERVICES') != 'off':
         action = 'sync_origin' if '--no-deps' in arguments else 'finalize'
@@ -556,7 +600,7 @@ def container_states(current, *, allow_fast=False):
         states = running_inventory(current)
         if states is not None:
             # Проверка комплекта и его соответствия коду обязательна даже без пересоздания.
-            compose_files(environment(current))
+            image_bundle().compose_files(Path.cwd(), environment(current))
             return states
     result = compose(current, ['ps', '--all', '--format', 'json'], capture=True)
     result.check_returncode()
@@ -613,6 +657,12 @@ def confirm_module(current, service):
     return module_applied(current, service, container_states(current))
 
 
+def retire_previous_service(root, current):
+    resolved = compose(current, ['config', '--format', 'json'], capture=True)
+    resolved.check_returncode()
+    retire_snolc(root, json.loads(resolved.stdout)['name'])
+
+
 def apply_modules(root):
     desired = root / "config/protocol-services.json"
     if not desired.exists():
@@ -627,6 +677,13 @@ def apply_modules(root):
         except (OSError, ValueError, KeyError, TypeError): certificate_errors[service] = 'certificate_copy_failed'
     status = root / "config/protocol-services.status.json"
     previous = json.loads(status.read_text()) if status.exists() else {}
+    fields = ('settings', 'bindings', 'errors', 'backoff')
+    if any('snolc' in previous.get(key, {}) for key in fields) or (
+            not previous and (root / 'config/protocols/snolc').exists()):
+        retire_previous_service(root, current)
+        for key in fields:
+            previous.get(key, {}).pop('snolc', None)
+        previous['ok'] = False  # Переписать статус даже при недавней сверке.
     ports = bindings(root)
     unchanged = previous.get("settings") == current and previous.get("bindings", {}) == ports and previous.get("ok") and not certificate_errors
     missing = set()
@@ -643,6 +700,8 @@ def apply_modules(root):
     if cancelled or (not recent and (unchanged or previous.get('errors') or certificate_errors)):
         inputs = compose_inputs(root)
         actual = container_states(current, allow_fast=previous.get('compose_inputs') == inputs)
+        if 'snolc' in actual:
+            retire_previous_service(root, current)
         missing = {service for service in SERVICES if not module_applied(current, service, actual)}
         checked_at = time.time()
         if unchanged and not missing:
@@ -682,7 +741,7 @@ def apply_modules(root):
                               "errors": pending_errors | failures | {service: 'operation_pending'},
                               "failed_service": next(iter(failures), None), 'backoff': backoff})
         if enabled(current, service):
-            if service in ('mieru', 'tuic', 'shadowtls', 'snolc', 'masque'):
+            if service in ('mieru', 'tuic', 'shadowtls', 'masque'):
                 if service not in ports:
                     failures[service] = 'invalid_protocol_port'
                     continue
@@ -909,6 +968,7 @@ def apply_port_service(root, current, service):
 
 # Read-only comparison of the stock manual DNAT profile and current Docker
 # bindings. No credentials, host addresses or rule text go into bot status.
+# Keep the retired .26 target only to report leftover administrator DNAT.
 DNAT_TARGETS = {'ng': 2, 'wg': 4, 'ad': 5, 'ss': 6, 'up': 10, 'wg1': 14, 'dnstt': 16,
                 'hy': 17, 'tt': 18, 'telemt': 20, 'ipsec': 21, 'mieru': 23, 'tuic': 24,
                 'shadowtls': 25, 'snolc': 26, 'masque': 27, 'turn': 28}
@@ -936,7 +996,9 @@ def dnat_differences(chain, running):
             else:
                 rows.append([name, 'unknown', 0, ''])
         addresses, ports = running.get(name, ([], set()))
-        if name in running and address not in addresses:
+        if name == 'snolc':
+            ports = ()  # Даже старый контейнер не основание требовать новый проброс.
+        elif name in running and address not in addresses:
             rows.append([name, 'unknown', 0, ''])
             continue
         expected = set()
@@ -1008,35 +1070,6 @@ def apply_ports(root):
     firewall_report(root, force=True)
 
 
-def confirm_snolc_port(root):
-    """Acknowledge a manually applied port using read-only Docker inspection."""
-    (root / 'update').mkdir(exist_ok=True)
-    with open(root / 'update/protocol-services.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        current = settings(root)
-        port = bindings(root).get('snolc')
-        if not current['snolc'] or port is None:
-            raise ValueError('snolc_not_configured')
-        result = compose(current, ['ps', '--status', 'running', '-q', 'snolc'], capture=True)
-        identities = result.stdout.split()
-        if result.returncode or len(identities) != 1:
-            raise RuntimeError('snolc_not_running')
-        inspected = subprocess.run(['docker', 'inspect', '--format',
-                                    '{"running":{{.State.Running}},"ports":{{json .NetworkSettings.Ports}}}',
-                                    identities[0]], capture_output=True, check=True)
-        actual = json.loads(inspected.stdout)
-        published = (actual.get('ports') or {}).get('24448/tcp') or []
-        if not actual.get('running') or not any(item.get('HostPort') == str(port) for item in published):
-            raise RuntimeError('snolc_port_not_published')
-        path = root / 'config/protocol-services.status.json'
-        status = json.loads(path.read_text()) if path.exists() else {}
-        status.setdefault('settings', {})['snolc'] = True
-        status.setdefault('bindings', {})['snolc'] = port
-        status.setdefault('errors', {}).pop('snolc', None)
-        status.update(ok=not status['errors'], failed_service=next(iter(status['errors']), None))
-        write_status(path, status)
-
-
 def write_status(path, value):
     # Каталог config/ доступен на запись контейнеру php: постоянное имя *.tmp
     # позволило бы подложить символическую ссылку, и root хоста записал бы по
@@ -1102,9 +1135,6 @@ def main():
         Path(sys.argv[3]).write_text(text)
         return 0
     root = Path.cwd()
-    if command == "confirm-port" and sys.argv[2:] == ["snolc"]:
-        confirm_snolc_port(root)
-        return 0
     if command == "apply":
         apply(root)
         return 0
