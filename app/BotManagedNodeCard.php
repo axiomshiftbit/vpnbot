@@ -19,14 +19,14 @@ trait BotManagedNodeCard
     {
         $sections = $this->managedNodeCardSections($id, $node);
         if (!isset($node['status']['running'])) return [];
-        return array_values(array_filter([$sections['version'], ...$sections['server'], ...$sections['check'], ...$sections['traffic'],
+        return array_values(array_filter([$sections['version'], ...$sections['server'], ...$sections['servers'], ...$sections['check'], ...$sections['total'], ...$sections['traffic'],
             ...$sections['users'], $sections['guard']], static fn($line) => $line !== ''));
     }
 
     /** The card's details grouped by subject; empty groups stay empty. */
     public function managedNodeCardSections(string $id, array $node): array
     {
-        $result = ['version' => '', 'server' => [], 'check' => [], 'traffic' => [], 'users' => [], 'guard' => ''];
+        $result = ['version' => '', 'server' => [], 'servers' => [], 'check' => [], 'total' => [], 'traffic' => [], 'users' => [], 'guard' => ''];
         $status = is_array($node['status'] ?? null) ? $node['status'] : [];
         // No successful status check yet: nothing is known about the node.
         if (!isset($status['running'])) return $result;
@@ -36,13 +36,16 @@ trait BotManagedNodeCard
             $result['server'][] = $this->t('Нет данных — код ноды их ещё не сообщает.', 'No data — the node code does not report it yet.');
         } else {
             if (($server = $this->managedNodeServerLine($host)) !== '') $result['server'][] = $server;
-            $result['server'][] = $this->managedNodeConnectionsBlock($host);
+            $result['servers'][] = $this->managedNodeConnectionsBlock($host);
         }
+        $result['total'] = $this->managedNodeTotals($status);
         $exit = $this->exitNodes()[$id] ?? null;
         if ($exit !== null) {
-            $result['check'][] = $this->t('Основной канал: ', 'Main channel: ') . $this->exitStatusLine($id, $exit);
+            $result['check'][] = $this->t('Основной канал: ', 'Main channel: ') . $this->exitStatusLine($id, $exit, true);
             if (($history = $this->exitHistoryLine($this->exitStatus()[$id] ?? [])) !== '') $result['check'][] = $history;
-            if (isset($exit['managed_profile']['warp_uuid'])) $result['check'][] = $this->managedNodeWarpHealthShort($id);
+            if (!empty($exit['enabled']) && isset($exit['managed_profile']['warp_uuid'])) {
+                $result['check'][] = $this->managedNodeWarpHealthShort($id, $exit['managed_profile']['warp_uuid']);
+            }
             $result['traffic'][] = $this->managedNodeTrafficShort($id);
             $result['users'][] = $this->managedNodeUsersLine($id);
             $result['guard'] = $this->managedNodeIpGuardLine($node, $exit);
@@ -51,27 +54,58 @@ trait BotManagedNodeCard
     }
 
     /** WARP checks in one line: HTTPS and DNS results at the time of the last check. */
-    private function managedNodeWarpHealthShort(string $id): string
+    private function managedNodeWarpHealthShort(string $id, string $uuid): string
     {
         $status = $this->exitStatus()[$id]['warp_health'] ?? [];
-        if (empty($status['time'])) return $this->t('WARP: ещё не проверялся', 'WARP: not checked yet');
+        if (empty($status['time']) || ($status['profile'] ?? '') !== hash('sha256', $uuid)) return $this->t('WARP: ещё не проверялся', 'WARP: not checked yet');
+        if (in_array('unavailable', [$status['https'] ?? '', $status['udp'] ?? ''], true)) {
+            return $this->t('⚪ WARP: проверка недоступна · ', '⚪ WARP: check unavailable · ') . date('d.m H:i:s', (int) $status['time']);
+        }
         $mark = static fn($value) => $value === 'ok' ? '✓' : '✗';
         $ok = ($status['https'] ?? '') === 'ok' && ($status['udp'] ?? '') === 'ok';
         return ($ok ? '🟢' : '🔴') . ' WARP: HTTPS ' . $mark($status['https'] ?? '') . ' · DNS (UDP) ' . $mark($status['udp'] ?? '')
-            . ' · ' . date('d.m H:i', (int) $status['time']) . (time() - (int) $status['time'] > 3 * self::EXIT_CRON_PERIOD ? $this->t(' · проверка устарела', ' · stale check') : '');
+            . ' · ' . date('d.m H:i:s', (int) $status['time']) . (time() - (int) $status['time'] > 3 * self::EXIT_CRON_PERIOD ? $this->t(' · проверка устарела', ' · stale check') : '');
     }
 
-    /** Node traffic in one line: total, then by controller channel. */
+    private function managedNodeBytes(array $pair): string
+    {
+        return '↑' . $this->getBytes($pair['up']) . ' ↓' . $this->getBytes($pair['down']);
+    }
+
+    /** All attached servers, measured on the node after the routing decision. */
+    private function managedNodeTotals(array $status): array
+    {
+        $t = $status['node_traffic'] ?? null;
+        $unknown = [$this->t('Нет данных. Нужны обновлённые код и образы ноды.', 'No data. Updated node code and images are required.')];
+        if (!is_array($t) || !is_int($t['since'] ?? null) || !is_int($t['time'] ?? null) || $t['since'] <= 0 || $t['time'] < $t['since']) return $unknown;
+        foreach (['up', 'down'] as $key) {
+            foreach (['direct', 'warp'] as $mode) {
+                if (!is_int($t[$mode][$key] ?? null) || $t[$mode][$key] < 0) return $unknown;
+            }
+            $total[$key] = $t['direct'][$key] + $t['warp'][$key];
+            if (!is_int($total[$key])) return $unknown;
+        }
+        return [
+            $this->t('Все серверы с ', 'All servers since ') . date('d.m.Y H:i', $t['since']) . ' · ' . $this->managedNodeBytes($total),
+            $this->t('Напрямую ', 'Direct ') . $this->managedNodeBytes($t['direct']),
+            'WARP ' . $this->managedNodeBytes($t['warp']),
+            $this->t('Замер ', 'Sampled ') . date('d.m H:i:s', $t['time']) . (time() - $t['time'] > 180 ? $this->t(' · устарел', ' · stale') : ''),
+        ];
+    }
+
+    /** The controller can only observe the chosen channel, before node policy. */
     private function managedNodeTrafficShort(string $id): string
     {
         try { $t = $this->exitTraffic($id); }
         catch (XrayStatsUnavailable $error) { return $this->t('Недоступен', 'Unavailable'); }
         if (!$t['since']) return $this->t('Ещё не подсчитан (обновляется раз в минуту)', 'Not counted yet (updated once a minute)');
-        $line = $this->t('с ', 'since ') . date('d.m H:i', $t['since']) . ': ↑' . $this->getBytes($t['up']) . ' ↓' . $this->getBytes($t['down']);
-        if (!empty($t['modes']['since'])) {
-            foreach (['node' => $this->t('обычный', 'normal'), 'warp' => 'WARP'] as $mode => $label) {
-                $line .= ' · ' . $label . ' ↑' . $this->getBytes($t['modes'][$mode]['up']) . ' ↓' . $this->getBytes($t['modes'][$mode]['down']);
-            }
+        $line = $this->t('С ', 'Since ') . date('d.m.Y H:i', $t['since']) . ' · ' . $this->managedNodeBytes($t);
+        $since = $t['modes']['since'] ?? 0;
+        if ($since) {
+            if ($since !== $t['since']) $line .= "\n" . $this->t('По каналам с ', 'Channels since ') . date('d.m.Y H:i', $since);
+            $line .= "\n" . $this->t('Основной канал ', 'Main channel ') . $this->managedNodeBytes($t['modes']['node'])
+                . "\n" . $this->t('Канал WARP ', 'WARP channel ') . $this->managedNodeBytes($t['modes']['warp'])
+                . "\n" . $this->t('Нода может направить основной канал в WARP.', 'The node can route the main channel through WARP.');
         }
         return $line;
     }
@@ -142,7 +176,7 @@ trait BotManagedNodeCard
         if (is_array($network) && is_int($network['rx'] ?? null) && is_int($network['tx'] ?? null)) {
             $parts[] = $this->t('сеть с загрузки: ↓', 'network since boot: ↓') . $this->getBytes($network['rx']) . ' ↑' . $this->getBytes($network['tx']);
         }
-        return $parts ? implode(' · ', $parts) : '';
+        return implode("\n", $parts);
     }
 
     private function managedNodeDuration(int $seconds): string
@@ -158,7 +192,7 @@ trait BotManagedNodeCard
     {
         $servers = array_values(array_filter((array) ($host['servers'] ?? []), static fn($s) => is_array($s)
             && filter_var($s['address'] ?? '', FILTER_VALIDATE_IP) && in_array($s['role'] ?? '', ['main', 'vpn'], true)));
-        $lines = [$this->t('Подключённые серверы (соединения при проверке):', 'Connected servers (connections at the check):')];
+        $lines = [];
         $idle = [];
         foreach (array_slice($servers, 0, self::NODE_CARD_SERVERS) as $server) {
             $tcp = $server['tcp'] ?? null; $udp = $server['udp'] ?? null;

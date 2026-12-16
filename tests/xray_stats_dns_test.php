@@ -256,6 +256,8 @@ foreach ([[100, 50], [10, 200], [10, 200]] as [$normal, $warp]) {
     $bot->sshOut = json_encode(['stat' => [
         ['name' => 'outbound>>>vpnbot-exit-aaaaaaaa>>>traffic>>>uplink', 'value' => $normal],
         ['name' => 'outbound>>>vpnbot-exit-warp-aaaaaaaa>>>traffic>>>uplink', 'value' => $warp],
+        ['name' => 'outbound>>>vpnbot-exit-health-aaaaaaaa>>>traffic>>>uplink', 'value' => $warp * 5],
+        ['name' => 'outbound>>>vpnbot-exit-health-direct-aaaaaaaa>>>traffic>>>uplink', 'value' => $normal * 5],
     ]]);
     $bot->xrayStatsUser();
     $bot->statsFake = $bot->statsSaved;

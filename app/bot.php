@@ -8225,6 +8225,11 @@ NFT;
         'retryTelemtApply',
     ];
 
+    // Идемпотентные сверки конфигурации читают весь Xray под общей
+    // блокировкой. Первый проход сразу, затем раз в минуту. Сроки,
+    // лимиты, восстановление служб и защитные проверки идут как прежде.
+    private const CRON_RECONCILE = ['ensureFullDnsServerRoute', 'reconcileManagedUpstreams'];
+
     public int $cronPeriod = 10;
 
     protected function cronContinue(): bool
@@ -8297,6 +8302,7 @@ NFT;
             throw new InvalidArgumentException('cron group');
         }
         $heartbeat = false;
+        $next = [];
         while ($this->cronContinue()) {
             $this->refreshViewSettings();
             if ($group === 'access') {
@@ -8315,8 +8321,10 @@ NFT;
                 if (!$child) error_log('cron: maintenance process not started');
             }
             foreach ($steps as $step) {
+                if (isset($next[$step]) && hrtime(true) < $next[$step]) continue;
                 try {
                     $this->$step();
+                    if (in_array($step, self::CRON_RECONCILE, true)) $next[$step] = hrtime(true) + 60_000_000_000;
                 } catch (\Throwable $e) {
                     error_log("cron[$step]: " . $e->getMessage());
                 }
@@ -8462,33 +8470,29 @@ NFT;
     {
         if (empty($this->time_xray_stats) || time() - $this->time_xray_stats > 60) {
             $this->time_xray_stats = time();
-            try {
-                // Порядок блокировок xray → apply → xray-stats, как у restartXray()
-                // (collectSession): с разделением cron перезапуск ядра из
-                // maintenance иначе свернул бы сессию между чтением API и
-                // записью. Снимок снимаем уже ПОД xray-lock: старый снимок
-                // после свёртки повторно начислял весь трафик прежней сессии.
-                // apply-lock также защищает от старых обработчиков меню,
-                // которые вызывают restartXray без внешнего xray-lock.
-                $this->withLock('xray', fn() => $this->withXrayApplyLock(function () {
-                    $counters = $this->xrayStatCounters();
-                    // Отказ API не обнуляет последний успешный снимок.
-                    if ($counters !== null) {
-                        $this->withXrayStatsLock(fn() => $this->xrayStatsApply($counters));
-                    }
-                }), 30);
-            } catch (\Throwable $th) {
-            }
+            $this->refreshXrayCounters(30);
         }
     }
 
-    private function xrayStatsApply(array $counters): void
+    // Menu and cron share the same order as restartXray. Reading the API
+    // before taking both locks would race the folding of the previous session.
+    protected function refreshXrayCounters(int $wait): bool
+    {
+        try {
+            return (bool) $this->withLock('xray', fn() => $this->withXrayApplyLock(function () {
+                $counters = $this->xrayStatCounters();
+                return $counters !== null && $this->withXrayStatsLock(fn() => $this->xrayStatsApply($counters));
+            }), $wait, false);
+        } catch (Throwable $error) { return false; }
+    }
+
+    private function xrayStatsApply(array $counters): bool
     {
         $x = $this->getXray();
         // Конфиг нечитаем — снимок отложим до следующего тика: без
         // списка клиентов users[] пришлось бы затирать пустым.
         if (!is_array($x)) {
-            return;
+            return false;
         }
         $p = $this->getXrayStats();
         // Тег пользовательского inbound берём из конфига: он не обязан
@@ -8614,7 +8618,7 @@ NFT;
             }
             $p['users'] = $tmp;
         }
-        $this->setXrayStats($p);
+        return $this->setXrayStats($p) !== false;
     }
 
     public function autoAnalyzeLogs()
@@ -22624,14 +22628,14 @@ DNS-over-HTTPS with IP:
 
     // Статусы для главного меню из кэша (/logs общий у php- и service-
     // контейнеров; cron держит кэш тёплым). Возвращает ['ts' => …, 'st' => …].
-    // 90с = три пропущенных cron-цикла: считаем кэш мёртвым (cron лежит?)
+    // 150с = два пропущенных обновления кэша с запасом: считаем кэш мёртвым (cron лежит?)
     // и пробуем живьём, как раньше.
     public function serviceStatuses($force = false)
     {
         $f = $this->logDirectory() . '/menu_status.json';
         if (!$force && is_file($f)) {
             $c = json_decode((string) file_get_contents($f), true);
-            if (!empty($c['ts']) && time() - $c['ts'] < 90 && is_array($c['st'] ?? null) && $c['st']) {
+            if (is_int($c['ts'] ?? null) && $c['ts'] <= time() && time() - $c['ts'] < 150 && is_array($c['st'] ?? null) && $c['st']) {
                 $c['st']['cron'] = $this->cronStatus();
                 return $c;
             }
@@ -22641,13 +22645,13 @@ DNS-over-HTTPS with IP:
         return $r;
     }
 
-    // Шаг cron() (service-контейнер): обновляем кэш каждые ~30с, чтобы рендер
+    // Шаг cron() (service-контейнер): обновляем кэш каждые ~60с, чтобы рендер
     // главного меню никогда не ходил по ssh сам.
     public function refreshMenuStatusCache()
     {
         $f = $this->logDirectory() . '/menu_status.json';
         $c = is_file($f) ? json_decode((string) file_get_contents($f), true) : [];
-        if (empty($c['ts']) || time() - $c['ts'] >= 30) {
+        if (!is_int($c['ts'] ?? null) || $c['ts'] > time() || time() - $c['ts'] >= 60 || !is_array($c['st'] ?? null) || !$c['st']) {
             $this->serviceStatuses(true);
         }
     }

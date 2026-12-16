@@ -20,6 +20,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import node_config as config
 import node_policy
+import node_counters
 import node_warp
 import node_state as state
 from node_runtime import Runtime, command
@@ -516,7 +517,7 @@ class Manager:
                 self.recover()
             else:
                 generation = self.store.current()
-                value = self.store.load(generation)
+                value = self.store.load(generation, observe=True)
                 if self.runtime.running(value):
                     # Reuse the validated immutable generation only inside this locked pass.
                     snapshot = (generation, value)
@@ -541,6 +542,14 @@ class Manager:
                 raise
         if failure is not None:
             raise failure
+        # A successful status RPC already sampled both cores. Keep the fast
+        # guard check independent and always checkpoint before a planned restart.
+        try:
+            last = self.store.read(node_counters.TRAFFIC_FILE)
+            if snapshot and isinstance(last, dict) and type(last.get('time')) is int and 0 <= time.time() - last['time'] < 40:
+                return
+        except (ValueError, OSError):
+            pass
         self.checkpoint_peer_usage(snapshot)
 
     def rpc(self, request):
@@ -557,7 +566,7 @@ class Manager:
             import node_upgrade
             # One validated snapshot for the card, image provenance and counters.
             generation = self.store.current()
-            value = self.store.load(generation)
+            value = self.store.load(generation, observe=True)
             status = self.runtime.status(value)
             status['renewal_failed'] = self.store.read('renewal-failed.json') == generation
             # 'upgrade': this node accepts the full code and image update.
@@ -572,6 +581,8 @@ class Manager:
                 status['peer_counter_support'] = True
                 try:
                     status['peer_counters'] = self.runtime.peer_counters(snapshot=(generation, value))
+                    if getattr(self.runtime, 'node_traffic', None):
+                        status['node_traffic'] = self.runtime.node_traffic
                 except (ValueError, RuntimeError, OSError, TimeoutError, subprocess.SubprocessError):
                     pass  # Old core configuration, unavailable counters or a pending generation.
             return status | {'code': code, 'host': host, 'warp_egress': True, 'shared_routes': True, 'controller_ip_guard': True,
@@ -663,7 +674,7 @@ def main():
         fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if mode in ('worker', 'boot') else fcntl.LOCK_NB))
         state.trusted(DEPLOYMENT)
         with DEPLOYMENT.open('rb') as stream:
-            host = config.deployment(state.decode(stream.read(state.MAX_DEPLOYMENT_BYTES+1), state.MAX_DEPLOYMENT_BYTES))
+            host = state.decode(stream.read(state.MAX_DEPLOYMENT_BYTES+1), state.MAX_DEPLOYMENT_BYTES)  # Runtime validates it.
         manager = Manager(store, Runtime(store, host))
         if mode == 'rpc':
             result = manager.rpc(request)
@@ -684,6 +695,7 @@ def main():
         elif mode == 'watch':
             manager.watch()
         elif mode == 'stop':
+            manager.checkpoint_peer_usage()
             manager.runtime.stop()
         elif mode == 'renew':
             manager.renew_automatically()

@@ -681,11 +681,11 @@ trait BotExitNodes
                     if (($node['managed_profile']['channel'] ?? '') === 'amnezia') {
                         ManagedNodeProfile::setEndpoint($warp, '127.0.0.1', 10920 + $index - 1);
                     }
-                    $probeTag = $warpTag = self::EXIT_TAG . 'warp-' . $id;
+                    $warpTag = self::EXIT_TAG . 'warp-' . $id;
+                    $probeTag = self::EXIT_TAG . 'health-' . $id;
+                    $diagnostic = null;
                     if (isset($node['managed_profile']['warp_probe_uuid'])) {
                         $diagnostic = ManagedNodeProfile::warpOutbound($warp, $node['managed_profile']['warp_probe_uuid']);
-                        $probeTag = self::EXIT_TAG . 'health-' . $id;
-                        $c['outbounds'][] = $diagnostic + ['tag' => $probeTag];
                     }
                     if ($delegate) {
                         $secured = self::exitPolicyOutbound($outbound, 'controller', 'warp', $policy);
@@ -694,6 +694,7 @@ trait BotExitNodes
                         }
                         $c['outbounds'][] = $secured + ['tag' => $warpTag];
                     } else $c['outbounds'][] = $warp + ['tag' => $warpTag];
+                    $c['outbounds'][] = ($diagnostic ?? ($delegate ? $secured : $warp)) + ['tag' => $probeTag];
                     $c['inbounds'][] = ['tag' => $warpTag, 'listen' => '127.0.0.1', 'port' => $port + self::EXIT_MAX,
                         'protocol' => 'trojan', 'settings' => ['clients' => [[
                             'password' => self::exitWarpProbePassword($id, $node['managed_profile']['warp_uuid']),
@@ -727,14 +728,23 @@ trait BotExitNodes
             $tag = self::EXIT_TAG . $id;
             $ipv6 = $ipv6 || $node['kind'] === 'ipv6';
             $probeTarget = $tag;
+            if (!$broken && ($delegate || isset($node['managed_profile']['probe_uuid'])) && in_array($outbound['protocol'], ['vless', 'trojan'], true)) {
+                $probeTarget = self::EXIT_TAG . 'health-direct-' . $id;
+                try {
+                    $diagnostic = isset($node['managed_profile']['probe_uuid'])
+                        ? ManagedNodeProfile::warpOutbound($outbound, $node['managed_profile']['probe_uuid']) : $outbound;
+                    $c['outbounds'][] = $diagnostic + ['tag' => $probeTarget];
+                } catch (InvalidArgumentException $e) {
+                    $probeTarget = 'block';
+                    $this->ensureBlockOutbound($c);
+                }
+            }
             if ($closed($id)) {
                 // The probe still shows whether the node itself answers; its users are blocked.
                 $probeTarget = self::EXIT_TAG . 'health-direct-' . $id;
                 $c['outbounds'][] = $outbound + ['tag' => $probeTarget];
                 $outbound = ['protocol' => 'blackhole'];
             } elseif ($delegate) {
-                $probeTarget = self::EXIT_TAG . 'health-direct-' . $id;
-                $c['outbounds'][] = $outbound + ['tag' => $probeTarget];
                 if (in_array($outbound['protocol'], ['trojan', 'vless'], true)) {
                     $healthTag = self::EXIT_TAG . 'health-check-' . $id;
                     $c['outbounds'][] = self::exitPolicyOutbound($outbound, 'controller', 'health', $policy) + ['tag' => $healthTag];
@@ -1165,6 +1175,11 @@ trait BotExitNodes
                 $all[$id] = ['warp_health' => $health] + $prior;
             } else {
                 if ($status['time'] < ($prior['time'] ?? 0)) return true;
+                if (!empty($status['manual'])) {
+                    // A scheduled sample can finish while the button waits for SSH.
+                    $status['hist'] = $prior['hist'] ?? [];
+                    unset($status['manual']);
+                }
                 if (isset($prior['monitor'])) $status['monitor'] = $prior['monitor'];
                 if (isset($prior['warp_health'])) $status['warp_health'] = $prior['warp_health'];
                 $status['ok_at'] = !empty($status['ok']) ? $status['time'] : ($prior['ok_at'] ?? 0);
@@ -1217,11 +1232,41 @@ trait BotExitNodes
         $started = time();
         $answer = $this->sshInputCommand("python3 /node_warp_probe.py $port --details",
             self::exitWarpProbePassword($id, $uuid) . "\n", 'xr');
+        return $this->recordWarpProbe($id, $uuid, $started, $answer);
+    }
+
+    private function recordWarpProbe(string $id, string $uuid, int $started, string $answer): bool
+    {
         $code = '(ok|invalid|timeout|tls|failed)';
         $measured = !$this->sshFailed && preg_match("~^https=$code udp=$code$~D", trim($answer), $m);
         $health = ['time' => $started, 'profile' => hash('sha256', $uuid), 'https' => $measured ? $m[1] : 'unavailable', 'udp' => $measured ? $m[2] : 'unavailable'];
         $this->exitStatusWrite($id, ['warp_health' => $health]);
         return $health['https'] === 'ok' && $health['udp'] === 'ok';
+    }
+
+    /** Manual refresh has no YouTube download, standby vote or uptime sample. */
+    protected function exitCardProbes(string $id): bool
+    {
+        $node = $this->exitNodes()[$id] ?? null;
+        $port = $this->exitProbePort($id);
+        if (!$port || empty($node['enabled'])) return false;
+        $uuid = $node['managed_profile']['warp_uuid'] ?? '';
+        $cmd = $this->exitProbeCommand($node, $port, false, $id);
+        $started = time();
+        $warp = true;
+        if ($uuid !== '') {
+            // One bounded SSH call. Only the WARP helper receives the password on stdin.
+            $cmd = "( $cmd ) </dev/null & p=\$!; "
+                . 'w=$(timeout 22 python3 /node_warp_probe.py ' . ($port + self::EXIT_MAX) . ' --details) || w=; '
+                . 'wait "$p"; printf "\\nwarp:%s\\n" "$w"';
+            $out = $this->sshInputCommand($cmd, self::exitWarpProbePassword($id, $uuid) . "\n", 'xr');
+            preg_match('~^warp:(.+)$~m', $out, $m);
+            $warp = $this->recordWarpProbe($id, $uuid, $started, $m[1] ?? '');
+        } else {
+            $out = (string) $this->ssh($cmd, 'xr');
+        }
+        $result = $this->exitProbeResult($id, $node, false, $out, $this->sshFailed, false);
+        return $result['ok'] && $warp;
     }
 
     private function exitWarpHealthLine(string $id): string
@@ -1298,7 +1343,7 @@ AWK;
         return $cmd . 'true';
     }
 
-    private function exitProbeResult(string $id, array $node, bool $full, string $out, bool $failed): array
+    private function exitProbeResult(string $id, array $node, bool $full, string $out, bool $failed, bool $history = true): array
     {
         $status = ['time' => time(), 'ok' => false];
         if (($node['kind'] ?? '') === 'group' && ($node['choice'] ?? '') === 'direct') $status['group_direct'] = true;
@@ -1349,7 +1394,8 @@ AWK;
         // Время полной проверки: cron делает её раз в сутки (сигнал о смене
         // страны YouTube), отказ YouTube тоже считается попыткой.
         $status['full_time'] = $full ? $status['time'] : (int) ($previous['full_time'] ?? 0);
-        $status['hist'] = self::exitProbeInconclusive($status) ? ($previous['hist'] ?? []) : self::exitHistoryAdd($previous['hist'] ?? [], $status['time'], $status['ok']);
+        if (!$history) $status['manual'] = true;
+        $status['hist'] = !$history || self::exitProbeInconclusive($status) ? ($previous['hist'] ?? []) : self::exitHistoryAdd($previous['hist'] ?? [], $status['time'], $status['ok']);
         $this->exitStatusWrite($id, $status);
         return $status + array_intersect_key($previous, ['monitor' => true]);
     }
@@ -1500,7 +1546,7 @@ AWK;
         return $line;
     }
 
-    public function exitStatusLine(string $id, array $node): string
+    public function exitStatusLine(string $id, array $node, bool $card = false): string
     {
         if (empty($node['enabled'])) return $this->t('⏸ выключен', '⏸ disabled');
         $s = $this->exitStatus()[$id] ?? [];
@@ -1510,11 +1556,15 @@ AWK;
         // устарела (новые ключи, другой транспорт) или узел ограничивает адрес
         // этого сервера своим межсетевым экраном.
         if (empty($s['ok']) && ($s['tcp'] ?? null) === 1) $line .= $this->t(' (TCP до узла есть: проверьте ссылку, список my_server и режим выхода профиля на узле)', ' (TCP to the node works: check the link, the my_server list and the profile egress mode on the node)');
-        if (self::serviceCountryCode((string) ($s['loc'] ?? ''))) $line .= $this->t(' · выход по Cloudflare ', ' · exit according to Cloudflare ') . self::esc($s['loc']);
-        $line .= $this->exitYouTubeStatus($s);
-        if (!empty($s['ip'])) $line .= ' · ' . self::esc($s['ip']);
         $time = (int) ($s['time'] ?? 0);
-        return $line . ($time ? ' · ' . date('d.m H:i', $time) : '')
+        if ($card && $time) $line .= ' · ' . date('d.m H:i:s', $time);
+        $details = [];
+        if (self::serviceCountryCode((string) ($s['loc'] ?? ''))) $details[] = $this->t('выход по Cloudflare ', 'exit according to Cloudflare ') . self::esc($s['loc']);
+        if (!empty($s['ip'])) $details[] = self::esc($s['ip']);
+        if ($details) $line .= ($card ? "\n" : ' · ') . implode(' · ', $details);
+        $youtube = $this->exitYouTubeStatus($s);
+        if ($youtube !== '') $line .= $card ? "\n" . preg_replace('~^ · ~', '', $youtube) : $youtube;
+        return $line . (!$card && $time ? ' · ' . date('d.m H:i', $time) : '')
             . ($time && time() - $time > 3 * self::EXIT_CRON_PERIOD ? $this->t(' · ⚠️ проверка устарела', ' · ⚠️ stale check') : '');
     }
 

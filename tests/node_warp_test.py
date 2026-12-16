@@ -87,6 +87,51 @@ class NodeWarp(unittest.TestCase):
             with self.assertRaises(ValueError):
                 node_warp.wireguard(text)
 
+    def test_warp_address_and_atomic_repair(self):
+        for invalid in ('0.0.0.0/0', '127.0.0.1/32', '224.0.0.1/32', '169.254.1.2/32', '172.16.0.2/0'):
+            with self.assertRaises(ValueError):
+                node_warp.wireguard(profile().replace('172.16.0.2/32', invalid))
+        with tempfile.TemporaryDirectory() as temp, unittest.mock.patch.object(node_warp, 'bootstrap_wireguard'):
+            root = Path(temp)
+            directory = node_warp.account_directory(root)
+            saved = directory/'wgcf-profile.conf'
+            broken = profile().replace('172.16.0.2/32', '127.0.0.1/32')
+            saved.write_text(broken)
+            calls = []
+            def generate(args, **kwargs):
+                self.assertNotIn('register', args[-1])
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 0, candidate.encode(), b'')
+            candidate = profile()
+            with self.assertRaises(ValueError):
+                node_warp.outbound('wireguard', 'image', root, generate)
+            self.assertFalse(calls)
+            (directory/'wgcf-account.toml').write_text('synthetic')
+            candidate = profile().replace(base64.b64encode(bytes(range(32))).decode(), base64.b64encode(bytes(32)).decode())
+            with self.assertRaises(ValueError):
+                node_warp.outbound('wireguard', 'image', root, generate)
+            self.assertEqual(saved.read_text(), broken)
+            candidate = profile()
+            node_warp.outbound('wireguard', 'image', root, generate)
+            self.assertEqual(saved.read_text(), profile())
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+            node_warp.outbound('wireguard', 'image', root, generate)
+            self.assertEqual(len(calls), 2)
+            different = profile().replace('172.16.0.2/32', '172.16.0.3/32').replace('Endpoint', 'OldEndpoint')
+            saved.write_text(different)
+            with self.assertRaises(ValueError):
+                node_warp.outbound('wireguard', 'image', root, generate)
+            self.assertEqual(saved.read_text(), different)
+            incomplete = profile().replace('PrivateKey', 'OldPrivateKey')
+            saved.write_text(incomplete)
+            with self.assertRaises(ValueError):
+                node_warp.outbound('wireguard', 'image', root, generate)
+            self.assertEqual(saved.read_text(), incomplete)
+            saved.unlink()
+            saved.symlink_to(directory/'wgcf-account.toml')
+            with self.assertRaises(ValueError):
+                node_warp.outbound('wireguard', 'image', root, generate)
+
     def test_official_ports_and_masque_transport(self):
         self.assertEqual(node.settings(OPTIONS4 | {'warp_port': 500})['warp_port'], 500)
         masque = OPTIONS4 | {'warp_mode': 'masque'}

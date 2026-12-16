@@ -72,6 +72,32 @@ class WatchGuard(unittest.TestCase):
             self.watch(runtime)
             self.assertEqual((load.call_count, guard.call_count, sample.call_count), (2, 2, 2))
 
+    def test_recent_counter_poll_never_skips_guard_and_expires(self):
+        runtime = Backend(loaded=False)
+        with patch.object(runtime, 'peer_counters', create=True) as poll, patch('node_manager.time.time', return_value=100):
+            for last in [97, 61, 60, 101]:
+                state.atomic(self.store.root/'node-traffic.json', state.encode({'time': last}))
+                self.watch(runtime)
+            self.assertEqual(poll.call_count, 2)
+            self.assertEqual(runtime.reloaded, 1)
+
+    def test_large_policy_memo_is_observation_only_and_content_bound(self):
+        value = self.store.load()
+        value['options']['policy'] = {'routes': {'block': {'ip': ['11.77.0.1/32'] * 6000}}}
+        gen = self.store.create(value)
+        self.store.activate(gen)
+        with patch('node_policy.validate', wraps=manager.node_policy.validate) as validate:
+            for _ in range(3):
+                self.assertEqual(value, self.store.load(gen, observe=True))
+            self.assertEqual(validate.call_count, 1)
+            self.store.load(gen)
+            self.assertEqual(validate.call_count, 2)
+            path = self.store.path(gen)/'snapshot.json'
+            state.atomic(path, path.read_bytes().replace(b'11.77.0.1/32', b'11.77.0.1/99', 1))
+            with self.assertRaises(ValueError):
+                self.store.load(gen, observe=True)
+            self.assertEqual(validate.call_count, 3)
+
     def test_changed_generation_is_revalidated_before_accounting(self):
         runtime = Runtime(self.store, HOST)
         other = self.store.create(VALUE)

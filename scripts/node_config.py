@@ -29,14 +29,17 @@ PRIVATE6 = ['::/96', '::ffff:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48',
             '3fff::/20', 'fc00::/7', 'fe80::/10', 'ff00::/8']
 
 
+_RESERVED = {4: tuple(map(ipaddress.ip_network, PRIVATE4)), 6: tuple(map(ipaddress.ip_network, PRIVATE6))}
+
+
 def public_ip(value, family=None):
     if not isinstance(value, str) or '%' in value:
         raise ValueError('invalid public address')
     address = ipaddress.ip_address(value)
-    reserved = PRIVATE4 if address.version == 4 else PRIVATE6
+    reserved = _RESERVED[address.version]
     if (family and address.version != family) or not address.is_global or address.is_multicast \
             or address.version == 6 and address not in ipaddress.ip_network('2000::/3') \
-            or any(address in ipaddress.ip_network(net) for net in reserved):
+            or any(address in net for net in reserved):
         raise ValueError('a public unicast address is required')
     return str(address)
 
@@ -165,8 +168,7 @@ def deployment(value):
         if not isinstance(network, str):
             raise ValueError('invalid SSH network')
         subnet = ipaddress.ip_network(network, strict=True)
-        if subnet.prefixlen == 0 or any(subnet.overlaps(ipaddress.ip_network(denied))
-                                        for denied in (PRIVATE4 if subnet.version == 4 else PRIVATE6)):
+        if subnet.prefixlen == 0 or any(subnet.overlaps(denied) for denied in _RESERVED[subnet.version]):
             raise ValueError('SSH networks must contain only public unicast addresses')
         result['ssh_networks'].append(str(subnet))
     return result
@@ -440,8 +442,11 @@ def export_profile(options, host, keys, peer=None):
               'subscription': base64.b64encode((link + '\n').encode()).decode()}
     channel = peer.get('channel', 'vless') if peer else ('wireguard' if options.get('wireguard', {}).get('active') else 'amnezia' if options.get('amnezia', {}).get('active') else 'vless')
     entry = external_peers(keys, [peer], channel)[0] if peer and channel != 'vless' else None
-    if peer is None and options.get('warp_mode', 'off') != 'off':
-        result['warp_uuid'] = keys['warp_uuid']
+    if peer is None and channel != 'wireguard':
+        result['probe_uuid'] = node_policy.relay_login(keys['uuid'], 'probe', 'controller')
+        if options.get('warp_mode', 'off') != 'off':
+            result['warp_uuid'] = keys['warp_uuid']
+            result['warp_probe_uuid'] = node_policy.relay_login(keys['warp_uuid'], 'probe', 'vpnbot/warp')
     if channel == 'wireguard':
         if not options.get('wireguard', {}).get('enabled'): raise ValueError('WireGuard channel disabled')
         result['channel'] = 'wireguard'

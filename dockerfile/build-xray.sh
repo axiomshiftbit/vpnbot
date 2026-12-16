@@ -34,6 +34,7 @@ if [ "$repo" = XTLS/Xray-core ] && [ -f "$patch" ]; then
         echo "Ядро $repo/$version: common/buf/writer.go изменился, перенос #6723 не нужен или требует проверки" >&2
     fi
 fi
+if [ -f /build-tools/node-payload.sh ]; then sh /build-tools/node-payload.sh; fi
 sh /build-tools/go-security.sh
 # Два теста splithttp форка сравнивают скорость своего управления потоком
 # HTTP/2 с обычным (не ниже 85 %); автор сам помечает их timing-sensitive. На

@@ -39,7 +39,7 @@ class NodeHotApply(unittest.TestCase):
         self.calls = []
         self.version = b'26.11.9'
         self.count = 1
-        self.rules = ['peer-stats', 'block']
+        self.rules = ['peer-stats', 'block', 'probe-direct', 'block']
         for name, value in [('routed_host', HOST), ('firewall_intact', True), ('container', self.info)]:
             obj = patch.object(self.runtime, name, return_value=value)
             obj.start()

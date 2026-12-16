@@ -73,12 +73,13 @@ plugin_children() {
 }
 
 append_sockets() {
-    for fd in /proc/"$1"/fd/*; do
-        # Обычные файлы, каналы и журналы не могут владеть портом.
-        [ -S "$fd" ] || continue
-        target=$(readlink "$fd" 2>/dev/null) || continue
-        case "$target" in socket:\[*\]) inode=${target#socket:[}; inode=${inode%]}; inodes="$inodes$inode ";; esac
-    done
+    # Один stat на группу дескрипторов. Даже при тысячах соединений
+    # в awk попадают только inode сокетов ядра (%f = S_IFSOCK | mode).
+    # Закрывшийся между find и stat сокет не подтверждает готовность.
+    sockets=$(find "/proc/$1/fd" -mindepth 1 -maxdepth 1 -exec stat -Lc '%f %i' {} + 2>/dev/null |
+        awk '$1 ~ /^c...$/ && $2 ~ /^[0-9]+$/ {print $2}')
+    inodes="$inodes
+$sockets"
 }
 
 ready() {
@@ -111,14 +112,15 @@ EOF
         [ ! -r "$table" ] || set -- "$@" "$table"
     done
     [ "$#" -gt 0 ] || return 1
-    awk -v inodes="$inodes" 'NR==FNR {
+    printf '%s\n' "$inodes" | awk 'FILENAME=="-" {if (NF) owned[$1]=1; next}
+        FILENAME==ARGV[2] {
             split($0,parts,":"); required[parts[1] ":" sprintf("%04X",parts[2]+0)]=1; next
         }
-        FNR>1 && index(inodes," "$10" ") &&
+        FNR>1 && ($10 in owned) &&
         ($4=="0A" || (FILENAME ~ /udp/ && $4=="07")) {
             split($2,address,":"); found[(FILENAME ~ /udp/?"udp:":"tcp:") address[2]]=1
         }
-        END {for (key in required) if (!found[key]) exit 1}' "$DIR/ports" "$@" 2>/dev/null || return 1
+        END {for (key in required) if (!found[key]) exit 1}' - "$DIR/ports" "$@" 2>/dev/null || return 1
     alive
 }
 
@@ -253,9 +255,9 @@ if [ "$ACTION" = supervise ]; then
             DIR=$BASE/$member
             if [ $((tick % READY_EVERY)) -ne 0 ] && [ ! -L "$DIR" ] \
                 && [ -f "$DIR/desired" ] && [ ! -L "$DIR/desired" ] \
-                && read -r desired < "$DIR/desired" && [ "$desired" = on ] \
-                && [ -f "$DIR/pid" ] && [ ! -L "$DIR/pid" ] && alive; then
-                continue
+                && read -r desired < "$DIR/desired"; then
+                if [ "$desired" = off ] && [ ! -e "$DIR/pid" ] && [ ! -L "$DIR/pid" ]; then continue; fi
+                if [ "$desired" = on ] && [ -f "$DIR/pid" ] && [ ! -L "$DIR/pid" ] && alive; then continue; fi
             fi
             if select_service "$member" && lock_service; then
                 read -r desired < "$DIR/desired" || desired=off

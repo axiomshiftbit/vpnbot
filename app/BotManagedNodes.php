@@ -291,6 +291,12 @@ trait BotManagedNodes
             && !$this->xrayCoreSupportsNoiseExp($this->xrayCoreSelection($pac))) return 'exit stale';
         if (!empty($parsed['managed_outbound']['smux']['brutal-opts']['enabled'])
             && $this->managedNodeBrutalBlocked($this->managedNodes()[$id] ?? [], true)) return 'exit stale';
+        if (isset($profile['probe_uuid'])) {
+            $probe = ManagedNodeProfile::warpOutbound($parsed['managed_outbound'], $profile['probe_uuid']);
+            foreach (['warp_uuid', 'warp_probe_uuid'] as $field) {
+                if (isset($profile[$field])) ManagedNodeProfile::warpOutbound($probe, $profile[$field]);
+            }
+        }
         if (array_key_exists('warp_uuid', $profile)) {
             $warp = ManagedNodeProfile::warpOutbound($parsed['managed_outbound'], $profile['warp_uuid']);
             if (isset($profile['warp_probe_uuid'])) {
@@ -671,10 +677,9 @@ trait BotManagedNodes
         });
     }
 
-    /** Short dates: time alone today, day and time otherwise. */
     private static function managedNodeTime(int $time, bool $seconds = false): string
     {
-        return date(date('Y-m-d', $time) === date('Y-m-d') ? ($seconds ? 'H:i:s' : 'H:i') : 'd.m.Y H:i', $time);
+        return $time > 0 ? date($seconds ? 'd.m.Y H:i:s T' : 'd.m.Y H:i', $time) : '—';
     }
 
     /** What the node or the traffic check refused, and what to do about it. */
@@ -893,8 +898,12 @@ trait BotManagedNodes
             // Read top-down: state, what needs attention, then details grouped by subject.
             $text[] = $this->t('Состояние: ', 'State: ') . ($failed ? $this->t('🔴 не отвечает или остановлена', '🔴 unavailable or stopped')
                 : ($fresh ? $this->t('🟢 работает', '🟢 running') : $this->t('⚪ проверка устарела', '⚪ stale check')))
-                . ' · ' . (!empty($node['status_attempt']) ? $this->t('проверено ', 'checked ') . self::managedNodeTime((int) $node['status_attempt'], true)
-                    : $this->t('проверка ожидается', 'check pending')) . $this->t(' (каждую минуту)', ' (every minute)');
+                . "\n" . $this->t('Данные на ', 'Data as of ') . self::managedNodeTime((int) ($node['checked'] ?? 0), true)
+                . $this->t(' · раз в минуту', ' · every minute');
+            if (!empty($node['status_error'])) {
+                $text[] = $this->t('⚠️ Не удалось обновить состояние ', '⚠️ Status check failed ')
+                    . self::managedNodeTime((int) ($node['status_attempt'] ?? 0), true);
+            }
             $alerts = [];
             if (empty($this->exitNodes()[$id]['enabled'])) $alerts[] = $this->managedNodeDisabledNotice();
             if ($node['job']) $alerts[] = $this->managedNodeOperationLabel($node['job']) . ': ' . $this->t('⏳ выполняется изменение. Подтверждение — после проверки трафика; при отказе нода откатится автоматически.',
@@ -934,9 +943,13 @@ trait BotManagedNodes
                 $service[] = $this->t('✅ Последнее подтверждённое изменение: ', '✅ Last confirmed change: ') . self::esc($this->managedNodeOperationLabel($node['last_operation']))
                     . ' · ' . self::managedNodeTime((int) ($node['last_operation']['time'] ?? 0));
             }
-            foreach ([[$this->t('Подключение', 'Connection'), $link], [$this->t('Проверка трафика', 'Traffic check'), $sections['check']],
-                    [$this->t('Трафик', 'Traffic'), $sections['traffic']], [$this->t('Пользователи', 'Users'), $sections['users']],
-                    [$this->t('Сервер ноды', 'Node server'), $sections['server']], [$this->t('Служебное', 'Service'), $service]] as [$title, $lines]) {
+            foreach ([[$this->t('Подключение', 'Connection'), $link], [$this->t('Диагностика', 'Diagnostics'), $sections['check']],
+                    [$this->t('Общий трафик ноды', 'Total node traffic'), $sections['total']],
+                    [$this->t('Трафик этого бота', 'This bot’s traffic'), $sections['traffic']],
+                    [$this->t('Пользователи', 'Users'), $sections['users']],
+                    [$this->t('Ресурсы сервера', 'Server resources'), $sections['server']],
+                    [$this->t('Подключённые серверы', 'Connected servers'), $sections['servers']],
+                    [$this->t('Система', 'System'), $service]] as [$title, $lines]) {
                 $lines = array_values(array_filter($lines, static fn($line) => $line !== ''));
                 if ($lines) $text[] = '<b>' . $title . '</b>' . "\n" . implode("\n", $lines);
             }
@@ -962,7 +975,23 @@ trait BotManagedNodes
         $data[] = $this->menuHelpButton('managednodes', $id);
         $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/nodes']];
         if ($notice !== '') $text[] = self::esc($notice);
-        $this->update($this->input['chat'], $this->input['message_id'], implode("\n\n", $text), $data);
+        $message = implode("\n\n", $text);
+        // Count supplementary characters as two units. Keep the headings
+        // and the refresh result even when many long IPv6 sources are listed.
+        $size = static fn($part) => intdiv(strlen(mb_convert_encoding($part, 'UTF-16LE', 'UTF-8')), 2);
+        if ($size($message) > 4020) {
+            $plain = array_map(static fn($part) => html_entity_decode(strip_tags($part), ENT_QUOTES | ENT_HTML5, 'UTF-8'), $text);
+            while ($size(implode("\n\n", $plain)) > 4020) {
+                $lengths = array_map($size, $plain);
+                $key = array_search(max($lengths), $lengths, true);
+                $part = $plain[$key];
+                $cut = max(1, mb_strlen($part) - 100);
+                $line = mb_strrpos(mb_substr($part, 0, $cut), "\n");
+                $plain[$key] = mb_substr($part, 0, $line && $line > $cut / 2 ? $line : $cut) . '…';
+            }
+            $message = self::esc(implode("\n\n", $plain));
+        }
+        $this->update($this->input['chat'], $this->input['message_id'], $message, $data);
     }
 
     public function managedNodeConnectPrompt(string $id): void
@@ -1133,11 +1162,29 @@ trait BotManagedNodes
 
     public function managedNodeRefresh(string $id): void
     {
-        try {
-            $this->managedNodePoll($id);
-            $this->managedNodeCheckStatus($id);
-            $this->managedNodeMenu($id);
-        } catch (Throwable $error) { $this->managedNodeMenu($id, $this->t('SSH недоступен или нода занята. Состояние пока не обновлено.', 'SSH unavailable or node busy. Status has not been refreshed.')); }
+        if (empty($this->managedNodes()[$id]['connected'])) { $this->managedNodeMenu($id); return; }
+        $notice = $this->withLock('node-refresh-' . $id, function () use ($id) {
+            $issues = [];
+            try {
+                $this->managedNodePoll($id);
+                $this->managedNodeCheckStatus($id);
+            } catch (Throwable $error) { $issues[] = $this->t('состояние ноды', 'node status'); }
+            $node = $this->managedNodes()[$id] ?? [];
+            if (!empty($node['job']) || !empty($node['status']['pending'])) {
+                return $this->t('Изменение ещё не подтверждено. Пробы отложены.', 'Change not confirmed yet. Probes deferred.');
+            }
+            if (!$issues && empty($node['status']['node_traffic'])) $issues[] = $this->t('общий трафик ноды', 'total node traffic');
+            if (!empty($this->exitNodes()[$id]['enabled'])) {
+                try { $ok = $this->exitCardProbes($id); }
+                catch (Throwable $error) { $ok = false; }
+                if (!$ok) $issues[] = $this->t('проверка соединения', 'connection check');
+                if (!$this->refreshXrayCounters(1)) $issues[] = $this->t('счётчики бота', 'bot counters');
+            }
+            $at = self::managedNodeTime(time(), true);
+            return $issues ? '⚠️ ' . $at . $this->t(' · сбой проверки — ', ' · check failed — ') . implode(', ', $issues)
+                : $this->t('✅ Обновлено ', '✅ Refreshed ') . $at;
+        }, 1, $this->t('Обновление уже выполняется.', 'Refresh in progress.'));
+        $this->managedNodeMenu($id, $notice);
     }
 
     private function managedNodeOperationLabel(array $operation): string

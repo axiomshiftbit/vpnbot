@@ -338,6 +338,26 @@ foreach ([false,true] as $full) {
     $before = $c; $bot->ensureExitNodes($c, $p);
     $check($before === $c, 'idempotent node routes');
 }
+$diagnostic = $p;
+$diagnostic['exits'][$id]['managed_profile']['probe_uuid'] = $probeId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+$diagnostic['exits'][$id]['managed_profile']['warp_probe_uuid'] = $probeWarp = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+$c = $seed;
+$bot->ensureExitNodes($c, $diagnostic);
+$byTag = array_column($c['outbounds'], null, 'tag');
+$rules = array_column($c['routing']['rules'], null, 'ruleTag');
+foreach (['probe'=>$probeId, 'warp-trace'=>$probeWarp, 'warp-dns'=>$probeWarp] as $suffix=>$expected) {
+    $target = $rules[Bot::EXIT_RULE.$id.':'.$suffix]['outboundTag'];
+    $check(str_starts_with($target, Bot::EXIT_TAG.'health-') && ManagedNodeProfile::credential($byTag[$target]) === $expected,
+        'diagnostic stream has separate credentials and accounting: '.$suffix);
+}
+$check(ManagedNodeProfile::credential($byTag[$wt]) === $wid && ManagedNodeProfile::credential($byTag[Bot::EXIT_TAG.$id]) === $uuid,
+    'diagnostic streams do not replace main or WARP user routes');
+$diagnostic['exits'][$id]['managed_profile']['probe_uuid'] = 'bad';
+$c = $seed;
+$bot->ensureExitNodes($c, $diagnostic);
+$rules = array_column($c['routing']['rules'], null, 'ruleTag');
+$check($rules[Bot::EXIT_RULE.$id.':probe']['outboundTag'] === 'block'
+    && ($rules[Bot::EXIT_RULE.$id.':domain']['balancerTag'] ?? $rules[Bot::EXIT_RULE.$id.':domain']['outboundTag']) === Bot::EXIT_TAG.$id, 'malformed diagnostic identity closes just the probe');
 $second = 'deedfac1';
 $gid = 'eeaa7711';
 $group = ['kind'=>'group','enabled'=>1,'members'=>[$id,$second]];

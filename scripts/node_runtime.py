@@ -378,20 +378,41 @@ class Runtime:
             value = snapshot[1]
         else:
             value = self.store.load()
-        def read():
-            # The container ID binds both the process epoch and the exec. A replaced
-            # container cannot supply bytes for the previous instance.
-            info = self.container()
+        self.node_traffic = None
+        main = None
+
+        def read(warp=False):
+            nonlocal main
+            if not warp and main is not None:
+                return main
+            # Bind API reads to the same container and confirmed generation.
+            info = self.container(WARP_CONTAINER) if warp else self.container()
             if not info or not info['State']['Running']:
                 raise RuntimeError('node core unavailable')
-            if not self.current_mount(info):
+            if warp:
+                directory = self.store.path(self.store.current())/'runtime/warp'
+                mounts = [m for m in info['Mounts'] if m.get('Destination') == '/node']
+                if len(mounts) != 1 or mounts[0].get('Source') != str(directory) or mounts[0].get('RW') is not False:
+                    raise RuntimeError('WARP core generation changed')
+            elif not self.current_mount(info):
                 raise RuntimeError('node core generation changed')
             container = info['Id']
             core = config.CORES[value['options']['core']]
             result = command(['docker', 'exec', container, core, 'api', 'statsquery',
                               '--server=unix://' + node_counters.SOCKET, '--timeout=3'], timeout=5)
-            return container + ':' + info['State']['StartedAt'], json.loads(result.stdout)
-        return node_counters.sample(self.store, value['peers'], read, target, sequence)
+            sample = container + ':' + info['State']['StartedAt'], json.loads(result.stdout)
+            if not warp:
+                main = sample
+            return sample
+
+        peers = node_counters.sample(self.store, value['peers'], read, target, sequence)
+        if target is None:
+            try:
+                self.node_traffic = node_counters.traffic(self.store, read(),
+                    read(True) if value['options'].get('warp_mode', 'off') != 'off' else None, int(time.time()))
+            except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError):
+                pass  # Old binaries must still report external peer counters.
+        return peers
 
     def stop(self):
         # Check ownership of every name before removing any container.
@@ -441,16 +462,18 @@ class Runtime:
         strict = node_warp.isolate_resolver(body, value['identity']['warp_uuid']) if warp is not None else None
         # Both cores load the lists' geodata from their own /node directory.
         geodata = node_policy.compile_policy(body, strict, value)
+        if self.standalone(options):
+            if not any(out['tag'] == 'block' for out in body['outbounds']):
+                body['outbounds'].append({'tag': 'block', 'protocol': 'blackhole'})
+        node_policy.probe_routes(body, strict)
+        node_counters.enable(body)
         if strict:
+            node_counters.enable(strict)
             self.write_runtime(self.store.path(generation)/'runtime/warp', {'xray.json': state.encode(strict, state.CORE_CONFIG_BYTES)} | geodata)
         # The API lives exclusively inside the container's private tmpfs.
         # Keep the handler set stable when the first peer or torrent rule is added.
         if self.standalone(options):
-            if 'api' not in body:
-                node_counters.enable(body)
             body['api']['services'].extend(['HandlerService', 'RoutingService'])
-            if not any(out['tag'] == 'block' for out in body['outbounds']):
-                body['outbounds'].append({'tag': 'block', 'protocol': 'blackhole'})
         files = {'xray.json': state.encode(body, state.CORE_CONFIG_BYTES)} | geodata
         self.prepared_digest = hashlib.sha256(files['xray.json']).hexdigest()
         certificates = {name: base64.b64decode(encoded, validate=True) for name, encoded in value['tls'].items()}

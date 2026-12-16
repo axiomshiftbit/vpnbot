@@ -247,10 +247,10 @@ class ServiceSupervisorTest(unittest.TestCase):
         self.assertEqual(self.control('start').returncode, 0)
         self.wait_ready()
 
-    def test_health_skips_non_socket_descriptors(self):
+    def test_health_batches_large_socket_sets_and_skips_regular_files(self):
         self.assertEqual(self.control('stop').returncode, 0)
         self.daemon.write_text(self.daemon.read_text().replace('s=socket.socket()',
-            'files=[open("/dev/null") for _ in range(32)];s=socket.socket()'))
+            'files=[open("/dev/null") for _ in range(32)];fds=[socket.socket() for _ in range(200)];s=socket.socket()'))
         self.assertEqual(self.control('start').returncode, 0)
         calls = self.root / 'readlink.calls'
         readlink = self.root / 'readlink'

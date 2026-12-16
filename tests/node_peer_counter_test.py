@@ -30,6 +30,35 @@ class PeerCounterTest(unittest.TestCase):
     def reset(self, sequence):
         return node_counters.sample(self.store, [self.peer], self.read, self.uid, sequence)['result']
 
+    def test_final_exits_separate_epochs_and_failed_reads(self):
+        def counters(tag, up, down):
+            return [{'name': tag + '>>>traffic>>>' + direction, 'value': str(n)}
+                    for direction, n in [('uplink', up), ('downlink', down)]]
+        def collect(now, m='one', w='two', up=12, down=24, warp=True):
+            main = m, {'stat': counters('outbound>>>direct', up, 8)
+                       + counters('outbound>>>warp', 100, 300) + counters('outbound>>>probe-direct', 99, 90)}
+            strict = w, {'stat': counters('node>>>warp', 23, down) + counters('outbound>>>warp', 88, 77)}
+            return node_counters.traffic(self.store, main, strict if warp else None, now)
+        first = collect(10)
+        self.assertEqual(first, {'since': 10, 'time': 10, 'direct': {'up': 12, 'down': 8}, 'warp': {'up': 23, 'down': 24}})
+        self.assertEqual(collect(11), dict(first, time=11))
+        self.assertEqual(collect(12, m='new', up=1, down=25)['direct'], {'up': 13, 'down': 16})
+        self.assertEqual(collect(13, m='new', w='new', up=1, down=2)['warp'], {'up': 46, 'down': 27})
+        self.assertEqual(collect(14, m='new', up=1, warp=False)['warp'], {'up': 46, 'down': 27})
+        path = self.store.root / node_counters.TRAFFIC_FILE
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        before = path.read_bytes()
+        with self.assertRaises(ValueError): collect(15, m='new', up=0)
+        with self.assertRaises(ValueError): collect(15, m='third', up=node_counters.LIMIT)
+        for broken in [None, {}, {'stat': []}, {'stat': [None]}, {'stat': counters('outbound>>>warp', 99, 99)},
+                       {'stat': counters('node>>>warp', -1, 9)}, {'stat': counters('node>>>warp', 6, 8) * 2}]:
+            with self.assertRaises(ValueError):
+                node_counters.traffic(self.store, ('x', {'stat': counters('outbound>>>direct', 4, 6)}), ('y', broken), 15)
+        node_state.atomic(self.store.root / 'pending.json', node_state.encode(
+            {'before': 'a'*32, 'after': 'b'*32, 'nonce': 'c'*64, 'deadline': 100}))
+        with self.assertRaises(ValueError): collect(16)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_ack_loss_offline_restart_and_out_of_order(self):
         self.assertEqual(self.poll()[self.uid]['uplink'], 120)
         def offline(): raise ConnectionError()

@@ -85,7 +85,8 @@ try {
         public array $health = [];
         protected function logDirectory(): string { return $this->dir; }
         public function getPacConf() { return ['language' => $this->passes === 1 ? 'ru' : 'en']; }
-        public function probeServiceStatuses() { return ['cron' => $this->cronStatus()]; }
+        public int $probes = 0;
+        public function probeServiceStatuses() { ++$this->probes; return ['cron' => $this->cronStatus()]; }
         public function shutdownClient() {
             $this->ran[] = 'shutdownClient';
             $this->languages[] = $this->language;
@@ -116,6 +117,14 @@ try {
     cgCheck($access->serviceStatuses()['st']['cron'] === false && $access->serviceStatuses(true)['st']['cron'] === false,
         'после остановки файл не заблокирован, старое значение не берётся из кэша');
     cgCheck(!str_contains($source, "pgrep -f cron.php"), 'PHP не ходит по SSH для проверки cron');
+    $probes = $access->probes;
+    foreach ([40=>0, 61=>1, -600=>2] as $age=>$count) {
+        file_put_contents("$dir/menu_status.json", json_encode(['ts'=>time()-$age, 'st'=>['cron'=>true]]));
+        $access->refreshMenuStatusCache();
+        cgCheck($access->probes === $probes+$count, "фоновые проверки кэша при возрасте $age");
+    }
+    $access->serviceStatuses(true);
+    cgCheck($access->probes === $probes+3, 'ручное обновление не ждёт фоновой проверки');
     $runs = file("$dir/runs", FILE_IGNORE_NEW_LINES) ?: [];
     cgCheck(count($runs) === 3 && array_unique($runs) === ['maintenance'], 'упавший maintenance поднимается на каждом проходе: ' . json_encode($runs));
     cgCheck(count(array_filter($access->ran, fn($s) => $s === 'shutdownClient')) === 3, 'access выполняет свои шаги каждый проход');

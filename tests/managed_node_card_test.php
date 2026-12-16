@@ -14,6 +14,40 @@ class CardFixtureBot extends ManagedFixtureBot
         return ['ok'=>true];
     }
     public function exitStatus(): array { return $this->exitState; }
+    public bool $busy = false;
+    public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) {
+        if (str_starts_with($name, 'node-refresh-') && $this->busy && $timeout > 0) return $busy;
+        return parent::withLock($name, $fn, $timeout, $busy);
+    }
+    public bool $statsOk = true;
+    public bool $sshOk = true;
+    protected function exitStatusWrite(string $id, array $status): void {
+        $this->exitState[$id] = $status + ($this->exitState[$id] ?? []);
+    }
+    protected function refreshXrayCounters(int $wait): bool {
+        $this->events[] = 'stats';
+        return $this->statsOk;
+    }
+    protected function sshInputCommand(string $cmd, string $input, string $service): string {
+        if ($service !== 'xr' || !trim($input) || str_contains($cmd, trim($input)) || str_contains($cmd, 'youtube.com')) {
+            throw new RuntimeException('Invalid diagnostic command');
+        }
+        $this->events[] = 'channels';
+        $this->sshFailed = !$this->sshOk;
+        if ($this->sshFailed) return '';
+        // Exercise the actual parallel shell command with local fixture replies.
+        $proc = proc_open(['/bin/sh', '-c', <<<'SH'
+curl() { printf 'ip=192.0.2.3\nloc=DE\ntrace=200 0.051\n'; }
+timeout() { read -r line && [ -n "$line" ] && [ "$3" = /node_warp_probe.py ] && printf 'https=ok udp=ok\n'; }
+SH
+            . "\n" . $cmd], [['pipe','r'],['pipe','w'],['file','/dev/null','w']], $pipes);
+        fwrite($pipes[0], $input);
+        fclose($pipes[0]);
+        $reply = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        if (proc_close($proc)) throw new RuntimeException('Diagnostic command failed');
+        return $reply;
+    }
     public function getXrayStats() { return $this->stats; }
     protected function managedNodeOnlineUsers(): ?array { return $this->online; }
     protected function managedNodeImportDownload(): ?string { return $this->upload; }
@@ -59,6 +93,38 @@ $make = static function () use ($root, $snapshotJson): CardFixtureBot {
 $card = static function (CardFixtureBot $b): string { $b->managedNodeMenu('aabbccdd'); return end($b->screens)[0]; };
 
 try {
+    $b = $make();
+    $id = 'aabbccdd';
+    $b->pacState['exits'][$id]['managed_profile']['warp_uuid'] = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    $b->remoteStatus['node_traffic'] = ['since'=>1700000000, 'time'=>time(),
+        'direct'=>['up'=>1024,'down'=>2048], 'warp'=>['up'=>1024,'down'=>1073741824]];
+    $hist = [[time()-60, 1]];
+    $b->exitState[$id] = ['time'=>time()-60, 'ok'=>true, 'hist'=>$hist];
+    $b->managedNodeRefresh($id);
+    $text = end($b->screens)[0];
+    $check(count($b->screens) === 1 && $b->events === ['status','channels','stats'], 'single card and single combined probe');
+    $check(str_contains($text, '✅ Обновлено ') && str_contains($text, date('d.m.Y H:i:s T', $b->pacState['managed_nodes'][$id]['checked']))
+        && str_contains($text, '51 мс') && str_contains($text, 'DNS (UDP) ✓'), 'fresh status, HTTPS and WARP DNS');
+    $check($b->exitState[$id]['hist'] === $hist && !isset($b->exitState[$id]['monitor']), 'refresh must not bias uptime or failover');
+    $check(str_contains($text, 'Общий трафик ноды') && str_contains($text, 'Трафик этого бота') && str_contains($text, '↑2 KB')
+        && str_contains($text, '↓1 GB'), 'node exits include external servers, reported separately from the bot');
+    $b->busy = true;
+    $b->managedNodeRefresh($id);
+    $check(str_contains(end($b->screens)[0], 'уже выполняется') && count($b->events) === 3, 'overlapping refresh has a bounded wait and no second request');
+    $b->busy = false;
+    $b->sshOk = $b->statsOk = false;
+    $b->managedNodeRefresh($id);
+    $text = end($b->screens)[0];
+    $check(str_contains($text, 'счётчики бота') && str_contains($text, 'проверка недоступна')
+        && !str_contains($text, '✅ Обновлено') && !str_contains($text, 'DNS (UDP) ✓'), 'failed refresh cannot show false success');
+    $b->pacState['exits'][$id]['enabled'] = 0;
+    $b->events = [];
+    $b->managedNodeRefresh($id);
+    $check($b->events === ['status'], 'disabled node has no channel probe');
+    $b->managedNodeMenu($id, str_repeat('⚠️ <😀>', 1200));
+    $text = end($b->screens)[0];
+    $check(strlen(mb_convert_encoding(html_entity_decode(strip_tags($text)), 'UTF-16LE', 'UTF-8')) <= 8192
+        && str_contains($text, 'Пользователи') && !str_contains($text, '<😀>'), 'long card fits and retains escaped sections');
     // Never checked: no claims at all.
     $b = $make();
     $b->pacState['managed_nodes']['aabbccdd']['status'] = [];

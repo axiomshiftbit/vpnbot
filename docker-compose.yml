@@ -160,9 +160,10 @@ services:
                 condition: service_started
         healthcheck:
             test: ["CMD", "nginx", "-t"]
-            interval: 10s
+            interval: 30s
             timeout: 5s
-            retries: 3
+            retries: 2
+            start_period: 30s
     php:
         image: ghcr.io/axiomshiftbit/vpnbot-php:${VPNBOT_TAG:-latest}
         build:
@@ -237,9 +238,10 @@ services:
         logging: *default-logging
         healthcheck:
             test: ["CMD", "/bin/sh", "/check_file.sh"]
-            interval: 5s
+            interval: 15s
             timeout: 5s
-            retries: 5
+            retries: 3
+            start_period: 20s
     service:
         image: ghcr.io/axiomshiftbit/vpnbot-php:${VPNBOT_TAG:-latest}
         build:
@@ -534,9 +536,9 @@ services:
         entrypoint: ["/bin/sh", "/start_ad.sh"]
         healthcheck:
             test: ["CMD", "/bin/sh", "/service_supervisor.sh", "health"]
-            interval: 15s
+            interval: 30s
             timeout: 10s
-            retries: 3
+            retries: 2
             start_period: 45s
         mem_limit: 1g
         pids_limit: 512
@@ -740,9 +742,9 @@ services:
         command: ["/bin/sh", "/start_np.sh"]
         healthcheck:
             test: ["CMD", "/bin/sh", "/service_supervisor.sh", "health"]
-            interval: 15s
+            interval: 30s
             timeout: 10s
-            retries: 3
+            retries: 2
             start_period: 45s
         # cap_add: NET_ADMIN убран (аудит 2026-08-18): start_np.sh не трогает ни
         # ip, ни iptables, ни tc, а caddy биндит 443 от root. Привилегия
@@ -861,9 +863,9 @@ services:
         command: ["/bin/sh", "/start_proxy.sh"]
         healthcheck:
             test: ["CMD", "/bin/sh", "/service_supervisor.sh", "health"]
-            interval: 15s
+            interval: 30s
             timeout: 10s
-            retries: 3
+            retries: 2
             start_period: 45s
         mem_limit: 512m
         pids_limit: 512
@@ -923,9 +925,9 @@ services:
         command: ["/bin/sh", "/start_ss.sh"]
         healthcheck:
             test: ["CMD", "/bin/sh", "/service_supervisor.sh", "health"]
-            interval: 15s
+            interval: 30s
             timeout: 10s
-            retries: 3
+            retries: 2
             start_period: 45s
         networks:
             default:
@@ -971,9 +973,9 @@ services:
         command: ["/bin/sh", "/start_dnstt.sh"]
         healthcheck:
             test: ["CMD", "/bin/sh", "/service_supervisor.sh", "health"]
-            interval: 15s
+            interval: 30s
             timeout: 10s
-            retries: 3
+            retries: 2
             start_period: 45s
         networks:
             default:
@@ -1148,9 +1150,9 @@ services:
         entrypoint: ["/bin/sh", "/start_tt.sh"]
         healthcheck:
             test: ["CMD", "/bin/sh", "/service_supervisor.sh", "health"]
-            interval: 15s
+            interval: 30s
             timeout: 10s
-            retries: 3
+            retries: 2
             start_period: 45s
         ports:
             - ${TTPORT:-2443}:8443/tcp

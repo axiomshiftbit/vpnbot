@@ -17,6 +17,11 @@ def masque_supported(version):
     return bool(match and tuple(map(int, match.groups())) >= (26, 10, 10))
 
 
+def usable_address(address):
+    return (address.network.prefixlen and address.ip.packed[0] not in (0, 127)
+            and address.ip.packed[0] < 224 and not address.ip.is_link_local)
+
+
 def wireguard(profile):
     # wgcf can write an Address line for each address family.
     fields = {}
@@ -32,6 +37,8 @@ def wireguard(profile):
         if not all(len(base64.b64decode(key, validate=True)) == 32 for key in (private, public)):
             raise ValueError()
         address, = [ip for ip in addresses if ip.version == 4]
+        if not usable_address(address):
+            raise ValueError()
         host, port = endpoint.rsplit(':', 1)
         if not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535:
             raise ValueError()
@@ -180,25 +187,65 @@ def outbound(mode, image, root, command, account=None, port=None, http='h3'):
     directory = account_directory(root, account)
     args = container(image, directory, mode)
     if mode == 'wireguard':
-        script = """
-            set -eu
-            umask 077
-            if [ ! -s wgcf-profile.conf ]; then
-                if [ ! -s wgcf-account.toml ]; then
+        path, device = directory/'wgcf-profile.conf', directory/'wgcf-account.toml'
+        for item in (path, device):
+            node_state.trusted(item)
+            if item.exists() and (not item.is_file() or item.stat().st_nlink != 1 or item.stat().st_size > 65536):
+                raise ValueError('unsafe WARP account file')
+        original = path.read_bytes() if path.exists() else b''
+        generated = None
+        try:
+            warp = wireguard(original.decode())
+        except ValueError:
+            # Never register over a damaged profile or account. Generate into a
+            # private temporary file and check the identity before replacement.
+            if (path.exists() and not device.exists()) or (device.exists() and not device.stat().st_size):
+                raise ValueError('WARP account unavailable') from None
+            script = """
+                set -eu
+                umask 077
+            """
+            if not device.exists():
+                script += """
                     rm -f wgcf-account.new.toml
                     wgcf register --accept-tos --config wgcf-account.new.toml >/dev/null 2>&1
                     mv wgcf-account.new.toml wgcf-account.toml
-                fi
-                wgcf generate --profile wgcf-profile.tmp >/dev/null 2>&1
-                mv wgcf-profile.tmp wgcf-profile.conf
-            fi
-            cat wgcf-profile.conf
-        """
-        warp = wireguard(command([*args, 'sh', '-c', script], timeout=120).stdout.decode())
+                """
+            script += """
+                wgcf generate --profile /tmp/new.conf >/dev/null 2>&1
+                cat /tmp/new.conf
+            """
+            generated = command([*args, 'sh', '-c', script], timeout=120).stdout
+            if not generated or len(generated) > 65536:
+                raise ValueError('invalid generated profile size')
+            warp = wireguard(generated.decode())
+            keys = {'PrivateKey': warp['settings']['secretKey'], 'PublicKey': warp['settings']['peers'][0]['publicKey']}
+            verified = set()
+            for line in original.decode().splitlines():
+                field, sep, value = line.partition('=')
+                if not sep:
+                    continue
+                name = field.strip()
+                if name in keys:
+                    if name in verified or not hmac.compare_digest(value.strip().encode(), keys[name].encode()):
+                        raise ValueError('WARP identity mismatch')
+                    verified.add(name)
+                if name == 'Address':
+                    for part in value.split(','):
+                        try:
+                            address = ipaddress.ip_interface(part.strip())
+                        except ValueError:
+                            continue
+                        if address.version == 4 and usable_address(address) and str(address) not in warp['settings']['address']:
+                            raise ValueError('WARP address mismatch')
+            if original and verified != set(keys):
+                raise ValueError('WARP identity unavailable')
         if port is not None:
             peer, = warp['settings']['peers']
             peer['endpoint'] = peer['endpoint'].rsplit(':', 1)[0] + ':' + str(port)
         bootstrap_wireguard(warp, directory)
+        if generated is not None:
+            node_state.atomic(path, generated)
         return warp
     if mode != 'masque':
         raise ValueError('unknown WARP mode')

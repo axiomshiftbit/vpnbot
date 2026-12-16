@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded snapshots and durable apply/confirm/rollback for managed nodes."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -209,10 +210,39 @@ class Store:
         self.path(value)
         return value
 
-    def load(self, generation=None):
+    def load(self, generation=None, *, observe=False):
         generation = generation or self.current()
         self.path(generation)
-        return snapshot(self.read('generations/'+generation+'/snapshot.json'))
+        value = self.read('generations/'+generation+'/snapshot.json')
+        # Only status and the watchdog can reuse validation of a large route
+        # list. All writes, activation, recovery and backup validate in full.
+        options = value.get('options') if isinstance(value, dict) else None
+        policy = options.get('policy') if isinstance(options, dict) else None
+        if not observe or not isinstance(policy, dict) or 'bindings' in policy:
+            return snapshot(value)
+        data = encode(policy, POLICY_BYTES)
+        if len(data) < MAX_BYTES:
+            return snapshot(value)
+        digest = hashlib.sha256(data)
+        for name in ('node_policy.py', 'node_config.py', 'node_state.py'):
+            digest.update(Path(__file__).with_name(name).read_bytes())
+        receipt = digest.hexdigest()
+        cache = 'observed-policy.json'
+        try:
+            hit = self.read(cache) == receipt
+        except (OSError, ValueError):
+            hit = False
+        if hit:
+            del options['policy']
+            checked = snapshot(value)
+            checked['options']['policy'] = policy
+            return checked
+        checked = snapshot(value)
+        try:
+            atomic(self.root/cache, encode(receipt))
+        except (OSError, ValueError):
+            pass  # Read-only or damaged cache: validate again on the next pass.
+        return checked
 
     def create(self, value, bundle=None):
         value = snapshot(value)

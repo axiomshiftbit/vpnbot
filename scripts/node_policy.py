@@ -315,3 +315,95 @@ def resolved_path(main, strict, direct, mode, earlier, tag):
     strict['inbounds'][0]['settings']['clients'].append({'password': password, 'email': tag})
     strict['routing']['rules'].insert(0, {'type': 'field', 'inboundTag': ['warp-handoff'], 'user': [tag], 'outboundTag': tag})
     return tag
+
+
+def probe_routes(main, strict):
+    """Give controller probes their own counters, preserving the routing decisions.
+
+    A probe matches the same rules as its controller login, including blocks,
+    resolved-IP checks and the mandatory WARP exit. Only the final counters
+    differ. The ordinary controller login remains valid during upgrades.
+    """
+    clients = main['inbounds'][0]['settings']['clients']
+    aliases = {'controller': 'vpnbot/probe-direct'}
+    if strict:
+        aliases['vpnbot/warp'] = 'vpnbot/probe-warp'
+    for email, alias in aliases.items():
+        original = next(c for c in clients if c.get('email') == email)
+        field = 'password' if 'password' in original else 'id'
+        login = relay_login(original[field], 'probe', email)
+        if any(c.get(field) == login for c in clients):
+            raise ValueError('probe identity collision')
+        clients.append(original | {field: login, 'email': alias})
+
+    if not any(out['tag'] == 'block' for out in main['outbounds']):
+        main['outbounds'].append({'tag': 'block', 'protocol': 'blackhole'})
+
+    # Duplicate only the final direct socket and authenticated local transfers.
+    # Never create a second WireGuard device for the same account.
+    targets = {}
+    for out in list(main['outbounds']):
+        tag = out['tag']
+        if tag != 'direct' and not (strict and out['protocol'] == 'trojan'):
+            continue
+        probe = deepcopy(out)
+        probe['tag'] = targets[tag] = 'probe-' + tag
+        if tag != 'direct':
+            server = probe['settings']['servers'][0]
+            password = hmac.digest(server['password'].encode(), b'probe', 'sha256').hex()
+            server['password'] = password
+            user = 'vpnbot/probe-' + tag
+            strict['inbounds'][0]['settings']['clients'].append({'password': password, 'email': user})
+            for rule in strict['routing']['rules']:
+                if rule.get('inboundTag') == ['warp-handoff'] and rule.get('user') == [tag]:
+                    rule['user'].append(user)
+        main['outbounds'].append(probe)
+
+    # Restrict new logins before entering any IP resolution path. A second
+    # consecutive Xray loopback would suppress ForceIP on the next dispatch.
+    checks = ['full:www.cloudflare.com', 'full:www.gstatic.com', 'full:www.youtube.com',
+              'full:speed.cloudflare.com', 'full:fsn1-speed.hetzner.com']
+    direct = aliases['controller']
+    tunnel = aliases.get('vpnbot/warp')
+    probes = list(aliases.values())
+    rules, gates = [], set()
+
+    def restrict(inbound, users, destination):
+        field = {'type': 'field', 'inboundTag': [inbound], 'outboundTag': destination}
+        if direct in users:
+            rules.append(field | {'user': [direct], 'network': 'tcp', 'port': '443', 'domain': checks})
+        if tunnel in users:
+            warp = field | {'user': [tunnel]}
+            rules.extend([warp | {'network': 'tcp', 'port': '443', 'domain': checks[:1]},
+                          warp | {'network': 'udp', 'port': '53', 'ip': ['1.1.1.1/32']}])
+        rules.append(field | {'user': users, 'outboundTag': 'block'})
+
+    for rule in main.setdefault('routing', {}).setdefault('rules', []):
+        if 'user' in rule:
+            rule['user'].extend(aliases[name] for name in list(rule['user']) if name in aliases)
+        tag = rule.get('outboundTag')
+        users = [u for u in rule.get('user', probes) if u in probes]
+        if tag == 'direct' and rule.get('user') == ['vpnbot/controller-health']:
+            rule = rule | {'outboundTag': targets[tag]}
+        elif users and tag != 'block':
+            destination = targets.get(tag, tag)
+            if 'node' not in rule.get('inboundTag', []):
+                # Already checked at ingress. Preserve post-resolution ACLs.
+                if tag in targets:
+                    rules.append(rule | {'user': users, 'outboundTag': destination})
+            elif 'domain' in rule:
+                # A domain-selected WARP relay checks its permitted probe
+                # names separately, before the other core resolves them.
+                if tag == 'direct' or tag not in targets:
+                    raise ValueError('unsupported diagnostic route')
+                gate = 'check-' + tag
+                if gate not in gates:
+                    gates.add(gate)
+                    main['outbounds'].append({'tag': gate, 'protocol': 'loopback', 'settings': {'inboundTag': gate}})
+                    restrict(gate, probes, destination)
+                rules.append(rule | {'user': users, 'outboundTag': gate})
+            else:
+                restrict('node', users, destination)
+        rules.append(rule)
+    restrict('node', [direct], targets['direct'])
+    main['routing']['rules'] = rules
