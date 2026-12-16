@@ -82,6 +82,13 @@ try {
     dataCheck($dest->backupExtraFiles()===$export,'Все дополнительные файлы восстановлены побайтно');
     dataCheck((fileperms("$root/dest/panel/password-display.key")&0777)===0600,'Секретные файлы закрыты');
     dataCheck((fileperms("$root/dest/telemt/decoy/index.html")&0777)===0644,'Страница доступна веб-серверу');
+    foreach (['PreUp', 'postUP', ' PreDown ', "\tPostDown", 'SaveConfig'] as $field) {
+        try {
+            $dest->restoreBackupExtraFiles(['warp/wgcf-profile.conf'=>base64_encode("[Interface]\r\n$field = ignored\r\n")]);
+            throw new LogicException('Принята управляющая директива WARP');
+        } catch (RuntimeException $e) {}
+        dataCheck($dest->backupExtraFiles()===$export, 'Отказ профиля WARP сохраняет прежнюю копию');
+    }
     foreach (['../outside','/etc/passwd','warp/clients/../wgcf-profile.conf','warp/clients/v2-'.str_repeat('a',32).'.new/wgcf-profile.conf','unknown','nginx.conf','protocol-services.json'] as $name) {
         try {$dest->restoreBackupExtraFiles([$name=>base64_encode('bad')]);throw new LogicException('Принят посторонний путь');} catch(RuntimeException $e) {}
     }

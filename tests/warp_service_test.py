@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -21,29 +22,144 @@ class WarpServiceTest(unittest.TestCase):
                                         env=dict(os.environ, SOCKS_UDP_PORTS=expected), capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
 
-    def run_fixup_up(self, tmp, answering_port, selected=None):
-        """warp_fixup.sh up with wg/wg-quick replaced in PATH: the real shell code runs."""
-        pac = Path(tmp) / 'pac.json'
+    fixture_key = base64.b64encode(b'F'*32).decode()
+    profile = (f'[Interface]\nPrivateKey = {fixture_key}\nAddress = 192.0.2.2/32\n[Peer]\n'
+               f'PublicKey = {fixture_key}\nEndpoint = engage.example.test:2408\nAllowedIPs = 0.0.0.0/0\n')
+
+    def run_fixup_up(self, tmp, answering_port, selected=None, profile=None, fault='', account=False):
+        """Execute the production helper with controlled wgcf, interface and route state."""
+        root = Path(tmp)
+        pac = root / 'pac.json'
         pac.write_text(json.dumps({'warp_port': selected} if selected else {}))
-        conf = Path(tmp) / 'wgcf-profile.conf'
-        conf.write_text('[Interface]\nPrivateKey = fixture\nAddress = 172.16.0.2/32\n[Peer]\nEndpoint = engage.example.test:2408\n')
-        conf.chmod(0o600)
-        bin_dir = Path(tmp) / 'bin'
+        conf = root / 'wgcf-profile.conf'
+        if profile != 'absent':
+            conf.write_text(self.profile if profile is None else profile)
+            conf.chmod(0o600)
+        if account:
+            (root / 'wgcf-account.toml').write_text('original')
+        generated = self.profile
+        if fault == 'different':
+            generated = generated.replace(self.fixture_key, base64.b64encode(b'D'*32).decode(), 1)
+        (root / 'generated').write_text(generated)
+        bin_dir = root / 'bin'
         bin_dir.mkdir()
         stubs = {
-            'wg': '#!/bin/sh\n[ -e "$T/interface" ] || exit 1\n[ "$3" = latest-handshakes ] || exit 0\n'
-                  'if grep -q ":$ANSWER$" "$T/wgcf-profile.conf"; then printf "peer\\t1700000000\\n"; else printf "peer\\t0\\n"; fi\n',
-            'wg-quick': '#!/bin/sh\necho "$1 $(sed -n "s/^Endpoint = //p" "$2")" >> "$T/log"\n'
-                        'if [ "$1" = up ]; then touch "$T/interface"; else rm -f "$T/interface"; fi\n',
-            'sleep': '#!/bin/sh\nexit 0\n',
+            'wg': r"""[ -e "$T/interface" ] || exit 1
+case "$3" in
+  fwmark) if [ "$FAIL" = mark ]; then echo off; else echo 0xca6c; fi ;;
+  latest-handshakes)
+    if [ "$FAIL" = stale ]; then echo "peer 1"
+    elif grep -q ":$ANSWER$" "$T/interface"; then echo "peer $(date +%s)"
+    else echo "peer 0"; fi ;;
+esac""",
+            'ip': r"""case "$*" in
+  '-4 -o addr show dev wgcf-profile scope global') [ "$FAIL" != address ] && echo '1: wgcf-profile inet 192.0.2.2/32 scope global wgcf-profile' ;;
+  '-4 route show table 0xca6c default dev wgcf-profile') [ "$FAIL" != table ] && echo 'default dev wgcf-profile scope link' ;;
+  '-4 route get 1.1.1.1') if [ "$FAIL" = policy ]; then echo '1.1.1.1 via 10.0.0.1 dev eth0'; else echo '1.1.1.1 dev wgcf-profile src 192.0.2.2'; fi ;;
+esac""",
+            'wg-quick': r"""echo "$1 $(sed -n "s/^Endpoint = //p" "$2")" >> "$T/log"
+if [ "$1" = up ]; then
+    cp "$2" "$T/interface"
+    if [ "$FAIL" = race ]; then echo concurrent >"$WGCF_CONF"; fi
+else rm -f "$T/interface"; fi""",
+            'wgcf': r"""echo "$1" >>"$T/log"
+[ "$1" = generate ] && [ "$2" = --config ] && [ "$3" = "$T/wgcf-account.toml" ] && [ "$4" = --profile ] || exit 1
+case "$FAIL" in
+    generator) exit 2 ;;
+    incomplete) sed '/^Address/d' "$T/generated" > "$5" ;;
+    *) cp "$T/generated" "$5" ;;
+esac""",
+            'sleep': 'exit 0',
         }
         for name, body in stubs.items():
-            (bin_dir / name).write_text(body)
+            (bin_dir / name).write_text('#!/bin/sh\n' + body + '\n')
             (bin_dir / name).chmod(0o755)
-        env = dict(os.environ, T=tmp, ANSWER=answering_port, WGCF_CONF=str(conf), WARP_PAC=str(pac), PATH=f"{bin_dir}:{os.environ['PATH']}")
-        result = subprocess.run(['sh', str(ROOT / 'scripts/warp_fixup.sh'), 'up'], env=env, capture_output=True)
-        ups = [line for line in (Path(tmp) / 'log').read_text().splitlines() if line.startswith('up ')]
+        (root / 'log').touch()
+        self.env = dict(os.environ, T=tmp, ANSWER=answering_port, WGCF_CONF=str(conf), FAIL=fault,
+                        WARP_PAC=str(pac), PATH=f"{bin_dir}:{os.environ['PATH']}")
+        result = subprocess.run(['sh', str(ROOT/'scripts/warp_fixup.sh'), 'up'], env=self.env, capture_output=True)
+        ups = [line for line in (root / 'log').read_text().splitlines() if line.startswith('up ')]
+        self.assertFalse(list(root.glob('.wgcf.*')))
         return result, conf, ups
+
+    def test_repair_requires_matching_account_and_keeps_selected_port(self):
+        for missing in ('Address', 'AllowedIPs', 'both', 'absent', 'empty', 'v6'):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                original = self.profile.replace('2408', '1701')
+                if missing == 'v6':
+                    original = original.replace('192.0.2.2/32', '2001:db8::2/128').replace('0.0.0.0/0', '::/0')
+                elif missing in ('empty', 'absent'):
+                    original = 'absent' if missing == 'absent' else ''
+                else:
+                    fields = ('Address', 'AllowedIPs') if missing == 'both' else (missing,)
+                    original = ''.join(line for line in original.splitlines(True) if not line.startswith(fields))
+                port = '2408' if missing in ('empty','absent') else '1701'
+                result, conf, ups = self.run_fixup_up(tmp, port, profile=original, account=True)
+                self.assertEqual((result.returncode, ups), (0, ['up engage.example.test:' + port]))
+                self.assertEqual((Path(tmp)/'wgcf-account.toml').read_text(), 'original')
+                self.assertIn('Address = 192.0.2.2/32', conf.read_text())
+                self.assertIn('AllowedIPs = 0.0.0.0/0', conf.read_text())
+                self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
+                self.assertEqual((Path(tmp)/'log').read_text().splitlines()[0], 'generate')
+
+    def test_bad_or_unavailable_replacement_preserves_original(self):
+        original = self.profile.replace('Address = 192.0.2.2/32', '')
+        for fault in ('no-account','generator','different','incomplete','offline','race'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                result, conf, ups = self.run_fixup_up(tmp, 'none' if fault=='offline' else '2408', 2408,
+                                                       original, fault, fault!='no-account')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(conf.read_text(), 'concurrent\n' if fault=='race' else original)
+                self.assertFalse((Path(tmp)/'interface').exists())
+                self.assertNotIn('register', (Path(tmp)/'log').read_text())
+                if fault not in ('offline','race'):
+                    self.assertFalse(ups)
+
+    def test_reject_invalid_manual_profile_before_bringup(self):
+        for original in (self.profile.replace(self.fixture_key, 'invalid'),
+                         self.profile.replace('0.0.0.0/0', '10.0.0.0/8'),
+                         self.profile.replace('192.0.2.2/32','999.0.0.1/32'),
+                         self.profile.replace('192.0.2.2/32','192.0.2.2/33'),
+                         self.profile.replace('2408','65536'), self.profile + 'SaveConfig = true\n',
+                         self.profile.replace('[Peer]', 'PostUp = ignored\n[Peer]')):
+            with tempfile.TemporaryDirectory() as tmp:
+                result, conf, ups = self.run_fixup_up(tmp, '2408', profile=original, account=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((conf.read_text(), ups, (Path(tmp)/'log').read_text()), (original, [], ''))
+
+    def test_routes_and_recent_handshake_required_at_start_and_while_running(self):
+        for fault in ('address', 'table', 'policy', 'mark', 'stale'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                result, conf, ups = self.run_fixup_up(tmp, '2408', 2408, fault=fault)
+                self.assertEqual((result.returncode, len(ups)), (1, 1))
+                self.assertFalse((Path(tmp)/'interface').exists())
+                self.assertEqual(conf.read_text(), self.profile)
+                (Path(tmp)/'interface').write_text(self.profile)
+                for fail, expected in [('', 0), (fault, 1)]:
+                    probe = subprocess.run(['sh', str(ROOT/'scripts/warp_fixup.sh'), 'ready'],
+                                           env=dict(self.env, FAIL=fail), capture_output=True)
+                    self.assertEqual(probe.returncode, expected)
+                self.assertEqual(conf.read_text(), self.profile)
+
+    def test_watchdog_leaves_a_pending_or_just_completed_bringup_alone(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            result, conf, _ = self.run_fixup_up(tmp, '2408')
+            self.assertEqual(result.returncode, 0)
+            command = ['sh', str(ROOT/'scripts/warp_fixup.sh'), 'down']
+            def stop(*args):
+                return subprocess.run(command + list(args), env=self.env, capture_output=True).returncode
+            fd = os.open(tmp, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertEqual(stop(), 2)
+            finally:
+                os.close(fd)
+            self.assertEqual(stop('stale'), 2)
+            self.assertTrue((Path(tmp)/'interface').exists())
+            self.assertEqual(stop(), 0)
+            self.assertFalse((Path(tmp)/'interface').exists())
+            self.assertTrue(conf.exists())
 
     def test_failed_handshake_does_not_leave_ready_interface(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,9 +175,9 @@ class WarpServiceTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertTrue((Path(tmp) / 'interface').exists())
             self.assertIn('Endpoint = engage.example.test:1701\n', conf.read_text())
-            self.assertIn('PrivateKey = fixture', conf.read_text())
+            self.assertIn('PrivateKey = ' + self.fixture_key, conf.read_text())
             self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['bin', 'interface', 'log', 'pac.json', 'wgcf-profile.conf'])
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['bin', 'generated', 'interface', 'log', 'pac.json', 'wgcf-profile.conf'])
             self.assertEqual(ups, ['up engage.example.test:2408', 'up engage.example.test:500', 'up engage.example.test:1701'])
 
     def test_selected_port_is_used_alone(self):
@@ -223,7 +339,7 @@ link_down; echo "after-down ready=$MASQUE_READY"
         self.assertIn('chown root:warp-proxy ' + config, log)
         self.assertEqual(log.index('firewall masque 162.159.198.2 udp') > log.index('core run -test -config ' + config), True, 'фильтр ставится после проверки конфига')
         self.assertFalse((self.dir / 'run/warp-socks-masque.json').exists(), 'после выхода из режима конфиг с ключом убран')
-        self.assertIn('wg-quick down /nonexistent/wgcf-profile.conf', log)
+        self.assertIn('sh "${WARP_FIXUP:-/warp_fixup.sh}" down', self.piece('link_down() {', 'mode_name() {'))
 
     def test_masque_link_writes_a_config_only_the_proxy_can_read(self):
         functions = self.piece('MASQUE_READY=0\nMASQUE_ACCOUNT=""', '# Общие для обоих режимов')
@@ -298,6 +414,7 @@ link_down; echo "after-down ready=$MASQUE_READY"
         functions = self.piece('mode_name() {', '# Отпечаток аккаунта MASQUE') + self.piece('socks_running() {', 'socks_stop() {')
         script = '''
 MODE=%s; ALPN=h3; MASQUE_READY=%s; MS_PID=""; PROXY_FIREWALL_READY=1
+warp_disabled() { return 1; }
 wg() { echo "wg $*" >> "$LOG"; echo 0xca6c; }
 su() { echo "su $*" >> "$LOG"; }
 # Правила с меткой ещё нет: проверка -C отвечает «нет», и скрипт обязан его вставить.
@@ -345,12 +462,14 @@ ip6tables() { echo "ip6tables $*" >> "$LOG"; case "$*" in '-C WARP_PROXY_OUT -p 
         self.assertEqual(order, sorted(order), 'прокси гасится до снятия туннеля и перестройки фильтра')
         self.assertLess(loop.index('want_mode=$(warp_mode)'), loop.index('if warp_disabled; then'))
         self.assertIn('[ "$(masque_account)" != "$MASQUE_ACCOUNT" ]', switch, 'смена устройства MASQUE тоже пересобирает прокси')
-        self.assertIn('if ! link_ready; then\n        if link_up; then', loop)
+        lost = loop[loop.index('if ! link_ready; then'):]
+        self.assertLess(lost.index('socks_stop'), lost.index('link_down'))
+        self.assertLess(lost.index('link_down'), lost.index('if link_up; then'))
         self.assertNotIn('warp_up; then', loop, 'сторож пользуется общими функциями режима')
 
     def test_wireguard_account_is_not_required_to_start_in_masque_mode(self):
-        self.assertIn('if [ "$MODE" = wireguard ]; then\n    wg_bootstrap\nfi', self.source)
-        self.assertEqual(self.source.count('wg_bootstrap'), 3, 'функцию вызывают только запуск в режиме WireGuard и первое переключение на него')
-        body = self.source[self.source.index('wg_bootstrap() {'):self.source.index('if [ "$MODE" = wireguard ]; then\n    wg_bootstrap')]
-        self.assertEqual(body.count('|| return 1'), 3, 'сбой регистрации, генерации и правки профиля возвращается вызывающему')
-        self.assertIn('[ -f "$WGCF_CONF" ] || wg_bootstrap || return 1', self.source, 'аккаунт заводится при первом переключении на WireGuard')
+        self.assertEqual(self.source.count('wg_bootstrap'), 2)
+        body = self.piece('link_up() {', 'link_down() {')
+        self.assertLess(body.index('masque_up'), body.index('else'))
+        self.assertLess(body.index('else'), body.index('wg_bootstrap || return 1'))
+        self.assertIn('sh "${WARP_FIXUP:-/warp_fixup.sh}" ready', self.source)

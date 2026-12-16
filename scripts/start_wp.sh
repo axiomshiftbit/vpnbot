@@ -95,9 +95,13 @@ fi
 
 mkdir -p "$WGCF_DIR"
 cd "$WGCF_DIR"
+# В томе от старой установки даже у выключенного WARP могли остаться 0644.
+for file in "$WGCF_TOML" "$WGCF_CONF"; do
+    if [ -f "$file" ] && [ ! -L "$file" ]; then chmod 600 "$file"; fi
+done
 
 # wgcf ходит в API Cloudflare, а сеть на старте контейнера может быть ещё не
-# готова — все вызовы wgcf идут с ретраями (4 попытки, бэкофф 5/15/30с).
+# готова — первую регистрацию и обновление повторяем (4 попытки, бэкофф 5/15/30с).
 retry() {
     local delay
     for delay in 5 15 30; do
@@ -108,25 +112,17 @@ retry() {
     "$@"
 }
 
-# Профиль wgcf-profile.conf — единственное, что нужно wg-quick для подъёма
-# туннеля. Аккаунт wgcf-account.toml нужен лишь чтобы СГЕНЕРИРОВАТЬ профиль.
-# Раньше оба шага (register и generate) сидели под одним условием
-# `[ ! -f profile.conf ]`. Когда аккаунт уже был, а профиль пропадал (частый
-# кейс после ручной пересборки: named-volume vpnbot_warp сохраняет
-# account.toml, но profile.conf в нём не оказывалось), скрипт всё равно шёл
-# регистрироваться, `wgcf register` падал с "existing account detected", а
-# из-за set -e умирал весь скрипт → контейнер в креш-луп (off/красный).
-# Поэтому условия РАЗДЕЛЕНЫ и теперь независимы:
-#   1) регистрируем аккаунт, только если его нет;
-#   2) генерируем профиль, только если его нет (в т.ч. восстанавливаем
-#      пропавший профиль из уже существующего аккаунта — чинит случай рабочего сервера).
-# Аккаунт и профиль WireGuard. Функция, а не код верхнего уровня: в режиме
-# MASQUE аккаунт WireGuard не нужен, и сбой его регистрации не должен ронять
-# контейнер — он заводится позже, при первом переключении на WireGuard.
-wg_bootstrap() {
-    if [ ! -f "$WGCF_TOML" ]; then
+# Готовому профилю аккаунт не нужен. При потере профиля восстановлением
+# из существующего аккаунта занимается warp_fixup.sh up. Регистрируем
+# устройство только на пустом томе, вне незавершённой смены аккаунта.
+wg_bootstrap() (
+    umask 077
+    [ ! -L "$WGCF_CONF" ] && [ ! -L "$WGCF_TOML" ] || return 1
+    [ ! -f "$WGCF_CONF" ] || return 0
+    if [ ! -e "$WGCF_TOML" ]; then
+        [ ! -e .bak ] && [ ! -L .bak ] || return 1
         echo "[warp] Registering WARP account..."
-        retry wgcf register --accept-tos || return 1
+        retry wgcf register --accept-tos >/dev/null 2>&1 || return 1
         if [ -n "$WARP_LICENSE_KEY" ]; then
             echo "[warp] Applying license key..."
             # Заменяем license_key в wgcf-account.toml на WARP_LICENSE_KEY.
@@ -137,12 +133,12 @@ wg_bootstrap() {
             # `wgcf update` тихо уходил со старым ключом. Плюс ключ переставал
             # светиться в argv (`ps` внутри контейнера).
             if grep -q '^license_key' "$WGCF_TOML"; then
-                tmp_toml="$WGCF_TOML.tmp.$$"
+                tmp_toml=$(mktemp "$WGCF_DIR/.account.XXXXXXXX") || return 1
                 if LK="$WARP_LICENSE_KEY" awk '
                         /^license_key/ { printf "license_key = \"%s\"\n", ENVIRON["LK"]; next }
                         { print }
                     ' "$WGCF_TOML" > "$tmp_toml" && [ -s "$tmp_toml" ]; then
-                    cat "$tmp_toml" > "$WGCF_TOML"
+                    mv "$tmp_toml" "$WGCF_TOML" || return 1
                 else
                     echo "[warp] WARNING: не удалось подставить license key — оставляем прежний"
                 fi
@@ -152,30 +148,12 @@ wg_bootstrap() {
             # умирал до generate, рестартился, на втором проходе блок пропускался
             # (toml уже есть) — и warp молча поднимался free-tier. Лучше явный
             # WARNING в лог и тот же free-tier без лишнего краш-цикла.
-            retry wgcf update || \
+            retry wgcf update >/dev/null 2>&1 || \
                 echo "[warp] WARNING: wgcf update failed — license key NOT applied, continuing free tier"
         fi
+        chmod 600 "$WGCF_TOML" || return 1
     fi
-
-    if [ ! -f "$WGCF_CONF" ]; then
-        echo "[warp] Generating WireGuard profile..."
-        retry wgcf generate || return 1
-    fi
-
-    # wgcf кладёт account.toml с 0644, а в нём лежат private_key аккаунта и
-    # access_token — им управляют подпиской WARP+. Профиль wg-quick и так требует
-    # 0600, аккаунт приводим к тому же.
-    chmod 600 "$WGCF_TOML" "$WGCF_CONF" 2>/dev/null || true
-
-    # Фиксапы профиля (IPv6 из списков, DNS-строка, PersistentKeepalive) — общий
-    # с кнопкой «set key» бота скрипт, правки только в warp_fixup.sh. Выполняется
-    # БЕЗУСЛОВНО при каждом старте, а не при генерации: профиль обычно уже лежит
-    # в named-volume, и блок генерации выше не выполняется.
-    sh /warp_fixup.sh || return 1
-}
-if [ "$MODE" = wireguard ]; then
-    wg_bootstrap
-fi
+)
 
 # Кнопка «warp on/off» в боте пишет флаг warpoff в pac.json. Читаем его И на
 # старте, И в watchdog'е: иначе сторож через три минуты поднял бы туннель
@@ -280,7 +258,7 @@ EOF
 chmod 644 /run/warp-socks.json
 
 tunnel_up() {
-    wg show "$WGCF_IF" >/dev/null 2>&1
+    WGCF_CONF="$WGCF_CONF" sh "${WARP_FIXUP:-/warp_fixup.sh}" ready
 }
 
 # Поднять туннель и дождаться РЕАЛЬНОГО рукопожатия, с переходом на запасной
@@ -379,7 +357,7 @@ link_up() {
     if [ "$MODE" = masque ]; then
         masque_up
     else
-        [ -f "$WGCF_CONF" ] || wg_bootstrap || return 1
+        wg_bootstrap || return 1
         warp_up
     fi
 }
@@ -387,7 +365,7 @@ link_down() {
     MASQUE_READY=0
     # Конфиг с закрытым ключом устройства не оставляем после выхода из режима.
     rm -f /run/warp-socks-masque.json /run/warp-socks-masque.new.json
-    wg-quick down "$WGCF_CONF" 2>/dev/null || true
+    WGCF_CONF="$WGCF_CONF" sh "${WARP_FIXUP:-/warp_fixup.sh}" down "$@" 2>/dev/null
 }
 # Отметка «прокси работает в таком-то режиме»: по ней бот узнаёт, что сторож
 # уже выполнил переключение.
@@ -408,6 +386,7 @@ socks_running() {
 }
 socks_start() {
     [ "${PROXY_FIREWALL_READY:-0}" = 1 ] || return 1
+    if warp_disabled; then return 1; fi
     for firewall in iptables ip6tables; do
         "$firewall" -C WARP_PROXY_OUT -j REJECT || return 1
         "$firewall" -C OUTPUT -m owner --uid-owner "$PROXY_UID" -j WARP_PROXY_OUT || return 1
@@ -450,7 +429,7 @@ socks_stop() {
 }
 
 # best-effort down: чистит хвосты (интерфейс/маршруты) после нештатного рестарта
-wg-quick down "$WGCF_CONF" 2>/dev/null || true
+WGCF_CONF="$WGCF_CONF" sh "${WARP_FIXUP:-/warp_fixup.sh}" down 2>/dev/null || true
 if warp_disabled; then
     echo "[warp] disabled via warpoff in pac.json — tunnel not started"
 else
@@ -548,8 +527,7 @@ fi
 # пере-поднимаем туннель (свежий handshake + пере-резолв endpoint). Если и
 # после 3 пере-поднятий подряд не ожил — exit 1: контейнер перезапустит
 # restart-политика (unless-stopped в compose), это чинит и умерший sshd/т.п.
-# Профиль и аккаунт НЕ трогаем: авто-перегенерация при ложном срабатывании
-# потеряла бы аккаунт с license key.
+# Сбой пробы сам по себе не вызывает замену аккаунта или профиля.
 # Пауза между проходами прерывается ботом (touch /run/warp-kick после кнопок
 # «включить» и «set key»): иначе туннель уже поднят, а SOCKS ждал бы следующего
 # прохода до минуты, и всё это время маршруты «через WARP» не работали бы.
@@ -586,7 +564,7 @@ while true; do
         || { [ "$MODE" = masque ] && [ "$MASQUE_READY" = 1 ] && [ "$(masque_account)" != "$MASQUE_ACCOUNT" ]; }; then
         echo "[warp] switching mode: $(mode_name "$MODE" "$ALPN") -> $(mode_name "$want_mode" "$want_alpn")"
         socks_stop
-        link_down
+        link_down || continue
         MODE=$want_mode
         ALPN=$want_alpn
         MASQUE_PORT=$want_port
@@ -608,6 +586,10 @@ while true; do
     # Туннель лежит (не поднялся на старте или сдох): пробу гонять бесполезно,
     # она идёт ЧЕРЕЗ прокси, а прокси мы держим закрытым. Сначала поднимаем.
     if ! link_ready; then
+        # Интерфейс мог остаться без адреса или маршрута. Пока он существует,
+        # wg-quick up не восстановит туннель.
+        socks_stop
+        if [ "$MODE" = wireguard ]; then link_down stale || continue; fi
         if link_up; then
             socks_start || echo "[warp] SOCKS не запущен: нет fwmark туннеля или не встало правило фильтра"
             FAILS=0

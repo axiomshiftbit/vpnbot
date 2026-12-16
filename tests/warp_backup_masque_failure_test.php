@@ -17,8 +17,10 @@ class WarpBackupMasqueBot extends Bot
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         $this->sshFailed = false;
-        $cmd = str_replace(['/etc/warp', '/warp_masque.sh'], ["$this->root/warp", "$this->root/warp_masque.sh"], $cmd);
+        $cmd = strtr($cmd, ['/etc/warp' => "$this->root/warp", '/warp_masque.sh' => "$this->root/warp_masque.sh",
+            '/warp_fixup.sh' => realpath(__DIR__ . '/../scripts/warp_fixup.sh'), '/run/' => "$this->root/"]);
         $env = getenv(); $env['PATH'] = "$this->root/bin:" . $env['PATH'];
+        $env['WGCF_CONF'] = "$this->root/warp/wgcf-profile.conf";
         $p = proc_open(['sh', '-c', $cmd], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'a']], $pipes, null, $env);
         fclose($pipes[0]); $out = stream_get_contents($pipes[1]); fclose($pipes[1]); proc_close($p);
         return $out;
@@ -30,6 +32,7 @@ class WarpBackupMasqueBot extends Bot
 $root = sys_get_temp_dir() . '/vpnbot-warp-masque-backup-' . bin2hex(random_bytes(6));
 mkdir("$root/bin", 0700, true);
 file_put_contents("$root/bin/pkill", "#!/bin/sh\nexit 0\n"); chmod("$root/bin/pkill", 0755);
+file_put_contents("$root/bin/wg", "#!/bin/sh\nexit 1\n"); chmod("$root/bin/wg", 0755);
 $failed = 0; $count = 0;
 $check = static function (bool $ok, string $what) use (&$failed, &$count) { $count++; if (!$ok) { $failed++; echo "FAIL: $what\n"; } };
 $stale = static function (string $failing) use ($root): WarpBackupMasqueBot {

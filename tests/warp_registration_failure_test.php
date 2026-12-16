@@ -15,8 +15,8 @@ class WarpRegistrationFixture extends Bot
     public function warp() {}
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         $lost = $this->loseAcknowledgement !== '' && str_contains($cmd,$this->loseAcknowledgement);
-        $cmd = str_replace(['/etc/warp','/run/warp-kick','/warp_masque.sh','/warp_fixup.sh'],
-            ["$this->root/warp","$this->root/kick","$this->root/masque","$this->root/bin/ok"],$cmd);
+        $cmd = str_replace(['/etc/warp','/run/warp-mode','/run/warp-kick','/warp_masque.sh','/warp_fixup.sh'],
+            ["$this->root/warp","$this->root/mode","$this->root/kick","$this->root/masque","$this->root/bin/ok"],$cmd);
         $proc = proc_open(['sh','-c',$cmd],[0=>['file','/dev/null','r'],1=>['pipe','w'],2=>['file','/dev/null','a']],$pipes,
             $this->root,['PATH'=>"$this->root/bin:/usr/bin:/bin",'STATE'=>$this->root]);
         $out = stream_get_contents($pipes[1]); fclose($pipes[1]); $this->sshFailed = proc_close($proc) !== 0;

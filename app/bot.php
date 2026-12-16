@@ -9530,6 +9530,12 @@ NFT;
             if (str_ends_with($name, '.json') && !is_array(json_decode($body, true, 512, JSON_THROW_ON_ERROR))) {
                 throw new RuntimeException($this->t('Некорректный JSON в бэкапе', 'Invalid JSON in the backup'));
             }
+            // Конфигурация wgcf является данными. wg-quick умеет выполнять
+            // команды из файла даже при остановке предыдущего интерфейса.
+            if (str_starts_with($name, 'warp/') && str_ends_with($name, '/wgcf-profile.conf')
+                && (str_contains($body, "\0") || preg_match('~^[\h]*(?:(?:Pre|Post)(?:Up|Down)|SaveConfig)\h*=~mi', $body))) {
+                throw new RuntimeException($this->t('Недопустимая директива профиля WARP', 'Unsupported WARP profile directive'));
+            }
             if ($name === 'panel/password-display.key' && strlen($body) !== 32) throw new RuntimeException($this->t('Некорректный ключ хранилища пароля', 'Invalid password vault key'));
             $decoded[$name] = $body;
         }
@@ -9661,8 +9667,11 @@ NFT;
             $this->warpKick();
         } elseif (isset($files['warp/wgcf-profile.conf']) && $this->protocolModuleEnabled('wp')) {
             if (!$this->withLock('warp-control', function () {
-                if (!$this->warpCommand('wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true')) return false;
-                return !empty($this->getPacConf()['warpoff']) || $this->warpCommand(self::WARP_UP . ' && sh /warp_probe.sh');
+                if (!$this->warpCommand(self::WARP_STOP)) return false;
+                if (!empty($this->getPacConf()['warpoff'])) return true;
+                if (!$this->warpCommand(self::WARP_UP)) return false;
+                $this->warpKick();
+                return $this->warpAwait('wireguard', false, 6) && $this->warpCommand('sh /warp_probe.sh');
             })) $failed[] = 'WARP';
         }
         if (isset($files['stlsserver.json'])) {
@@ -33116,7 +33125,7 @@ DNS-over-HTTPS with IP:
     // Остановить прокси и туннель. Прокси первым: без туннеля он не должен
     // принимать соединения ни секунды.
     private const WARP_STOP = 'pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; '
-        . 'wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true';
+        . 'rm -f /run/warp-mode; sh /warp_fixup.sh down || exit 1';
 
     // Поднять туннель и дождаться настоящего рукопожатия, как это делает
     // warp_up() в start_wp.sh: wg-quick up успешен и при недоступном endpoint,
@@ -33264,12 +33273,11 @@ DNS-over-HTTPS with IP:
                 $pac['warp_registration'] = $pending;
             });
             try {
-                if (!$step('stopping warp', 'pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; '
-                    . 'wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true')) { $restore(); return; }
+                if (!$step('stopping warp', self::WARP_STOP)) { $restore(); return; }
                 if (!$step('registering WARP account', 'umask 077; cd /etc/warp && '
                     . 'rm -f wgcf-profile.conf wgcf-account.toml && wgcf register --accept-tos && chmod 600 wgcf-account.toml')) { $restore(); return; }
                 if ($key !== '') {
-                    if (!$step('applying license key', "cd /etc/warp && sed -i 's/^license_key.*/license_key = \"$key\"/' wgcf-account.toml && wgcf update")) { $restore(); return; }
+                    if (!$step('applying license key', "cd /etc/warp && grep -q '^license_key[[:space:]]*=' wgcf-account.toml && sed -i 's/^license_key[[:space:]]*=.*/license_key = \"$key\"/' wgcf-account.toml && wgcf update")) { $restore(); return; }
                 }
                 if (!$step('generating profile', 'umask 077; cd /etc/warp && wgcf generate && '
                     . 'sh /warp_fixup.sh && chmod 600 wgcf-account.toml wgcf-profile.conf')) { $restore(); return; }
@@ -33283,7 +33291,10 @@ DNS-over-HTTPS with IP:
                     $this->pacConfUpdate(static function (&$pac) { $pac['warp_registration']['registered'] = true; });
                     if (!$step('registering MASQUE device', "WARP_LICENSE_KEY='$key' WARP_LICENSE_STRICT=1 sh /warp_masque.sh register")) { $restore(); return; }
                     if (!$off && !$step('checking MASQUE connection', 'sh /warp_masque.sh check ' . ($this->warpMasqueH2($before) ? 'h2' : 'h3 ' . ($this->warpSelectedPort(['warp_mode' => 'masque'] + $before) ?? 443)))) { $restore(); return; }
-                } elseif (!$off && !$step('starting warp', self::WARP_UP)) { $restore(); return; }
+                } elseif (!$off) {
+                    if (!$step('starting warp', self::WARP_UP)
+                        || !$step('checking WARP connection', 'sh /warp_probe.sh tunnel')) { $restore(); return; }
+                }
                 $pending['decision'] = 'commit';
                 $this->pacConfUpdate(static function (&$pac) { $pac['warp_registration']['decision'] = 'commit'; });
             } catch (\Throwable $e) {
@@ -33300,15 +33311,9 @@ DNS-over-HTTPS with IP:
 
     public function warpStatus()
     {
-        // socks5h (резолв на стороне SOCKS, т.е. через туннель) и таймаут
-        // 8с: с прежним `-m 1` и локальным резолвом живой WARP регулярно
-        // показывался как off на медленном первом соединении.
-        $st = $this->ssh('curl -m 8 -s -x socks5h://wp:1080 https://www.cloudflare.com/cdn-cgi/trace', 'xr');
-        // ?? '' — штатная ветка «WARP выключен»: curl не достучался, совпадения
-        // нет, и $m пуст. Раньше на каждом рендере меню warp это давало
-        // «Undefined array key 1».
-        preg_match('~warp=(\w+)~', $st, $m);
-        return trim($m[1] ?? '') ?: 'off';
+        if (!empty($this->getPacConf()['warpoff'])) return 'off';
+        $st = $this->ssh("curl -m 8 -fs --noproxy '' -x socks5h://wp:1080 https://www.cloudflare.com/cdn-cgi/trace", 'xr');
+        return !$this->sshFailed && preg_match('~^warp=(on|plus)\h*\r?$~m', (string) $st, $m) ? $m[1] : 'off';
     }
 
     // После truncate файл может успеть вырасти до прежней длины между опросами.
@@ -33463,7 +33468,7 @@ DNS-over-HTTPS with IP:
         $this->withLock('warp-control', function () {
             $off = !empty($this->getPacConf()['warpoff']);
             if (!empty($this->selfupdate)) {
-                if ($off) $this->ssh('pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true', 'wp');
+                if ($off) $this->ssh(self::WARP_STOP, 'wp');
                 return;
             }
             $save = function ($disabled) {
@@ -33472,7 +33477,6 @@ DNS-over-HTTPS with IP:
                     else unset($p['warpoff']);
                 });
             };
-            $stop = 'pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; wg-quick down /etc/warp/wgcf-profile.conf 2>/dev/null || true';
             if ($off && $this->warpMode() === 'masque') {
                 // Туннель MASQUE держит прокси, а его запускает сторож: снимаем
                 // флаг, будим сторож и ждём ответа пробы. Не дождались —
@@ -33481,23 +33485,35 @@ DNS-over-HTTPS with IP:
                 $this->warpKick();
                 if (!$this->warpAwait('masque', $this->warpMasqueH2())) {
                     $save(true);
-                    $this->warpCommand($stop);
+                    $this->warpCommand(self::WARP_STOP);
                     $this->send($this->input['chat'], '❌ ' . $this->i18n('warp masque up failed'));
                     return;
                 }
             } elseif ($off) {
-                if (!$this->warpCommand('wg show wgcf-profile >/dev/null 2>&1 || ' . self::WARP_UP)) {
+                // Пустой том после установки с выключенным WARP. Первую
+                // регистрацию выполняет сторож только по явному включению.
+                if ($this->warpCommand('cd /etc/warp && test ! -e wgcf-account.toml && test ! -e wgcf-profile.conf && test ! -e .bak')) {
+                    $save(false);
+                    $this->warpKick();
+                    if (!$this->warpAwait('wireguard', false)) {
+                        $save(true);
+                        $this->warpCommand(self::WARP_STOP);
+                        $this->send($this->input['chat'], '❌ ' . $this->i18n('warp up failed'));
+                    }
+                    return;
+                }
+                if (!$this->warpCommand(self::WARP_STOP . '; ' . self::WARP_UP)) {
                     $this->send($this->input['chat'], '❌ ' . $this->i18n('warp up failed'));
                     return;
                 }
                 try { $save(false); }
-                catch (\Throwable $e) { $this->warpCommand($stop); throw $e; }
+                catch (\Throwable $e) { $this->warpCommand(self::WARP_STOP); throw $e; }
                 // Только после снятия флага: иначе сторож проснётся, увидит
                 // «выключено» и остановит прокси вместо запуска.
                 $this->warpKick();
             } else {
                 $save(true);
-                if (!$this->warpCommand($stop)) $this->send($this->input['chat'], '❌ ' . $this->i18n('warp stop failed'));
+                if (!$this->warpCommand(self::WARP_STOP)) $this->send($this->input['chat'], '❌ ' . $this->i18n('warp stop failed'));
             }
         });
         if (empty($this->selfupdate)) $this->warp();
@@ -33512,26 +33528,20 @@ DNS-over-HTTPS with IP:
         if ($ver = $this->warpVersion()) {
             $text[] = $ver;
         }
-        // wgcf печатает trace в stdout, а лог-строки ("Using config file") в
-        // stderr — ssh() читает только stdout, поэтому трейс чистый. Если WARP
-        // не поднят, trace пуст: показываем явный "off", чтобы строка статуса
-        // не выглядела пустой/сломанной.
-        // В режиме MASQUE туннеля в контейнере нет, и запрос от root ушёл бы
-        // напрямую: состояние WARP видно только через сам прокси.
+        // В обоих режимах проверяем именно путь через прокси. При остановке
+        // туннеля команда от root без SOCKS ушла бы напрямую.
         $mode   = $this->warpMode($p);
         $h2     = $this->warpMasqueH2($p);
-        $trace  = trim((string) $this->ssh($mode === 'masque'
-            ? 'curl -m 8 -s -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace'
-            : 'wgcf trace', 'wp'));
+        $trace  = $off ? '' : trim((string) $this->ssh(
+            "curl -m 8 -fs --noproxy '' -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace", 'wp'));
+        if ($this->sshFailed) $trace = '';
         // Содержимое файлов и вывод команд экранируются: один символ «<» в
         // них — и Telegram отклоняет всё сообщение, меню не открывается.
         $esc    = static fn($value) => htmlspecialchars((string) $value, ENT_NOQUOTES);
         $text[] = "status: " . ($trace !== '' ? '<pre>' . $esc($trace) . '</pre>' : '<code>off</code>');
-        // trace выше идёт от root напрямую и ничего не говорит о прокси, через
-        // который в WARP ходит Xray. Его состояние и возраст рукопожатия —
-        // отдельной строкой.
+        // Интерфейс с рукопожатием, но без адреса или маршрута, не готов.
         $state = (string) $this->ssh('pgrep -x warp-socks >/dev/null 2>&1 && echo socks=1 || echo socks=0; '
-            . 'hs=$(wg show wgcf-profile latest-handshakes 2>/dev/null | awk \'{print $2}\' | sort -n | tail -1); '
+            . 'if sh /warp_fixup.sh ready; then hs=$(wg show wgcf-profile latest-handshakes 2>/dev/null | awk \'{print $2}\' | sort -n | tail -1); fi; '
             . 'echo "hs=${hs:-0}"; echo "now=$(date +%s)"', 'wp');
         $text[] = $this->i18n('warp mode') . ': <b>' . $this->warpModeName($mode, $h2) . '</b>';
         $text[] = $this->warpPortLine($p);
@@ -37671,7 +37681,18 @@ DNS-over-HTTPS with IP:
         $endpoint   = $val('Endpoint');
         $privateKey = $val('PrivateKey');
         $publicKey  = $val('PublicKey');
-        $address    = $val('Address');
+        // wgcf пишет адреса через запятую или отдельными строками.
+        // В IPv4-шаблон нельзя подставлять первый попавшийся IPv6.
+        $address = null;
+        preg_match_all('~^\h*Address\h*=\h*([^#\r\n]+)~mi', $conf, $matches);
+        foreach ($matches[1] as $line) {
+            foreach (explode(',', $line) as $item) {
+                $cidr = explode('/', trim($item), 2);
+                if (!filter_var($cidr[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) continue;
+                if ($address !== null || (isset($cidr[1]) && !preg_match('~^(?:[1-9]|[12][0-9]|3[0-2])$~D', $cidr[1]))) return false;
+                $address = $cidr[0];
+            }
+        }
         if (empty($endpoint) || empty($privateKey) || empty($publicKey) || empty($address)) {
             return false;
         }
@@ -37690,7 +37711,7 @@ DNS-over-HTTPS with IP:
         return [
             'server'      => $server,
             'port'        => $port,
-            'ip'          => explode('/', $address)[0],
+            'ip'          => $address,
             'private-key' => $privateKey,
             'public-key'  => $publicKey,
             'mtu'         => (int) ($val('MTU') ?: 1280),

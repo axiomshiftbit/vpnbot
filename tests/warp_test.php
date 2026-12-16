@@ -65,12 +65,12 @@ warpAssert(strpos($startWp, 'link_up || echo') !== false,
     'код возврата поднятия туннеля на старте проверяется');
 warpAssert((bool) preg_match('~warp_up\(\) \{\s*\n\s*WGCF_CONF="\$WGCF_CONF" sh "\$\{WARP_FIXUP:-/warp_fixup\.sh\}" up\s*\n\}~', $startWp),
     'warp_up() — общий подъём из warp_fixup.sh up (тот же, что у кнопок бота)');
-warpAssert((bool) preg_match('~wg-quick up "\$WGCF_CONF" \|\| return 1~', $fixup) && strpos($fixup, 'latest-handshakes') !== false,
+warpAssert((bool) preg_match('~wg-quick up "\$profile" >/dev/null 2>&1 \|\| return 1~', $fixup) && strpos($fixup, 'latest-handshakes') !== false,
     'warp_fixup.sh up возвращает ошибку без wg-quick и ждёт настоящего рукопожатия: wg-quick up успешен и при мёртвом endpoint');
 // Именно окно bounce'а и было главной утечкой.
 warpAssert(
     (bool) preg_match('~restarting tunnel[^\n]*\n(?:\s*#[^\n]*\n)*\s*socks_stop\n\s*link_down\n\s*if link_up; then~', $startWp)
-    && (bool) preg_match('~link_down\(\) \{\s*\n\s*MASQUE_READY=0\s*\n(?:\s*#[^\n]*\n)*\s*rm -f /run/warp-socks-masque\.json[^\n]*\n\s*wg-quick down "\$WGCF_CONF"~', $startWp),
+    && (bool) preg_match('~link_down\(\) \{\s*\n\s*MASQUE_READY=0\s*\n(?:\s*#[^\n]*\n)*\s*rm -f /run/warp-socks-masque\.json[^\n]*\n\s*WGCF_CONF=.*warp_fixup\.sh\}" down~', $startWp),
     'при пере-поднятии туннеля прокси гасится ДО wg-quick down'
 );
 warpAssert((bool) preg_match('~if warp_disabled; then\s*\n\s*socks_stop~', $startWp),
@@ -90,7 +90,7 @@ warpAssert(str_contains($startWp, 'su -s /bin/sh -c "exec warp-socks run -config
 warpAssert(str_contains($startWp, 'wg show "$WGCF_IF" fwmark')
     && str_contains($startWp, '-p udp -m mark --mark "$tunnel_mark" -j RETURN'),
     'зашифрованный UDP WireGuard с тем же UID разрешён по fwmark интерфейса');
-warpAssert(substr_count($botSrc, 'pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; wg-quick down') >= 2,
+warpAssert(str_contains($botSrc, 'private const WARP_STOP = \'pkill -x warp-socks') && substr_count($botSrc, 'self::WARP_STOP') >= 5,
     'ручное и автоматическое выключение останавливают прокси до удаления маршрутов');
 
 // ── 2. Allowlist: резолв, фолбэк, override ─────────────────────────────────
@@ -121,7 +121,7 @@ warpAssert(
     'в боте не осталось вызовов warp-cli/warp-svc — их нет в образе wp'
 );
 warpAssert(
-    strpos($botSrc, "wg-quick down /etc/warp/wgcf-profile.conf") !== false,
+    str_contains($botSrc, "sh /warp_fixup.sh down") && str_contains($fixup, 'wg-quick down "$tmp/$WGCF_IF.conf"'),
     'выключение делается тем же способом, что и включение (wg-quick)'
 );
 
@@ -155,16 +155,17 @@ warpAssert(
 warpAssert(strpos($startWp, 'chmod 600 "$WGCF_TOML"') !== false, 'аккаунт wgcf получает права 0600 на диске');
 
 // ── 5. Профиль: разбор и фиксапы ───────────────────────────────────────────
-warpAssert(strpos($fixup, "sed -i '/^DNS[[:space:]]*=/d'") !== false, 'DNS= вырезается (resolvconf ломает wg-quick в docker)');
+warpAssert(str_contains($fixup, 'key == "DNS"'), 'DNS= вырезается (resolvconf ломает wg-quick в docker)');
 warpAssert(strpos($fixup, 'PersistentKeepalive') !== false, 'PersistentKeepalive добавляется — по нему probe судит о живости');
 // IPv6 удаляется ИЗ СПИСКА, а не строкой целиком: wgcf >= 2.2.31 пишет
 // "Address = <v4>, <v6>" одной строкой, и delete-sed снёс бы и v4.
 $tmp = tempnam(sys_get_temp_dir(), 'wgcf');
-file_put_contents($tmp, "[Interface]\nPrivateKey = k\nAddress = 172.16.0.2/32, 2606:4700:110:8a:b:c:d:e/128\nDNS = 1.1.1.1\nMTU = 1280\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = engage.cloudflareclient.com:2408\n");
+$fixtureKey = base64_encode(str_repeat('F', 32));
+file_put_contents($tmp, "[Interface]\nPrivateKey = $fixtureKey\nAddress = 192.0.2.2/32, 2001:db8::2/128\nDNS = 1.1.1.1\nMTU = 1280\n[Peer]\nPublicKey = $fixtureKey\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = engage.cloudflareclient.com:2408\n");
 exec('WGCF_CONF=' . escapeshellarg($tmp) . ' sh ' . escapeshellarg(__DIR__ . '/../scripts/warp_fixup.sh') . ' 2>&1', $o, $rc);
 $fixed = file_get_contents($tmp);
 warpAssert($rc === 0, 'warp_fixup.sh отрабатывает без ошибок');
-warpAssert((bool) preg_match('~^Address = 172\.16\.0\.2/32\s*$~m', $fixed), 'v4-адрес уцелел, v6 вырезан из списка');
+warpAssert((bool) preg_match('~^Address = 192\.0\.2\.2/32\s*$~m', $fixed), 'v4-адрес уцелел, v6 вырезан из списка');
 warpAssert((bool) preg_match('~^AllowedIPs = 0\.0\.0\.0/0\s*$~m', $fixed), 'v4-маршрут уцелел, ::/0 вырезан');
 warpAssert(!preg_match('~^DNS~m', $fixed), 'строка DNS удалена');
 warpAssert((bool) preg_match('~^PersistentKeepalive = 25$~m', $fixed), 'keepalive добавлен');
@@ -190,7 +191,7 @@ $prof = $box->getWarpProfile();
 warpAssert(is_array($prof), 'профиль разобран');
 warpAssert(($prof['server'] ?? '') === 'engage.cloudflareclient.com', 'endpoint-хост');
 warpAssert(($prof['port'] ?? 0) === 2408, 'endpoint-порт');
-warpAssert(($prof['ip'] ?? '') === '172.16.0.2', 'адрес интерфейса без маски');
+warpAssert(($prof['ip'] ?? '') === '192.0.2.2', 'адрес интерфейса без маски');
 warpAssert(($prof['mtu'] ?? 0) === 1280, 'mtu');
 @unlink($tmp);
 
@@ -304,6 +305,7 @@ $probeRun = static function (string $domain, string $ip, string $pac = '{}') use
     return [$code === 0, $calls];
 };
 warpAssert($probeRun('h=x\\nwarp=on\\n', '') === [true, 1], 'проба: ответ warp=on — здоров, второй попытки нет');
+warpAssert($probeRun('warp=onward\\n', '') === [false, 1], 'проба: частичное совпадение не подтверждает туннель');
 warpAssert($probeRun('warp=plus\\n', '') === [true, 1], 'проба: warp=plus — здоров');
 warpAssert($probeRun('warp=off\\n', 'warp=on\\n') === [false, 1], 'проба: получен ответ «не WARP» — отказ, вторая попытка его не перекрывает');
 warpAssert($probeRun('', 'warp=on\\n') === [true, 2], 'проба: ответа нет (сбой DNS) — вторая попытка по адресу спасает рабочий туннель');
@@ -322,7 +324,7 @@ warpAssert(strpos($startWp, "\nrm -f /run/warp-mode\n") !== false && strpos($sta
     'отметка режима прошлого запуска убирается до любых действий');
 warpAssert(strpos($startWp, "jq -r '.warp // empty' /config/pac.json 2>/dev/null || true") !== false, 'повреждённый pac.json не роняет контейнер на старте');
 warpAssert(strpos($probe, "warp=(on|plus)") !== false, 'проба требует именно warp=on|plus, а не просто ответ');
-warpAssert(strpos($probe, 'sort -n | tail -1') !== false, 'fallback берёт свежайший handshake среди пиров');
+warpAssert(str_contains($probe, 'sh /warp_fixup.sh ready'), 'резервная проверка учитывает свежесть рукопожатия и маршруты');
 warpAssert(strpos($botSrc, "socks5h://wp:1080") !== false, 'статус в боте тоже читается через socks5h');
 warpAssert(!preg_match('~curl -m 1 -x socks5://wp:1080~', $botSrc), 'у проверки статуса больше не однесекундный таймаут');
 

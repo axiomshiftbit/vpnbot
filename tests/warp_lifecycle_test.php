@@ -31,8 +31,11 @@ class WarpLifecycleBot extends Bot
                 $p = $this->getPacConf(); $p['parallel'] = 'saved'; $this->setPacConf($p);
             });
         }
-        $cmd = str_replace(['/etc/warp', '/warp_fixup.sh'],
-            ["$this->root/warp", realpath(__DIR__ . '/../scripts/warp_fixup.sh')], $cmd);
+        $cmd = strtr($cmd, [
+            '/etc/warp' => "$this->root/warp", '/run/warp-mode' => "$this->root/mode", '/run/warp-kick' => "$this->root/kick",
+            '/warp_fixup.sh' => realpath(__DIR__ . '/../scripts/warp_fixup.sh'),
+            '/warp_probe.sh' => realpath(__DIR__ . '/../scripts/warp_probe.sh'),
+        ]);
         $env = getenv(); $env['PATH'] = "$this->root/bin:" . $env['PATH'];
         $env['WARP_TEST_ROOT'] = $this->root; $env['WARP_TEST_FAIL'] = $this->fail;
         $env['WGCF_CONF'] = "$this->root/warp/wgcf-profile.conf";
@@ -54,6 +57,17 @@ name=${0##*/}
 printf '%s %s\n' "$name" "$1" >> "$WARP_TEST_ROOT/calls"
 case "$name:$1" in
   pkill:*) exit 0;;
+  ip:*)
+    case "$*" in
+      *'addr show'*) echo '1: wgcf-profile inet 192.0.2.2/32 scope global wgcf-profile';;
+      *'route show'*) echo 'default dev wgcf-profile scope link';;
+      *'route get'*)
+        if [ "$WARP_TEST_FAIL" = policy ] && ! grep -q ORIGINAL "$WGCF_CONF"; then exit 1; fi
+        echo '1.1.1.1 dev wgcf-profile';;
+    esac; exit 0;;
+  curl:*)
+    case "$*" in *'--interface if!wgcf-profile'*) ;; *) exit 1 ;; esac
+    if [ "$WARP_TEST_FAIL" = trace ]; then echo warp=off; else echo warp=plus; fi; exit 0;;
   # Ожидание рукопожатия считает секундами; остальные паузы настоящие.
   sleep:1) exit 0;;
   sleep:*) exec /bin/sleep "$@";;
@@ -61,11 +75,12 @@ case "$name:$1" in
     test -f "$WARP_TEST_ROOT/up" || exit 1
     # Рукопожатие есть, только если «сервер» отвечает.
     # handshake — молчит только новый аккаунт; handshake-all — сервер недоступен вовсе.
+    if [ "$3" = fwmark ]; then echo 0xca6c; exit 0; fi
     if [ "$3" = latest-handshakes ]; then
       case "$WARP_TEST_FAIL" in
         handshake-all) ;;
-        handshake) if grep -q ORIGINAL "$WARP_TEST_ROOT/warp/wgcf-profile.conf"; then printf 'PEER\t1760000000\n'; fi;;
-        *) printf 'PEER\t1760000000\n';;
+        handshake) if grep -q ORIGINAL "$WARP_TEST_ROOT/warp/wgcf-profile.conf"; then echo "PEER $(date +%s)"; fi;;
+        *) echo "PEER $(date +%s)";;
       esac
     fi
     exit 0;;
@@ -76,42 +91,47 @@ case "$name:$1" in
   wgcf:*)
     if [ "$WARP_TEST_FAIL" = "$1" ]; then echo failed >&2; exit 1; fi
     case "$1" in
-      register) sleep 0.2; test ! -s wgcf-account.toml || exit 1; printf 'license_key = "FREE"\naccount = "NEW"\n' > wgcf-account.toml;;
+      register) if [ "$WARP_TEST_FAIL" = license ]; then echo "account = NEW" >wgcf-account.toml; exit 0; fi
+        sleep 0.2; test ! -s wgcf-account.toml || exit 1; printf 'license_key = "FREE"\naccount = "NEW"\n' > wgcf-account.toml;;
       update) test -s wgcf-account.toml || exit 1;;
       generate)
         test -s wgcf-account.toml || exit 1
-        printf '[Interface]\nPrivateKey = %s\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = %s\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0\n' \
-            "$(printf '%032d' 1 | base64)" "$(printf '%032d' 2 | base64)" > wgcf-profile.conf;;
+        printf '[Interface]\nPrivateKey = %s\nAddress = 192.0.2.2/32\n[Peer]\nPublicKey = %s\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0\n' \
+            "$(printf '%032d' 1 | base64)" "$(printf '%032d' 2 | base64)" > wgcf-profile.conf
+        if [ "$WARP_TEST_FAIL" = profile ]; then sed -i '/^AllowedIPs/d' wgcf-profile.conf; fi;;
     esac;;
 esac
 SH;
-foreach (['wgcf', 'wg-quick', 'wg', 'pkill', 'sleep'] as $name) { file_put_contents("$root/bin/$name", $fake); chmod("$root/bin/$name", 0700); }
+foreach (['wgcf', 'wg-quick', 'wg', 'pkill', 'sleep', 'ip', 'curl'] as $name) { file_put_contents("$root/bin/$name", $fake); chmod("$root/bin/$name", 0700); }
 $failures = []; $checks = 0;
 $check = function ($ok, $name) use (&$failures, &$checks) { $checks++; if (!$ok) $failures[] = $name; };
 $remove = function ($path) use (&$remove) {
     if (is_dir($path)) { foreach (array_diff(scandir($path), ['.', '..']) as $f) $remove("$path/$f"); rmdir($path); }
     elseif (file_exists($path)) unlink($path);
 };
-$reset = function (bool $off = true) use ($root, $remove) {
+$template = "[Interface]\nListenPort = 51820\nPrivateKey = " . base64_encode(str_repeat('F',32)) . "\nAddress = 192.0.2.2/32\n[Peer]\nPublicKey = " . base64_encode(str_repeat('P',32)) . "\nEndpoint = engage.example.test:2408\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n";
+$original = "# ORIGINAL\n" . $template;
+$paid = "# PAID\n" . $template;
+$reset = function (bool $off = true) use ($root, $remove, $original) {
     $remove("$root/warp"); mkdir("$root/warp");
     foreach (['up', 'calls'] as $f) @unlink("$root/$f");
     $b = new WarpLifecycleBot($root);
     $b->setPacConf(['warp' => 'OLD-LICENSE', 'domain' => 'example.test'] + ($off ? ['warpoff' => 1] : []));
     file_put_contents("$root/warp/wgcf-account.toml", 'ORIGINAL ACCOUNT');
-    file_put_contents("$root/warp/wgcf-profile.conf", 'ORIGINAL PROFILE');
+    file_put_contents("$root/warp/wgcf-profile.conf", $original);
     if (!$off) touch("$root/up");
     return $b;
 };
 try {
     foreach ([true, false] as $off) {
-        foreach (['register', 'update', 'generate', 'up', 'handshake'] as $fail) {
-            if ($off && in_array($fail, ['up', 'handshake'], true)) continue;
+        foreach (['register', 'license', 'update', 'generate', 'profile', 'up', 'handshake', 'policy', 'trace'] as $fail) {
+            if ($off && in_array($fail, ['up', 'handshake', 'policy', 'trace'], true)) continue;
             $b = $reset($off); $b->fail = $fail; $b->addWarpPlus('NEW-LICENSE');
             $check($b->getPacConf()['warp'] === 'OLD-LICENSE', "$fail: прежняя лицензия сохранена");
             $check(!empty($b->getPacConf()['warpoff']) === $off, "$fail: прежний переключатель сохранён");
             $check(is_file("$root/up") === !$off, "$fail: восстановлено прежнее состояние туннеля");
             $check(file_get_contents("$root/warp/wgcf-account.toml") === 'ORIGINAL ACCOUNT'
-                && file_get_contents("$root/warp/wgcf-profile.conf") === 'ORIGINAL PROFILE', "$fail: оба файла восстановлены");
+                && file_get_contents("$root/warp/wgcf-profile.conf") === $original, "$fail: оба файла восстановлены");
         }
         foreach (['NEW-LICENSE', ''] as $key) {
             $b = $reset($off); $b->concurrentEdit = true; $b->addWarpPlus($key);
@@ -119,6 +139,16 @@ try {
             $check(is_file("$root/up") === !$off && !empty($b->getPacConf()['warpoff']) === $off, 'Смена ключа сохраняет off/on');
             $check(($b->getPacConf()['parallel'] ?? '') === 'saved', 'Сохранено параллельное изменение pac');
         }
+    }
+    $b = $reset(); touch("$root/up"); $b->fail = 'handshake-all'; $b->offWarp();
+    $check(!empty($b->getPacConf()['warpoff']) && !is_file("$root/up"), 'Оставшийся интерфейс не доказывает готовность');
+    $b = $reset(); $b->addWarpPlus('');
+    $check(!str_contains(file_get_contents("$root/calls"), 'curl '), 'При выключенном WARP не проверяем канал');
+    foreach (["2001:db8::2/128, 192.0.2.2/32", "2001:db8::2/128\nAddress = 192.0.2.2/32"] as $mixed) {
+        $check(($b->parseWarpProfile(str_replace('192.0.2.2/32', $mixed, $template))['ip'] ?? '') === '192.0.2.2', 'В шаблоне IPv4 даже при IPv6 первым');
+    }
+    foreach (['2001:db8::2/128', '192.0.2.2/33', '192.0.2.2/32, 192.0.2.3/32'] as $bad) {
+        $check($b->parseWarpProfile(str_replace('192.0.2.2/32', $bad, $template)) === false, 'Для шаблона необходим один корректный IPv4');
     }
     // --- включение: настоящее рукопожатие, а не код возврата wg-quick
     $b = $reset(); $b->offWarp();
@@ -139,9 +169,9 @@ try {
     $check(!empty($b->getPacConf()['warpoff']) && !is_file("$root/up") && $b->getPacConf()['warp'] === 'OLD-LICENSE'
         && file_get_contents("$root/warp/.bak/wgcf-account.toml") === 'ORIGINAL ACCOUNT', 'Сервер недоступен и при откате: WARP выключен, копия прежнего аккаунта сохранена');
     // --- незавершённая смена ключа: копия прежнего аккаунта осталась
-    $stale = function (bool $off) use ($reset, $root) {
+    $stale = function (bool $off) use ($reset, $root, $paid) {
         $b = $reset($off); mkdir("$root/warp/.bak", 0700);
-        file_put_contents("$root/warp/.bak/wgcf-account.toml", 'PAID ACCOUNT'); file_put_contents("$root/warp/.bak/wgcf-profile.conf", 'PAID PROFILE');
+        file_put_contents("$root/warp/.bak/wgcf-account.toml", 'PAID ACCOUNT'); file_put_contents("$root/warp/.bak/wgcf-profile.conf", $paid);
         return $b;
     };
     $b = $stale(true); $b->addWarpPlus('NEW-LICENSE');
@@ -150,13 +180,13 @@ try {
     $check(count($b->sent) === 1 && str_contains($b->sent[0][0], 'оборвалась') && array_column($b->sent[0][1][0], 'callback_data') === ['/warpBackup restore', '/warpBackup drop'], 'Оставшаяся копия: объяснение и две кнопки');
     foreach ([true, false] as $off) {
         $b = $stale($off); $b->warpBackup('restore');
-        $check(file_get_contents("$root/warp/wgcf-account.toml") === 'PAID ACCOUNT' && file_get_contents("$root/warp/wgcf-profile.conf") === 'PAID PROFILE' && !is_dir("$root/warp/.bak"), 'Возврат из копии: оба файла возвращены, копия убрана');
+        $check(file_get_contents("$root/warp/wgcf-account.toml") === 'PAID ACCOUNT' && file_get_contents("$root/warp/wgcf-profile.conf") === $paid && !is_dir("$root/warp/.bak"), 'Возврат из копии: оба файла возвращены, копия убрана');
         $check(is_file("$root/up") === !$off && !empty($b->getPacConf()['warpoff']) === $off, 'Возврат из копии сохраняет on/off');
     }
     $b = $stale(false); $b->fail = 'handshake-all'; $b->warpBackup('restore');
     $check(is_dir("$root/warp/.bak") && file_get_contents("$root/warp/.bak/wgcf-account.toml") === 'PAID ACCOUNT', 'Возврат не удался: копия сохранена');
     $b = $stale(true); unlink("$root/warp/.bak/wgcf-profile.conf"); $b->warpBackup('restore');
-    $check(file_get_contents("$root/warp/wgcf-account.toml") === 'PAID ACCOUNT' && file_get_contents("$root/warp/wgcf-profile.conf") === 'ORIGINAL PROFILE', 'Возврат трогает только файлы, которые есть в копии');
+    $check(file_get_contents("$root/warp/wgcf-account.toml") === 'PAID ACCOUNT' && file_get_contents("$root/warp/wgcf-profile.conf") === $original, 'Возврат трогает только файлы, которые есть в копии');
     $b = $stale(true); $b->warpBackup('drop');
     $check(!is_dir("$root/warp/.bak") && file_get_contents("$root/warp/wgcf-account.toml") === 'ORIGINAL ACCOUNT', 'Удаление копии не трогает текущий аккаунт');
     $b->addWarpPlus('NEW-LICENSE');

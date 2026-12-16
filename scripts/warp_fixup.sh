@@ -1,101 +1,203 @@
 #!/bin/sh
-# Идемпотентные фиксапы wgcf-профиля. ОБЩИЙ скрипт для start_wp.sh (каждый
-# старт контейнера) и кнопки «set key» бота (addWarpPlus, после wgcf generate).
-# Раньше бот дублировал sed'ы у себя и разошёлся с ними (не вырезал DNS) —
-# правки вносить только здесь.
-set -e
-
+# Профили wgcf для кнопок бота, сторожа и персональных конфигураций.
+# Без аргумента только проверяем и нормализуем новый профиль.
+set -eu
+umask 077
 WGCF_CONF="${WGCF_CONF:-/etc/warp/wgcf-profile.conf}"
+WGCF_IF=$(basename "$WGCF_CONF" .conf)
+dir=$(dirname "$WGCF_CONF")
 
-# IPv6 вырезаем ИЗ списков, а не строки целиком: wgcf >= 2.2.31 пишет
-# "Address = <v4>, <v6>" и "AllowedIPs = 0.0.0.0/0, ::/0" ОДНОЙ строкой —
-# старые delete-sed'ы (/^Address.*:/d) сносили вместе с v6 и v4-часть,
-# оставляя интерфейс без адреса и маршрутов. Отдельные чисто-v6 строки
-# (двухстрочный формат старых wgcf <= 2.2.22) по-прежнему удаляем.
-for key in Address AllowedIPs; do
-    # ", <v6>" в середине/конце списка
-    sed -i "/^$key[[:space:]]*=/s/,[[:space:]]*[^,]*:[^,]*//g" "$WGCF_CONF"
-    # "<v6>, " в начале списка
-    sed -i "/^$key[[:space:]]*=/s/=[[:space:]]*[^,]*:[^,]*,[[:space:]]*/= /" "$WGCF_CONF"
-    # строка из одного v6-значения
-    sed -i "/^$key[[:space:]]*=[^,]*:[^,]*$/d" "$WGCF_CONF"
-done
+# Рукопожатие возможно и без Address или AllowedIPs. Проверяем также
+# таблицу wg-quick и фактический выбор пути для DNS контейнера. route get
+# только спрашивает ядро, никаких пакетов для проверки не отправляется.
+routes_ready() {
+    mark=$(wg show "$WGCF_IF" fwmark 2>/dev/null) || return 1
+    case "$mark" in ''|off|0|0x0|*[!0-9a-fx]*) return 1 ;; esac
+    ip -4 -o addr show dev "$WGCF_IF" scope global 2>/dev/null |
+        grep -q ' inet ' || return 1
+    ip -4 route show table "$mark" default dev "$WGCF_IF" 2>/dev/null |
+        grep -q '^default ' || return 1
+    ip -4 route get 1.1.1.1 2>/dev/null |
+        awk -v dev="$WGCF_IF" '$2 == "dev" && $3 == dev { ok=1 } END { exit !ok }'
+}
+handshaken() {
+    wg show "$WGCF_IF" latest-handshakes 2>/dev/null |
+        awk -v now="$(date +%s)" '$2 > 0 && now >= $2 && now-$2 < 300 { ok=1 } END { exit !ok }'
+}
 
-# DNS= убираем: resolv.conf в контейнере пишет start_wp.sh сам, а resolvconf
-# из openresolv 3.17.4 (alpine edge) в docker падает и роняет wg-quick up.
-sed -i '/^DNS[[:space:]]*=/d' "$WGCF_CONF"
+# Во время ожидания рукопожатия интерфейс уже существует. Сторож
+# не должен снять его у кнопки, которая сейчас проверяет новый порт.
+# Блокировка каталога снимается ядром и при аварийном выходе.
+case "${1:-}" in
+    up|down)
+        exec 9<"$dir"
+        flock -n 9 || exit 2 ;;
+esac
 
-# Отдельный внутренний порт туннеля: случайный порт может попасть в диапазон
-# SOCKS relay, где INPUT пропускает только прокси-клиентов. Профиль используют
-# также кнопки ON, смена ключа и восстановление старой резервной копии.
-sed -i '/^ListenPort[[:space:]]*=/d; /^\[Interface\]/a ListenPort = 51820' "$WGCF_CONF"
+case "${1:-}" in
+    ready) routes_ready && handshaken; exit $? ;;
+    down)
+        # После восстановления на диске уже может быть другой профиль.
+        # Для снятия маршрутов wg-quick нужны только имя и метка интерфейса.
+        # Не исполняем команды из копии и не даём SaveConfig её перезаписать.
+        wg show "$WGCF_IF" >/dev/null 2>&1 || exit 0
+        if [ "${2:-}" = stale ] && routes_ready && handshaken; then exit 2; fi
+        tmp=$(mktemp -d "$dir/.wgcf.XXXXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        printf '[Interface]\n' > "$tmp/$WGCF_IF.conf"
+        wg-quick down "$tmp/$WGCF_IF.conf" >/dev/null 2>&1
+        exit 0 ;;
+    up|'') ;;
+    *) exit 1 ;;
+esac
 
-# Держит handshake живым без полезного трафика; по возрасту handshake
-# warp_probe.sh судит о здоровье туннеля, когда curl в образе отсутствует.
-grep -q '^PersistentKeepalive' "$WGCF_CONF" || \
-    sed -i '/^\[Peer\]/a PersistentKeepalive = 25' "$WGCF_CONF"
+# В старых профилях wgcf IPv6 шёл отдельной строкой, в новых через
+# запятую. В wg-quick передаём только известные поля профиля wgcf.
+normalize() {
+    awk '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function invalid() { bad=1; exit 1 }
+    {
+        sub(/\r$/, "")
+        if (/^[ \t]*(#|$)/) { print; next }
+        sub(/#.*/, "")
+        line=trim($0)
+        if (line == "[Interface]" && !section) {
+            section=1; print line; print "ListenPort = 51820"; next
+        }
+        if (line == "[Peer]" && section == 1) { section=2; print line; next }
+        pos=index(line, "=")
+        if (!pos || !section) invalid()
+        key=trim(substr(line,1,pos-1)); val=trim(substr(line,pos+1))
+        if (val == "") invalid()
+        if (section == 1 && (key == "DNS" || key == "ListenPort")) next
+        if ((section == 1 && key == "Address") || (section == 2 && key == "AllowedIPs")) {
+            n=split(val,parts,",")
+            for (i=1;i<=n;i++) {
+                v=trim(parts[i])
+                if (v ~ /:/) continue
+                if (key == "Address") {
+                    if (v !~ /\//) v=v "/32"
+                    if (++addr > 1 || v !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) invalid()
+                    if (split(v,a,/[.\/]/)==5 && (a[5]+0 < 1 || a[5]+0 > 32)) invalid()
+                    for (j=1;j<=4;j++) if (a[j]+0 > 255 || a[j] ~ /^0[0-9]/) invalid()
+                    if (a[1]+0 == 0 || a[1]+0 == 127 || a[1]+0 >= 224) invalid()
+                } else if (v != "0.0.0.0/0" || ++route > 1) invalid()
+                print key " = " v
+            }
+            next
+        }
+        if (++seen[key] > 1) invalid()
+        if (section == 1 && key !~ /^(PrivateKey|MTU)$/) invalid()
+        if (section == 2 && key !~ /^(PublicKey|Endpoint|PersistentKeepalive)$/) invalid()
+        if (key ~ /^(PrivateKey|PublicKey)$/ && (length(val)!=44 || val !~ /^[A-Za-z0-9+\/]+=$/)) invalid()
+        if (key == "MTU" && (val !~ /^[0-9]+$/ || val+0 < 576 || val+0 > 65535)) invalid()
+        if (key == "PersistentKeepalive" && (val !~ /^[0-9]+$/ || val+0 > 65535)) invalid()
+        if (key == "Endpoint" && (val !~ /^([A-Za-z0-9_.-]+|\[[0-9a-fA-F:]+\]):[1-9][0-9]*$/ ||
+            substr(val,match(val,/:[0-9]+$/)+1)+0 > 65535)) invalid()
+        print key " = " val
+    }
+    END {
+        if (bad || !seen["PrivateKey"] || !seen["PublicKey"] || !seen["Endpoint"]) exit 1
+        if (!seen["PersistentKeepalive"]) print "PersistentKeepalive = 25"
+        if (!addr || !route) exit 42
+    }' "$1"
+}
 
-# Режим up: поднять туннель и дождаться РЕАЛЬНОГО рукопожатия (`wg-quick up`
-# успешен и без ответа endpoint). Одна реализация для сторожа start_wp.sh и
-# кнопок бота. Cloudflare принимает WARP WireGuard на нескольких UDP-портах;
-# некоторые сети (например, у хостера) режут 2408 — тогда профиль переводится
-# на следующий отвечающий порт и остаётся на нём.
-[ "${1:-}" = up ] || exit 0
-set +e
-WGCF_IF="$(basename "$WGCF_CONF" .conf)"
-handshake() {
-    wg-quick up "$WGCF_CONF" || return 1
-    # Служебный порт WireGuard отделён от SOCKS relay и не опубликован.
-    if ! wg set "$WGCF_IF" listen-port 51820; then
-        wg-quick down "$WGCF_CONF" 2>/dev/null || true
-        return 1
+# Если старый фильтр потерял строки IPv4, берём их из профиля того же
+# устройства. Не регистрируем аккаунт и не заменяем прочие настройки.
+repair() {
+    account="$dir/wgcf-account.toml"
+    [ -s "$account" ] && [ -f "$account" ] && [ ! -L "$account" ] || return 1
+    wgcf generate --config "$account" --profile "$tmp/new" >/dev/null 2>&1 || return 1
+    normalize "$tmp/new" > "$tmp/generated" || return 1
+    if [ ! -s "$tmp/original" ]; then
+        mv "$tmp/generated" "$profile"
+        return
     fi
+    awk '
+        NR==FNR { field[$1]=$0; next }
+        /^(PrivateKey|PublicKey|Address) = / && field[$1] != $0 { exit 1 }
+        /^Address = / { address=1 }
+        /^AllowedIPs = / { route=1 }
+        /^\[Peer\]$/ && !address { print field["Address"] }
+        { print }
+        END { if (!route) print field["AllowedIPs"] }
+    ' "$tmp/generated" "$tmp/partial" > "$profile"
+}
+
+[ ! -L "$WGCF_CONF" ] && { [ ! -e "$WGCF_CONF" ] || [ -f "$WGCF_CONF" ]; } || exit 1
+tmp=$(mktemp -d "$dir/.wgcf.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+profile="$tmp/$WGCF_IF.conf"
+status=42
+if [ -f "$WGCF_CONF" ]; then
+    cp "$WGCF_CONF" "$tmp/original"
+    if [ -s "$tmp/original" ]; then
+        status=0
+        normalize "$tmp/original" > "$tmp/partial" || status=$?
+    fi
+fi
+case "$status" in
+    0) mv "$tmp/partial" "$profile" ;;
+    42)
+        if [ "${1:-}" != up ] || ! repair; then
+            echo "[warp] incomplete IPv4 profile" >&2
+            exit 1
+        fi ;;
+    *) echo "[warp] invalid wgcf profile" >&2; exit 1 ;;
+esac
+
+# Не затираем правки бота, сделанные во время запроса к Cloudflare.
+save_profile() {
+    if [ -f "$tmp/original" ]; then
+        cmp -s "$tmp/original" "$WGCF_CONF" || return 1
+    else
+        [ ! -e "$WGCF_CONF" ] && [ ! -L "$WGCF_CONF" ] || return 1
+    fi
+    chmod 600 "$profile" && mv -f "$profile" "$WGCF_CONF"
+}
+if [ "${1:-}" != up ]; then
+    save_profile
+    exit 0
+fi
+
+# Пробуем порты на закрытой копии. Сохраняем только отвечающий вариант.
+handshake() {
+    wg-quick up "$profile" >/dev/null 2>&1 || return 1
     i=0
-    while [ "$i" -lt 15 ]; do
-        hs=$(wg show "$WGCF_IF" latest-handshakes 2>/dev/null | awk '{print $2}' | sort -n | tail -1)
-        if [ -n "$hs" ] && [ "$hs" -gt 0 ] 2>/dev/null; then
-            return 0
-        fi
-        sleep 1
-        i=$((i + 1))
-    done
-    # Интерфейс создаётся до handshake: не оставляем его после неудачи,
-    # иначе сторож принял бы его за готовый туннель.
-    wg-quick down "$WGCF_CONF" 2>/dev/null || true
+    if routes_ready; then
+        while [ "$i" -lt 15 ]; do
+            if handshaken; then
+                if routes_ready && save_profile; then return 0; fi
+                break
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+    fi
+    wg-quick down "$profile" >/dev/null 2>&1 || exit 1
+    [ "$i" -eq 15 ] || exit 1
     return 1
 }
 set_port() {
-    # В профиле закрытый ключ: временная копия только для root.
-    tmp="$WGCF_CONF.port.$$"
-    if ! (umask 077; sed -E "s/^(Endpoint *= *.+):[0-9]+[[:space:]]*$/\1:$1/" "$WGCF_CONF" > "$tmp") || [ ! -s "$tmp" ]; then
-        rm -f "$tmp"
-        return 1
-    fi
-    cat "$tmp" > "$WGCF_CONF"
-    rm -f "$tmp"
+    sed -i -E "s/^(Endpoint = .+):[0-9]+$/\1:$1/" "$profile"
 }
-# Порт, выбранный администратором в боте (официальные порты Cloudflare WARP):
-# только он, без перебора. Без выбора — автоматический перебор ниже.
 fixed=$(jq -r '.warp_port // empty' "${WARP_PAC:-/config/pac.json}" 2>/dev/null || true)
 case "$fixed" in
     2408|500|1701|4500)
-        set_port "$fixed" || exit 1
+        set_port "$fixed"
         handshake && exit 0
-        echo "[warp] no handshake on the selected UDP $fixed"
-        exit 1
-        ;;
+        echo "[warp] tunnel unavailable on selected UDP $fixed"
+        exit 1 ;;
 esac
-current=$(sed -n 's/^Endpoint *= *.*:\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$WGCF_CONF" | head -n 1)
+current=$(sed -n 's/^Endpoint = .*:\([0-9][0-9]*\)$/\1/p' "$profile")
 handshake && exit 0
-[ -n "$current" ] || exit 1
 for port in 2408 500 1701 4500; do
     [ "$port" = "$current" ] && continue
-    set_port "$port" || exit 1
+    set_port "$port"
     echo "[warp] no handshake on UDP $current, trying endpoint port $port"
-    if handshake; then
-        echo "[warp] endpoint port $port answers"
-        exit 0
-    fi
+    handshake && exit 0
     current=$port
 done
 exit 1

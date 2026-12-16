@@ -101,6 +101,12 @@ case "$name" in
   probe) [ "$WARP_TEST_PROBE" = 1 ]; exit $? ;;
   pkill) exit 0 ;;
   sleep) case "$1" in 1) exit 0 ;; *) exec /bin/sleep "$@" ;; esac ;;
+  ip)
+    case "$*" in
+      *'addr show'*) echo '1: wgcf-profile inet 192.0.2.2/32 scope global wgcf-profile';;
+      *'route show'*) echo 'default dev wgcf-profile scope link';;
+      *'route get'*) echo '1.1.1.1 dev wgcf-profile';;
+    esac ;;
   wg-quick)
     case "$1" in
       up) [ "$WARP_TEST_FAIL" != up ] || exit 1; touch "$WARP_TEST_ROOT/up" ;;
@@ -109,7 +115,7 @@ case "$name" in
   wg)
     [ -f "$WARP_TEST_ROOT/up" ] || exit 1
     case "$3" in
-      latest-handshakes) [ "$WARP_TEST_FAIL" = handshake ] || printf 'PEER\t1760000000\n' ;;
+      latest-handshakes) [ "$WARP_TEST_FAIL" = handshake ] || echo "PEER $(date +%s)" ;;
       fwmark) echo 0xca6c ;;
     esac ;;
   wgcf)
@@ -125,7 +131,7 @@ case "$name" in
       update)
         [ "$WARP_TEST_FAIL" != update ] || exit 1
         { [ "$WARP_TEST_FAIL" != masque-update ] || [ "$masque" = 0 ]; } || exit 1 ;;
-      generate) printf '[Interface]\nPrivateKey = NEW\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = PEER\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0\n' > wgcf-profile.conf ;;
+      generate) printf '[Interface]\nPrivateKey = %s\nAddress = 192.0.2.2/32\n[Peer]\nPublicKey = %s\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0\n' "$(printf '%032d' 1 | base64)" "$(printf '%032d' 2 | base64)" > wgcf-profile.conf ;;
     esac ;;
   warp-socks|warp-masque-check)
     case "$1" in
@@ -151,7 +157,7 @@ case "$name" in
     printf 200 ;;
 esac
 SH;
-foreach (['wgcf', 'wg-quick', 'wg', 'pkill', 'sleep', 'curl', 'warp-socks', 'probe', 'iptables'] as $name) { file_put_contents("$root/bin/$name", $fake); chmod("$root/bin/$name", 0700); }
+foreach (['wgcf', 'wg-quick', 'wg', 'pkill', 'sleep', 'curl', 'warp-socks', 'probe', 'iptables', 'ip'] as $name) { file_put_contents("$root/bin/$name", $fake); chmod("$root/bin/$name", 0700); }
 exec('openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkey -pubout -out ' . escapeshellarg("$root/endpoint.pub.pem") . ' 2>/dev/null');
 
 $failures = []; $checks = 0;
@@ -167,7 +173,7 @@ $reset = static function (string $mode = 'wireguard', bool $off = false, bool $a
     $b = new WarpMasqueBot($root);
     $b->setPacConf(['domain' => 'example.test'] + ($license !== '' ? ['warp' => $license] : []) + ($off ? ['warpoff' => 1] : []) + ($mode === 'masque' ? ['warp_mode' => 'masque'] : []));
     file_put_contents("$root/warp/wgcf-account.toml", 'ORIGINAL ACCOUNT');
-    file_put_contents("$root/warp/wgcf-profile.conf", 'ORIGINAL PROFILE');
+    file_put_contents("$root/warp/wgcf-profile.conf", "[Interface]\nPrivateKey = " . base64_encode(str_repeat('F',32)) . "\nAddress = 192.0.2.2/32\n[Peer]\nPublicKey = " . base64_encode(str_repeat('P',32)) . "\nEndpoint = engage.example.test:2408\nAllowedIPs = 0.0.0.0/0\n");
     if ($account) {
         $b->ssh(($license !== '' ? "WARP_LICENSE_KEY='$license' " : "WARP_LICENSE_KEY='' ") . 'sh /warp_masque.sh register && sh /warp_masque.sh commit', 'wp');
     }
@@ -289,6 +295,15 @@ try {
     $b->warpMasqueHttp();
     $check(!$b->t_commands && !$b->t_sent, 'в режиме WireGuard кнопка транспорта ничего не делает');
 
+    foreach ([true, false] as $ready) {
+        $b = $reset('wireguard', true);
+        unlink("$root/warp/wgcf-account.toml");
+        unlink("$root/warp/wgcf-profile.conf");
+        $b->t_linkOk['wireguard'] = $ready;
+        $b->offWarp();
+        $check(empty($b->getPacConf()['warpoff']) === $ready && $b->ran('warp-kick') === 1, 'Пустой том включается только при ответе сторожа');
+    }
+
     // ---- включение и выключение в режиме MASQUE -----------------------------
     $b = $reset('masque', true, true);
     $b->offWarp();
@@ -375,10 +390,22 @@ try {
     $b->warp();
     $text = end($b->t_menu); $data = [];
     foreach ($b->t_buttons as $row) foreach ($row as $button) $data[$button['callback_data']] = $button['text'];
-    $check(str_contains($text, 'режим: <b>WireGuard</b>') && ($data['/warpMode'] ?? '') === 'режим: WireGuard → MASQUE' && !isset($data['/warpMasqueHttp']) && $b->ran('wgcf trace') === 1, 'меню в WireGuard: кнопки транспорта нет, состояние как раньше');
+    $check(str_contains($text, 'режим: <b>WireGuard</b>') && ($data['/warpMode'] ?? '') === 'режим: WireGuard → MASQUE' && !isset($data['/warpMasqueHttp']) && $b->ran('wgcf trace') === 0
+        && $b->ran('socks5h://127.0.0.1:1080') === 1 && $b->ran('warp_fixup.sh ready') === 1, 'Проверка WireGuard учитывает интерфейс и реальный прокси');
     $b->language = 'en';
     $b->warp();
     $check(str_contains(end($b->t_menu), 'mode: <b>WireGuard</b>'), 'меню на английском');
+
+    foreach (['wireguard','masque'] as $mode) {
+        $b = $reset($mode, true); $b->t_renderMenu = true;
+        $b->warp();
+        $check($b->warpStatus() === 'off' && !$b->ran('cdn-cgi/trace') && !$b->ran('wgcf trace'), 'Выключенный WARP не делает сетевых запросов для статуса');
+    }
+    $b = $reset();
+    foreach (['on'=>'on', 'plus'=>'plus', 'off'=>'off', 'other'=>'off', 'onward'=>'off'] as $trace => $expected) {
+        $b->t_trace = $trace;
+        $check($b->warpStatus() === $expected, 'Статус прокси учитывает только точное значение WARP');
+    }
 
     // Страницы о MASQUE на языке интерфейса.
     $b->language = 'en';

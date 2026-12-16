@@ -63,8 +63,9 @@ try:
     for n in names:assert run('docker','inspect',n,check=False).returncode,'fixture already exists'
     assert run('docker','network','inspect',network,check=False).returncode,'network exists'
     run('docker','network','create','--subnet','10.80.0.0/24',network);made.append(('network',network))
-    for n,ip in [(peer,'245'),(client,'9'),(untrusted,'19')]:
-        run('docker','run','-d','--name',n,'--network',network,'--ip','10.80.0.'+ip,'--cap-add','NET_ADMIN','--entrypoint','sh',bundle['xr'] if n==client else bundle['php'] if n==untrusted else image,'-c','sleep infinity');made.append(('container',n))
+    addresses={peer:'10.80.0.245',client:'10.80.0.9',untrusted:'10.80.0.19'}
+    for n,ip in addresses.items():
+        run('docker','run','-d','--name',n,'--network',network,'--ip',ip,'--cap-add','NET_ADMIN','--entrypoint','sh',bundle['xr'] if n==client else bundle['php'] if n==untrusted else image,'-c','sleep infinity');made.append(('container',n))
     server=dx(peer,'wg','genkey').stdout.strip();secret=dx(peer,'wg','genkey').stdout.strip()
     spub=run('docker','exec','-i',peer,'wg','pubkey',input=server).stdout.strip();cpub=run('docker','exec','-i',peer,'wg','pubkey',input=secret).stdout.strip()
     run('docker','exec','-i',peer,'sh','-c','umask 077; cat > /tmp/wg.key',input=server)
@@ -72,7 +73,9 @@ try:
     dx(peer,'wg','set','auditwarp','private-key','/tmp/wg.key','listen-port','51820','peer',cpub,'allowed-ips','172.30.0.2/32')
     for d in ('config','warp','logs','ssh'):(O/d).mkdir(exist_ok=True)
     (O/'config/pac.json').write_text('{}');(O/'warp/wgcf-account.toml').write_text('# synthetic account\n')
-    (O/'warp/wgcf-profile.conf').write_text('[Interface]\nPrivateKey = '+secret+'\nAddress = 172.30.0.2/32\nMTU = 1280\n[Peer]\nPublicKey = '+spub+'\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.80.0.245:51820\nPersistentKeepalive = 25\n')
+    (O/'warp/wgcf-profile.conf').write_text(
+        f'[Interface]\nPrivateKey = {secret}\nAddress = 2001:db8::2/128, 172.30.0.2/32\nMTU = 1280\n'
+        f'[Peer]\nPublicKey = {spub}\nAllowedIPs = ::/0, 0.0.0.0/0\nEndpoint = {addresses[peer]}:51820\nPersistentKeepalive = 25\n')
     (O/'ssh/key.pub').write_text('# no SSH login needed in isolated fixture\n')
     args=['docker','run','-d','--name',proxy,'--network',network,'--ip','10.80.0.13','--cap-add','NET_ADMIN','--sysctl','net.ipv4.conf.all.src_valid_mark=1','--sysctl','net.ipv4.ip_local_port_range=20000 29999','-e','WARP_SOCKS_ALLOW=10.80.0.9']
     for src,dst in [('config','/config'),('warp','/etc/warp'),('logs','/logs'),('ssh','/ssh'),('start_wp.sh','/start_wp.sh'),('warp_fixup.sh','/warp_fixup.sh'),('warp_probe.sh','/warp_probe.sh')]:args+=['-v',str(O/src)+':'+dst]
@@ -116,6 +119,21 @@ try:
     info=json.loads(run('docker','inspect',proxy).stdout)[0]
     check('no-published-ports',not info['HostConfig'].get('PortBindings'))
     check('all-proxy-processes-unprivileged',all(s.split()[0]!='root' for s in dx(proxy,'sh','-c','ps -o user,comm | grep warp-socks').stdout.splitlines()))
+    # An interface with a recent handshake can lose its route independently.
+    # The watchdog must notice it before trying to reuse the SOCKS listener.
+    def ready():
+        return dx(proxy,'sh','/warp_fixup.sh','ready',check=False).returncode==0
+    check('wireguard-ready-before-route-loss',ready())
+    dx(proxy,'sh','-ec','ip -4 route del table "$(wg show wgcf-profile fwmark)" default dev wgcf-profile')
+    check('wireguard-detects-missing-route',not ready())
+    dx(proxy,'touch','/run/warp-kick')
+    end=time.monotonic()+30
+    while time.monotonic()<end:
+        if ready() and probe(client,'control')['ok']:break
+        time.sleep(1)
+    check('watchdog-restores-route',ready())
+    for kind in ('tcp','udp'):
+        check(kind+'-works-after-route-repair',probe(client,kind,'public.test')['ok'])
     dx(proxy,'wg-quick','down','/etc/warp/wgcf-profile.conf')
     dx(proxy,'ip','route','add','203.0.113.20/32','via','10.80.0.245')
     check('direct-root-path-real',dx(proxy,'curl','-sS','--max-time','3','http://203.0.113.20:18080/',check=False).returncode==0)

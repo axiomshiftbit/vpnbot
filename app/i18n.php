@@ -2286,8 +2286,8 @@ $i = [
         'ru' => 'Неверный формат ключа: допустимы латинские буквы, цифры и дефис.',
     ],
     'warp up failed'  => [
-        'en' => 'WARP did not come up: no handshake with the Cloudflare server within 15 seconds. The switch stays off; see the warp log.',
-        'ru' => 'WARP не поднялся: за 15 секунд нет рукопожатия с сервером Cloudflare. Переключатель остался выключенным; подробности в журнале warp.',
+        'en' => 'WARP could not start and remains off. Check the profile, IPv4 route and Cloudflare connection.',
+        'ru' => 'Не удалось включить WARP. Переключатель остался выключенным. Проверьте профиль, маршрут IPv4 и соединение с Cloudflare.',
     ],
     'warp stop failed'  => [
         'en' => 'WARP was marked as off, but the stop command did not finish — check the wp container.',
