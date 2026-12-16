@@ -62,6 +62,41 @@ try {
     archivedBackupCheck(array_sum($copy->xrayProtocolUsage($client)) === 0, 'Confirmed zero survives restore without a supervisor');
     $again = $copy->exportManagedProtocols();
     archivedBackupCheck(!isset($again['modules']['snolc']) && !$again['protocols']['snolc']['state']['enabled'], 'Backup never activates the retired module');
+    // Older releases could export a stopped, uncapped link with a zero ledger
+    // from the preceding period. Keep both periods, including across re-import.
+    $legacy = $again;
+    $legacy['protocols']['snolc']['state']['users'][$id]['enabled'] = false;
+    $legacy['protocols']['snolc']['usage']['users'][$id] = ['reset'=>$epoch, 'upload'=>0, 'download'=>0, 'charged'=>0];
+    $old = $legacy['protocols']['snolc'];
+    archivedBackupCheck($old['state']['users'][$id]['reset'] !== $epoch, 'Fixture has two periods');
+    $copy->validateBackup(['managed_protocols'=>$legacy]);
+    $copy->importManagedProtocols($legacy, false);
+    $saved = $copy->exportManagedProtocols()['protocols']['snolc'];
+    archivedBackupCheck($saved['usage'] === $old['usage'] && $saved['state']['users'] === $old['state']['users']
+        && !$saved['state']['enabled'], 'An old zero round-trips without changing the ledger or the reset');
+    try {
+        $copy->xrayProtocolUsage($client);
+        throw new LogicException('A previous zero must not authorize a new quota');
+    } catch (RuntimeException $expected) {}
+
+    foreach (['upload', 'download', 'charged'] as $key) {
+        $bad = $old;
+        $bad['usage']['users'][$id][$key] = 1;
+        archivedBackupReject(fn() => $store->validateSnapshot($bad), 'Reject a stale positive ' . $key);
+        unset($bad['usage']['users'][$id][$key]);
+        archivedBackupReject(fn() => $store->validateSnapshot($bad), 'Missing ' . $key . ' is not zero');
+    }
+    foreach (['quota'=>100, 'enabled'=>true, 'offline_reset_from'=>$epoch] as $key=>$value) {
+        $bad = $old;
+        $bad['state']['users'][$id][$key] = $value;
+        archivedBackupReject(fn() => $store->validateSnapshot($bad), 'Reject a stale zero with ' . $key);
+    }
+    $bad = $old;
+    $bad['state']['enabled'] = true;
+    $bad['state']['settings']['host'] = 'vpn.example.test';
+    $bad['state']['settings']['server_seed'] = bin2hex(random_bytes(32));
+    $store->validate($bad['state']);
+    archivedBackupReject(fn() => $store->validateSnapshot($bad), 'An enabled snapshot cannot use a previous zero');
     echo "archived_protocol_backup_test OK\n";
 } finally {
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

@@ -504,10 +504,16 @@ final class ManagedProtocol
         foreach ($snapshot['state']['users'] as $id => $user) {
             // No supervisor can reconcile an archived VLESS meter after restore.
             // Unused legacy accounts may have no reading and no pending reset.
+            $record = $snapshot['usage']['users'][$id] ?? null;
             $archivedMeter = $this->archived && isset($user['xray_source'])
-                && (isset($user['offline_reset_from']) || isset($snapshot['usage']['users'][$id]));
+                && (isset($user['offline_reset_from']) || $record !== null);
             if ((!empty($user['quota']) || !empty($user['rolling_quota']) || $archivedMeter)
-                && ($snapshot['usage']['users'][$id]['reset'] ?? null) !== $user['reset']) {
+                && ($record['reset'] ?? null) !== $user['reset']) {
+                // Older backups can retain a previous zero on a disabled link.
+                // Keep both reset IDs so shared quota checks still see unknown usage.
+                if ($archivedMeter && !$snapshot['state']['enabled'] && !$user['enabled']
+                    && $user['quota'] === null && !isset($user['rolling_quota']) && !array_key_exists('offline_reset_from', $user)
+                    && ($record['charged'] ?? null) === 0 && $record['upload'] === 0 && $record['download'] === 0) continue;
                 throw new InvalidArgumentException(Lang::t('Снимок не содержит расход текущего периода пользователя', 'The snapshot lacks the user\'s usage for the current period'));
             }
         }
