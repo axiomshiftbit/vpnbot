@@ -60,6 +60,22 @@ class NodeState(unittest.TestCase):
         self.assertIsNotNone(self.store.pending())
         self.assertEqual(self.store.rollback(), self.first)
 
+    def test_confirm_validates_trial_only_after_authentication(self):
+        second = self.store.create(VALUE)
+        pending = self.store.begin(second)
+        self.store.activate(second)
+        (self.store.path(second)/'snapshot.json').write_bytes(b'{}')
+        with patch.object(self.store, 'load', side_effect=AssertionError('unauthenticated snapshot read')):
+            with self.assertRaises(ValueError):
+                self.store.confirm('wrong')
+            with patch('node_state.time.time', return_value=pending['deadline']), self.assertRaises(ValueError):
+                self.store.confirm(pending['nonce'])
+        with self.assertRaises(ValueError):
+            self.store.confirm(pending['nonce'])
+        self.assertIsNone(self.store.read('previous.json'))
+        self.assertEqual(self.store.pending(), pending)
+        self.assertEqual(self.store.rollback(), self.first)
+
     def test_crash_before_and_after_pointer_recovers_old_generation(self):
         for activated in (False, True):
             second = self.store.create(VALUE)

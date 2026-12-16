@@ -1004,6 +1004,9 @@ class Bot
             case preg_match('~^/agpick ((?:xr[.][a-f0-9]{32}|(?:hy|anytls|mieru|tuic|shadowtls|masque)[.][a-f0-9]{16}))$~D', $this->input['callback'], $m):
                 $this->accessGroupCommand('pick', '', $m[1]);
                 break;
+            case preg_match('~^/agarchive ([a-f0-9]{10}) ([a-f0-9]{16})$~D', $this->input['callback'], $m):
+                $this->accessGroupCommand('archive', $m[1], $m[2]);
+                break;
             case preg_match('~^/agmove (-|[a-f0-9]{10}) ([a-f0-9]{24})$~D', $this->input['callback'], $m):
                 $this->accessGroupMove($m[1], $m[2]);
                 break;
@@ -10053,7 +10056,13 @@ NFT;
                 try { $this->restoreLegacyModules($json); }
                 catch (Throwable $e) { return $this->backupImportError('protocols', !empty($file), $e); }
             }
-            if (!$this->waitProtocolModulesApplied($modulesBefore)) {
+            $notice = $this->backupArchiveNotice($json);
+            if ($notice !== '') $out[] = $notice;
+            // Старый полный снимок возвращает набор по умолчанию. На установках
+            // без файла переключателей обработчик модулей не запускается.
+            $requested = $json['managed_protocols']['modules']
+                ?? (isset($json['pac']) && is_file($this->protocolModulesFile) ? ProtocolModules::DEFAULTS : []);
+            if (!$this->waitProtocolModulesApplied($modulesBefore, requested: $requested)) {
                 foreach ($this->backupModuleFailures ?: ['Protocol modules'] as $service) $failed($service);
             }
             // STLS must wait for certificates and SS/Cloak restore, then use

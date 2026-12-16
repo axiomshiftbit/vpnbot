@@ -270,11 +270,16 @@ class Manager:
         pending = self.store.pending()
         if pending:
             before = self.store.load(pending['before'])
-            after = self.store.load(pending['after'])
+            try:
+                after = self.store.load(pending['after'])
+            except (OSError, ValueError, TypeError):
+                # A broken trial must not strand a valid rollback generation.
+                after = None
             # If the previous leaf no longer meets the one-hour requirement,
             # a *pure* renewal can be recovered just like a scheduled renewal.
             # No change to identities, routes, images or options may pass here.
-            if before['tls'] != after['tls'] and (before | {'tls': after['tls']}) == after and self.tls_expiring(before):
+            if (after is not None and before['tls'] != after['tls']
+                    and (before | {'tls': after['tls']}) == after and self.tls_expiring(before)):
                 target = pending['after']
                 self.runtime.validate(target)
                 self.runtime.probe_renewal(target)
@@ -638,11 +643,11 @@ def main():
         signal.alarm(12)
         first = sys.stdin.buffer.read(1)
         policy_frame = first == b'#'
-        limit = state.POLICY_BYTES + 1024 if policy_frame else state.MAX_BYTES
+        limit = state.POLICY_FRAME_BYTES if policy_frame else state.MAX_BYTES
         request = state.decode((b'' if policy_frame else first) + sys.stdin.buffer.read(limit+1), limit)
         if policy_frame and (not isinstance(request, dict) or set(request) != {'action','request'}
                 or request['action'] != 'submit' or not isinstance(request['request'], dict)
-                or state.policy_size(request['request']) != state.POLICY_BYTES):
+                or state.policy_size(request['request']) == state.MAX_BYTES):
             raise ValueError('invalid named policy frame')
     store = state.Store(ROOT)
     if mode == 'rpc' and isinstance(request, dict) and request.get('action') == 'job':
@@ -665,7 +670,7 @@ def main():
             limit = state.MAX_BYTES
             if request.get('action') in ('status', 'backup') and state.policy_size(result) == state.POLICY_BYTES \
                     or request.get('action') == 'routes':
-                limit = state.POLICY_BYTES + 1024
+                limit = state.POLICY_FRAME_BYTES
             sys.stdout.buffer.write(state.encode({'ok': True, 'result': result}, limit)+b'\n')
         elif mode == 'worker':
             manager.worker()

@@ -351,11 +351,14 @@ def inventory(cfg, pending=None):
     cs = containers(root)
     network_cache = {}
     roles = set()
+    def running(c):
+        return c['running'] and c['pid'] > 0 and c['sandbox'].startswith('/var/run/docker/netns/')
+
     for c in cs:
         if c['root'] != root or c['service'] not in SERVICES or c['service'] in roles or c['privileged']:
             raise Refuse('Неподдерживаемый или неоднозначный Compose сервис')
         roles.add(c['service'])
-        if not c['running'] or c['pid'] <= 0 or not c['sandbox'].startswith('/var/run/docker/netns/'):
+        if not running(c):
             continue  # A restarting service must not block healthy peers' DNS.
         try:
             links = json.loads(run(['nsenter', '-t', str(c['pid']), '-n', 'ip', '-j', 'link', 'show', 'type', 'veth']))
@@ -393,10 +396,16 @@ def inventory(cfg, pending=None):
     # Withhold only endpoints whose identity changed during discovery. Refusing
     # the entire snapshot here deadlocks a cold start if one crashing service
     # depends on DNS from another service that still has no allowance.
-    after = {(c['id'], c['pid'], json.dumps(c['networks'], sort_keys=True)) for c in containers(root)}
-    before = {(c['id'], c['pid'], json.dumps(c['networks'], sort_keys=True)) for c in cs}
+    current = [c for c in containers(root) if running(c)]
+    after = {(c['id'], c['pid'], json.dumps(c['networks'], sort_keys=True)) for c in current}
+    before = {(c['id'], c['pid'], json.dumps(c['networks'], sort_keys=True)) for c in cs if running(c)}
     stable = {item[0] for item in before & after}
     pending.extend(e['service'] for e in endpoints if e['container'] not in stable)
+    # Новый работающий контейнер виден только во втором снимке. Его veth
+    # ещё не проверен, поэтому подтверждение ждёт следующей сверки.
+    for c in current:
+        if c['id'] not in stable and c['service'] in SERVICES and c['service'] not in pending:
+            pending.append(c['service'])
     endpoints = [e for e in endpoints if e.pop('container') in stable]
     return sorted(bridges), endpoints
 

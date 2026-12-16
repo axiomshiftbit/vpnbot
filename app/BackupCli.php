@@ -63,6 +63,8 @@ class BackupCli extends Bot
         }
         fwrite($this->cliOut, $this->t('Разделы копии: ', 'Backup sections: ') . implode(', ', $found) . "\n");
         if ($check) {
+            $notice = $this->backupArchiveNotice($json);
+            if ($notice !== '') fwrite($this->cliOut, $notice . "\n");
             if (isset($json['shadowrocket']) && !isset($json['shadowrocket_draft'])) fwrite($this->cliOut, $this->t(
                 "В копии Shadowrocket нет черновика. При восстановлении текущий черновик будет удалён.\n",
                 "No Shadowrocket draft in the backup. Restoring will remove the current draft.\n"));

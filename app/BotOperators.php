@@ -164,16 +164,25 @@ trait BotOperators
             }
             // Состав группы и явные назначения могут пережить удаление записи.
             // Один снимок на службу, повторная проверка прав и объекта при выборе.
-            $available = [];
+            $available = []; $partial = false;
             foreach (array_unique($targets) as $key) {
                 if (!preg_match(AdminAccess::CLIENT,$key)) continue;
                 [$kind,$id]=explode('.',$key,2);
-                if ($kind==='xr' || $kind==='device') {
-                    $xr ??= $this->getXray();
-                    $available['xr'] ??= $this->uniqueGroupXrayClients($xr['inbounds'][0]['settings']['clients'] ?? []);
-                    $available['device'] ??= $xr['vpnbot_devices'] ?? [];
-                } else {
-                    $available[$kind] ??= $this->accessStore($kind)->read()['users'] ?? [];
+                if (!isset($available[$kind])) {
+                    $xray = $kind==='xr' || $kind==='device';
+                    try {
+                        if ($xray) {
+                            $xr = $this->getXray();
+                            if (!is_array($xr)) throw new RuntimeException('Xray unavailable');
+                            $available['xr'] = $this->uniqueGroupXrayClients($xr['inbounds'][0]['settings']['clients'] ?? []);
+                            $available['device'] = $xr['vpnbot_devices'] ?? [];
+                        } else $available[$kind] = $this->accessStore($kind)->read()['users'] ?? [];
+                    } catch (RuntimeException | InvalidArgumentException | TypeError $error) {
+                        // Skip only this service for the current menu. Never fall back to stale assignments.
+                        $partial = true;
+                        if ($xray) $available['xr'] = $available['device'] = [];
+                        else $available[$kind] = [];
+                    }
                 }
                 if (isset($available[$kind][$id]) && !isset($available[$kind][$id]['xray_source'])) {
                     $rows[]=$this->operatorButton($key,"/op view $key");
@@ -191,7 +200,8 @@ trait BotOperators
             $rows[] = $this->operatorButton($this->t('Запрос владельцу', 'Request owner review'), '/op request');
             $this->operatorNotice($this->t('Бот доступен. Кабинет оператора поддержки.','Bot online. Support operator console.').
                 ($p['templates'] ? $this->t("\nИстёкшие места учитываются до удаления.","\nExpired places count until removed.") : '').
-                ($count?'':$this->t("\nНазначенных объектов нет.","\nNo assigned resources.")),$rows);
+                ($partial ? $this->t("\nНе удалось загрузить часть назначенных объектов.", "\nSome assigned resources could not be loaded.")
+                    : ($count?'':$this->t("\nНазначенных объектов нет.","\nNo assigned resources."))),$rows);
         });
     }
 

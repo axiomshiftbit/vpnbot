@@ -31,6 +31,28 @@ class ImageBundleTests(unittest.TestCase):
         with patch.object(bundle, 'command', side_effect=RuntimeError), self.assertRaises(RuntimeError):
             bundle.checkout_source(self.root)
 
+    def test_archive_recovers_manifest_with_empty_git_bind_mount(self):
+        value = candidate()
+        marker = self.root / bundle.ARCHIVE_SOURCE
+        marker.parent.mkdir()
+        marker.write_text(value['source'])
+        git = self.root / '.git'
+        git.mkdir()
+        active = self.root / 'update/image-bundle.json'
+        with patch.dict(os.environ, {}, clear=True), patch.object(bundle, 'check_image_overrides'), \
+             patch.object(bundle, 'fetch_reference', return_value=value) as fetch, \
+             patch.object(bundle, 'command', side_effect=RuntimeError):
+            self.assertEqual(bundle.ensure(self.root), value)
+            self.assertEqual(bundle.read(active), value)
+            self.assertEqual(bundle.ensure(self.root), value)
+            fetch.assert_called_once_with(bundle.source_reference(value['source']), self.root / 'update/image-bundle.pending.json')
+            active.unlink()
+            (git / 'HEAD').write_text('damaged')
+            with self.assertRaises(RuntimeError):
+                bundle.ensure(self.root)
+            self.assertFalse(active.exists())
+            fetch.assert_called_once()
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

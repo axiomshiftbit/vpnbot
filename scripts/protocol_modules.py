@@ -970,45 +970,122 @@ def apply_port_service(root, current, service):
 # bindings. No credentials, host addresses or rule text go into bot status.
 # Keep the retired .26 target only to report leftover administrator DNAT.
 DNAT_TARGETS = {'ng': 2, 'wg': 4, 'ad': 5, 'ss': 6, 'up': 10, 'wg1': 14, 'dnstt': 16,
-                'hy': 17, 'tt': 18, 'telemt': 20, 'ipsec': 21, 'mieru': 23, 'tuic': 24,
+                'hy': 17, 'tt': 18, 'ovpn': 19, 'telemt': 20, 'ipsec': 21, 'mieru': 23, 'tuic': 24,
                 'shadowtls': 25, 'snolc': 26, 'masque': 27, 'turn': 28}
 
 
-def dnat_differences(chain, running):
+def ovpn_stream(root):
+    # После смены транспорта в боте OVPNPROTO у контейнера может быть старым.
+    # Разбираем только стандартные блоки, которые пишет ovpnUpstreamBlock.
+    try:
+        fd = os.open(root / 'config/upstream.conf', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode): return set()
+            text = stream.read(1024 * 1024 + 1)
+    except OSError:
+        return set()
+    if len(text) > 1024 * 1024: return set()
+    parts = re.split(r'(?m)^[ \t]*#ovpn-port[ \t]*\r?$', text.decode(errors='replace'))
+    if len(parts) != 3: return set()
+    server = r'server\s*\{\s*listen\s+([0-9]{1,5})\s+(udp\s+)?reuseport;\s*proxy_pass\s+openvpn;\s*\}'
+    if re.sub(server, '', parts[1]).strip(): return set()
+    listeners = {(int(port), 'udp' if udp else 'tcp') for port, udp in re.findall(server, parts[1])}
+    if any(not 1 <= port <= 65535 for port, _ in listeners): return set()
+    return listeners
+
+
+def dnat_rules(chain, targets):
+    rules = {name: set() for name in DNAT_TARGETS}
+    unknown = set()
+    for entry in chain:
+        expr = entry.get('rule', {}).get('expr', [])
+        dest = next((x['dnat'] for x in expr if 'dnat' in x), {})
+        name = targets.get(str(dest.get('addr')))
+        if not name: continue
+        host, port, proto = '', None, None
+        for part in expr:
+            match = part.get('match', {})
+            field = match.get('left', {}).get('payload', {})
+            value = match.get('right') if match.get('op') == '==' else None
+            if field.get('field') == 'dport':
+                port, proto = value, field.get('protocol')
+            if field.get('field') == 'daddr' and field.get('protocol') == 'ip':
+                host = value
+        if not (isinstance(host, str) and isinstance(port, int) and isinstance(dest.get('port'), int)
+                and proto in ('tcp', 'udp')):
+            unknown.add(name)
+            continue
+        rules[name].add((host, port, proto, dest['port']))
+    return rules, unknown
+
+
+def dnat_differences(chain, running, env=None, listeners=()):
+    env = env or {}
+    targets = {f'10.10.0.{octet}': name for name, octet in DNAT_TARGETS.items()}
+    rules, unknown = dnat_rules(chain, targets)
+    # Два штатных пути OpenVPN: прямо на ovpn:1194 или через слушатель
+    # nginx stream. Профиль держит обе записи TCP/UDP на порту up, даже
+    # если сейчас слушает один транспорт. Проверяем каждый активный.
+    if 'ovpn' in running and 'up' in running and '10.10.0.10' in running['up'][0]:
+        for host, port, proto, inner in rules['up'].copy():
+            if (inner, proto) not in listeners: continue
+            rules['ovpn'].add((host, port, proto, 1194))
+            if not any(p[2:] == (inner, proto) for p in running['up'][1]):
+                rules['up'].discard((host, port, proto, inner))
+            other = 'udp' if proto == 'tcp' else 'tcp'
+            if (inner, other) not in listeners and not any(p[2:] == (inner, other) for p in running['up'][1]):
+                rules['up'].discard((host, port, other, inner))
+
     rows = []
-    for name, octet in DNAT_TARGETS.items():
-        address = f'10.10.0.{octet}'
-        actual = set()
-        for entry in chain:
-            expr = entry.get('rule', {}).get('expr', [])
-            dest = next((x['dnat'] for x in expr if x.get('dnat', {}).get('addr') == address), None)
-            if dest is None: continue
-            target = dest.get('port')
-            if not isinstance(target, int):
-                rows.append([name, 'unknown', 0, ''])
-                continue
-            for part in expr:
-                match = part.get('match', {})
-                field = match.get('left', {}).get('payload', {})
-                if field.get('field') == 'dport' and match.get('op') == '==' and isinstance(match.get('right'), int):
-                    actual.add((match['right'], field['protocol'], target))
-                    break
-            else:
-                rows.append([name, 'unknown', 0, ''])
+    for address, name in targets.items():
         addresses, ports = running.get(name, ([], set()))
         if name == 'snolc':
             ports = ()  # Даже старый контейнер не основание требовать новый проброс.
         elif name in running and address not in addresses:
+            unknown.add(name)
+        elif name == 'ipsec' and name in running:
+            # charon принимает IKE и NAT-T порт-в-порт без публикации Docker.
+            ports = set(ports)
+            for key, default in (('IPSECIKEPORT', '500'), ('IPSECNATTPORT', '4500')):
+                value = env.get(key) or default
+                if not re.fullmatch('[0-9]{1,5}', value) or not 1 <= int(value) <= 65535:
+                    unknown.add(name)
+                elif not any(p[2:] == (int(value), 'udp') for p in ports):
+                    ports.add(('', value, int(value), 'udp'))
+        elif name == 'ovpn' and name in running and not ports:
+            if listeners:
+                ports = {('', env.get('OVPNPORT') or str(port), 1194, proto) for port, proto in listeners}
+            else:
+                unknown.add(name)
+        # Произвольные диапазоны и селекторы требуют ручной проверки только
+        # этой службы. Не объявляем её правила лишними из-за неполной сверки.
+        if name in unknown or any(not re.fullmatch('[0-9]{1,5}', str(port)) or not 1 <= int(port) <= 65535
+                                  for _, port, _, _ in ports):
             rows.append([name, 'unknown', 0, ''])
             continue
-        expected = set()
-        for host, port, inner, protocol in ports:
+        actual = rules[name]
+        expected = {(host, int(port), proto, inner) for host, port, inner, proto in ports if ':' not in host}
+        missing = set()
+        matched = set()
+        for host, port, proto, inner in expected:
+            candidates = {r for r in actual if r[1:] == (port, proto, inner)}
             if host not in ('', '0.0.0.0'):
-                rows.append([name, 'unknown', 0, ''])
-                continue
-            expected.add((int(port), protocol, inner))
-        for port, proto, _ in sorted(expected - actual): rows.append([name, 'missing', port, proto])
-        for port, proto, _ in sorted(actual - expected): rows.append([name, 'extra', port, proto])
+                if any(not r[0] for r in candidates):
+                    unknown.add(name)
+                    break
+                candidates = {r for r in candidates if r[0] == host}
+            matched.update(candidates)
+            if not candidates: missing.add((port, proto))
+        if name in unknown:
+            rows.append([name, 'unknown', 0, ''])
+            continue
+        for port, proto in sorted(missing): rows.append([name, 'missing', port, proto])
+        extra = actual - matched
+        if extra and name == 'up' and 'ovpn' in running and not listeners:
+            # Неизвестная конфигурация stream: возможны ручные входы OpenVPN.
+            rows.append([name, 'unknown', 0, ''])
+            continue
+        for port, proto in sorted({r[1:3] for r in extra}): rows.append([name, 'extra', port, proto])
     return rows
 
 
@@ -1022,16 +1099,25 @@ def firewall_report(root, force=False):
         chain = json.loads(read('nft', '-j', '-n', 'list', 'chain', 'ip', 'dockernat', 'prerouting'))['nftables']
         ids = read('docker', 'ps', '-q', '--filter', 'label=com.docker.compose.project.working_dir=' + str(root)).split()
         if not ids: raise ValueError
+        # Из окружения нужны только три поля портов работающих служб.
         fmt = ('[{{json (index .Config.Labels "com.docker.compose.service")}},'
                '[{{range .NetworkSettings.Networks}}{{json .IPAddress}},{{end}}null],'
-               '{{json .HostConfig.PortBindings}}]')
-        running = {}
+               '{{json .HostConfig.PortBindings}},[{{range .Config.Env}}{{$p := split . "="}}'
+               '{{if or (eq (index $p 0) "IPSECIKEPORT") (eq (index $p 0) "IPSECNATTPORT") '
+               '(eq (index $p 0) "OVPNPORT")}}{{json .}},{{end}}{{end}}null]]')
+        running, env = {}, {}
         for line in read('docker', 'inspect', '--format', fmt, *ids).splitlines():
-            name, addresses, bindings = json.loads(line)
+            name, addresses, bindings, values = json.loads(line)
             if name not in DNAT_TARGETS: continue
             if name in running: raise ValueError
             running[name] = addresses, inspect_bindings(bindings)
-        report = {'state': 'manual', 'rows': dnat_differences(chain, running)}
+            for item in values:
+                if not item: continue
+                key, _, value = item.partition('=')
+                if (name == 'ovpn' and key == 'OVPNPORT') or (name == 'ipsec' and key in PORT_ENV['ipsec']):
+                    env[key] = value
+        listeners = ovpn_stream(root) if 'ovpn' in running and 'up' in running else ()
+        report = {'state': 'manual', 'rows': dnat_differences(chain, running, env, listeners)}
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         report = {'state': 'unknown'}
     write_status(path, report | {'at': int(time.time())})

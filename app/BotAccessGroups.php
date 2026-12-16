@@ -52,8 +52,8 @@ trait BotAccessGroups
             $accounts['xr.' . $source] = ['name' => $client['name'] ?? (isset($client['email']) ? $this->xrayClientLabel($client, (array) ($xray['vpnbot_devices'] ?? [])) : (string) $index),
                 'back' => "/userXr $index !" . rtrim(strtr(base64_encode(hex2bin($source)), '+/', '-_'), '='), 'meters' => ['xr' => $xr === null ? null : [$epoch, $this->xrUserTraffic($xr, $index)]]];
         }
-        foreach (['hy', ...array_keys(ManagedProtocol::NAMES)] as $scope) {
-            $store = $this->accessStore($scope);
+        foreach (['hy', ...array_keys(self::STORED_PROTOCOLS)] as $scope) {
+            $store = $scope === 'hy' ? $this->hysteriaUsersStore() : $this->storedProtocol($scope);
             try { $users = $store->read()['users']; }
             catch (RuntimeException | InvalidArgumentException $e) {
                 if ($scope !== 'hy') foreach ($accounts as $key => &$row) {
@@ -67,11 +67,14 @@ trait BotAccessGroups
             catch (RuntimeException | InvalidArgumentException $e) { $usage = []; }
             foreach ($users as $id => $user) {
                 $key = "$scope.$id";
-                $bytes = AccessPolicy::bytes($user, $usage[$id] ?? null);
+                $bytes = is_array($usage[$id] ?? null) ? AccessPolicy::bytes($user, $usage[$id]) : null;
                 $meter = $bytes === null ? null : [$user['reset'], $bytes];
                 if (isset($user['xray_source'])) {
                     $parent = 'xr.' . $user['xray_source'];
                     if (isset($accounts[$parent])) $accounts[$parent]['meters'][$key] = $meter;
+                } elseif ($store instanceof ManagedProtocol && $store->archived) {
+                    // A meter without a card can only settle an existing membership.
+                    $accounts[$key] = ['meters' => [$key => $meter]];
                 } else $accounts[$key] = ['name' => $user['name'], 'back' => $this->accessBack($scope, (string) $id), 'meters' => [$key => $meter]];
             }
         }
@@ -87,13 +90,23 @@ trait BotAccessGroups
             $state = $before;
             $rows = $this->accessGroupAccounts();
             foreach ($state['members'] as $key => &$member) {
+                // A missing archive cannot silently turn a known shared meter into zero.
+                if (isset($rows[$key]) && str_starts_with($key, 'xr.')) {
+                    foreach ($member['last'] + ($member['waiting'] ?? []) as $counter => $_) {
+                        if (str_starts_with($counter, 'snolc.')) $rows[$key]['meters'][$counter] ??= null;
+                    }
+                }
                 foreach ($rows[$key]['meters'] ?? [] as $component => $meter) {
-                    if ($meter === null) continue;
+                    $family = explode('.', $component, 2)[0];
+                    if ($meter === null) {
+                        if (isset($member['waiting'][$family])) $member['waiting'][$component] = true;
+                        continue;
+                    }
                     [$epoch, $bytes] = $meter;
                     $last = $member['last'][$component][$epoch] ?? null;
-                    // An unreadable counter at join starts at its first confirmed reading.
-                    $family = explode('.', $component, 2)[0];
-                    $waiting = isset($member['waiting'][$component]) || isset($member['waiting'][$family]);
+                    // A group joined while the archive was hidden has no starting reading.
+                    $waiting = isset($member['waiting'][$component]) || isset($member['waiting'][$family])
+                        || ($family === 'snolc' && !isset($member['last'][$component]));
                     $base = $waiting ? max($last ?? 0, $bytes) : ($last ?? 0);
                     if ($member['group'] !== '-') {
                         $delta = max(0, $bytes - $base);
@@ -152,7 +165,7 @@ trait BotAccessGroups
             }
             $edit = null;
             if ($action === 'move') $edit = function (&$state, $rows) use ($key, $id, $expected) {
-                if ($id !== '-' && (!isset($state['groups'][$id], $rows[$key]))) throw new InvalidArgumentException($this->t('Группа или доступ удалены', 'Group or access deleted'));
+                if ($id !== '-' && (!isset($state['groups'][$id], $rows[$key]['back']))) throw new InvalidArgumentException($this->t('Группа или доступ удалены', 'Group or access deleted'));
                 $previous = $state['members'][$key]['group'] ?? '-';
                 if ($previous !== $expected) throw new InvalidArgumentException($this->t('Состав группы изменился. Выберите группу заново.', 'Membership changed. Choose the group again.'));
                 if ($previous === $id) return;
@@ -172,7 +185,13 @@ trait BotAccessGroups
             if ($action === 'move') $action = $id === '-' ? 'list' : 'show';
             $buttons = [];
             $lines = [$this->t('Группы пользователей', 'User groups')];
-            if ($action === 'pick') {
+            if ($action === 'archive') {
+                $key = 'snolc.' . $key;
+                if (($state['members'][$key]['group'] ?? '-') !== $id) throw new InvalidArgumentException($this->t('Состав группы изменился. Выберите группу заново.', 'Membership changed. Choose the group again.'));
+                $lines[] = self::esc($state['groups'][$id]['name']) . ' · ' . $this->t('Архивная запись', 'Archived entry') . ' ' . substr($key, -8);
+                $token = $this->rememberAdminReview('access_group_pick', ['key' => $key, 'previous' => $id]);
+                $buttons[] = [['text' => $this->t('Убрать из группы', 'Remove from group'), 'callback_data' => "/agmove - $token"]];
+            } elseif ($action === 'pick') {
                 if (!isset($rows[$key]) && !isset($state['members'][$key])) throw new InvalidArgumentException($this->t('Доступ удалён', 'Access deleted'));
                 $lines[] = self::esc($rows[$key]['name'] ?? $this->t('Удалённый доступ', 'Deleted access'));
                 $current = $state['members'][$key]['group'] ?? '-';
@@ -187,15 +206,19 @@ trait BotAccessGroups
                 $missing = 0; $scopes = [];
                 foreach ($members as $k => $m) {
                     if (!isset($rows[$k]) || in_array(null, $rows[$k]['meters'], true)) $missing++;
-                    if (isset($rows[$k])) $scopes[explode('.', $k, 2)[0]] = true;
+                    if (isset($rows[$k]['back'])) $scopes[explode('.', $k, 2)[0]] = true;
                 }
                 $lines[] = self::esc($group['name']);
                 $lines[] = $this->t('Учтено с момента включения в группу: ', 'Counted since joining the group: ') . $this->getBytes($group['bytes']);
                 if (!empty($group['incomplete'])) $lines[] = $this->t('Итог частичный: при изменении состава часть показаний отсутствовала.', 'Partial total: some readings were unavailable when membership changed.');
                 $lines[] = $this->t('Участников: ', 'Members: ') . count($members) . $this->t(' · без полных показаний: ', ' · incomplete readings: ') . $missing;
-                $list = $action === 'members' ? array_keys($rows) : array_keys($members);
+                $list = $action === 'members' ? array_keys(array_filter($rows, static fn($row) => isset($row['back']))) : array_keys($members);
                 $page = min(max(0, $page), max(0, intdiv(max(0, count($list)-1), 8)));
-                foreach (array_slice($list, $page*8, 8) as $k) $buttons[] = [['text' => (isset($members[$k]) ? '✓ ' : '') . strtoupper(explode('.', $k, 2)[0]) . ' · ' . ($rows[$k]['name'] ?? $this->t('Удалён или недоступен', 'Deleted or unavailable')), 'callback_data' => "/agpick $k"]];
+                foreach (array_slice($list, $page*8, 8) as $k) {
+                    if (str_starts_with($k, 'snolc.')) {
+                        $buttons[] = [['text' => $this->t('Архивная запись', 'Archived entry') . ' ' . substr($k, -8), 'callback_data' => "/agarchive $id " . substr($k, 6)]];
+                    } else $buttons[] = [['text' => (isset($members[$k]) ? '✓ ' : '') . strtoupper(explode('.', $k, 2)[0]) . ' · ' . ($rows[$k]['name'] ?? $this->t('Удалён или недоступен', 'Deleted or unavailable')), 'callback_data' => "/agpick $k"]];
+                }
                 if (count($list) > 8) $buttons[] = [['text' => '←', 'callback_data' => "/ag $action $id " . max(0, $page-1)], ['text' => '→', 'callback_data' => "/ag $action $id " . ($page+1)]];
                 $buttons[] = [['text' => $this->t('Выбрать участников', 'Choose members'), 'callback_data' => "/ag members $id"], ['text' => $this->t('Переименовать', 'Rename'), 'callback_data' => "/ag rename $id"]];
                 if (isset($scopes['xr'])) {

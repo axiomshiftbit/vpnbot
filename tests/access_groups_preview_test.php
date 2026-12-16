@@ -166,6 +166,63 @@ try {
     $disk->click("/agpick $member");
     expectAccess(($disk->getPacConf()['access_groups']['members'][$member]['group'] ?? null) === $numericGroup
         && in_array('✓ Numeric', array_column(array_merge(...$disk->keys), 'text'), true), 'Numeric group ID round-trips through storage and is marked as selected');
+    // Upgrade a group with both an independent archived user and a shared VLESS meter.
+    $archiveRoot = "$root/archive"; mkdir($archiveRoot,0700);
+    $legacy = new AccessGroupFixture($archiveRoot);
+    $legacy->config = $bot->config;
+    $store = new ManagedProtocol('snolc', $legacy->protocolRoot, archived:true);
+    $standalone = managedProtocolFixtureUser($store, 'Removed service');
+    $store->syncXrayUsers([$xid=>['name'=>'Member','enabled'=>true,'quota'=>null,'expires'=>null,'xray_credential'=>hash('sha256','fixture')]]);
+    $users = $store->read()['users'];
+    $shared = array_key_first(array_filter($users, static fn($u)=>isset($u['xray_source'])));
+    $directKey = "snolc.$standalone"; $linkedKey = "snolc.$shared";
+    $usage = ['users'=>[
+        $standalone=>['upload'=>40,'download'=>10,'reset'=>$users[$standalone]['reset']],
+        $shared=>['upload'=>110,'download'=>40,'reset'=>$users[$shared]['reset']],
+    ]];
+    $file = $store->directory().'/runtime/usage.json';
+    ManagedProtocol::writeJson($file, $usage);
+    $legacy->state['access_groups'] = ['groups'=>[$group=>['name'=>'Team','bytes'=>120],$other=>['name'=>'Other','bytes'=>0]], 'members'=>[
+        $directKey=>['group'=>$group,'last'=>[$directKey=>[$users[$standalone]['reset']=>20]]],
+        "xr.$xid"=>['group'=>$group,'last'=>[$linkedKey=>[$users[$shared]['reset']=>100]]],
+    ]];
+    $legacy->click("/ag show $group");
+    $legacyTotal = fn()=>$legacy->state['access_groups']['groups'][$group]['bytes'];
+    expectAccess($legacyTotal()===200,'Credit the final archived deltas for independent and linked members');
+    $buttons = array_merge(...$legacy->keys);
+    expectAccess(stripos(json_encode($buttons).$legacy->screen,'snolc')===false,'Retired service hidden in group details');
+    $archiveButton = array_values(array_filter(array_column($buttons, 'callback_data'), static fn($c)=>str_starts_with($c,'/agarchive ')))[0] ?? null;
+    expectAccess(is_string($archiveButton),'Existing archived member can be removed');
+    $legacy->click("/ag members $group");
+    expectAccess(count(array_filter(array_column(array_merge(...$legacy->keys),'callback_data'), static fn($c)=>str_starts_with($c,'/agpick ')))===1
+        && !str_contains(json_encode($legacy->keys),$standalone),'Archived members cannot be selected for a new group');
+    $legacy->click($archiveButton);
+    $confirm = $_SESSION['access_group_pick'][101]['token'];
+    expectAccess(array_column(array_merge(...$legacy->keys),'callback_data')===["/agmove - $confirm",'/ag'],'Only removal is offered');
+    $legacy->click("/agmove $other $confirm");
+    expectAccess($legacy->state['access_groups']['members'][$directKey]['group']===$group,'Review cannot move archived access to another group');
+    $snapshot = $store->snapshot();
+    unlink($file);
+    $legacy->click("/ag show $group");
+    expectAccess(str_ends_with($legacy->screen,'2'),'Missing archived readings shown for both members');
+    $store->restore($snapshot);
+    $legacy->state = json_decode(json_encode($legacy->state),true);
+    $legacy->captureAccessGroupUsage();
+    $legacy->resetXrayProtocolUsage($legacy->config['inbounds'][0]['settings']['clients'][0]);
+    ManagedProtocol::writeJson("$archiveRoot/protocol-services.status.json", ['ok'=>true,'checked_at'=>time(),'settings'=>ProtocolModules::DEFAULTS]);
+    $legacy->captureAccessGroupUsage();
+    $store->restore($snapshot);
+    $legacy->captureAccessGroupUsage();
+    expectAccess($legacyTotal()===200,'Restart, manual reset and restoring the old meter must not charge twice');
+    $legacy->click($archiveButton); $confirm = $_SESSION['access_group_pick'][101]['token'];
+    $legacy->admin=false; $legacy->click("/agmove - $confirm"); $legacy->admin=true;
+    expectAccess($legacy->state['access_groups']['members'][$directKey]['group']===$group,'Only an administrator can detach an archived member');
+    $legacy->click("/agmove - $confirm");
+    expectAccess($legacy->state['access_groups']['members'][$directKey]['group']==='-' && $legacyTotal()===200 && !$store->read()['enabled'],
+        'Detachment preserves usage and never enables the service');
+    $legacy->state['access_groups']['members']["xr.$xid"]['last']=[];
+    $legacy->captureAccessGroupUsage();
+    expectAccess($legacyTotal()===200,'A group joined while the retired ledger was hidden must not inherit earlier bytes');
     echo "access_groups_preview_test OK\n";
 } finally {
     $it=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);

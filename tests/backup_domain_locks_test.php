@@ -62,7 +62,7 @@ class BackupDomainLockFixture extends Bot {
         }
         return parent::protocolModulesSnapshot();
     }
-    public function waitProtocolModulesApplied(?array $before, int $timeout = 150): bool { return true; }
+    public function waitProtocolModulesApplied(?array $before, int $timeout = 150, array $requested = []): bool { return true; }
     public function telemtQuotaRestore(?array $state, array $conf): void {
         $this->pacConfUpdate(function (&$current) use ($conf) { $current = $this->preserveBackupSettings($conf, $current); });
     }

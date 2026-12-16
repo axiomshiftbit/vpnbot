@@ -16,6 +16,7 @@ from node_config import settings, identity, peers, needs_certificate
 MAX_BYTES = 65536
 # Named destination lists travel only in configure/restore requests and snapshots.
 POLICY_BYTES = 4 * 1024 * 1024
+POLICY_FRAME_BYTES = POLICY_BYTES + 1024
 CORE_CONFIG_BYTES = 16 * 1024 * 1024
 # Local root-owned deployment/enrollment files may contain complete ASN lists.
 # This limit never applies to SSH requests, snapshots or responses.
@@ -76,6 +77,13 @@ def policy_size(value):
         for key in path[:i]:
             parent = parent[key]
         stripped = dict(parent, **{path[i]: stripped})
+    if value.get('operation') == 'restore':
+        # Account for the request envelope separately. A saved snapshot
+        # may already occupy the entire policy budget.
+        encode(stripped['value'])
+        encode(value['value'], POLICY_BYTES)
+        encode(dict(value, value=None), POLICY_FRAME_BYTES - POLICY_BYTES)
+        return POLICY_FRAME_BYTES
     encode(stripped)
     return POLICY_BYTES
 
@@ -181,12 +189,16 @@ class Store:
         trusted(path)
         if not path.exists():
             return None
-        large = name == 'request.json' or bool(re.fullmatch(r'generations/[a-f0-9]{32}/snapshot\.json', name))
-        limit = POLICY_BYTES if large else MAX_BYTES
-        if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > limit:
+        limit = MAX_BYTES
+        if name == 'request.json':
+            limit = POLICY_FRAME_BYTES
+        elif re.fullmatch(r'generations/[a-f0-9]{32}/snapshot\.json', name):
+            limit = POLICY_BYTES
+        size = path.stat().st_size
+        if not path.is_file() or path.stat().st_nlink != 1 or size > limit:
             raise ValueError('invalid state file')
         value = decode(path.read_bytes(), limit)
-        if path.stat().st_size > MAX_BYTES and (not isinstance(value, dict) or policy_size(value) == MAX_BYTES):
+        if size > MAX_BYTES and (not isinstance(value, dict) or size > policy_size(value)):
             raise ValueError('oversized state metadata')
         return value
 
@@ -282,6 +294,8 @@ class Store:
         if not pending or not isinstance(nonce, str) or not secrets.compare_digest(nonce, pending['nonce']) \
                 or self.current() != pending['after'] or time.time() >= pending['deadline']:
             raise ValueError('invalid or expired confirmation')
+        # A trial lost since activation must leave rollback available.
+        self.load(pending['after'])
         atomic(self.root/'previous.json', encode(pending['before']))
         self.clear_pending()
 

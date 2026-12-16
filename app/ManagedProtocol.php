@@ -471,11 +471,11 @@ final class ManagedProtocol
             unset($usage['id']);
         }
         unset($state['config'], $state['restore_usage']);
-        foreach ($state['users'] as $id => $_) unset($state['users'][$id]['offline_reset_from']);
         unset($usage['restored']);
         foreach (array_keys($usage['users'] ?? []) as $id) unset($usage['users'][$id]['last']);
         $snapshot = ['state' => $state, 'usage' => $usage];
         $this->validateSnapshot($snapshot);
+        foreach ($state['users'] as $id => $_) unset($snapshot['state']['users'][$id]['offline_reset_from']);
         if ($this->read() !== $original) throw new RuntimeException(Lang::t('Настройки протокола изменились во время резервного копирования', 'The protocol settings changed during the backup'));
         return $snapshot;
     }
@@ -502,7 +502,11 @@ final class ManagedProtocol
             if (!preg_match('/\A[a-f0-9]{16}\z/D', $record['reset'] ?? '')) throw new InvalidArgumentException(Lang::t('Неверный счётчик сброса', 'Invalid reset counter'));
         }
         foreach ($snapshot['state']['users'] as $id => $user) {
-            if ((!empty($user['quota']) || !empty($user['rolling_quota']))
+            // No supervisor can reconcile an archived VLESS meter after restore.
+            // Unused legacy accounts may have no reading and no pending reset.
+            $archivedMeter = $this->archived && isset($user['xray_source'])
+                && (isset($user['offline_reset_from']) || isset($snapshot['usage']['users'][$id]));
+            if ((!empty($user['quota']) || !empty($user['rolling_quota']) || $archivedMeter)
                 && ($snapshot['usage']['users'][$id]['reset'] ?? null) !== $user['reset']) {
                 throw new InvalidArgumentException(Lang::t('Снимок не содержит расход текущего периода пользователя', 'The snapshot lacks the user\'s usage for the current period'));
             }

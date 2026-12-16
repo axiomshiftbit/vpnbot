@@ -197,6 +197,59 @@ try {
         if ($case !== 'applied') check(str_contains($out, '❌ ss:') && !str_contains($out, '✅ Восстановление завершено.'), "$case: имя модуля и неполный итог");
     }
 
+    // При повторе настройки уже записаны, хотя Docker ещё не запустил контейнер.
+    $call = json_encode(['managed_protocols' => ['modules' => ['call' => true], 'protocols' => []]]);
+    $wanted = array_replace(ProtocolModules::DEFAULTS, ['call' => true]);
+    file_put_contents("$root/protocol-services.json", json_encode(ProtocolModules::DEFAULTS));
+    foreach (['failed', 'retry', 'missing', 'recovered'] as $case) {
+        $b = new CliBot($root, $i); $b->writeModules = true;
+        $b->protocolModulesFile = "$root/protocol-services.json";
+        if ($case === 'missing') unlink($status);
+        else file_put_contents($status, json_encode($case === 'recovered' ? ['ok'=>true, 'settings'=>$wanted]
+            : ['ok'=>false, 'settings'=>ProtocolModules::DEFAULTS, 'errors'=>['call'=>'operation_failed']]));
+        [$code, $out] = $b->run([], $call);
+        if ($case === 'recovered') check($code === 0 && str_contains($out, '✅'), 'После запуска контейнера повтор работает');
+        else check($code === 1 && str_contains($out, '❌ call:') && !str_contains($out, '✅'), "$case: настройки без подтверждения запуска");
+    }
+    $b = new CliBot($root, $i); $b->protocolModulesFile = "$root/protocol-services.json";
+    $b->sshWaited = [];
+    file_put_contents($status, json_encode(['ok'=>false, 'settings'=>ProtocolModules::DEFAULTS, 'errors'=>['call'=>'operation_pending']]));
+    check(!$b->waitProtocolModulesApplied($wanted, 0, ['call'=>true]), 'Повтор не принимает незавершённый запуск за успех');
+
+    // До появления переключателей полная копия с pac возвращала набор по умолчанию.
+    $runLegacy = static function () use ($root, $i) {
+        $b = new class($root, $i) extends CliBot {
+            public function verifyBackupServices(array $json): array { return []; }
+            public function setUpstreamDomainOcserv($domain) { return true; }
+            public function setUpstreamDomainNaive($domain) { return true; }
+            public function dnsttStart() { return true; }
+        };
+        $b->protocolModulesFile = "$root/protocol-services.json";
+        return $b->run([], json_encode(['pac'=>[]]));
+    };
+    file_put_contents("$root/protocol-services.json", json_encode($fresh));
+    file_put_contents($status, json_encode(['ok'=>false, 'settings'=>$fresh, 'errors'=>['ss'=>'operation_failed']]));
+    foreach (['initial', 'retry'] as $case) {
+        [$code, $out] = $runLegacy();
+        check($code === 1 && str_contains($out, '❌ ss:') && !str_contains($out, '✅'), "Старая копия: $case");
+    }
+    file_put_contents($status, json_encode(['ok'=>true, 'settings'=>ProtocolModules::DEFAULTS]));
+    [$code, $out] = $runLegacy();
+    check($code === 0 && str_contains($out, '✅'), 'Старая копия после восстановления модуля');
+    unlink($status);
+    unlink("$root/protocol-services.json");
+    [$code, $out] = $runLegacy();
+    check($code === 0 && !is_file("$root/protocol-services.json"), 'Старая установка без переключателей');
+
+    // Проверка и импорт старой копии явно сообщают, что контейнер не будет запущен.
+    $retired = json_encode(['managed_protocols'=>['modules'=>['snolc'=>true], 'protocols'=>[]]]);
+    foreach ([['--check'], []] as $args) {
+        $b = new CliBot($root, $i);
+        [$code, $out] = $b->run($args, $retired);
+        check($code === 0 && substr_count($out, 'SNOLC') === 1 && $b->applied === (int)!$args,
+            'Старый флаг даёт одно предупреждение об отключённом модуле');
+    }
+
     // Список разделов один для меню и CLI.
     $src = file_get_contents(__DIR__ . '/../app/bot.php');
     check(str_contains($src, 'array_intersect(array_keys($json), self::BACKUP_SECTIONS)'), 'restoreBackup использует BACKUP_SECTIONS');

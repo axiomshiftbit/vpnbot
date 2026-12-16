@@ -73,6 +73,14 @@ trait BotBackup
         if ($modules->read() !== ProtocolModules::DEFAULTS) $modules->setMany(ProtocolModules::DEFAULTS);
     }
 
+    protected function backupArchiveNotice(array $json): string
+    {
+        $data = $json['managed_protocols'] ?? [];
+        if (empty($data['modules']['snolc']) && !isset($data['protocols']['snolc'])) return '';
+        return $this->t('SNOLC отключён. Данные модуля из копии сохраняются в архиве. Контейнер не запускается.',
+            'SNOLC is disabled. Module data in the backup is kept in the archive. The container stays off.');
+    }
+
     public function protocolModulesSnapshot(): ?array
     {
         try { return (new ProtocolModules($this->protocolModulesFile))->read(); }
@@ -85,7 +93,7 @@ trait BotBackup
     // др. уходил в ещё не созданный контейнер и восстановление на новой
     // установке (только TeleMT) заканчивалось отказом. Без файла состояния
     // обработчик не работал — ждать нечего.
-    public function waitProtocolModulesApplied(?array $before, int $timeout = 150): bool
+    public function waitProtocolModulesApplied(?array $before, int $timeout = 150, array $requested = []): bool
     {
         $this->backupModuleFailures = [];
         $after = $this->protocolModulesSnapshot();
@@ -93,10 +101,13 @@ trait BotBackup
             $this->backupModuleFailures = ['Protocol modules'];
             return false;
         }
-        if ($after === $before) return true;
+        // Повтор после ошибки Docker уже видит записанные переключатели.
+        // Проверяем подтверждение хоста и при совпадении желаемых настроек.
+        $requested = array_keys(array_intersect_key($requested, ProtocolModules::DEFAULTS));
+        if ($after === $before && !$requested) return true;
         $changed = array_keys(array_filter($after, static fn($key) => ($before[$key] ?? null) !== $after[$key], ARRAY_FILTER_USE_KEY));
         $status = dirname($this->protocolModulesFile) . '/protocol-services.status.json';
-        if (!is_file($status)) { $this->backupModuleFailures = $changed; return false; }
+        if (!is_file($status)) { $this->backupModuleFailures = $changed ?: $requested; return false; }
         $deadline = hrtime(true) + $timeout * 1_000_000_000;
         do {
             $applied = json_decode((string) @file_get_contents($status), true);
@@ -129,7 +140,7 @@ trait BotBackup
             if ($remaining <= 0) break;
             usleep((int) min(1_000_000, ceil($remaining / 1_000)));
         } while (true);
-        $this->backupModuleFailures = $pending ?: $changed;
+        $this->backupModuleFailures = $pending ?: ($changed ?: $requested);
         error_log('importFile: protocol modules were not applied in time');
         return false;
     }

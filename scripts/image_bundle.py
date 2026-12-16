@@ -186,9 +186,8 @@ class ArchiveSourceError(ValueError):
     """Fixed, data-free message shown to the installing administrator."""
 
 
-def checkout_source(root):
-    """Commit of the installed code: Git HEAD, or the commit recorded from the
-    archive of an installation without .git (GitHub ZIP comment)."""
+def archive_source(root):
+    """Return the recorded ZIP commit only when this is not a Git checkout."""
     root = Path(root)
     marker = root / ARCHIVE_SOURCE
     # A bind mount of ./.git creates an empty directory on ZIP installs.
@@ -196,11 +195,15 @@ def checkout_source(root):
     git = root / '.git'
     if (not marker.is_file() or marker.is_symlink() or git.is_symlink()
             or (git.exists() and (not git.is_dir() or any(git.iterdir())))):
-        return command('git', '-C', str(root), 'rev-parse', 'HEAD')
+        return None
     value = marker.read_text().strip()
     if not COMMIT.fullmatch(value):
         raise ValueError('archive installation without a recorded source commit')
     return value
+
+
+def checkout_source(root):
+    return archive_source(root) or command('git', '-C', str(root), 'rev-parse', 'HEAD')
 
 
 def record_archive_source(archive, root):
@@ -281,9 +284,9 @@ def ensure(root):
     for file in (root / '.env', root / 'override.env'):
         if file.exists() and re.search(r'^VPNBOT_TAG=sha-', file.read_text(), re.M):
             return None
-    if not (root / '.git').exists() and (root / ARCHIVE_SOURCE).is_file():
+    source = archive_source(root)
+    if source is not None:
         # Archive installation: exactly the image set admitted for its commit.
-        source = checkout_source(root)
         check_image_overrides(root)
         value = fetch_reference(source_reference(source), root / 'update/image-bundle.pending.json')
         activate(root, value)

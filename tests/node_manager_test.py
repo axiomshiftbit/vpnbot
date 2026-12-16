@@ -135,6 +135,28 @@ class NodeManager(unittest.TestCase):
         self.manager.apply(candidate)
         self.assertEqual(self.manager.rpc({'action': 'backup'}), VALUE)
 
+    def test_restore_queue_allows_full_policy_snapshot_but_not_an_oversized_one(self):
+        # Non-ASCII matchers occupy more bytes in the encoded RPC than in
+        # the compiled routing list. Fill an otherwise valid snapshot.
+        value = copy.deepcopy(VALUE)
+        entries = ['full:example.test']
+        value['options']['policy'] = {'routes': {'block': {'domain': entries}}}
+        item = 'keyword:' + 'я' * 1000
+        count, room = divmod(state.POLICY_BYTES - len(state.encode(value)), len(state.encode(item)) + 1)
+        entries.extend([item] * count)
+        if room >= 14:
+            entries.append('full:' + 'я' * ((room - 8) // 6))
+        self.store.activate(self.store.create(value))
+        backup = self.manager.rpc({'action': 'backup'})
+        self.assertGreater(len(state.encode(backup, state.POLICY_BYTES)), state.POLICY_BYTES - 16)
+        request = {'operation': 'restore', 'value': backup, 'generation': self.store.current()}
+        with patch('node_manager.command'):
+            self.manager.submit(request)
+        self.assertEqual(self.store.read('request.json'), request)
+        backup['options']['policy']['routes']['block']['domain'].append(item)
+        with self.assertRaises(ValueError):
+            manager.operation(request)
+
     def test_unsafe_job_payloads_rejected_before_scheduling(self):
         for request in ({'operation': 'shell', 'value': 'id'}, {'operation': 'update', 'value': 'http://example.test'},
                         {'operation': 'restart', 'value': 'other-container'}, {'operation': 'restore', 'value': {}},
@@ -171,6 +193,56 @@ class NodeManager(unittest.TestCase):
         self.manager.recover()
         self.assertIsNone(self.store.pending())
         self.assertEqual(self.store.current(), self.first)
+
+    def test_recover_broken_candidate_before_or_after_activation(self):
+        for active in (False, True):
+            for damage in ('missing', 'schema', 'field_type'):
+                with self.subTest(active=active, damage=damage):
+                    target = self.store.create(VALUE)
+                    self.store.begin(target)
+                    if active:
+                        self.store.activate(target)
+                    snapshot = self.store.path(target)/'snapshot.json'
+                    if damage == 'missing':
+                        snapshot.unlink()
+                    elif damage == 'schema':
+                        snapshot.write_bytes(b'{}')
+                    else:
+                        value = copy.deepcopy(VALUE)
+                        value['options']['policy'] = {'routes': {}, 'revision': 0}
+                        snapshot.write_bytes(state.encode(value))
+                    self.assertEqual(self.manager.rpc({'action': 'backup'}), VALUE)
+                    self.backend.applied.clear()
+                    self.assertTrue(self.manager.recover())
+                    self.assertEqual(self.backend.applied, [self.first])
+                    self.assertEqual(self.store.current(), self.first)
+                    self.assertIsNone(self.store.pending())
+
+    def test_confirm_rejects_damaged_candidate_without_losing_rollback(self):
+        pending = self.store.begin(self.store.create(VALUE))
+        self.store.activate(pending['after'])
+        (self.store.path(pending['after'])/'snapshot.json').unlink()
+        with self.assertRaises(ValueError):
+            self.manager.rpc({'action': 'confirm', 'nonce': pending['nonce']})
+        self.assertEqual(self.store.pending(), pending)
+
+    def test_recover_never_applies_invalid_predecessor(self):
+        pending = self.store.begin(self.store.create(VALUE))
+        self.store.activate(pending['after'])
+        (self.store.path(self.first)/'snapshot.json').unlink()
+        with self.assertRaises(ValueError):
+            self.manager.recover()
+        self.assertEqual(self.backend.applied, [])
+        self.assertEqual(self.store.pending(), pending)
+
+    def test_recover_after_deadline_leaves_confirmed_generation_intact(self):
+        pending = self.store.begin(self.store.create(VALUE))
+        self.store.activate(pending['after'])
+        self.manager.rpc({'action': 'confirm', 'nonce': pending['nonce']})
+        with patch('node_state.time.time', return_value=pending['deadline']+1):
+            self.assertFalse(self.manager.recover())
+        self.assertEqual(self.backend.applied, [])
+        self.assertEqual(self.store.current(), pending['after'])
 
     def test_controller_rotation_does_not_rotate_panel(self):
         value = copy.deepcopy(VALUE)

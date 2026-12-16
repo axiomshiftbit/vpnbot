@@ -177,6 +177,18 @@ class OriginTest(unittest.TestCase):
                 self.assertEqual(pending_count,len(pending))
                 self.assertEqual(endpoint_count,len(endpoints))
 
+        # Между снимками появился новый контейнер или запустился остановленный.
+        for initial in ([], [good | {'pid': 0, 'sandbox': ''}]):
+            cfg = {'bot_dir': '/root/bot', 'bridges': list(origin.BRIDGES)}
+            with patch.object(origin, 'containers', side_effect=[initial, [good], [good], [good]]), \
+                    patch.object(origin, 'run', side_effect=[host, host, json.dumps([{'link_index': 42}]), net]), \
+                    patch.object(origin, 'lock'), patch.object(origin.time, 'sleep') as retry, \
+                    patch.object(origin, 'applied', return_value=True) as applied:
+                self.assertEqual(1, origin.confirmed_sync(cfg, check=True))
+            retry.assert_called_once_with(1)
+            self.assertNotIn('jump endpoint', applied.call_args_list[0].args[0])
+            self.assertIn('iifname "veth42" jump endpoint0', applied.call_args_list[-1].args[0])
+
     def test_live_rules_match_snapshot_except_for_counters_and_handles(self):
         bridges, prefixes = origin.BRIDGES, origin.PREFIXES
         transaction = origin.render(bridges, [], prefixes)

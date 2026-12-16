@@ -81,6 +81,103 @@ class PortApplyTests(unittest.TestCase):
         self.assertEqual(check(19443), [['telemt', 'missing', 19443, 'tcp'], extra])
         self.assertEqual(modules.dnat_differences(chain, {}), [extra])
 
+    @staticmethod
+    def rule(octet, port, proto='udp', inner=None, host='192.0.2.1'):
+        def match(protocol, field, value):
+            return {'match': {'left': {'payload': {'protocol': protocol, 'field': field}}, 'op': '==', 'right': value}}
+        return {'rule': {'expr': [match('ip', 'daddr', host), match(proto, 'dport', port),
+                                  {'dnat': {'addr': f'10.10.0.{octet}', 'port': inner or port}}]}}
+
+    def firewall(self, chain, *containers):
+        def run(args, **kwargs):
+            if args[0] == 'nft': return done(0, json.dumps({'nftables': chain}))
+            if args[:2] == ('docker', 'ps'): return done(0, 'a\nb\n')
+            if args[:2] == ('docker', 'inspect'):
+                self.assertNotIn('{{json .Config.Env}}', args[3])
+                fields = 4 if 'IPSECIKEPORT' in args[3] else 3
+                return done(0, '\n'.join(json.dumps(row[:fields]) for row in containers))
+            raise AssertionError(args[0])
+        with patch.object(modules.subprocess, 'run', side_effect=run):
+            modules.firewall_report(self.root, force=True)
+        report = json.loads((self.root / 'config/port-apply.firewall.json').read_text())
+        self.assertEqual('manual', report['state'])
+        return report['rows']
+
+    def test_manual_ipsec_checks_running_ike_and_nat_t_without_docker_ports(self):
+        standard = [self.rule(21, 500), self.rule(21, 4500)]
+        service = ['ipsec', ['10.10.0.21'], None, [None]]
+        self.assertEqual([], self.firewall(standard, service))
+        self.assertEqual([['ipsec', 'missing', 500, 'udp'], ['ipsec', 'missing', 4500, 'udp']],
+                         self.firewall([], service))
+        service[-1] = ['IPSECIKEPORT=1500', 'IPSECNATTPORT=14500', None]
+        neighbour = ['wg', ['10.10.0.4'], None, ['IPSECIKEPORT=500', 'IPSECNATTPORT=4500', None]]
+        self.assertEqual([], self.firewall([self.rule(21, 1500), self.rule(21, 14500)], service, neighbour))
+        self.assertEqual([['ipsec', 'missing', 1500, 'udp'], ['ipsec', 'missing', 14500, 'udp'],
+                          ['ipsec', 'extra', 500, 'udp'], ['ipsec', 'extra', 4500, 'udp']],
+                         self.firewall(standard, service))
+        self.assertEqual([['ipsec', 'extra', 500, 'udp'], ['ipsec', 'extra', 4500, 'udp']],
+                         modules.dnat_differences(standard, {}))
+
+    def test_manual_openvpn_direct_publish_must_not_disappear_from_the_report(self):
+        binding = {'1194/udp': [{'HostIp': '', 'HostPort': '21194'}]}
+        ovpn = ['ovpn', ['10.10.0.19'], binding, [None]]
+        self.assertEqual([], self.firewall([self.rule(19, 21194, inner=1194)], ovpn))
+        self.assertEqual([['ovpn', 'missing', 21194, 'udp'], ['ovpn', 'extra', 1194, 'udp']],
+                         self.firewall([self.rule(19, 1194)], ovpn))
+        self.assertEqual([['ovpn', 'extra', 1194, 'udp']], modules.dnat_differences([self.rule(19, 1194)], {}))
+        self.assertFalse(set(modules.PORT_SERVICES) - modules.DNAT_TARGETS.keys())
+
+    def test_openvpn_accepts_real_stream_listener_or_direct_but_checks_each_active_transport(self):
+        up = ['up', ['10.10.0.10'], {'443/tcp': [{'HostPort': '443'}]}, [None]]
+        ovpn = ['ovpn', ['10.10.0.19'], None, ['OVPNPORT=1194', 'OVPNPROTO=udp4', None]]
+        path = self.root / 'config/upstream.conf'
+        def listeners(port, *transports):
+            servers = [f'server {{ listen {port} {proto}reuseport; proxy_pass openvpn; }}' for proto in transports]
+            path.write_text('#ovpn-port\n' + '\n'.join(servers) + '\n#ovpn-port\n')
+        listeners(1194, 'udp ')
+        https, udp, tcp = self.rule(10, 443, 'tcp'), self.rule(10, 1194), self.rule(10, 1194, 'tcp')
+        self.assertEqual([], self.firewall([https, udp, tcp], up, ovpn))
+        self.assertEqual([], self.firewall([https, udp], up, ovpn))
+        self.assertEqual([['ovpn', 'missing', 1194, 'udp']], self.firewall([https], up, ovpn))
+        self.assertEqual([['up', 'extra', 1194, 'udp']], self.firewall([https, udp], up))
+        listeners(1194, '')
+        self.assertEqual([], self.firewall([https, tcp], up, ovpn))
+        listeners(1194, 'udp ', '')
+        self.assertEqual([['ovpn', 'missing', 1194, 'tcp']], self.firewall([https, udp], up, ovpn))
+        self.assertEqual([], self.firewall([https, udp, self.rule(19, 1194, 'tcp')], up, ovpn))
+        ovpn[-1] = ['OVPNPORT=21194', None]
+        self.assertEqual([], self.firewall([https, self.rule(10, 21194, inner=1194),
+                                            self.rule(10, 21194, 'tcp', 1194)], up, ovpn))
+        listeners(21194, 'udp ')
+        ovpn[2] = {'1194/udp': [{'HostPort': '21194'}]}
+        self.assertEqual([], self.firewall([https, self.rule(10, 21194)], up, ovpn))
+        self.assertEqual([], self.firewall([https, self.rule(19, 21194, inner=1194)], up, ovpn))
+        self.assertIn(['ovpn', 'missing', 21194, 'udp'], self.firewall([https, udp], up, ovpn))
+        path.write_text('#ovpn-port\nserver { listen 21194 udp reuseport; proxy_pass elsewhere; }\n#ovpn-port\n')
+        self.assertEqual([], self.firewall([https, self.rule(19, 21194, inner=1194)], up, ovpn))
+        self.assertEqual([['up', 'missing', 443, 'tcp'], ['up', 'unknown', 0, ''], ['ovpn', 'missing', 21194, 'udp']],
+                         self.firewall([self.rule(10, 21194)], up, ovpn))
+
+    def test_manual_dnat_matches_address_and_isolates_unresolved_ranges(self):
+        telemt = ['telemt', ['10.10.0.20'], {'443/tcp': [{'HostIp': '192.0.2.1', 'HostPort': '9443'}]}, [None]]
+        correct = self.rule(20, 9443, 'tcp', 443)
+        self.assertEqual([], self.firewall([correct], telemt))
+        wrong = self.rule(20, 9443, 'tcp', 443, host='192.0.2.2')
+        self.assertIn(['telemt', 'missing', 9443, 'tcp'], self.firewall([wrong], telemt))
+        dynamic = ['hy', ['10.10.0.17'], {'443/udp': [{'HostPort': '31000-31002'}]}, [None]]
+        self.assertCountEqual([['telemt', 'missing', 9443, 'tcp'], ['hy', 'unknown', 0, '']],
+                              self.firewall([self.rule(17, 31001, 'udp', 443)], telemt, dynamic))
+        self.assertEqual([['telemt', 'unknown', 0, '']],
+                         self.firewall([self.rule(20, {'range': [9443, 9445]}, 'tcp', 443)], telemt))
+        for host in ('0.0.0.0', ''):
+            telemt[2]['443/tcp'][0]['HostIp'] = host
+            self.assertEqual([], self.firewall([correct], telemt))
+        # Проверяется только таблица ip. Привязка только IPv6 не требует
+        # IPv4, но и не является основанием оставлять старый проброс IPv4.
+        telemt[2]['443/tcp'][0]['HostIp'] = '::'
+        self.assertEqual([], self.firewall([], telemt))
+        self.assertEqual([['telemt', 'extra', 9443, 'tcp']], self.firewall([correct], telemt))
+
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

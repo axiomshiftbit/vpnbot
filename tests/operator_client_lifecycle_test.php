@@ -34,6 +34,28 @@ $b=new ScopedLifecycleBot($root.'/hy');$store=$b->hysteriaUsersStore(); $id=$sto
 $store->edit($id,'expires',time()+86400);$store->edit($id,'quota',1073741824);
 $policy=['clients'=>[$target],'groups'=>['aaaaaaaaaa'],'actions'=>['create','pause','resume','rename','quota','extend','replace','deliver','revoke'],
     'max_days'=>20,'max_bytes'=>3*1073741824,'max_places'=>1,'recipients'=>[$target=>'707'],'templates'=>['guest'=>['protocol'=>'hy','route'=>'','recipient'=>'707','group'=>'aaaaaaaaaa']]];
+// An unavailable assigned service must not suppress other authorised resources.
+require_once __DIR__.'/managed_protocol_fixture.php';
+$b->protocolRoot=$root.'/protocols';
+$module=$b->protocolStore('anytls');
+$moduleTarget='anytls.'.managedProtocolFixtureUser($module,'Secondary client');
+$both=$policy; $both['clients'][]=$moduleTarget;
+AdminAccess::setPolicy($root.'/config.php','101','202',$both);
+$file=$module->directory().'/desired.json';
+rename($file,$file.'.saved'); file_put_contents($file,'{');
+$b->press(202,'/op');
+$listed=array_column(array_merge(...end($b->messages)['button']),'callback_data');
+scopeCheck(in_array('/op view '.$target,$listed,true) && in_array('/op request',$listed,true)
+    && in_array('/op create template.guest',$listed,true),'Healthy assignments and operator controls survive a service failure');
+scopeCheck(!in_array('/op view '.$moduleTarget,$listed,true) && !in_array('/op view hy.'.$other,$listed,true),
+    'Unavailable and unassigned entries stay hidden');
+$b->press(303,'/op');
+scopeCheck(!str_contains(json_encode(end($b->messages)), $target) && !str_contains(json_encode(end($b->messages)), $moduleTarget),
+    'Other operators cannot see either assignment');
+rename($file.'.saved',$file);
+$b->press(202,'/op');
+scopeCheck(in_array('/op view '.$moduleTarget,array_column(array_merge(...end($b->messages)['button']),'callback_data'),true),
+    'Recovered service reappears on the next request');
 AdminAccess::setPolicy($root.'/config.php','101','202',$policy);
 $b->press(202,'/op view '.$target); scopeCheck(str_contains(end($b->messages)['text'],'Alpha'),'Assigned client visible');
 $b->press(303,'/op view '.$target); scopeCheck(!str_contains(end($b->messages)['text'],'Alpha'),'Separate operator does not see client summary');

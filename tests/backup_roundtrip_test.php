@@ -140,6 +140,7 @@ try{
  mkdir("$root/config/call",0750);file_put_contents("$root/config/call/call.json",$callConf);
  file_put_contents("$root/config/call/cookies-telemost.json",'[{"name":"Session_id","value":"synthetic"}]');
  (new ProtocolModules($b->protocolModulesFile))->setMany(['turn'=>true,'call'=>true]);
+ ManagedProtocol::writeJson("$root/config/protocol-services.status.json", ['ok'=>true,'settings'=>$b->protocolModulesSnapshot()]);
  $key=openssl_pkey_new(['private_key_bits'=>2048]);$csr=openssl_csr_new(['commonName'=>'example.test'],$key);$crt=openssl_csr_sign($csr,null,$key,1);
  openssl_pkey_export($key,$private);openssl_x509_export($crt,$public);
  file_put_contents("$root/certs/cert_private",$private);file_put_contents("$root/certs/cert_public",$public);
