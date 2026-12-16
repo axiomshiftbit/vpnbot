@@ -48,8 +48,10 @@ def client_releases():
          '00e0546a6b35840dbb92b741dff3da6732a74bf2d6c581e044bb4567c0d96825',
          {'trusttunnel_client': 'trusttunnel-previous', 'setup_wizard': 'setup_wizard-previous'}),
         # Проверка уже выданных профилей и клиента до обновления сервера Mieru.
+        ('https://github.com/enfein/mieru/releases/download/v3.40.0/mieru_3.40.0_linux_amd64.tar.gz',
+         'f08a4fd67eaa2819a30dda62ad6c2955dfd898563da133040f800b9ad3e2401f', {'mieru': 'mieru-previous'}),
         ('https://github.com/enfein/mieru/releases/download/v3.39.0/mieru_3.39.0_linux_amd64.tar.gz',
-         '81f549ffd7be2df6958b1051aad10e58884889d92e691c1e43822c42091d1dfe', {'mieru': 'mieru-previous'}),
+         '81f549ffd7be2df6958b1051aad10e58884889d92e691c1e43822c42091d1dfe', {'mieru': 'mieru-3.39.0'}),
         ('https://github.com/enfein/mieru/releases/download/v3.38.1/mieru_3.38.1_linux_amd64.tar.gz',
          'f7ec3b1c2caf338803426d2b3ff32d85654ce585b391556ebe5d2ea55d72d34f', {'mieru': 'mieru-3.38.1'}),
     ]

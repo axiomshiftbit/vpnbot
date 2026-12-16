@@ -105,7 +105,7 @@ final class ProtocolOptions
             $logging = $enum(['FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE']);
             $schema = [
                 'server' => ['mtu' => $int(1280, 1500), 'loggingLevel' => $logging,
-                    'advancedSettings' => ['object', ['metricsLoggingInterval' => ['duration', 1000, 86400000], 'userHintIsMandatory' => $bool,
+                    'advancedSettings' => ['object', ['metricsLoggingInterval' => ['duration', 1000, 86400000],
                         'tcpIdleTimeout' => ['duration', 60000, 86400000]]],
                     'dns' => ['object', ['dualStack' => $enum(['USE_FIRST_IP', 'PREFER_IPv4', 'PREFER_IPv6', 'ONLY_IPv4', 'ONLY_IPv6']), 'hosts' => ['hosts']]],
                     'trafficPattern' => $pattern],
@@ -191,6 +191,9 @@ final class ProtocolOptions
     public static function validate(string $protocol, array $options, array $settings): void
     {
         $schema = self::schema($protocol);
+        // До Mieru 3.41 переключатель попадал в настройки и резервные копии.
+        // Принимаем прежнее логическое значение только при проверке данных.
+        if ($protocol === 'mieru') $schema['server']['advancedSettings'][1]['userHintIsMandatory'] = ['bool'];
         self::value($options, ['object', array_map(static fn($fields) => ['object', $fields], $schema)], 'options');
         if ($protocol === 'masque') {
             $noise = $options['noise'] ?? [];
@@ -319,7 +322,10 @@ final class ProtocolOptions
     public static function server(string $protocol, array $config, array $settings): array
     {
         $options = $settings['options'] ?? []; $server = $options['server'] ?? [];
-        if ($protocol === 'mieru') return self::merge($config, $server);
+        if ($protocol === 'mieru') {
+            unset($server['advancedSettings']['userHintIsMandatory']);
+            return self::merge($config, $server);
+        }
         if (isset($server['log_level'])) { $config['log']['level'] = $server['log_level']; unset($server['log_level']); }
         if (isset($server['dns_server'])) { $config['dns']['servers'][0]['server'] = $server['dns_server']; unset($server['dns_server']); }
         $config['inbounds'][0] = self::merge($config['inbounds'][0], $server);

@@ -151,6 +151,20 @@ try {
             optCheck(!isset($store->read()['config']['advancedSettings']['tcpIdleTimeout']), 'Mieru: сброс выключает тайм-аут');
             $store->restore($snapshot);
             optCheck($store->read()['config']['advancedSettings']['tcpIdleTimeout'] === '15m', 'Mieru: бэкап восстанавливает тайм-аут');
+            foreach ([false, true] as $oldHint) {
+                $legacy = $snapshot;
+                $legacy['state']['settings']['options']['server']['advancedSettings']['userHintIsMandatory'] = $oldHint;
+                $store->restore($legacy);
+                $advanced = $store->read()['config']['advancedSettings'];
+                optCheck(!array_key_exists('userHintIsMandatory', $advanced) && $advanced['tcpIdleTimeout'] === '15m'
+                    && $advanced['metricsLoggingInterval'] === '5s', 'Mieru: старые копии сохраняют действующие настройки');
+                optCheck($store->profile($id, 'native') === $profile, 'Mieru: старое значение не меняет профиль');
+                $menu = optClick($bot, '/po mieru show server.advancedSettings');
+                optCheck(!str_contains(json_encode($menu), 'userHintIsMandatory'), 'Mieru: устаревшего переключателя в меню нет');
+            }
+            try { $store->configureOption('server.advancedSettings.userHintIsMandatory', false); throw new LogicException('Старая кнопка принята'); }
+            catch (InvalidArgumentException $e) {}
+            $store->restore($snapshot);
             $store->configureOption($path, null);
         }
         if ($protocol === 'masque') continue; // Native MASQUE schema and exports: masque_test.php.
@@ -177,6 +191,7 @@ try {
                 ['server' => ['stream_receive_window' => 32768, 'connection_receive_window' => 16384]],
             ],
             'mieru' => [
+                ['server' => ['advancedSettings' => ['userHintIsMandatory' => 'false']]],
                 ['server' => ['advancedSettings' => ['tcpIdleTimeout' => '0s']]],
                 ['server' => ['advancedSettings' => ['tcpIdleTimeout' => '59s']]],
                 ['server' => ['advancedSettings' => ['tcpIdleTimeout' => '25h']]],

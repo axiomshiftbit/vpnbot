@@ -2,7 +2,7 @@
 
 CLIENTS = {
     'anytls': ('singbox', 'mihomo'),
-    'mieru': ('native', 'native-previous', 'native-3.38.1', 'mihomo'),
+    'mieru': ('native', 'native-previous', 'native-3.39.0', 'native-3.38.1', 'mihomo'),
     'tuic': ('singbox', 'mihomo'),
     'shadowtls': ('singbox', 'mihomo'),
 }

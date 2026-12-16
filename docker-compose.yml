@@ -1170,7 +1170,7 @@ services:
             args:
                 image: ${IMAGE:-alpine:3.25}
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                HYSTERIA_VERSION: ${HYSTERIA_VERSION:-v2.14.0}
+                HYSTERIA_VERSION: ${HYSTERIA_VERSION:-v2.14.1}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
@@ -1246,8 +1246,8 @@ services:
             dockerfile: mieru.dockerfile
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                MIERU_VERSION: ${MIERU_VERSION:-v3.40.0}
-                MIERU_SOURCE_SHA256: ${MIERU_SOURCE_SHA256:-b8498d2d87ae6c6acd00d0a76bea4f19947568538056dbe53c169512d8bab354}
+                MIERU_VERSION: ${MIERU_VERSION:-v3.41.0}
+                MIERU_SOURCE_SHA256: ${MIERU_SOURCE_SHA256:-a6c90bec2590e23d81540b645099deda814905c0147349a350a74e2bbf937c36}
         environment:
             GODEBUG: multipathtcp=0 # Go 1.24+ иначе слушает MPTCP (CVE-2026-98432)
             PROTOCOL_DESIRED: /config/desired.json

@@ -15,7 +15,7 @@ spec.loader.exec_module(pins)
 
 class VersionPinsTests(unittest.TestCase):
     def test_image_defaults_match_checked_in_pins(self):
-        keys = r'(?:(?:SINGBOX|MIHOMO|MIERU)_(?:VERSION|SHA256|SOURCE_SHA256)|(?:PROTOCOL|CADDY|MASQUE)_GO_VERSION)'
+        keys = r'(?:HYSTERIA_VERSION|(?:SINGBOX|MIHOMO|MIERU)_(?:VERSION|SHA256|SOURCE_SHA256)|(?:PROTOCOL|CADDY|MASQUE)_GO_VERSION)'
         values = dict(re.findall(r'^(' + keys + r')=(.+)$', (ROOT / '.env').read_text(), re.M))
         for path in sorted((ROOT / 'dockerfile').glob('*.dockerfile')):
             defaults = re.findall(r'^ARG (' + keys + r')=(.+)$', path.read_text(), re.M)

@@ -11,6 +11,8 @@ class OptionalProfileResults(unittest.TestCase):
         required = matrix.expected_checks()
         legacy = 'mieru/native-3.38.1/restored-profile-UDP'
         self.assertIn(legacy, required)
+        for client in ('native', 'native-previous', 'native-3.39.0', 'mihomo'):
+            self.assertIn(f'mieru/{client}/restored-profile-UDP', required)
         for engine in ('singbox', 'mihomo'):
             self.assertIn('tuic/' + engine + '/inherited-server-ALPN', required)
         others = [{'name': name, 'ok': True} for name in sorted(required - {legacy})]
