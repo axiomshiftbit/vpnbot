@@ -71,6 +71,24 @@ class HostFirewallTest(unittest.TestCase):
         live['nftables'][0]['chain']['policy'] = 'accept'
         self.assertTrue(nft.live_drift(want, live))
 
+    def test_drift_during_profile_migration(self):
+        def doc(in_port, out_port):
+            return {'nftables': [{'table': {'family':'ip','name':'filter'}}] + [
+                {kind: {'family':'ip','table':'filter'} | obj}
+                for name, port in [('input', in_port), ('output', out_port)]
+                for kind, obj in [('chain', {'name':name, 'policy':'drop'}),
+                                  ('rule', {'chain':name,'expr':[{'dport':port}]})]]}
+        before, after = doc(10890, 443), doc(8081, 443)
+        drift = doc(10890, 8443)
+        changes, _ = nft.delta(before, after, drift)
+        self.assertTrue(nft.live_drift(after, drift, changes))
+        self.assertFalse(nft.live_drift(after, before, changes))
+        before['nftables'][1]['chain']['policy'] = 'accept'
+        self.assertTrue(nft.live_drift(after, before, changes))
+        empty = {'nftables': []}
+        install, _ = nft.delta(empty, after, empty)
+        self.assertFalse(nft.live_drift(after, empty, install))
+
     def test_stale_table_does_not_claim_an_existing_foreign_set(self):
         table = {'table': {'family': 'ip', 'name': 'filter'}}
         entry = {'set': {'family': 'ip', 'table': 'filter', 'name': 'node4_sources', 'type': 'ipv4_addr'}}
@@ -257,6 +275,37 @@ class HostFirewallTest(unittest.TestCase):
         self.assertEqual(change['nftables'][0],{'flush':{'chain':{'family':'ip','table':'filter','name':'input'}}})
         live['nftables'].append({'rule':rule|{'expr':[{'drop':None}]}})
         with self.assertRaises(ValueError): nft.delta(old,new,live)
+
+    def test_meter_chain_edits_and_reverse_use_live_handles(self):
+        table = {'table': {'family':'ip','name':'filter'}}
+        chain = {'chain': {'family':'ip','table':'filter','name':'input','policy':'drop'}}
+        rule = dict(family='ip',table='filter',chain='input')
+        def doc(*rows):
+            return {'nftables':[table, chain]+[{'rule':rule|{'handle':h,'expr':[e]}} for h,e in rows]}
+        meter = {'meter':{'name':'limited'}}
+        before = doc((1,{'accept':None}), (2,meter), (3,{'drop':None}))
+        target = doc((1,{'counter':None}), (2,meter), (3,{'drop':None}))
+        live = doc((21,{'accept':None}), (42,meter), (63,{'drop':None}))
+        change,reverse = nft.delta(before,target,live)
+        self.assertEqual(change['nftables'],[
+            {'delete':{'rule':rule|{'handle':21}}},
+            {'insert':{'rule':rule|{'handle':42, 'expr':[{'counter':None}]}}}])
+        self.assertFalse(nft.live_drift(target,live,change))
+        with self.assertRaises(ValueError): nft.verify(change,target,live)
+        applied = doc((91,{'counter':None}), (42,meter), (63,{'drop':None}))
+        nft.verify(change,target,applied)
+        with patch.object(nft,'run',return_value=json.dumps(applied)) as run:
+            nft.undo(reverse)
+            self.assertEqual(json.loads(run.call_args.args[1])['nftables'],[
+                {'delete':{'rule':rule|{'handle':91}}},
+                {'insert':{'rule':rule|{'handle':42, 'expr':[{'accept':None}]}}}])
+        with patch.object(nft,'run',return_value=json.dumps(live)) as run:
+            nft.undo(reverse)
+            self.assertEqual(run.call_count,1)
+        with patch.object(nft,'run',return_value=json.dumps(doc((42,meter)))) as run:
+            with self.assertRaises(ValueError): nft.undo(reverse)
+            self.assertEqual(run.call_count,1)
+        with self.assertRaises(ValueError): nft.delta(before,doc((3,{'drop':None})),live)
 
     def test_counter_activity_does_not_hide_drift_or_block_update(self):
         a={'counter':{'packets':1,'bytes':40}}

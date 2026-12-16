@@ -2,6 +2,7 @@
 """Adapt an existing VPNBot nft profile without reloading the host ruleset."""
 import argparse
 import copy
+import difflib
 import fcntl
 import ipaddress
 import json
@@ -320,9 +321,62 @@ def equal_elements(a, b):
     return sorted(json.dumps(clean(x), sort_keys=True) for x in a) == sorted(json.dumps(clean(x), sort_keys=True) for x in b)
 
 
+def has_meter(rules):
+    return any('meter' in stmt for rule in rules for stmt in rule['expr'])
+
+
+def edit_rules(current, target):
+    # nft 1.0.x не принимает повторное создание именных meter даже после
+    # flush chain в той же транзакции. Сохраняем неизменённые правила на месте.
+    def tokens(rules):
+        return [json.dumps(clean(rule), sort_keys=True) for rule in rules]
+    commands = []
+    for op, i, j, a, b in difflib.SequenceMatcher(None, tokens(current), tokens(target), autojunk=False).get_opcodes():
+        if op == 'equal': continue
+        if has_meter(current[i:j]) or has_meter(target[a:b]):
+            raise ValueError('Cannot replace a named meter during automatic migration')
+        for rule in current[i:j]:
+            commands.append({'delete': {'rule': {k:rule[k] for k in ('family','table','chain','handle')}}})
+        for rule in target[a:b]:
+            entry = {k:v for k,v in rule.items() if k not in ('handle', 'index')}
+            if j < len(current):
+                entry['handle'] = current[j]['handle']
+                commands.append({'insert': {'rule': entry}})
+            else:
+                commands.append({'add': {'rule': entry}})
+    return commands
+
+
+def undo(reverse):
+    commands = []
+    if reverse.get('meters'):
+        live = objects(json.loads(run(['nft', '-j', 'list', 'ruleset'])), 'rule')
+        for expected, original in reverse['meters']:
+            # Новые handle назначает ядро. До применения откатывать нечего.
+            current = [rule for rule in live if key(rule) == key(original[0])]
+            if clean(current) == clean(original): continue
+            if clean(current) != clean(expected):
+                raise ValueError('Live chain changed during rollback')
+            commands.extend(edit_rules(current, original))
+    commands.extend(reverse['nftables'])
+    if commands:
+        run(['nft', '-j', '-f', '-'], json.dumps({'nftables': commands}))
+
+
+def changed_chains(change):
+    result = set()
+    for command in change['nftables']:
+        chain = command.get('flush', {}).get('chain')
+        if chain: result.add(key(chain))
+        for action in ('add', 'insert', 'delete'):
+            rule = command.get(action, {}).get('rule')
+            if rule: result.add(key(rule))
+    return result
+
+
 def delta(before, after, live):
     """Atomic changes to affected chains/sets only; unexpected live drift refuses."""
-    commands, rollback = [], []
+    commands, rollback, meters = [], [], []
     tables = {(x['family'], x['name']) for x in objects(live, 'table')}
     missing = {(x['family'], x['name']) for x in objects(after, 'table')} - tables
     # A live table of the profile's name that has none of its chains is not the profile:
@@ -402,6 +456,10 @@ def delta(before, after, live):
         if clean(c) != clean(a): raise ValueError('Changed live chain differs from supplied profile')
         family, table, chain = ident
         if (family, table) not in tables: raise ValueError('Base firewall is not active')
+        if has_meter(c) or has_meter(b):
+            commands.extend(edit_rules(c, b))
+            meters.append((b, c))
+            continue
         name = dict(family=family, table=table, name=chain)
         commands.append({'flush': {'chain': name}})
         # Rollback rules precede deletion of any newly created sets.
@@ -410,7 +468,9 @@ def delta(before, after, live):
             for rule in rules:
                 target.append({'add': {'rule': {k:v for k,v in rule.items() if k not in ('handle', 'index')}}})
         rollback = restore + rollback
-    return {'nftables': commands}, {'nftables': rollback}
+    reverse = {'nftables': rollback}
+    if meters: reverse['meters'] = meters
+    return {'nftables': commands}, reverse
 
 
 def verify(change, candidate, live):
@@ -427,13 +487,11 @@ def verify(change, candidate, live):
             if value: wanted[key(value)] = []
             value = command.get('add', {}).get(kind)
             if value and value['name'] in MANAGED: wanted[key(value)] = value.get('elem', [])
-        value = command.get('flush', {}).get('chain')
-        if value:
-            ident = (value['family'], value['table'], value['name'])
-            if clean(expected.get(ident, [])) != clean(actual.get(ident, [])):
-                raise ValueError('Applied chain did not pass readback')
         value = command.get('add', {}).get('element')
         if value: wanted[key(value)] = value.get('elem', [])
+    for ident in changed_chains(change):
+        if clean(expected.get(ident, [])) != clean(actual.get(ident, [])):
+            raise ValueError('Applied chain did not pass readback')
     for ident, values in wanted.items():
         if ident not in current or not equal_elements(values, current[ident].get('elem', [])):
             raise ValueError('Applied addresses did not pass readback')
@@ -453,7 +511,7 @@ def profile_rules(document, text):
     return {'nftables': selected}
 
 
-def live_drift(candidate, live):
+def live_drift(candidate, live, change=None):
     # Сравниваем также порядок и политику. Чужие цепочки и счётчики не участвуют.
     def chains(document):
         result = {key(c): [clean(c)] for c in objects(document, 'chain')}
@@ -461,8 +519,17 @@ def live_drift(candidate, live):
             if key(rule) in result:
                 result[key(rule)].append(clean(rule))
         return result
-    actual = chains(live)
-    return any(actual.get(name) != rules for name, rules in chains(candidate).items())
+    actual, expected = chains(live), chains(candidate)
+    # В режиме проверки учитываем только запланированные операции.
+    # flush меняет правила, но сохраняет политику и привязку цепочки.
+    for command in (change or {}).get('nftables', []):
+        added = command.get('add', {}).get('chain')
+        if added:
+            expected.pop(key(added), None)
+    if change:
+        for ident in changed_chains(change) & actual.keys() & expected.keys():
+            actual[ident][1:] = expected[ident][1:]
+    return any(actual.get(name) != rules for name, rules in expected.items())
 
 
 def ensure(path, host, mode, check=False):
@@ -484,10 +551,12 @@ def ensure(path, host, mode, check=False):
         if any((x['family'], x['name']) in existing for x in objects(candidate, 'table')): raise
         original = {'nftables': []}
     change, reverse = delta(original, candidate, live)
-    if not change['nftables'] and before == after:
-        if live_drift(candidate, live):
+    def warn_drift():
+        if live_drift(candidate, live, change if check else None):
             print('[WARNING] nftables: активные цепочки отличаются от файла профиля. '
                   'Правила оставлены администратору, проверьте их вручную.')
+    if not change['nftables'] and before == after:
+        warn_drift()
         return False
     run(['nft', '-j', '-c', '-f', '-'], json.dumps(change))
     def warn_legacy():
@@ -498,6 +567,7 @@ def ensure(path, host, mode, check=False):
               + (' Подключайтесь по SSH через внешний адрес сервера.' if 'SSH' in legacy else ''))
 
     if check:
+        warn_drift()
         warn_legacy()
         return True
     permissions = path.stat().st_mode & 0o777
@@ -511,11 +581,12 @@ def ensure(path, host, mode, check=False):
         if change['nftables']:
             run(['nft', '-j', '-f', '-'], json.dumps(change))
             applied = True
-            verify(change, candidate, json.loads(run(['nft', '-j', 'list', 'ruleset'])))
+            live = json.loads(run(['nft', '-j', 'list', 'ruleset']))
+            verify(change, candidate, live)
         sets.atomic(path, after, permissions)
         settled = True
     except BaseException:
-        if applied: run(['nft', '-j', '-f', '-'], json.dumps(reverse))
+        if applied: undo(reverse)
         sets.atomic(path, before, permissions)
         settled = True
         raise
@@ -525,6 +596,7 @@ def ensure(path, host, mode, check=False):
         if settled: os.write(watcher, b'1')
         os.close(watcher)
         os.waitpid(child, 0)
+    warn_drift()
     warn_legacy()
     return True
 
@@ -547,7 +619,7 @@ def watchdog(path, before, after, permissions, reverse):
             # Stop a hung writer before rollback; it must not commit afterwards.
             os.kill(parent, signal.SIGKILL)
         try:
-            run(['nft', '-j', '-f', '-'], json.dumps(reverse))
+            undo(reverse)
         finally:
             if path.read_text() in (before, after): sets.atomic(path, before, permissions)
     except BaseException:
