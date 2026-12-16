@@ -18,6 +18,7 @@ while read -r module fixed; do
 done <<'PINS'
 google.golang.org/grpc v1.85.0
 github.com/pion/dtls/v3 v3.1.14
+github.com/pion/stun/v3 v3.1.5
 golang.org/x/crypto v0.58.0
 golang.org/x/net v0.64.0
 golang.org/x/text v0.44.0

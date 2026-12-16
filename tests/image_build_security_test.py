@@ -21,7 +21,8 @@ class ImageBuildSecurityTests(unittest.TestCase):
             state.write_text(json.dumps({'google.golang.org/grpc': 'v1.50.1',
                                          'golang.org/x/crypto': 'v0.21.0',
                                          'golang.org/x/net': 'v0.62.0',
-                                         'github.com/pion/dtls/v3': 'v3.1.4'}))
+                                         'github.com/pion/dtls/v3': 'v3.1.4',
+                                         'github.com/pion/stun/v3': 'v3.1.1'}))
             go = root / 'go'
             go.write_text('''#!/usr/bin/env python3
 import json,pathlib,sys
@@ -34,6 +35,8 @@ else:
  if name=='google.golang.org/grpc':
   assert version=='v1.85.0'
   modules['golang.org/x/crypto']='v0.59.0'
+ elif name=='github.com/pion/stun/v3':
+  assert version=='v3.1.5'
  elif name=='golang.org/x/net':
   assert version=='v0.64.0'
   modules['golang.org/x/crypto']='v0.60.0'
@@ -48,7 +51,8 @@ else:
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual({'google.golang.org/grpc': 'v1.85.0', 'golang.org/x/crypto': 'v0.60.0',
-                              'golang.org/x/net': 'v0.64.0', 'github.com/pion/dtls/v3': 'v3.1.14'},
+                              'golang.org/x/net': 'v0.64.0', 'github.com/pion/dtls/v3': 'v3.1.14',
+                              'github.com/pion/stun/v3': 'v3.1.5'},
                              json.loads(state.read_text()))
 
     def test_naive_final_build_keeps_patched_x_net(self):
