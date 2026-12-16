@@ -34,6 +34,9 @@ else:
  if name=='google.golang.org/grpc':
   assert version=='v1.85.0'
   modules['golang.org/x/crypto']='v0.59.0'
+ elif name=='golang.org/x/net':
+  assert version=='v0.64.0'
+  modules['golang.org/x/crypto']='v0.60.0'
  else:
   assert (name,version)==('github.com/pion/dtls/v3','v3.1.14')
  modules[name]=version
@@ -44,9 +47,14 @@ else:
                                     env=os.environ | {'PATH': str(root) + ':' + os.environ['PATH']},
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual({'google.golang.org/grpc': 'v1.85.0', 'golang.org/x/crypto': 'v0.59.0',
-                              'golang.org/x/net': 'v0.62.0', 'github.com/pion/dtls/v3': 'v3.1.14'},
+            self.assertEqual({'google.golang.org/grpc': 'v1.85.0', 'golang.org/x/crypto': 'v0.60.0',
+                              'golang.org/x/net': 'v0.64.0', 'github.com/pion/dtls/v3': 'v3.1.14'},
                              json.loads(state.read_text()))
+
+    def test_naive_final_build_keeps_patched_x_net(self):
+        source = (ROOT / 'dockerfile/naive.dockerfile').read_text()
+        self.assertIn('go get golang.org/x/crypto@v0.60.0 ', source)
+        self.assertIn('--replace golang.org/x/net=golang.org/x/net@v0.64.0 ', source)
 
     def test_unreviewed_source_is_rejected_before_download(self):
         result = subprocess.run(['sh', str(ROOT / 'dockerfile/go-source.sh'), 'example/core', 'v1.0.0',

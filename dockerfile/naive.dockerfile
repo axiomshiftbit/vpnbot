@@ -26,7 +26,7 @@ RUN sh /build-tools/go-source.sh caddyserver/caddy "$CADDY_VERSION" /caddy \
         patch -p1 --fuzz=0 < /forwardproxy/caddy-read-idle-timeout.patch; \
        fi \
     && sh /build-tools/go-security.sh \
-    && sh /build-tools/go-retry.sh go get golang.org/x/crypto@v0.59.0 go.opentelemetry.io/otel/sdk/log@v1.47.0 \
+    && sh /build-tools/go-retry.sh go get golang.org/x/crypto@v0.60.0 go.opentelemetry.io/otel/sdk/log@v1.47.0 \
         github.com/smallstep/certificates@v0.30.3-0.20261105204752-cddde30af36e go.step.sm/crypto@v0.92.1
 
 # Caddy 2.11.9 already contains the idle override API; the shared tests below
@@ -45,7 +45,7 @@ RUN sh /build-tools/go-retry.sh go install github.com/caddyserver/xcaddy/cmd/xca
     && /go/bin/xcaddy build ${CADDY_VERSION} \
         --replace github.com/caddyserver/caddy/v2=/caddy \
         --with github.com/caddyserver/forwardproxy=/forwardproxy \
-        --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+        --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
     && ./caddy version | grep -q "${CADDY_VERSION}" \
     && ./caddy list-modules | grep -qx http.handlers.forward_proxy \
     && go version -m ./caddy > /tmp/caddy-modules \
