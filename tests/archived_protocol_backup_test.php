@@ -79,6 +79,66 @@ try {
         throw new LogicException('A previous zero must not authorize a new quota');
     } catch (RuntimeException $expected) {}
 
+    // Restoring the old zero and then resetting VLESS adds a third period.
+    // The pending reset refers to the previous user period, not to the ledger.
+    $archive = new ManagedProtocol('snolc', $copy->protocolRoot, archived: true);
+    $hostStatus = "$root/destination/protocol-services.status.json";
+    $confirmed = ['ok'=>true, 'checked_at'=>time(), 'settings'=>ProtocolModules::DEFAULTS];
+    $copy->resetXrayProtocolUsage($client);
+    $copy->resetXrayProtocolUsage();
+    $pending = $archive->read();
+    $u = $pending['users'][$id];
+    archivedBackupCheck($u['offline_reset_from'] === $old['state']['users'][$id]['reset']
+        && $u['reset'] !== $epoch && $u['reset'] !== $u['offline_reset_from'], 'Three distinct reset periods');
+    archivedBackupReject(fn() => $copy->exportManagedProtocols(), 'Unknown host state cannot confirm retirement');
+    foreach ([['ok'=>false], ['checked_at'=>time()-180], ['errors'=>['snolc'=>'operation_failed']],
+              ['settings'=>[]], ['settings'=>ProtocolModules::DEFAULTS + ['snolc'=>true]]] as $badHost) {
+        ManagedProtocol::writeJson($hostStatus, $badHost + $confirmed);
+        archivedBackupReject(fn() => $copy->exportManagedProtocols(), 'Require a fresh and complete retirement acknowledgement');
+    }
+    ManagedProtocol::writeJson($hostStatus, $confirmed);
+    $export = $copy->exportManagedProtocols();
+    $row = $export['protocols']['snolc'];
+    archivedBackupCheck($row['usage'] === $old['usage'] && $row['state']['users'][$id]['reset'] === $u['reset']
+        && !isset($row['state']['users'][$id]['offline_reset_from']), 'Keep both distinct periods without confirming new usage');
+    archivedBackupCheck($archive->read() === $pending && $archive->snapshot() === $row, 'Export must leave the live archive untouched');
+    $restored = new ArchivedProtocolBackupBot("$root/repeated");
+    $restored->importManagedProtocols($export, false);
+    archivedBackupCheck($restored->exportManagedProtocols()['protocols']['snolc']['usage'] === $row['usage'],
+        'The exported old zero survives another restore');
+    foreach ([$copy, $restored] as $instance) {
+        try {
+            $instance->xrayProtocolUsage($client);
+            throw new LogicException('Never grant quota from a previous zero after a reset');
+        } catch (RuntimeException $expected) {}
+    }
+    $bad = $row;
+    $bad['state']['users'][$id]['offline_reset_from'] = $u['offline_reset_from'];
+    archivedBackupReject(fn() => $archive->validateSnapshot($bad), 'Untrusted imports cannot carry an unrelated pending reset');
+
+    // A local pending reset must not hide missing, malformed or positive usage.
+    $path = $archive->directory() . '/desired.json';
+    foreach (['upload', 'download', 'charged'] as $key) {
+        foreach ([1, '0', null] as $value) {
+            $invalid = $pending;
+            if ($value === null) unset($invalid['restore_usage']['users'][$id][$key]);
+            else $invalid['restore_usage']['users'][$id][$key] = $value;
+            ManagedProtocol::writeJson($path, $invalid);
+            archivedBackupReject(fn() => $archive->snapshot(), 'Reject invalid local ' . $key);
+        }
+    }
+    foreach (['enabled'=>true, 'quota'=>100, 'offline_reset_from'=>'broken'] as $key=>$value) {
+        $invalid = $pending;
+        $invalid['users'][$id][$key] = $value;
+        ManagedProtocol::writeJson($path, $invalid);
+        archivedBackupReject(fn() => $archive->snapshot(), 'Reject unsafe local ' . $key);
+    }
+    $invalid = $pending;
+    unset($invalid['restore_usage']['users'][$id]);
+    ManagedProtocol::writeJson($path, $invalid);
+    archivedBackupReject(fn() => $archive->snapshot(), 'An absent row cannot prove a pending reset');
+    ManagedProtocol::writeJson($path, $pending);
+
     foreach (['upload', 'download', 'charged'] as $key) {
         $bad = $old;
         $bad['usage']['users'][$id][$key] = 1;

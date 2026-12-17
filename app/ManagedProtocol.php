@@ -403,6 +403,17 @@ final class ManagedProtocol
         }
     }
 
+    private function hostConfirmsStop(bool $retiredOnly = false): bool
+    {
+        $status = dirname($this->root) . '/protocol-services.status.json';
+        $host = is_file($status) ? self::readJson($status) : [];
+        if (isset($host['errors'][$this->protocol]) || abs(time() - (int) ($host['checked_at'] ?? 0)) > 90) return false;
+        if (!$retiredOnly && ($host['settings'][$this->protocol] ?? null) === false) return true;
+        return $this->archived && ($host['ok'] ?? null) === true && is_array($host['settings'] ?? null)
+            && !array_key_exists($this->protocol, $host['settings'])
+            && !array_diff_key(ProtocolModules::DEFAULTS, $host['settings']);
+    }
+
     public function usage(): array
     {
         $file = $this->directory() . '/runtime/usage.json';
@@ -427,25 +438,15 @@ final class ManagedProtocol
             }
         }
         if ($usage !== null) {
-            if (!$state['enabled'] && array_column($state['users'], 'offline_reset_from')) {
-                $status = dirname($this->root) . '/protocol-services.status.json';
-                $host = is_file($status) ? self::readJson($status) : [];
-                // Require host acknowledgement of Docker stop/rm. Do not
-                // change the supervisor's ledger or grant unknown usage.
-                $retired = $this->archived && ($host['ok'] ?? null) === true && is_array($host['settings'] ?? null)
-                    && !array_key_exists($this->protocol, $host['settings'])
-                    && !array_diff_key(ProtocolModules::DEFAULTS, $host['settings']);
-                if (($retired || ($host['settings'][$this->protocol] ?? null) === false)
-                    && !isset($host['errors'][$this->protocol])
-                    && abs(time() - (int) ($host['checked_at'] ?? 0)) <= 90) {
-                    foreach ($state['users'] as $id => $user) {
-                        $row = $usage['users'][$id] ?? null;
-                        if (!isset($user['xray_source'], $user['offline_reset_from']) || (!$this->archived && !empty($user['enabled']))
-                            || ($row['reset'] ?? null) !== $user['offline_reset_from']
-                            || !is_int($row['upload'] ?? null) || $row['upload'] < 0
-                            || !is_int($row['download'] ?? null) || $row['download'] < 0) continue;
-                        $usage['users'][$id] = ['reset' => $user['reset'], 'upload' => 0, 'download' => 0];
-                    }
+            // Only a confirmed stop can turn a matching reset into a current zero.
+            if (!$state['enabled'] && array_column($state['users'], 'offline_reset_from') && $this->hostConfirmsStop()) {
+                foreach ($state['users'] as $id => $user) {
+                    $row = $usage['users'][$id] ?? null;
+                    if (!isset($user['xray_source'], $user['offline_reset_from']) || (!$this->archived && !empty($user['enabled']))
+                        || ($row['reset'] ?? null) !== $user['offline_reset_from']
+                        || !is_int($row['upload'] ?? null) || $row['upload'] < 0
+                        || !is_int($row['download'] ?? null) || $row['download'] < 0) continue;
+                    $usage['users'][$id] = ['reset' => $user['reset'], 'upload' => 0, 'download' => 0];
                 }
             }
             return $usage;
@@ -473,6 +474,20 @@ final class ManagedProtocol
         unset($state['config'], $state['restore_usage']);
         unset($usage['restored']);
         foreach (array_keys($usage['users'] ?? []) as $id) unset($usage['users'][$id]['last']);
+        // A reset after restoring an older zero can refer to a third period.
+        // Drop the unrelated request only in the local copy. validateSnapshot
+        // still requires a disabled, uncapped link and three explicit zeros.
+        // Keep both periods and leave validation of incoming backups unchanged.
+        if ($this->archived && array_column($state['users'], 'offline_reset_from') && $this->hostConfirmsStop(retiredOnly: true)) {
+            foreach ($state['users'] as $id => $user) {
+                $from = $user['offline_reset_from'] ?? null;
+                $period = $usage['users'][$id]['reset'] ?? null;
+                if (isset($user['xray_source'], $period) && is_string($from) && preg_match('/\A[a-f0-9]{16}\z/D', $from)
+                    && $from !== $user['reset'] && $from !== $period && $period !== $user['reset']) {
+                    unset($state['users'][$id]['offline_reset_from']);
+                }
+            }
+        }
         $snapshot = ['state' => $state, 'usage' => $usage];
         $this->validateSnapshot($snapshot);
         foreach ($state['users'] as $id => $_) unset($snapshot['state']['users'][$id]['offline_reset_from']);
