@@ -582,12 +582,17 @@ def running_inventory(current):
     return states
 
 
+COMPOSE_INPUTS = (
+    'docker-compose.yml', 'docker-compose.override.yml', 'docker-compose.ipv6.yml',
+    '.env', 'override.env', 'config/ipv6-egress.json', 'update/image-bundle.json',
+)
+
+
 def compose_inputs(root):
     # После изменения входов и в каждом пятиминутном окне снова разбираем
     # весь проект через Compose. Содержимое env в статус не записываем.
     stamp = [int(time.time() // 300)]
-    for name in ('docker-compose.yml', 'docker-compose.override.yml', 'docker-compose.ipv6.yml',
-                 '.env', 'override.env', 'config/ipv6-egress.json', 'update/image-bundle.json'):
+    for name in COMPOSE_INPUTS:
         try:
             stamp.append((root / name).stat().st_ctime_ns)
         except FileNotFoundError:
@@ -638,6 +643,84 @@ def apply(root):
         if failure: raise failure
     finally:
         lock.close()
+
+
+# Код возврата только для update.sh. Обычный apply выполняется один раз.
+RETURN_TO_UPDATE = 75
+
+
+def update_stamp(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def apply_once(root):
+    # Python и модули уже загружены. Данные сертификатов и память временных
+    # объектов остаются только в короткоживущей копии процесса.
+    pid = os.fork()
+    if not pid:
+        try:
+            apply(root)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    _, status = os.waitpid(pid, 0)
+    if status != 0:
+        raise RuntimeError("protocol apply failed")
+
+
+def watch_apply(root, parent, override_stamp):
+    """Пока Bash ждёт, используем один интерпретатор для серии проверок."""
+    control = [root / name for name in (
+        'update/update.sh', 'scripts/protocol_modules.py', 'scripts/image_bundle.py',
+        *COMPOSE_INPUTS)]
+    settings = [root / name for name in (
+        'config/protocol-services.json', 'config/nginx.conf', 'config/nginx_default.conf',
+        'config/upstream.conf', PORT_REQUEST)]
+    pipe = root / 'update/pipe'
+    release = root / 'update/release-check'
+    initial = tuple(map(update_stamp, control))
+    # VER выбрал Bash. Не держать устаревшую версию до замены обработчика,
+    # если override.env изменили между чтением VER и запуском Python.
+    stamp = subprocess.run(['stat', '-Lc', '%d:%i:%s:%z', root / 'override.env'],
+                           capture_output=True, text=True)
+    if stamp.returncode and (root / 'override.env').exists():
+        raise RuntimeError("cannot verify override version")
+    if stamp.stdout.rstrip() != override_stamp:
+        return RETURN_TO_UPDATE
+    deadline = time.monotonic() + 300
+    previous = None
+    due = 0
+    # Дочерний процесс держит унаследованный update/.lock. При остановке
+    # заканчиваем начатое, но не продолжаем работу без родителя.
+    while os.getppid() == parent:
+        now = time.monotonic()
+        try:
+            pending = pipe.stat().st_size
+        except FileNotFoundError:
+            pending = 0
+        if now >= deadline or pending or release.is_file():
+            return RETURN_TO_UPDATE
+        if tuple(map(update_stamp, control)) != initial:
+            return RETURN_TO_UPDATE  # Bash заново выберет VER и загрузит код.
+        desired = sorted((root / 'config/protocols').glob('*/desired.json'))
+        current = [(p, update_stamp(p)) for p in settings + desired]
+        if current != previous or now >= due:
+            # Снимок до apply: запрос во время операции увидим на следующем
+            # проходе. Блокировка модулей освобождается внутри apply.
+            apply_once(root)
+            previous = current
+            due = now + 10
+        # Как в Bash, отсчитываем секунду ожидания от конца прохода. Если
+        # обрезать её до точного такта, через три прохода отметке checked_at
+        # ещё нет 30 секунд и сверка Docker откладывается до четвёртого.
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(1, remaining))
+    return 0
 
 
 def module_applied(current, service, actual):
@@ -1222,6 +1305,8 @@ def main():
         return 0
     root = Path.cwd()
     if command == "apply":
+        if len(sys.argv) == 5 and sys.argv[2] == '--watch':
+            return watch_apply(root, int(sys.argv[3]), sys.argv[4])
         apply(root)
         return 0
     if command == "fresh-minimal":

@@ -328,10 +328,8 @@ do
     # protocol-services.json не обязателен: apply применяет и смену портов
     # (config/port-apply.request.json), а модули без файла настроек пропускает.
     if [[ -f "$pwd/scripts/protocol_modules.py" ]]; then
-        # Python раз в секунду стоил ~4 с CPU в минуту. apply запускается, когда
-        # меняются его входы (выключатели, desired.json, nginx/upstream), и не
-        # реже раз в 10 с: там сверка контейнеров (~30 с) и копия продлённых
-        # сертификатов. Неуспешный запуск (lock занят, ошибка) — через секунду.
+        # Разовый apply остаётся для старого обработчика и запуска без
+        # подтверждённого VER. После ошибки повторяем попытку через секунду.
         modules_inputs=$(stat -c '%n %y %s %i' "$pwd/config/protocol-services.json" "$pwd"/config/protocols/*/desired.json \
             "$pwd/config/nginx.conf" "$pwd/config/nginx_default.conf" "$pwd/config/upstream.conf" \
             "$pwd/config/port-apply.request.json" "$pwd/override.env" 2>/dev/null)
@@ -342,7 +340,10 @@ do
             # удлиняет хеш, если после git fetch префикс стал неоднозначным, — и
             # apply пересоздал бы модуль под другим именем. Порядок: VER из
             # override.env (так называет контейнеры стенд), VER работающего php
-            # этой установки (запоминается до перезапуска цикла), git describe.
+            # этой установки (на время серии проверок), git describe.
+            # За время выбора версии (в том числе docker inspect) файл мог
+            # смениться. Перед серией проверок Python сверит его ещё раз.
+            override_stamp=$(stat -Lc '%d:%i:%s:%z' "$pwd/override.env" 2>/dev/null)
             apply_ver=$(grep -m1 '^VER=' "$pwd/override.env" 2>/dev/null | cut -d'=' -f2-)
             if [[ -z "$apply_ver" && -z "${running_ver:-}" ]] && command -v docker >/dev/null 2>&1; then
                 php_id=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$pwd" \
@@ -351,10 +352,25 @@ do
                     | sed -n 's/^VER=//p' | head -n1)
             fi
             apply_ver=${apply_ver:-${running_ver:-}}
+            watch=()
+            if [[ -n "$apply_ver" && ! -s "$pwd/update/pipe" && -z "${apply_retry:-}" ]]; then
+                watch=(--watch "$$" "$override_stamp")
+            fi
             if VER="${apply_ver:-$(git -C "$pwd" describe --tags --always 2>/dev/null || echo local)}" \
-                python3 "$pwd/scripts/protocol_modules.py" apply >/dev/null 2>&1; then
+                python3 -IB "$pwd/scripts/protocol_modules.py" apply "${watch[@]}" >/dev/null 2>&1; then
+                unset apply_retry
                 modules_seen=$modules_inputs
                 modules_at=$modules_now
+            else
+                apply_result=$?
+                unset modules_seen modules_at
+                # Команда, смена входов или плановая замена обработчика.
+                if [[ $apply_result == 75 ]]; then
+                    unset running_ver
+                    continue
+                fi
+                # При сбое наблюдения остаётся обычный однократный apply.
+                apply_retry=1
             fi
         fi
     fi
