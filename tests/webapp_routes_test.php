@@ -95,8 +95,9 @@ try {
         [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes, null, ['WEB_ROUTES_DIR' => $dir]);
     for ($n = 0; $n < 100 && !@fsockopen('127.0.0.1', (int) substr($address, strrpos($address, ':') + 1)); $n++) usleep(50000);
     $get = static function (string $query) use ($address): array {
-        $body = file_get_contents("http://$address/pacfixture?$query", false, stream_context_create(['http' => ['ignore_errors' => true]]));
-        return [implode("\n", http_get_last_response_headers() ?? []), (string) $body];
+        // http_get_last_response_headers() есть только с PHP 8.4, а тесты идут и на 8.3.
+        $h = fopen("http://$address/pacfixture?$query", 'r', false, stream_context_create(['http' => ['ignore_errors' => true]]));
+        return [implode("\n", stream_get_meta_data($h)['wrapper_data']), (string) stream_get_contents($h)];
     };
     [$head, $body] = $get('t=te&ty=sing&te=' . rawurlencode('<!--<script>"'));
     if (!preg_match("~Content-Security-Policy: default-src 'none'; script-src 'nonce-([^']+)'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'(?:\n|$)~", $head, $m)
