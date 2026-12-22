@@ -51,6 +51,11 @@ try:
         r=bot('wg-flags',inst);check(prefix+'-flags-no-warnings',not r['warnings'])
         prepare(inst,prefix+'-flags');check(prefix+'-flags-up',up('awg',prefix+'-flags'));traffic(prefix+'-flags-traffic')
         old=(OUT/(prefix+'-flags.conf')).read_text()
+        # Параметры из документации AmneziaWG 3.1; туннель с ними проверен строкой выше.
+        awg=dict(re.findall(r'^(\w+) *= *(.*)$',old.split('[Peer]')[0],re.M))
+        check(prefix+'-random-trailers-enabled',awg.get('RandomTrailers'),'on')
+        check(prefix+'-standard-headers',[awg.get(f'H{n}') for n in range(1,5)],['1','2','3','4'])
+        check(prefix+'-equal-padding',len({awg.get(f'S{n}') for n in range(1,5)}),1)
         r=bot('wg-rotate',inst);check(prefix+'-rotation-no-warnings',not r['warnings']);traffic(prefix+'-old-session-revoked',False)
         down();check(prefix+'-old-config-starts',up('awg',prefix+'-old'));traffic(prefix+'-old-key-denied',False)
         prepare(inst,prefix+'-new');check(prefix+'-new-config-up',up('awg',prefix+'-new'));traffic(prefix+'-new-key-traffic')

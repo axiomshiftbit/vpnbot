@@ -55,8 +55,13 @@ class Amnezia(unittest.TestCase):
                 awg.client(self.value, index)
 
     def test_random_trailers_not_combined_with_broad_handshake_headers(self):
+        # AmneziaWG docs: header protection keeps H1-H4 at 1-4, which makes trailers safe.
         for value in (awg.server({'enabled': True}, self.keys), awg.client(self.value, 0)):
-            self.assertNotIn('RandomTrailers = on', value)
+            self.assertIn('H1 = 1-1\nH2 = 2-2\nH3 = 3-3\nH4 = 4-4\n', value)
+            self.assertIn('RandomTrailers = on\n', value)
+        broad = {'enabled': True, 'parameters': {'H1': '20000000-70000000'}}
+        for value in (awg.server(broad, self.keys), awg.client(awg.profile(broad, '1.1.1.1', self.keys), 0)):
+            self.assertIn('RandomTrailers = off\n', value)
 
     def test_cookie_dos_defense_remains_enabled(self):
         # AWG 3.1 receive.go skips both MAC2 cookies and the handshake rate

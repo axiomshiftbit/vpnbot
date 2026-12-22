@@ -96,8 +96,14 @@ foreach (['standard_3', 'aggressive_3', 'mobile_3'] as $tpl) {
     }
 }
 
-// ── 2. H1-H4: непересекающиеся диапазоны ────────────────────────────────────
-foreach (['standard_2', 'aggressive_2', 'mobile_2', 'standard_3', 'aggressive_3', 'mobile_3'] as $tpl) {
+// ── 2. H1-H4: с header protection стандартные, без него — диапазоны ─────────
+// Документация AmneziaWG 3.1: «when using Header Protection, it is recommended
+// to leave H1 = 1, H2 = 2, H3 = 3, H4 = 4».
+foreach (['standard_3', 'aggressive_3', 'mobile_3'] as $tpl) {
+    awgAssert(array_intersect_key($bot->generateAmneziaKeys($tpl), Bot::AWG_HPK_HEADERS) === ['H1' => 1, 'H2' => 2, 'H3' => 3, 'H4' => 4],
+        "$tpl: при header protection H1-H4 должны быть 1-4");
+}
+foreach (['standard_2', 'aggressive_2', 'mobile_2'] as $tpl) {
     for ($i = 0; $i < 50; $i++) {
         $k = $bot->generateAmneziaKeys($tpl);
         $ranges = [];

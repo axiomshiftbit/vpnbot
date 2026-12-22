@@ -223,7 +223,8 @@ try:
                     name=f'{core}-{transport}-awg{connection}-egress{family}'
                     options=dict(transport=transport,core=core,family=family,connect_family=connection,
                                  domain='node.example.test',mask='node.example.test',amnezia={'enabled':True,'active':True,'mtu':1280,'keepalive':'18-24',
-                                 'parameters':{'Jc':5,'Jmin':70,'Jmax':900,'H1':'1-100','I1':'<b 0xaabb><r 16>'}})
+                                 # A broad H1 turns RandomTrailers off, the standard one keeps them on.
+                                 'parameters':{'Jc':5,'Jmin':70,'Jmax':900,'H1':'100-200' if connection==6 else '1','I1':'<b 0xaabb><r 16>'}})
                     if os.environ.get('AWG_TEMPLATE_FILE'):
                         template=json.loads(Path(os.environ['AWG_TEMPLATE_FILE']).read_text())[int(os.environ.get('AWG_TEMPLATE_INDEX','0'))]
                         options['amnezia'].update(awg.settings(template))

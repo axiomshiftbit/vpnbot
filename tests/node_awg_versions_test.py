@@ -42,7 +42,7 @@ class AmneziaVersions(Amnezia):
                 with self.subTest(version=version, broad=broad):
                     edits = dict(fixed)
                     if broad:
-                        edits[broad] = self.keys['parameters'][broad]
+                        edits[broad] = {'H1': '100-200', 'H2': '300-400', 'H3': '500-600'}[broad]
                     options = {'enabled': True, 'version': version, 'parameters': edits}
                     profile = awg.profile(options, '1.1.1.1', self.keys)
                     for text in (awg.server(options, self.keys), awg.client(profile, 0)):

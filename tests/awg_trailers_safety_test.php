@@ -17,14 +17,18 @@ class TrailersFixture extends Bot {
 $bot=new TrailersFixture();$bot->state=['amnezia_keys'=>$keys];$bot->toggleRandomTrailers();
 if($bot->applied!==1 || $bot->state['amnezia_keys']['RandomTrailers']!=='off')throw new RuntimeException('cannot explicitly disable legacy unsafe mode');
 $bot->toggleRandomTrailers();
-if($bot->applied!==1 || !$bot->notices || $bot->state['amnezia_keys']['RandomTrailers']!=='off')throw new RuntimeException('unsafe mode enabled');
+$safe=$bot->state['amnezia_keys'];
+if($bot->applied!==2 || $bot->notices || $safe['RandomTrailers']!=='on' || !Bot::awgRandomTrailersSafe($safe))throw new RuntimeException('trailers enabled without equal padding');
+if($safe['H1']!=='1-100')throw new RuntimeException('headers became plain WireGuard types without header protection');
+$bot->toggleRandomTrailers();
+if($bot->state['amnezia_keys']['S1']===$bot->state['amnezia_keys']['S2'])throw new RuntimeException('equal padding kept without trailers');
 foreach(['H1','H2','H3'] as $key)$keys[$key]=explode('-',$keys[$key])[0];
 if(!Bot::awgRandomTrailersSafe($keys))throw new RuntimeException('fixed headers rejected');
 foreach(['H1','H2','H3'] as $key)$keys[$key].='-'.$keys[$key];
 if(!Bot::awgRandomTrailersSafe($keys))throw new RuntimeException('fixed ranges rejected');
 $keys['RandomTrailers']='off';$bot->state=['amnezia_keys'=>$keys];$bot->toggleRandomTrailers();
-if($bot->applied!==2 || $bot->state['amnezia_keys']['RandomTrailers']!=='on')throw new RuntimeException('fixed headers cannot enable trailers');
-echo "PASS broad header toggle safety, explicit legacy disable and consistent client exports\n";
+if($bot->applied!==4 || $bot->state['amnezia_keys']['RandomTrailers']!=='on')throw new RuntimeException('fixed headers cannot enable trailers');
+echo "PASS safe trailer toggle, explicit legacy disable and consistent client exports\n";
 
 class TrailersMutationFixture extends TrailersFixture {
     public function awgSupports3(): ?bool { return true; }
@@ -59,6 +63,47 @@ if (!Bot::awgRandomTrailersSafe($b->state['amnezia_keys']) || $b->state['amnezia
 $b->resetAwg3();
 if (isset($b->state['amnezia_keys']['RandomTrailers'])) throw new RuntimeException('reset retained 3.1 option');
 echo 'PASS '.($checks+2)." template/version/rotation/reset trailer transitions\n";
+
+// Документация AmneziaWG 3.1: с HeaderProtectionKey H1–H4 = 1–4, с RandomTrailers
+// S1 = S2 = S3 = S4. Без ключа стандартные типы видны на проводе — нужны диапазоны.
+$check = function (bool $ok, string $what) { if (!$ok) throw new RuntimeException($what); };
+$headers = fn(array $k) => array_map('strval', array_values(array_intersect_key($k, Bot::AWG_HPK_HEADERS)));
+$masked = fn(array $k) => count(array_filter($headers($k), fn($h) => (int) $h > 4)) === 4;
+$padding = fn(array $k) => count(array_unique([$k['S1'], $k['S2'], $k['S3'], $k['S4']]));
+$b=new TrailersMutationFixture();
+foreach (['standard_3','aggressive_3','mobile_3'] as $template) {
+    $legacy=array_replace($b->generateAmneziaKeys($template), array_intersect_key($b->generateAmneziaKeys('standard_2'), Bot::AWG_HPK_HEADERS));
+    foreach (['new'=>$b->generateAmneziaKeys($template), 'legacy'=>$legacy] as $name=>$set) {
+        $b->state=['amnezia'=>1,'amnezia_tpl'=>$template,'amnezia_keys'=>$set];
+        $b->toggleRandomTrailers();
+        $on=$b->state['amnezia_keys'];
+        $check($on['RandomTrailers']==='on' && $headers($on)===['1','2','3','4'], "$name $template: headers with trailers");
+        $check($padding($on)===1 && $on['S4']===$set['S4'] && Bot::awgPacketSizesOk($on) && Bot::awgHeaderProtectionOk($on), "$name $template: equal padding with trailers");
+        $b->rotateAmneziaJunk(true);
+        $rotated=$b->state['amnezia_keys'];
+        $check($rotated['HeaderProtectionKey']!==$set['HeaderProtectionKey'] && $padding($rotated)===1 && $rotated['S1']===$on['S1'], "$name $template: rotation keeps equal padding");
+        foreach ([1,2] as $version) {
+            $down=$b->amneziaKeysForVersion($on,$version,$template);
+            $check(!isset($down['HeaderProtectionKey']) && $masked($down) && $down['S1']!==$down['S2'] && Bot::awgPacketSizesOk($down), "$name $template: downgrade to $version");
+            $check(isset($down['S3'])===($version===2), "$name $template: padding fields of version $version");
+        }
+        $b->state['amnezia_keys']=$on;
+        $b->toggleHeaderProtection();
+        $check($masked($b->state['amnezia_keys']) && Bot::awgRandomTrailersSafe($b->state['amnezia_keys']), "$name $template: key removed, trailers stay safe");
+        $b->toggleHeaderProtection();
+        $check($headers($b->state['amnezia_keys'])===['1','2','3','4'], "$name $template: key restored");
+        $b->state['amnezia_keys']=$on;
+        $b->toggleRandomTrailers();
+        $check($padding($b->state['amnezia_keys'])>1 && $b->state['amnezia_keys']['S1']!==$b->state['amnezia_keys']['S2'], "$name $template: padding varies again");
+        $b->state['amnezia_keys']=$on;
+        $b->resetAwg3();
+        $check($masked($b->state['amnezia_keys']) && $b->state['amnezia_keys']['S1']!==$b->state['amnezia_keys']['S2'], "$name $template: reset to 2.0");
+    }
+    // Повторный выбор 3.0 не меняет заголовки уже выданных конфигов.
+    $check($headers($b->amneziaKeysForVersion($legacy,3,$template))===$headers($legacy), "$template: same version keeps headers");
+}
+$check($headers($b->amneziaKeysForVersion($b->generateAmneziaKeys('standard_2'),3,'standard_2'))===['1','2','3','4'], 'upgrade to 3.0 sets standard headers');
+echo "PASS documented headers and padding in every AWG 3.1 transition\n";
 
 // Оба набора валидны по отдельности. При переносе нового S3 старый S2
 // даёт совпадение размеров ответа и cookie (92 + 20 = 64 + 48).

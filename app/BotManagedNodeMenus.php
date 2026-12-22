@@ -418,9 +418,13 @@ trait BotManagedNodeMenus
             $this->managedNodeDraftWrite($id, function (&$node) use ($value) {
                 $options=$node['draft'] ?? $node['status']['options'];
                 if (!isset($node['draft'])) $node['draft_generation']=$node['status']['generation'] ?? '';
+                $params=$options['amnezia']['parameters'] ?? [];
+                // Ключ header protection остаётся на ноде: отмечаем, что он уже есть,
+                // и переход 3.0 ↔ 3.1 не меняет H1–H4 у выданных профилей.
+                if ($params && str_starts_with($options['amnezia']['version'] ?? '3.1','3.')) $params['HeaderProtectionKey']='remote';
                 $options['amnezia']['version']=$value;
                 $template=self::awgTemplateForVer($options['amnezia']['template'] ?? 'standard_3',(int)$value);
-                $params=$this->amneziaKeysForVersion($options['amnezia']['parameters'] ?? [],(int)$value,$template,static fn()=>'remote');
+                $params=$this->amneziaKeysForVersion($params,(int)$value,$template,static fn()=>'remote');
                 unset($params['HeaderProtectionKey']);
                 foreach (['H1','H2','H3','H4'] as $name) if (isset($params[$name])) {
                     $header=(string)$params[$name];

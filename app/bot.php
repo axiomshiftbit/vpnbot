@@ -110,6 +110,10 @@ class Bot
     // (receive.go: HeaderProtectionCipher(packet[:HeaderCipherNonceSize])),
     // поэтому паддинг обязан их содержать.
     public const AWG_HPK_MIN_S = 12;
+    // Документация AmneziaWG 3.1 советует при header protection оставлять
+    // стандартные типы пакетов: их уже скрывает шифр, а широкие H1-H3 заставляют
+    // приёмник принимать часть пакетов данных за handshake (amneziawg-go#186).
+    public const AWG_HPK_HEADERS = ['H1' => 1, 'H2' => 2, 'H3' => 3, 'H4' => 4];
     // Размер пакета каждого типа на проводе = база + соответствующий S.
     // Константы — из amnezia-client (awgProtocolConfig.h: messageInitiationSize
     // 148, messageResponseSize 92, messageCookieReplySize 64,
@@ -10609,6 +10613,12 @@ NFT;
         foreach (array_keys($max) as $k) {
             $keys[$k] = max($min, (int) ($keys[$k] ?? 0));
         }
+        // С RandomTrailers размер пакета случаен, и тип определяется только по
+        // байтам после S. Документация советует одинаковые S1..S4: тогда все типы
+        // читаются по одному смещению. S4 идёт в каждый пакет данных — берём его.
+        if (($keys['RandomTrailers'] ?? '') === 'on') {
+            return array_replace($keys, array_fill_keys(array_keys($max), $keys['S4']));
+        }
         // S1 держим неизменным (он же init-пакет — самый заметный), пере-роллим
         // остальные, пока набор не станет валидным.
         $tries = 0;
@@ -10616,6 +10626,23 @@ NFT;
             foreach (['S2', 'S3', 'S4'] as $k) {
                 $keys[$k] = random_int($min, $max[$k]);
             }
+        }
+        return $keys;
+    }
+
+    // Снимает header protection. Стандартные H1..H4 без шифра видны на проводе как
+    // обычный WireGuard, поэтому заменяются диапазонами 2.0. Одинаковые S1 и S2
+    // нужны только RandomTrailers: без хвостов они дают постоянную разницу размеров.
+    private function awgWithoutHeaderProtection(array $keys): array
+    {
+        unset($keys['HeaderProtectionKey']);
+        $standard = array_filter(self::AWG_HPK_HEADERS,
+            fn($v, $k) => self::awgRangeBounds((string) ($keys[$k] ?? '')) === [$v, $v], ARRAY_FILTER_USE_BOTH);
+        if ($standard === self::AWG_HPK_HEADERS) {
+            $keys = array_replace($keys, array_intersect_key($this->generateAmneziaKeys('standard_2'), $standard));
+        }
+        if (isset($keys['S1'], $keys['S2']) && (int) $keys['S1'] === (int) $keys['S2'] && ($keys['RandomTrailers'] ?? '') !== 'on') {
+            $keys = array_replace($keys, array_intersect_key(self::enforceHeaderProtection($keys), $keys));
         }
         return $keys;
     }
@@ -10656,7 +10683,10 @@ NFT;
 
     public static function awgRandomTrailersSafe(array $keys): bool
     {
-        // Upstream amneziawg-go#186: broad H1-H3 can claim transport data.
+        // Upstream amneziawg-go#186: broad H1-H3 can claim transport data unless
+        // every packet type is read at the same offset.
+        if (isset($keys['S1'], $keys['S2'], $keys['S3'], $keys['S4'])
+            && count(array_unique([(int) $keys['S1'], (int) $keys['S2'], (int) $keys['S3'], (int) $keys['S4']])) === 1) return true;
         foreach (['H1','H2','H3'] as $name) {
             if (isset($keys[$name]) && count(array_unique(explode('-', (string) $keys[$name]))) > 1) return false;
         }
@@ -10982,7 +11012,7 @@ NFT;
             $this->t('<b>2.0</b> — плюс S3/S4 и сигнатурные пакеты I1-I5.', '<b>2.0</b>: plus S3/S4 and the I1-I5 signature packets.'),
             $this->t('<b>3.0</b> — плюс header protection, рандомизированный паддинг и тайминги.', '<b>3.0</b>: plus header protection, randomised padding and timings.'),
             '',
-            $this->t('Смена версии не перегенерирует уже подобранные поля — только добавляет или снимает те, которых нет в целевой версии.', 'Changing the version does not regenerate fields already chosen; it only adds or removes those absent in the target version.'),
+            $this->t('Смена версии не перегенерирует уже подобранные поля — только добавляет или снимает те, которых нет в целевой версии. H1–H4 меняются вместе с header protection: с ним — 1–4, без него — диапазоны.', 'Changing the version does not regenerate fields already chosen; it only adds or removes those absent in the target version. H1–H4 follow header protection: 1–4 with it, ranges without it.'),
             '',
             $this->t('⚠️ После смены версии клиентам нужно перекачать конфиги, иначе связь пропадёт.', '⚠️ After changing the version clients must download their configs again, otherwise the connection is lost.'),
         ];
@@ -11012,9 +11042,10 @@ NFT;
         );
     }
 
-    // Понижение/повышение версии БЕЗ перегенерации всего набора: S1/S2/H1-H4/Jc
-    // и PSK сохраняются, меняется только состав полей. Полная перегенерация —
-    // это отдельное действие (templates / reset obf-keys).
+    // Понижение/повышение версии БЕЗ перегенерации всего набора: S1/S2/Jc и PSK
+    // сохраняются, меняется только состав полей (H1-H4 — вместе с header
+    // protection, см. AWG_HPK_HEADERS). Полная перегенерация — это отдельное
+    // действие (templates / reset obf-keys).
     public function setAmneziaProto($ver, $page = 0)
     {
         return $this->withWireguardUpdate(fn() => $this->setAmneziaProtoLocked($ver, $page), null);
@@ -11071,6 +11102,7 @@ NFT;
         if (!in_array($ver,[1,2,3],true)) throw new InvalidArgumentException('Invalid Amnezia version');
         $template=self::awgTemplateForVer($template,$ver);
         if (!$keys) $keys=$this->generateAmneziaKeys($template,$hpk);
+        $protected=!empty($keys['HeaderProtectionKey']);
         for ($v=$ver+1;$v<=3;$v++) foreach(self::awgKeyNames($v) as $name) unset($keys[$name]);
         if ($ver<3) foreach(self::AWG_KEYS_31 as $name) unset($keys[$name]);
         if ($ver>=2) {
@@ -11081,6 +11113,8 @@ NFT;
             }
             if ($newS3) self::awgAlignGeneratedPadding($keys);
         }
+        if ($ver<3) $keys=$this->awgWithoutHeaderProtection($keys);
+        elseif (!$protected) $keys=array_replace($keys,self::AWG_HPK_HEADERS);
         if ($ver===3) $keys=self::enforceHeaderProtection($keys);
         if ($ver===1) $keys=self::awgHeadersToV1($keys);
         return $keys;
@@ -11116,8 +11150,8 @@ NFT;
         $text[] = $this->t('⚠️ Любое изменение здесь ломает уже розданные конфиги: клиентам нужно перекачать их заново. Header protection дополнительно требует S1–S4 ≥ ', '⚠️ Any change here breaks the configs already handed out: clients must download them again. Header protection also requires S1–S4 ≥ ') . self::AWG_HPK_MIN_S . '.';
         if ($dc === 'on') $text[] = $this->t('⚠️ DisableCookies отключает штатную защиту WireGuard от флуда подключений.', '⚠️ DisableCookies disables the standard WireGuard protection against connection floods.');
         if ($rt === 'on' && !self::awgRandomTrailersSafe($keys)) $text[] = $this->t(
-            '⚠️ RandomTrailers с диапазонами H1–H3 может терять пакеты. Отключите RandomTrailers этой кнопкой и обновите конфиги клиентов. До применения экспорты сохраняют текущий режим сервера.',
-            '⚠️ RandomTrailers with H1–H3 ranges can drop packets. Disable it here and refresh client profiles. Until applied, exports preserve the current server mode.');
+            '⚠️ RandomTrailers с диапазонами H1–H3 и разными S1–S4 теряет часть пакетов. Выключите и снова включите RandomTrailers: бот исправит S1–S4 и H1–H4. Затем обновите конфиги клиентов.',
+            '⚠️ RandomTrailers with H1–H3 ranges and different S1–S4 drops some packets. Turn RandomTrailers off and on again: the bot fixes S1–S4 and H1–H4. Then refresh client profiles.');
 
         $data = [
             [
@@ -11205,7 +11239,9 @@ NFT;
 
         if (!empty($keys['HeaderProtectionKey'])) {
             $this->awgApplyGuarded($page, function () use ($prefix) {
-                $this->pacConfUpdate(function (&$c) use ($prefix) { unset($c[$prefix . 'amnezia_keys']['HeaderProtectionKey']); });
+                $this->pacConfUpdate(function (&$c) use ($prefix) {
+                    $c[$prefix . 'amnezia_keys'] = $this->awgWithoutHeaderProtection($c[$prefix . 'amnezia_keys']);
+                });
             });
             return;
         }
@@ -11225,7 +11261,7 @@ NFT;
             $this->pacConfUpdate(function (&$c) use ($prefix) {
                 $keys = is_array($c[$prefix . 'amnezia_keys'] ?? null) ? $c[$prefix . 'amnezia_keys'] : [];
                 $keys['HeaderProtectionKey'] = $this->genHeaderProtectionKey();
-                $c[$prefix . 'amnezia_keys'] = self::enforceHeaderProtection($keys);
+                $c[$prefix . 'amnezia_keys'] = self::enforceHeaderProtection(array_replace($keys, self::AWG_HPK_HEADERS));
             });
         });
     }
@@ -11271,6 +11307,7 @@ NFT;
                 foreach (array_merge(self::AWG_KEYS_3, self::AWG_KEYS_31) as $k) {
                     unset($c[$prefix . 'amnezia_keys'][$k]);
                 }
+                $c[$prefix . 'amnezia_keys'] = $this->awgWithoutHeaderProtection($c[$prefix . 'amnezia_keys'] ?? []);
                 unset($c[$prefix . 'amnezia_keepalive']);
                 // Шаблон обязан уехать вместе с полями: AWG_ROTATE_KEYS содержит
                 // весь блок 3.0, и ближайшая ротация по оставшемуся *_3 вернула бы
@@ -11283,8 +11320,9 @@ NFT;
         });
     }
 
-    // RandomTrailers/DisableCookies (AWG 3.1) — простые on/off без предусловий вида S1-S4
-    // (в отличие от HeaderProtectionKey они не завязаны на паддинги). Доступны только на
+    // RandomTrailers/DisableCookies (AWG 3.1) — простые on/off. RandomTrailers вместе с
+    // собой приводит S1-S4 (и H1-H4 при header protection) к рекомендациям документации,
+    // иначе теряются пакеты данных. Доступны только на
     // шаблоне 3.0 (живут в том же amnezia_keys, что и остальные AWG_KEYS_3/31-поля) и при
     // подтверждённой поддержке tools >= 3.1 — при включении. Выключить (заведомо безопасная
     // операция) можно всегда, чтобы застрявший на 'on' тумблер не блокировался версией.
@@ -11309,16 +11347,14 @@ NFT;
             return $this->menu('wg', $page);
         }
 
-        if ($cur !== 'on' && !self::awgRandomTrailersSafe($keys)) {
-            $this->answer($this->input['callback_id'] ?? null, $this->t('RandomTrailers требует фиксированных H1–H3: диапазоны вызывают потерю пакетов в текущем AWG.', 'RandomTrailers requires fixed H1–H3: ranges cause packet loss in the current AWG.'), true);
-            return $this->menu('wg', $page);
-        }
-
         $this->awgApplyGuarded($page, function () use ($prefix, $cur) {
             $this->pacConfUpdate(function (&$c) use ($prefix, $cur) {
                 $keys = is_array($c[$prefix . 'amnezia_keys'] ?? null) ? $c[$prefix . 'amnezia_keys'] : [];
                 $keys['RandomTrailers'] = $cur === 'on' ? 'off' : 'on';
-                $c[$prefix . 'amnezia_keys'] = $keys;
+                if ($cur !== 'on' && !empty($keys['HeaderProtectionKey'])) {
+                    $keys = array_replace($keys, self::AWG_HPK_HEADERS);
+                }
+                $c[$prefix . 'amnezia_keys'] = self::enforceHeaderProtection($keys);
             });
         });
     }
@@ -12630,6 +12666,10 @@ NFT;
         $mutate = function () use ($prefix, $tpl) {
             $this->pacConfUpdate(function (&$c) use ($prefix, $tpl) {
                 $new = $this->generateAmneziaKeys($tpl, fn() => $this->genHeaderProtectionKey());
+                // При RandomTrailers S1..S4 обязаны совпадать, а S1/S2 не ротируются.
+                if (($c[$prefix . 'amnezia_keys']['RandomTrailers'] ?? '') === 'on') {
+                    foreach (['S3', 'S4'] as $k) $new[$k] = $c[$prefix . 'amnezia_keys'][$k] ?? $new[$k];
+                }
                 foreach (self::AWG_ROTATE_KEYS as $k) {
                     if (isset($new[$k])) {
                         $c[$prefix . 'amnezia_keys'][$k] = $new[$k];
@@ -12711,7 +12751,7 @@ NFT;
             $this->t("@{$this->input['username']} введите период авто-ротации junk-полей в днях (0 — выкл).\n\n", "@{$this->input['username']} enter the junk field auto-rotation period in days (0 to disable).\n\n")
             . $this->t("Текущий период: <code>", "Current period: <code>") . ($cur ?: $this->t('выкл', 'off')) . "</code>\n"
             . $this->t("Последняя ротация: <code>$last_str</code>\n\n", "Last rotation: <code>$last_str</code>\n\n")
-            . $this->t("Ротируются I1-I5, S3-S4 и весь блок 3.0, включая HeaderProtectionKey. S1/S2/H1-H4/Jc/PSK сохраняются.\n\n", "I1-I5, S3-S4 and the whole 3.0 block, including HeaderProtectionKey, are rotated. S1/S2/H1-H4/Jc/PSK are kept.\n\n")
+            . $this->t("Ротируются I1-I5, S3-S4 (кроме режима RandomTrailers) и весь блок 3.0, включая HeaderProtectionKey. S1/S2/H1-H4/Jc/PSK сохраняются.\n\n", "I1-I5, S3-S4 (except with RandomTrailers) and the whole 3.0 block, including HeaderProtectionKey, are rotated. S1/S2/H1-H4/Jc/PSK are kept.\n\n")
             . $this->t("⚠️ На наборе 3.0 после каждой ротации клиенты ОБЯЗАНЫ перекачать конфиги: старый HeaderProtectionKey перестанет подходить, и связь пропадёт без сообщения об ошибке.", "⚠️ With a 3.0 set, clients MUST download their configs again after every rotation: the old HeaderProtectionKey stops fitting and the connection drops without an error message."),
             $this->input['message_id'],
             reply: $this->t('введите N или 0', 'enter N or 0'),
@@ -41747,11 +41787,9 @@ DNS-over-HTTPS with IP:
     // ВАЖНО — симметрия server↔client.
     // Возвращаемый набор Jc/Jmin/Jmax/S1-S4/H1-H4/I1-I5 пишется ОДИНАКОВО
     // в [Interface] на сервере и в [Interface] каждого клиента (см. switchAmnezia).
-    // Это требование протокола amneziawg-go: CPS-паттерн (I1-I5) описывает
-    // junk-байты, которые сторона ВСТАВЛЯЕТ в свой исходящий handshake И
-    // КОНСЬЮМИТ из входящего. Если у сервера и клиента CPS-строки разные,
-    // принимающая сторона неверно вычитывает байты потока и handshake падает.
-    // Поэтому раздельных server-I1 / client-I1 не существует на уровне config.
+    // Протокол требует совпадения S1-S4, H1-H4, HeaderProtectionKey и
+    // RandomTrailers. Jc/Jmin/Jmax и I1-I5 описывают только исходящие пакеты
+    // (send.go), приёмник их отбрасывает — для них один набор просто удобнее.
     //
     // Diversity fingerprint'а во времени обеспечивается ротацией I1-I5/S3-S4
     // (rotateAmneziaJunk + maybeRotateAmnezia, см. выше) — оба пира берут
@@ -41832,15 +41870,17 @@ DNS-over-HTTPS with IP:
         return $v;
     }
 
-    // Templates for AmneziaWG key generation. Ranges follow official docs
-    // (docs.amnezia.org/documentation/amnezia-wg): Jc 0–10, Jmin/Jmax 64–1024,
-    // S1/S2/S3 0–64, S4 0–32. Constraints: S1+56 ≠ S2 and S1 ≠ S2.
+    // Templates for AmneziaWG key generation
+    // (docs.amnezia.org/documentation/amnezia-wg). Границы бота уже допустимых
+    // протоколом: Jc 0–10, Jmin/Jmax 64–1024, S1/S2/S3 0–64, S4 0–32.
+    // Constraints: S1+56 ≠ S2 and, without RandomTrailers, S1 ≠ S2.
     // S3, S4 and I1–I5 belong to 2.0. CPS tags supported by amneziawg-go:
     // <b HEX>, <r N>, <rc N>, <rd N>, <t>. (<c> removed upstream — not used.)
     // H1–H4 format:
     //   1.x: distinct non-zero 32-bit integers.
     //   2.0: non-overlapping "MIN-MAX" ranges across uint32 space (server picks
-    //        a random value per session, raising DPI cost).
+    //        a random value per packet, raising DPI cost).
+    //   3.0: standard 1..4, hidden by header protection (AWG_HPK_HEADERS).
     // 3.0 (шаблоны *_3) добавляет device-параметры AWG_KEYS_3: header protection
     // + рандомизированные тайминги/паддинг в виде диапазонов. Диапазоны выбраны
     // вокруг дефолтов amneziawg-go (rekey 120 / reject 180 / keepalive 10 /
@@ -41956,7 +41996,7 @@ DNS-over-HTTPS with IP:
             // сделать рекей, и туннель будет рвать раз в пару минут.
             case 'aggressive_3':
                 $s = $rngSizes(['S1' => [40, 64], 'S2' => [40, 64], 'S3' => [32, 64], 'S4' => [16, 32]]);
-                return $rngH2() + [
+                return self::AWG_HPK_HEADERS + [
                     'Jc' => 10, 'Jmin' => 256, 'Jmax' => 1024,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
@@ -41979,7 +42019,7 @@ DNS-over-HTTPS with IP:
                     'S1' => [self::AWG_HPK_MIN_S, 32], 'S2' => [self::AWG_HPK_MIN_S, 32],
                     'S3' => [self::AWG_HPK_MIN_S, 32], 'S4' => [self::AWG_HPK_MIN_S, 16],
                 ]);
-                return $rngH2() + [
+                return self::AWG_HPK_HEADERS + [
                     'Jc' => random_int(2, 4), 'Jmin' => 64, 'Jmax' => 256,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
@@ -42003,7 +42043,7 @@ DNS-over-HTTPS with IP:
                     'S1' => [self::AWG_HPK_MIN_S, 64], 'S2' => [self::AWG_HPK_MIN_S, 64],
                     'S3' => [self::AWG_HPK_MIN_S, 64], 'S4' => [self::AWG_HPK_MIN_S, 32],
                 ]);
-                return $rngH2() + [
+                return self::AWG_HPK_HEADERS + [
                     'Jc' => random_int(3, 10), 'Jmin' => 64, 'Jmax' => 1024,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],

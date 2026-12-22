@@ -144,19 +144,16 @@ def generate(pair):
         return low+secrets.randbelow(high-low+1)
 
     # Bounds match the full bot's standard_3 profile. Signature packets are
-    # deliberately optional; AWG 3.1 still uses randomized headers and padding.
+    # deliberately optional; AWG 3.1 still uses header protection and random padding.
     while True:
         padding = {name: rand(*bounds) for name, bounds in INTEGER_FIELDS.items() if name.startswith('S')}
         if padding['S1'] != padding['S2'] and len({padding['S'+str(n)]+size for n, size in enumerate((148, 92, 64, 32), 1)}) == 4:
             break
     params = padding | {'Jc': rand(3, 10), 'Jmin': 64, 'Jmax': 1024,
                         'HeaderProtectionKey': base64.b64encode(os.urandom(32)).decode()}
-    segments = [(0x01000000, 0x1fffffff), (0x20000000, 0x3fffffff), (0x40000000, 0x5fffffff), (0x60000000, 0x7fffffff)]
-    secrets.SystemRandom().shuffle(segments)
-    for n, (low, high) in enumerate(segments, 1):
-        width = rand(5000000, 50000000)
-        start = rand(low, high-width)
-        params['H'+str(n)] = f'{start}-{start+width}'
+    # Header protection already hides the packet type, so the AmneziaWG docs keep
+    # H1-H4 standard; broad H1-H3 would also rule out random trailers.
+    params |= {'H'+str(n): f'{n}-{n}' for n in range(1, 5)}
     for name, (low, high) in RANGE_FIELDS.items():
         params[name] = f'{low}-{high}'
     return node_wg.generate(pair) | {'parameters': parameters(params)}
