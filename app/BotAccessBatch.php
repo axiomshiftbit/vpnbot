@@ -120,6 +120,7 @@ trait BotAccessBatch
             }
             if (count($users) > 8) $buttons[] = [
                 ['text' => '←', 'callback_data' => "/ab $token page " . max(0, $page - 1)],
+                ['text' => ($page + 1) . '/' . (int) ceil(count($users) / 8), 'callback_data' => "/ab $token page $page"],
                 ['text' => '→', 'callback_data' => "/ab $token page " . ($page + 1)],
             ];
             $buttons[] = [['text' => $this->t('Продлить срок', 'Extend expiry'), 'callback_data' => "/ab $token extend"], ['text' => $this->t('Изменить квоту', 'Change quota'), 'callback_data' => "/ab $token quota"]];

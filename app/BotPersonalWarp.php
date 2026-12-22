@@ -321,8 +321,12 @@ trait BotPersonalWarp
         foreach (array_slice($all,$page*8,8,true) as $code=>$dir) {
             $rows[] = [['text'=>substr($code,0,8) . ' · ' . date('Y-m-d', filemtime($dir)), 'callback_data'=>"/warpOld $page $code"]];
         }
-        if ($page) $rows[] = [['text'=>'←', 'callback_data'=>'/warpOld ' . ($page-1)]];
-        if (($page+1)*8 < count($all)) $rows[] = [['text'=>'→', 'callback_data'=>'/warpOld ' . ($page+1)]];
+        if (($pages = (int) ceil(count($all) / 8)) > 1) {
+            $nav = [['text'=>($page+1) . "/$pages", 'callback_data'=>"/warpOld $page"]];
+            if ($page) array_unshift($nav, ['text'=>'←', 'callback_data'=>'/warpOld ' . ($page-1)]);
+            if ($page+1 < $pages) $nav[] = ['text'=>'→', 'callback_data'=>'/warpOld ' . ($page+1)];
+            $rows[] = $nav;
+        }
         $this->warpOwnerScreen($text . "\n" . count($all), $rows, '/warp');
     }
 

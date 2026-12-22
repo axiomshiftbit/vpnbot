@@ -362,6 +362,9 @@ The Xray server cannot see process names on the phone. Adding a package on the s
 
 <b>Example task</b>
 To send Telegram through the VPN regardless of its server domains, add Telegram's actual package to package and refresh the profile of a compatible Android client. Higher-priority block rules can still block its connections.
+
+<b>How the TUN lists differ</b>
+The xray → tun lists menu decides which programs use the VPN at all: all "except these" or "only these". The rest connect directly whatever the routes rules say. Processes work on Windows, Linux and macOS, apps on Android. If the client cannot identify the process, the connection follows the usual rules.
 TEXT,
     'rule-set: format and examples' => <<<'TEXT'
 A rule-set is a ready-made set of rules the client downloads by URL. It is convenient for large lists: you do not have to maintain each entry by hand.

@@ -196,6 +196,7 @@ trait BotOperators
             $count=count($rows); $page=min($page,max(0,(int)ceil($count/12)-1));
             $rows=array_slice($rows,$page*12,12);
             if($page>0)$rows[]=$this->operatorButton('←','/op page '.($page-1));
+            if($count>12)$rows[]=$this->operatorButton(($page+1).'/'.(int)ceil($count/12),"/op page $page");
             if(($page+1)*12<$count)$rows[]=$this->operatorButton('→','/op page '.($page+1));
             $rows[] = $this->operatorButton($this->t('Запрос владельцу', 'Request owner review'), '/op request');
             $this->operatorNotice($this->t('Бот доступен. Кабинет оператора поддержки.','Bot online. Support operator console.').
@@ -274,6 +275,7 @@ trait BotOperators
         $page = min(max(0, $page), max(0, (int) ceil(count($rows) / 15) - 1));
         $buttons = [$this->operatorButton($this->t('Изменить права', 'Edit permissions'), "/operatorSettings $id")];
         if ($page > 0) $buttons[] = $this->operatorButton('←', "/operatorCatalog $id " . ($page - 1));
+        if (count($rows) > 15) $buttons[] = $this->operatorButton(($page + 1) . '/' . (int) ceil(count($rows) / 15), "/operatorCatalog $id $page");
         if (count($rows) > ($page + 1) * 15) $buttons[] = $this->operatorButton('→', "/operatorCatalog $id " . ($page + 1));
         $this->operatorNotice(implode("\n", array_slice($rows, $page * 15, 15)) ?: $this->t('Объектов нет.', 'No resources.'), $buttons);
     }

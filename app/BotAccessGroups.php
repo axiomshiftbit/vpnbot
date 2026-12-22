@@ -219,7 +219,8 @@ trait BotAccessGroups
                         $buttons[] = [['text' => $this->t('Архивная запись', 'Archived entry') . ' ' . substr($k, -8), 'callback_data' => "/agarchive $id " . substr($k, 6)]];
                     } else $buttons[] = [['text' => (isset($members[$k]) ? '✓ ' : '') . strtoupper(explode('.', $k, 2)[0]) . ' · ' . ($rows[$k]['name'] ?? $this->t('Удалён или недоступен', 'Deleted or unavailable')), 'callback_data' => "/agpick $k"]];
                 }
-                if (count($list) > 8) $buttons[] = [['text' => '←', 'callback_data' => "/ag $action $id " . max(0, $page-1)], ['text' => '→', 'callback_data' => "/ag $action $id " . ($page+1)]];
+                if (count($list) > 8) $buttons[] = [['text' => '←', 'callback_data' => "/ag $action $id " . max(0, $page-1)],
+                    ['text' => ($page+1) . '/' . (int) ceil(count($list) / 8), 'callback_data' => "/ag $action $id $page"], ['text' => '→', 'callback_data' => "/ag $action $id " . ($page+1)]];
                 $buttons[] = [['text' => $this->t('Выбрать участников', 'Choose members'), 'callback_data' => "/ag members $id"], ['text' => $this->t('Переименовать', 'Rename'), 'callback_data' => "/ag rename $id"]];
                 if (isset($scopes['xr'])) {
                     $count = count(array_filter(array_keys($members), static fn($k) => str_starts_with($k, 'xr.') && isset($rows[$k])));

@@ -105,7 +105,7 @@ $bot->peersFake = array_map($peer, range(1, 5));
 $r = $bot->statusWg(2);
 $row = $nav($r['data']);
 $check($row !== null, 'navigation is drawn though client configs fit on one page');
-$check(($row[1]['text'] ?? '') == '3' && str_ends_with($row[0]['callback_data'] ?? '', ' 1') && str_ends_with($row[2]['callback_data'] ?? '', ' 0'),
+$check(($row[1]['text'] ?? '') == '3/3' && str_ends_with($row[0]['callback_data'] ?? '', ' 1') && str_ends_with($row[2]['callback_data'] ?? '', ' 0'),
     'page 3 of 3: back to 2, forward wraps to 1: ' . json_encode($row));
 $check(str_contains($r['text'], 'p5') && !str_contains($r['text'], 'p1 '), 'third page of the peer table is reachable: ' . $r['text']);
 $names = array_map(fn($row) => $row[0]['text'] ?? '', $r['data']);
@@ -123,7 +123,7 @@ $names = array_map(fn($row) => $row[0]['text'] ?? '', $r['data']);
 $check(in_array('c5', $names, true) && in_array('c6', $names, true), '-2 is the last page');
 $r = $bot->statusWg(99);
 $names = array_map(fn($row) => $row[0]['text'] ?? '', $r['data']);
-$check(in_array('c6', $names, true) && ($nav($r['data'])[1]['text'] ?? '') == '3', 'page beyond the end shows the last page');
+$check(in_array('c6', $names, true) && ($nav($r['data'])[1]['text'] ?? '') == '3/3', 'page beyond the end shows the last page');
 // Одна страница — без навигации.
 $bot->clientsFake = [$client(1)];
 $bot->peersFake = [$peer(1)];
@@ -132,7 +132,7 @@ $check($nav($r['data']) === null, 'single page: no navigation row');
 // getClients без общего счётчика — прежнее поведение.
 $bot->clientsFake = array_map($client, range(1, 5));
 $data = $bot->getClients(-2);
-$check(($nav($data)[1]['text'] ?? '') == '3' && ($data[0][0]['text'] ?? '') === 'c5', 'getClients alone: -2 is the last page of configs');
+$check(($nav($data)[1]['text'] ?? '') == '3/3' && ($data[0][0]['text'] ?? '') === 'c5', 'getClients alone: -2 is the last page of configs');
 $check($bot->getClients(-1) && $nav($bot->getClients(-1)) === null, '-1: all configs without navigation');
 
 unlink($pacFile);

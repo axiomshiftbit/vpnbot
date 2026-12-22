@@ -53,7 +53,6 @@
     "outbounds": [
         {
             "flow": "xtls-rprx-vision",
-            "packet_encoding": "",
             "server": "~domain~",
             "server_port": 443,
             "tls": {

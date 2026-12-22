@@ -101,8 +101,8 @@ $group = $bot->templates['clash']['proxy-groups'][0]['name'] ?? '';
 
 // ── Общие помощники запуска ядра и пробы маршрута ──────────────────────────
 $stop = function () { exec('pkill -x sing-box; pkill -x mihomo; pkill -f "/xray run"'); usleep(300000); };
-$probe = function (int $port, string $host) {
-    exec('curl -4 -s --max-time 6 --proxy socks5h://127.0.0.1:' . $port . ' ' . escapeshellarg("http://$host/") . ' 2>/dev/null', $out, $rc);
+$probe = function (int $port, string $host, string $curl = 'curl') {
+    exec($curl . ' -4 -s --max-time 6 --proxy socks5h://127.0.0.1:' . $port . ' ' . escapeshellarg("http://$host/") . ' 2>/dev/null', $out, $rc);
     $body = implode('', $out);
     return $body === 'DIRECT' || $body === 'PROXY' ? $body : 'BLOCK';
 };
@@ -130,6 +130,20 @@ $expect = [
 $rsExpect = ['rsblock.test' => 'BLOCK', 'a.rsblock.test' => 'BLOCK', 'rsproxy.test' => 'PROXY', '192.0.2.10' => 'PROXY',
     'rsdirect.test' => 'DIRECT'];                                                           // прямое исключение сильнее списка domains
 $sub = function (string $t) { $_GET = ['t' => $t, 's' => 'routes-test']; return (new Lab3Bot())->subscription(true); };
+
+// Списки TUN «process»: та же программа под другим именем — посторонний процесс.
+$sh('cp "$(command -v curl)" /usr/local/bin/othercurl');
+$tun = function (bool $exclude) {
+    $bot = new Lab3Bot();
+    $bot->setPacConf(['tunprocess' => ['curl' => true, 'off-app' => false], 'tunprocessmode' => (int) $exclude,
+        'tunpackage' => ['ru.example.bank' => true], 'tunpackagemode' => 1] + $bot->conf);
+};
+$tunOff = function () { $bot = new Lab3Bot(); $c = $bot->conf; unset($c['tunprocess'], $c['tunprocessmode'], $c['tunpackage'], $c['tunpackagemode']); $bot->setPacConf($c); };
+$tunCheck = function (string $core, int $port, bool $exclude) use ($probe, $check) {
+    [$listed, $other] = [$probe($port, 'example.com'), $probe($port, 'example.com', 'othercurl')];
+    $check([$listed, $other] === ($exclude ? ['DIRECT', 'PROXY'] : ['PROXY', 'DIRECT']) && $probe($port, 'plain.test') === 'DIRECT',
+        "$core: TUN process, режим " . ($exclude ? '«исключить»' : '«только эти»'), "в списке: $listed, посторонний: $other");
+};
 
 // ── sing-box ───────────────────────────────────────────────────────────────
 echo "== sing-box ==\n";
@@ -164,6 +178,16 @@ if ($run($si, 'singbox')) {
     }
     $bot2 = new Lab3Bot(); $bot2->changeRouteList('processlist', function (&$l) { $l = []; });
 }
+foreach ([true, false] as $exclude) {
+    $tun($exclude);
+    $cfg = json_decode($sub('si'), true);
+    $check(array_column(array_filter($cfg['inbounds'], fn($i) => $i['type'] === 'tun'), 'exclude_package') === [['ru.example.bank']], 'sing-box: TUN package во входе tun');
+    file_put_contents('/work/singbox-tun.json', json_encode($cfg));
+    [$rc, $text] = $sh('sing-box check -c /work/singbox-tun.json');
+    $check($rc === 0, 'sing-box: полный профиль со списками TUN проходит проверку ядра', $text);
+    if ($run($cfg, 'singbox-tunprocess')) $tunCheck('sing-box', 1089, $exclude);
+}
+$tunOff();
 // Списки, которые бот отдаёт sing-box сам: содержимое по каждому имени.
 foreach (['pac', 'block', 'warp', 'subnet', 'package', 'process'] as $name) {
     $b64 = base64_encode(serialize(['h' => 'fixture', 't' => 'si', 's' => 'routes-test', 'r' => $name]));
@@ -213,6 +237,17 @@ if ($runMihomo($cl, 'mihomo')) {
     }
     $bot2 = new Lab3Bot(); $bot2->changeRouteList('processlist', function (&$l) { $l = []; });
 }
+foreach ([true, false] as $exclude) {
+    $tun($exclude);
+    $yaml = $sub('cl');
+    $check((yaml_parse($yaml)['tun']['exclude-package'] ?? null) === ['ru.example.bank'], 'Mihomo: TUN package в разделе tun');
+    // Стенд без сети: DNS профиля потребовал бы скачать GeoIP.
+    yaml_emit_file('/work/mihomo-tun.yaml', ['dns' => ['enable' => false]] + yaml_parse($yaml));
+    [$rc, $text] = $sh('mihomo -t -d /work/mihomo-home -f /work/mihomo-tun.yaml');
+    $check($rc === 0, 'Mihomo: полный профиль со списками TUN проходит проверку ядра', substr($text, -400));
+    if ($runMihomo($yaml, 'mihomo-tunprocess')) $tunCheck('Mihomo', 1090, $exclude);
+}
+$tunOff();
 foreach (['pac', 'block', 'warp', 'subnet', 'package', 'process'] as $name) {
     $b64 = base64_encode(serialize(['h' => 'fixture', 't' => 'cl', 's' => 'routes-test', 'r' => $name]));
     exec('php /lab/routes.php serve ' . escapeshellarg($b64) . ' 2>&1', $o2, $rc); $ownCl[$name] = implode(' ', $o2); $o2 = [];

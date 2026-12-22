@@ -2787,6 +2787,9 @@ class Bot
             case preg_match('~^/tunpackage(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->tunpackage(($m[1] ?? '') ?: 0);
                 break;
+            case preg_match('~^/tunRuApps( off)?$~', $this->input['callback'], $m):
+                $this->tunRuApps(isset($m[1]));
+                break;
             case preg_match('~^/tunpackagemode$~', $this->input['callback'], $m):
                 $this->tunpackagemode();
                 break;
@@ -19196,7 +19199,7 @@ DNS-over-HTTPS with IP:
                         'callback_data' => "/subnet {$wgpage}_" . ($page - 1 >= 0 ? $page - 1 : $all - 1) . ($openconnect ? '_1' : ''),
                     ],
                     [
-                        'text'          => $page + 1,
+                        'text'          => ($page + 1) . "/$all",
                         'callback_data' => "/subnet {$wgpage}_$page" . ($openconnect ? '_1' : ''),
                     ],
                     [
@@ -19564,7 +19567,7 @@ DNS-over-HTTPS with IP:
                     'callback_data' => $this->wgClientButton($peer, "/choiceVless {$i}_{$page_wg}_" . ($page_vl - 1 >= 0 ? $page_vl - 1 : $all - 1)),
                 ],
                 [
-                    'text'          => $page_vl + 1,
+                    'text'          => ($page_vl + 1) . "/$all",
                     'callback_data' => $this->wgClientButton($peer, "/choiceVless {$i}_{$page_wg}_$page_vl"),
                 ],
                 [
@@ -19633,7 +19636,7 @@ DNS-over-HTTPS with IP:
                     'callback_data' => "/menu wg $inst " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
                 ],
                 [
-                    'text'          => $page + 1,
+                    'text'          => ($page + 1) . "/$all",
                     'callback_data' => "/menu wg $inst $page",
                 ],
                 [
@@ -20004,6 +20007,10 @@ DNS-over-HTTPS with IP:
 
         [$data, $tmp] = $this->listPac('tunpackage', $page, 'tunpackage');
         $text = array_merge($text, $tmp ?: []);
+        $data[] = [['text' => $this->t('🇷🇺 Российские приложения мимо VPN', '🇷🇺 Russian apps bypass the VPN'), 'callback_data' => '/tunRuApps']];
+        if ($ru = count((array) ($this->getPacConf()['tunpackageru'] ?? []))) {
+            $data[] = [['text' => $this->t('Убрать российские приложения', 'Remove Russian apps') . " · $ru", 'callback_data' => '/tunRuApps off']];
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -20320,7 +20327,7 @@ DNS-over-HTTPS with IP:
                         'callback_data' => "/$menu " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
                     ],
                     [
-                        'text'          => $page + 1,
+                        'text'          => ($page + 1) . "/$all",
                         'callback_data' => "/$menu $page",
                     ],
                     [
@@ -27864,7 +27871,7 @@ DNS-over-HTTPS with IP:
                         'callback_data' => "/analysisIp " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
                     ],
                     [
-                        'text'          => $page + 1,
+                        'text'          => ($page + 1) . "/$all",
                         'callback_data' => "/analysisIp $page",
                     ],
                     [
@@ -28091,7 +28098,7 @@ DNS-over-HTTPS with IP:
                         'callback_data' => "/denyList " . ($page - 1 >= 0 ? $page - 1 : $all - 1) . ($white ? " 1" : ' 0'),
                     ],
                     [
-                        'text'          => $page + 1,
+                        'text'          => ($page + 1) . "/$all",
                         'callback_data' => "/denyList $page" . ($white ? " 1" : ' 0'),
                     ],
                     [
@@ -32945,7 +32952,7 @@ DNS-over-HTTPS with IP:
                     'callback_data' => "/xray " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
                 ],
                 [
-                    'text'          => $page + 1,
+                    'text'          => ($page + 1) . "/$all",
                     'callback_data' => "/xray $page",
                 ],
                 [
@@ -33001,38 +33008,39 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> routes';
 
+        $c = $this->getPacConf();
         $data = [
             [['text' => $this->t('📖 Справка по правилам', '📖 Rules help'), 'callback_data' => '/routeshelp 0']],
             [[
-                'text'          => $this->i18n('block'),
+                'text'          => $this->i18n('block') . self::listCounter($c, 'blocklist'),
                 'callback_data' => "/xtlsblock",
             ]],
             [[
-                'text'          => $this->i18n('warp'),
+                'text'          => $this->i18n('warp') . self::listCounter($c, 'warplist'),
                 'callback_data' => "/xtlswarp",
             ]],
             [[
-                'text'          => 'domains',
+                'text'          => 'domains' . self::listCounter($c, 'includelist'),
                 'callback_data' => "/xtlsproxy",
             ]],
             [[
-                'text'          => "subnet",
+                'text'          => 'subnet' . self::listCounter($c, 'subnetlist'),
                 'callback_data' => "/xtlssubnet",
             ]],
             [[
-                'text'          => 'process',
+                'text'          => 'process' . self::listCounter($c, 'processlist'),
                 'callback_data' => "/xtlsprocess",
             ]],
             [[
-                'text'          => 'package',
+                'text'          => 'package' . self::listCounter($c, 'packagelist'),
                 'callback_data' => "/xtlsapp",
             ]],
             [[
-                'text'          => $this->i18n('rulesset'),
+                'text'          => $this->i18n('rulesset') . self::listCounter($c, 'rulessetlist'),
                 'callback_data' => "/xtlsrulesset",
             ]],
             [[
-                'text'          => 'dat',
+                'text'          => 'dat' . self::listCounter($c, 'datlist'),
                 'callback_data' => "/xtlsdat",
             ]],
         ];
@@ -33090,32 +33098,27 @@ DNS-over-HTTPS with IP:
 
     public function tun()
     {
-        $text[] = "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('tun lists');
-
         $c = $this->getPacConf();
-
-        $data = [
-            [
-                [
-                    'text'          => $this->i18n('package'),
-                    'callback_data' => "/tunpackage",
-                ],
-                [
-                    'text'          => 'mode: ' . $this->i18n(!empty($c['tunpackagemode']) ? 'exclude' : 'include'),
-                    'callback_data' => "/tunpackagemode",
-                ],
-            ],
-            [
-                [
-                    'text'          => $this->i18n('process'),
-                    'callback_data' => "/tunprocess",
-                ],
-                [
-                    'text'          => 'mode: ' . $this->i18n(!empty($c['tunprocessmode']) ? 'exclude' : 'include'),
-                    'callback_data' => "/tunprocessmode",
-                ],
-            ],
+        $text = [
+            "Menu -> " . $this->i18n('xray') . ' -> ' . $this->i18n('tun lists'),
+            '',
+            $this->t('Какие программы устройства попадают в VPN. Действует в подписках mihomo и sing-box после их обновления; в подписке v2ray (Xray JSON) эти списки не применяются.',
+                'Which programs on the device use the VPN. Applies to mihomo and sing-box subscriptions after they are updated; the v2ray (Xray JSON) subscription does not use these lists.'),
+            '',
+            $this->t('<b>Приложения</b> — пакеты Android. <b>Процессы</b> — программы Windows, Linux и macOS; sing-box различает регистр (<code>chrome.exe</code> и <code>Chrome.exe</code> — разные имена).',
+                '<b>Apps</b> are Android packages. <b>Processes</b> are Windows, Linux and macOS programs; sing-box is case-sensitive (<code>chrome.exe</code> and <code>Chrome.exe</code> are different names).'),
+            '',
+            $this->t('<b>кроме этих</b> — программы из списка идут мимо VPN. <b>только эти</b> — остальные программы идут мимо VPN, а для программ из списка действуют обычные правила подписки. Пустой список ничего не меняет.',
+                '<b>except these</b>: listed programs bypass the VPN. <b>only these</b>: all other programs bypass the VPN, and listed ones follow the usual subscription rules. An empty list changes nothing.'),
         ];
+        $data = [];
+        foreach (['tunpackage' => $this->i18n('package'), 'tunprocess' => $this->i18n('process')] as $type => $label) {
+            $data[] = [
+                ['text' => $label . self::listCounter($c, $type), 'callback_data' => "/$type"],
+                ['text' => $this->t('режим: ', 'mode: ') . (!empty($c[$type . 'mode']) ? $this->t('кроме этих', 'except these') : $this->t('только эти', 'only these')),
+                    'callback_data' => "/{$type}mode"],
+            ];
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -33125,9 +33128,60 @@ DNS-over-HTTPS with IP:
         $this->update(
             $this->input['chat'],
             $this->input['message_id'],
-            implode("\n", $text ?: ['...']),
-            $data ?: false,
+            implode("\n", $text),
+            $data,
         );
+    }
+
+    // « · активно/всего» для кнопки списка; пустой список — без счётчика.
+    private static function listCounter(array $pac, string $type): string
+    {
+        $list = is_array($pac[$type] ?? null) ? $pac[$type] : [];
+        return $list ? ' · ' . count(array_filter($list)) . '/' . count($list) : '';
+    }
+
+    // Российские приложения мимо VPN: список сообщества загружается по нажатию.
+    private const TUN_RU_APPS = 'https://raw.githubusercontent.com/legiz-ru/mihomo-rule-sets/main/other/ru-app-list-tun.yaml';
+
+    public function tunRuApps(bool $remove = false): void
+    {
+        $names = [];
+        if (!$remove) {
+            $r = $this->datHttpGet(self::TUN_RU_APPS, [], 262144, 20);
+            $yaml = !empty($r['ok']) ? @yaml_parse((string) ($r['body'] ?? '')) : null;
+            $list = is_array($yaml) ? ($yaml['tun']['exclude-package'] ?? null) : null;
+            $names = array_filter(is_array($list) ? $list : [], static fn($v) => is_string($v) && preg_match('~^[A-Za-z]\w*(?:\.\w+)+$~D', $v) === 1);
+            if (!$names) {
+                $this->answer($this->input['callback_id'], $this->t('Не удалось загрузить список. Повторите позже.', 'Could not download the list. Try again later.'), true);
+                return;
+            }
+        }
+        $result = $this->pacConfUpdate(function (&$pac) use ($remove, $names) {
+            $list = is_array($pac['tunpackage'] ?? null) ? $pac['tunpackage'] : [];
+            $before = count($list);
+            if ($remove) {
+                foreach ((array) ($pac['tunpackageru'] ?? []) as $name) unset($list[$name]);
+                unset($pac['tunpackageru']);
+            } else {
+                // В режиме «только эти» импорт отправил бы в VPN одни российские
+                // приложения. Режим меняем, лишь пока список пуст.
+                if (empty($pac['tunpackagemode']) && $list) return false;
+                $pac['tunpackagemode'] = 1;
+                $added = array_values(array_diff($names, array_map('strval', array_keys($list))));
+                foreach ($added as $name) $list[$name] = true;
+                $pac['tunpackageru'] = array_values(array_unique([...(array) ($pac['tunpackageru'] ?? []), ...$added]));
+                ksort($list);
+            }
+            $pac['tunpackage'] = $list;
+            return abs(count($list) - $before);
+        });
+        if ($result === false) {
+            $this->answer($this->input['callback_id'], $this->t('Список работает в режиме «только эти», импорт отправил бы в VPN одни российские приложения. Переключите режим на «кроме этих» и повторите.',
+                'The list is in “only these” mode: the import would send only Russian apps through the VPN. Switch the mode to “except these” and retry.'), true);
+            return;
+        }
+        $this->answer($this->input['callback_id'], ($remove ? $this->t('Убрано приложений: ', 'Apps removed: ') : $this->t('Добавлено приложений: ', 'Apps added: ')) . $result);
+        $this->tunpackage();
     }
 
     public function warpPlus()
@@ -36702,6 +36756,9 @@ DNS-over-HTTPS with IP:
                 break;
             case 'si':
                 $c['outbounds'][$index]['uuid'] = '~uid~';
+                // Пустая строка прежних шаблонов отключает XUDP, без поля он
+                // действует по умолчанию. Заданное значение не трогаем.
+                if (($c['outbounds'][$index]['packet_encoding'] ?? null) === '') unset($c['outbounds'][$index]['packet_encoding']);
                 switch ($pac['transport']) {
                     case 'Reality':
                         unset($c['outbounds'][$index]["transport"]);
@@ -36816,6 +36873,7 @@ DNS-over-HTTPS with IP:
                         $c['outbounds'][$index]['tls']['server_name'] = '~domain~';
                         break;
                 }
+                self::applyTunLists($c, 'si', $pac);
                 break;
             case 'cl':
                 $c['proxies'][$index]['server'] = '~domain~';
@@ -36938,24 +36996,7 @@ DNS-over-HTTPS with IP:
                         $c['proxy-groups'][0]['proxies'][] = 'awg';
                     }
 
-                $tunpackage = array_filter($pac['tunpackage'] ?? []);
-                $tunprocess = array_filter($pac['tunprocess'] ?? []);
-                if (!empty($tunpackage) || !empty($tunprocess)) {
-                    if (!empty($tunpackage)) {
-                        if (!empty($pac['tunpackagemode'])) {
-                            $c['tun']['exclude-package'] = array_keys($tunpackage);
-                        } else {
-                            $c['tun']['include-package'] = array_keys($tunpackage);
-                        }
-                    }
-                    if (!empty($tunprocess)) {
-                        if (!empty($pac['tunprocessmode'])) {
-                            $c['tun']['exclude-process'] = array_keys($tunprocess);
-                        } else {
-                            $c['tun']['include-process'] = array_keys($tunprocess);
-                        }
-                    }
-                }
+                self::applyTunLists($c, 'cl', $pac);
                 break;
         }
         // SMUX кладём ПОСЛЕ веток транспорта: Reality и trojan-grpc пересобирают
@@ -37606,6 +37647,67 @@ DNS-over-HTTPS with IP:
             unset($c['rule-providers']);
         }
         return $c;
+    }
+
+    // Списки tun. Приложения Android отбирает сам TUN. Полей для процессов у TUN
+    // нет ни в mihomo, ни в sing-box: процессы задают правила маршрута, первые
+    // после перехвата DNS. В режиме «только эти» прямо идут остальные опознанные
+    // процессы. Неопознанный процесс (телефон, роутер) подчиняется обычным
+    // правилам: иначе на таких устройствах отключился бы весь VPN.
+    private static function applyTunLists(array &$c, string $target, array $pac): void
+    {
+        $names = static fn(string $key): array => array_map('strval', array_keys(array_filter(is_array($pac[$key] ?? null) ? $pac[$key] : [])));
+        $packages  = $names('tunpackage');
+        $processes = $names('tunprocess');
+        [$mode, $other] = empty($pac['tunpackagemode']) ? ['include', 'exclude'] : ['exclude', 'include'];
+        $exclude = !empty($pac['tunprocessmode']);
+        if ($target === 'cl') {
+            if ($packages) {
+                // Оба списка сразу Android не принимает.
+                unset($c['tun']["$other-package"]);
+                $c['tun']["$mode-package"] = $packages;
+            }
+            if ($processes) {
+                $match = array_map(self::clashProcessRule(...), $processes);
+                // На Android с root путь процесса — общий app_process, а не приложение.
+                $rules = $exclude ? array_map(static fn($rule) => "$rule,DIRECT", $match)
+                    : ['NOT,((OR,((' . implode('),(', [...$match, 'PROCESS-PATH-REGEX,^$', 'PROCESS-PATH-REGEX,app_process[0-9]*$']) . ')))),DIRECT'];
+                $c['rules'] = array_merge($rules, $c['rules'] ?? []);
+                if (($c['find-process-mode'] ?? '') === 'off') $c['find-process-mode'] = 'strict';
+            }
+            return;
+        }
+        foreach ($c['inbounds'] ?? [] as $n => $inbound) {
+            if (!$packages || ($inbound['type'] ?? '') !== 'tun') continue;
+            unset($c['inbounds'][$n]["{$other}_package"]);
+            $c['inbounds'][$n]["{$mode}_package"] = $packages;
+        }
+        if (!$processes) return;
+        $direct = null;
+        foreach ($c['outbounds'] ?? [] as $outbound) {
+            if (($outbound['type'] ?? '') === 'direct' && ($direct = $outbound['tag'] ?? null) !== null) break;
+        }
+        if ($direct === null) $c['outbounds'][] = ['type' => 'direct', 'tag' => $direct = 'tun-direct'];
+        $rules = array_values($c['route']['rules'] ?? []);
+        $at = 0;
+        foreach ($rules as $n => $rule) {
+            $action = $rule['action'] ?? '';
+            if ($action === 'hijack-dns' || ($action === 'sniff' && $at === 0)) $at = $n + 1;
+        }
+        array_splice($rules, $at, 0, [($exclude ? ['process_name' => $processes] : ['type' => 'logical', 'mode' => 'and', 'rules' => [
+            ['process_path_regex' => ['.']],
+            ['process_name' => $processes, 'invert' => true],
+        ]]) + ['outbound' => $direct]]);
+        $c['route']['rules'] = $rules;
+    }
+
+    // Запятая и скобки в имени («Helper (Renderer)») — разделители правил mihomo:
+    // такое имя передаём регулярным выражением с кодами символов. Регистр
+    // mihomo не различает в обоих видах правил.
+    private static function clashProcessRule(string $name): string
+    {
+        if (!preg_match('~[(),]~', $name)) return "PROCESS-NAME,$name";
+        return 'PROCESS-NAME-REGEX,^' . preg_replace_callback('~[!-/:-@\[-`{-\~]~', static fn($m) => sprintf('\\x%02X', ord($m[0])), $name) . '$';
     }
 
     public function clashRules($c, $uid, $domain)
@@ -39856,6 +39958,7 @@ DNS-over-HTTPS with IP:
                 $text[] = $this->t('Расхождений', 'Differences') . ' ' . count($rows) . ' · ' . ($page+1) . '/' . ($last+1);
                 $nav = [];
                 if ($page > 0) $nav[] = ['text'=>'←', 'callback_data'=>'/ports ' . ($page-1)];
+                if ($last > 0) $nav[] = ['text'=>($page+1) . '/' . ($last+1), 'callback_data'=>"/ports $page"];
                 if ($page < $last) $nav[] = ['text'=>'→', 'callback_data'=>'/ports ' . ($page+1)];
                 $data[] = $nav;
             }

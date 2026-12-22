@@ -657,6 +657,7 @@ trait BotProtocols
                 }
                 $nav = [];
                 if ($page > 0) $nav[] = ['text' => '←', 'callback_data' => "$prefix page " . ($page - 1)];
+                if (count($relays) > 20) $nav[] = ['text' => ($page + 1) . '/' . (int) ceil(count($relays) / 20), 'callback_data' => "$prefix page $page"];
                 if (count($relays) > ($page + 1) * 20) $nav[] = ['text' => '→', 'callback_data' => "$prefix page " . ($page + 1)];
                 if ($nav) $buttons[] = $nav;
                 $buttons[] = [['text' => $this->t('Настроить relay', 'Configure relay'), 'callback_data' => "/prmanage $protocol $id"]];
@@ -964,6 +965,7 @@ trait BotProtocols
             foreach (array_slice($legacy, $page * 20, 20, true) as $uid => $user) $buttons[] = [['text' => mb_substr($user['name'], 0, 45), 'callback_data' => "/protocol $protocol user $uid"]];
             $navigation = [];
             if ($page > 0) $navigation[] = ['text' => '←', 'callback_data' => "/protocol $protocol page " . ($page - 1)];
+            if ($last > 0) $navigation[] = ['text' => ($page + 1) . '/' . ($last + 1), 'callback_data' => "/protocol $protocol page $page"];
             if ($page < $last) $navigation[] = ['text' => '→', 'callback_data' => "/protocol $protocol page " . ($page + 1)];
             if ($navigation) $buttons[] = $navigation;
             $buttons[] = $this->menuHelpButton('p_' . $protocol, $page > 0 ? 'page_' . $page : '');
