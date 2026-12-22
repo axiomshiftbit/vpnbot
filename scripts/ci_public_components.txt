@@ -27,9 +27,9 @@ f86c52be454eebc9134aad476f3fe91fcf90df7200c3df262a4d0a3d2de85464  client:naive
 ac781f036cda54d6efd1b133b66b9487e0da3f7d6ae36cd3de233cfe7b9d82c4  client:setup_wizard-previous
 d543f9c826b5a3c445f59092b47bf15124b8113baa341f123eb8cee44d7ae3dc  client:trusttunnel
 e01411457f65c498063211fa670d55ea710d3a2d35534acd73438bd514df454a  client:trusttunnel-previous
-# SagerNet/sing-box 1.14.9 linux-amd64-musl из тестового клиента.
+# SagerNet/sing-box 1.14.10 linux-amd64-musl из тестового клиента.
 # В первом блоке 32 МиБ официального ELF находятся встроенные примеры.
-f2d6d302b8649d96d6266d3f72a94d37128f563def1e81b430d05bf2bb6dea10  client:sing-box-1.14.9-musl-block-0
+1f532ed42b7fdb7a52f590490e2e9bf96c006b8d75f9ea16483190ff8b43c256  client:sing-box-1.14.10-musl-block-0
 51ba40562f004de7f27616b0e974bc364cab2a7b3dd8c672766a096644ce0083  git
 ca4067fb4be9358ca3c6a45f6335a0080f1acedb4caf780c2cc2249aee7ac53b  gnutls
 4850c1f1fd1032aa55380789e5e6424fe509827d05a1bcff3bad587218ebe4cb  gnutls-dev

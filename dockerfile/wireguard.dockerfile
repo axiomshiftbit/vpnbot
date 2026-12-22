@@ -3,7 +3,7 @@ ARG PROTOCOL_GO_VERSION=1.27.5
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS helpers
 ARG WGCF_VERSION=v2.3.1
 ARG TUN2SOCKS_VERSION=v2.7.0
-ARG AWG_GO_VERSION=v3.1.20261116
+ARG AWG_GO_VERSION=v3.1.20261221
 ARG XRAY_VERSION=v26.11.9
 RUN apk add --no-cache ca-certificates curl git jq
 COPY dockerfile/go-*.sh dockerfile/download-file.sh dockerfile/go-sources.sha256 dockerfile/build-xray.sh /build-tools/
@@ -65,7 +65,7 @@ COPY --from=helpers /out/ /usr/bin/
 #   RandomPaddingAddition») — паддинг перестаёт выбиваться за размер, который
 #   этот путь уже доказал.
 ARG AWG_TOOLS_VERSION=v3.1.20260812
-ARG AWG_GO_VERSION=v3.1.20261116
+ARG AWG_GO_VERSION=v3.1.20261221
 ARG WGCF_VERSION=v2.3.1
 ARG TUN2SOCKS_VERSION=v2.7.0
 

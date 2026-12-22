@@ -40,7 +40,7 @@ class Api:
     """Подмена сети: ответы по подстроке адреса; неизвестный адрес — ошибка теста."""
 
     def __init__(self, nvd=None, advisories=None, releases=None, broken=(), gitlab=None, go=None, tags=None,
-                 nginx=None, git_head=None, alpine=None):
+                 nginx=None, git_head=None, alpine=None, php=None):
         self.nvd, self.advisories, self.releases, self.broken, self.calls = nvd or {}, advisories or {}, releases or {}, broken, []
         self.gitlab, self.tags = gitlab, tags or {}
         self.go = go if go is not None else [{'version': 'go' + components.pins()['Go'], 'stable': True}]
@@ -49,6 +49,8 @@ class Api:
         pinned = 'v' + '.'.join(map(str, components.numbers(components.pins()['Alpine'])[:2]))
         self.alpine = alpine if alpine is not None else {
             'latest_stable': pinned, 'release_branches': [{'rel_branch': pinned, 'repos': [{'name': 'community', 'eol_date': '2999-01-01'}]}]}
+        # Ответ php.net: выпуск → метки.
+        self.php = php if php is not None else {components.pins()['PHP']: ['security']}
         self.texts = []
 
     def text(self, url):
@@ -76,6 +78,11 @@ class Api:
             return self.go
         if url == 'https://alpinelinux.org/releases.json':
             return self.alpine
+        if url.startswith('https://www.php.net/releases/'):
+            branch = '.'.join(map(str, components.numbers(components.pins()['PHP'])[:2]))
+            # Чужих ключей php.net не получает; в общий список запросов с ключами не входит.
+            assert self.calls.pop() == (url, None) and f'version={branch}&' in url, url
+            return self.php if not isinstance(self.php, dict) else {tag: {'tags': tags} for tag, tags in self.php.items()}
         if 'gitlab.com' in url:
             assert 'openconnect%2Focserv' in url, url
             if self.gitlab is None:
@@ -313,6 +320,32 @@ class ComponentsTest(unittest.TestCase):
         self.assertTrue(next(row for row in rows if row['name'] == 'Cloak')['unchecked'])
         self.assertIn('BLOCK release-notes-unavailable HIGH (GitHub releases)', components.report(rows, blocked))
 
+    def test_php_security_release_newer_than_the_minimum_blocks(self):
+        pinned = components.pins()['PHP']
+        major, minor, patch_level = components.numbers(pinned)
+        after = lambda n: f'{major}.{minor}.{patch_level + n}'
+        # Обычный выпуск только печатается, выпуск с меткой security блокирует.
+        rows, blocked = self.run_check(Api(php={after(1): [''], pinned: ['security']}))
+        self.assertEqual(blocked, [])
+        self.assertEqual({row['name']: row['newer'] for row in rows if row['newer']}, {'PHP': after(1)})
+        rows, blocked = self.run_check(Api(php={after(2): [], after(1): ['security'], pinned: ['security']}))
+        self.assertEqual(blocked, [('PHP', pinned, 'security fix in PHP ' + after(1), 'HIGH', True, 'php.net')])
+        self.assertIn(f'BLOCK security fix in PHP {after(1)} HIGH (php.net)', components.report(rows, blocked))
+
+    def test_php_list_that_cannot_be_judged_is_not_a_clean_bill(self):
+        for answer in ({}, {'8.5.1': ['security']}, []):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                self.run_check(Api(php=answer))
+
+    def test_node_carrier_library_is_checked_separately_from_the_server(self):
+        found = components.pins()
+        api = Api(tags={'amnezia-vpn/amneziawg-go': ['v3.1.20991231']})
+        rows, _blocked = self.run_check(api)
+        newer = {row['name']: row['newer'] for row in rows if row['newer']}
+        self.assertEqual({name: newer.get(name) for name in ('AmneziaWG', 'AmneziaWG (node)')},
+                         {'AmneziaWG': 'v3.1.20991231', 'AmneziaWG (node)': 'v3.1.20991231'})
+        self.assertRegex(found['AmneziaWG (node)'], r'^v3\.1\.\d{8}$')
+
     def test_toolchains_report_freshness_without_blocking(self):
         found = components.pins()
         self.assertFalse(any('snolc' in name.lower() for name in found))
@@ -477,7 +510,8 @@ class ComponentsTest(unittest.TestCase):
         rows, blocked = self.run_check(api)
         self.assertEqual(blocked, [])
         newer = {row['name']: row['newer'] for row in rows if row['newer']}
-        self.assertEqual(newer, {'Trivy': 'v9.0.0', 'DNSTT': head[:12], 'Alpine': 'v9.1', 'AmneziaWG': 'v9.9.20990101'})
+        self.assertEqual(newer, {'Trivy': 'v9.0.0', 'DNSTT': head[:12], 'Alpine': 'v9.1', 'AmneziaWG': 'v9.9.20990101',
+                                 'AmneziaWG (node)': 'v9.9.20990101'})
         text = components.report(rows, blocked)
         self.assertIn('внимание: поддержка community', text)
         self.assertIn('DNSTT ' + found['DNSTT'] + ': свежесть по git', text)

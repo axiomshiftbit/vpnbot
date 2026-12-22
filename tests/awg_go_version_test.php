@@ -29,16 +29,16 @@ try {
     file_put_contents("$dir/awg", "#!/bin/sh\necho 'amneziawg-tools v3.1.20260812 - https://amnezia.org'\n");
     file_put_contents("$dir/amneziawg-go", "#!/bin/sh\necho 'amneziawg-go 0.0.20250522'\n");
     foreach (['wg', 'awg', 'amneziawg-go'] as $bin) chmod("$dir/$bin", 0700);
-    file_put_contents("$dir/amneziawg-go_version", "v3.1.20261116\n");
+    file_put_contents("$dir/amneziawg-go_version", "v3.1.20261221\n");
     $bot = (new ReflectionClass(AwgGoVersionBot::class))->newInstanceWithoutConstructor();
     $bot->dir = $dir;
     $v = $bot->probeServiceVersions();
     $check(($v['awg'] ?? null) === 'v3.1.20260812', 'версия amneziawg-tools по-прежнему определяется');
-    $check(($v['awggo'] ?? null) === 'v3.1.20261116', 'версия amneziawg-go берётся из файла сборки, а не из зашитой строки');
+    $check(($v['awggo'] ?? null) === 'v3.1.20261221', 'версия amneziawg-go берётся из файла сборки, а не из зашитой строки');
     $labels = Bot::MENU_VERSION_LABELS;
     $check(($labels['awggo'] ?? null) === 'awg-go' && ($labels['awg'] ?? null) === 'awg-tools', 'меню подписывает awg-go и awg-tools раздельно');
     $header = $bot->wgVersion();
-    $check(str_contains($header, 'v3.1.20261116') && str_contains($header, 'v3.1.20260812'), 'шапка меню WireGuard показывает обе версии');
+    $check(str_contains($header, 'v3.1.20261221') && str_contains($header, 'v3.1.20260812'), 'шапка меню WireGuard показывает обе версии');
     // Образ записывает версию amneziawg-go при сборке.
     $dockerfile = file_get_contents(__DIR__ . '/../dockerfile/wireguard.dockerfile');
     $check(str_contains($dockerfile, "printf '%s\\n' \"\$AWG_GO_VERSION\" > /etc/amneziawg-go_version"), 'образ записывает /etc/amneziawg-go_version');

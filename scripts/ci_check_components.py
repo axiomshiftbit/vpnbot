@@ -30,6 +30,10 @@ GHSA-8xv2-p3c9-j63f, из-за которого вышел AdGuard Home v1.0.2, 
 исправление безопасности (раздел Security/Vulnerabilities, CVE, GHSA,
 «security fix»), блокирует допуск, как пометка [SECURITY] у ocserv.
 
+PHP ставится пакетом Alpine, в Dockerfile закреплена наименьшая допустимая
+версия. Выпуск той же ветки с меткой security на php.net новее закреплённой
+блокирует допуск: без новой границы в образ мог бы попасть пакет из кэша.
+
 Компиляторы Go и Rust, базовый Alpine и инструменты сборки проверяются
 только на свежесть (release/toolchain/git/alpine): уязвимости стандартной
 библиотеки Go и пакетов Rust находит Trivy в собранных бинарниках. У тех, что
@@ -92,8 +96,11 @@ COMPONENTS = [
     dict(name='shadowsocks-rust', pin='SS_RUST_VERSION', repo='shadowsocks/shadowsocks-rust'),
     dict(name='Mieru', pin='MIERU_VERSION', repo='enfein/mieru'),
     dict(name='AmneziaWG', pin='AWG_GO_VERSION', repo='amnezia-vpn/amneziawg-go'),
+    # Помощник выхода ноды собирается с той же библиотекой, но закреплён отдельно.
+    dict(name='AmneziaWG (node)', pin='dockerfile/xray.dockerfile:AWG', pattern=r'amneziawg-go/v3@(v[0-9.]+)', repo='amnezia-vpn/amneziawg-go'),
     dict(name='amneziawg-tools', pin='AWG_TOOLS_VERSION', repo='amnezia-vpn/amneziawg-tools'),
     dict(name='ocserv', pin='OCSERV_VERSION', gitlab='openconnect/ocserv'),
+    dict(name='PHP', pin='dockerfile/php.dockerfile:PHP', pattern=r"'php\d+>=([0-9.]+)'", php=True),
     dict(name='Go', pin='PROTOCOL_GO_VERSION', toolchain='go'),
     dict(name='Go (Caddy)', pin='CADDY_GO_VERSION', toolchain='go'),
     dict(name='Go (MASQUE)', pin='MASQUE_GO_VERSION', toolchain='go'),
@@ -408,6 +415,21 @@ def gitlab_findings(project, version):
     return found, (newer[-1]['tag_name'] if newer else None)
 
 
+def php_findings(version):
+    """Выпуски PHP той же ветки новее закреплённого: (находки, последняя версия)."""
+    branch = '.'.join(map(str, numbers(version)[:2]))
+    data = fetch(f'https://www.php.net/releases/?json&version={branch}&max=100')
+    if not isinstance(data, dict) or not all(isinstance(item, dict) and isinstance(item.get('tags'), list) for item in data.values()):
+        raise ValueError('unexpected php.net response')
+    if version not in data:
+        # Без закреплённой версии в списке нельзя судить, что вышло после неё.
+        raise ValueError('pinned version is not among PHP releases')
+    newer = sorted((tag for tag in data if numbers(tag) > numbers(version)), key=numbers)
+    # Важность php.net не указывает: исправление уже выпущено, обновляемся.
+    return ([('security fix in PHP ' + tag, 'HIGH', True) for tag in newer if 'security' in data[tag]['tags']],
+            newer[-1] if newer else None)
+
+
 NGINX_ADVISORIES = 'https://nginx.org/en/security_advisories.html'
 NGINX_SEVERITY = {'major': 'HIGH', 'medium': 'MEDIUM', 'minor': 'LOW', 'low': 'LOW', 'none': 'LOW'}
 
@@ -573,6 +595,9 @@ def check(root=ROOT, token=None, freshness=True):
         if item.get('gitlab'):
             noted, newer = gitlab_findings(item['gitlab'], version)
             findings += [(ident, level, fixable, 'GitLab') for ident, level, fixable in noted]
+        if item.get('php'):
+            noted, newer = php_findings(version)
+            findings += [(ident, level, fixable, 'php.net') for ident, level, fixable in noted]
         if item.get('nginx'):
             findings += [(ident, level, fixable, 'nginx.org') for ident, level, fixable in nginx_findings(version)]
         if freshness and item.get('repo') and not item.get('stale'):
@@ -584,7 +609,7 @@ def check(root=ROOT, token=None, freshness=True):
         if freshness and (item.get('repo') or item.get('fresh')) and not item.get('stale'):
             newer = newer_than(item, latest_release(item.get('repo') or item['fresh'], item.get('tag_prefix', ''), token,
                                                     version if item.get('branch') else None), version)
-        sources = [s for s, key in (('NVD', 'cpe'), ('GitHub', 'repo'), ('GitLab', 'gitlab'), ('nginx.org', 'nginx')) if item.get(key)]
+        sources = [s for s, key in (('NVD', 'cpe'), ('GitHub', 'repo'), ('GitLab', 'gitlab'), ('php.net', 'php'), ('nginx.org', 'nginx')) if item.get(key)]
         rows.append(dict(name=name, version=version, findings=findings, newer=newer, sources=sources))
         blocked += [(name, version, *finding) for finding in findings
                     if (finding[1] in BLOCKING or finding[3] == 'nginx.org') and finding[2]]

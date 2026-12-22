@@ -172,9 +172,9 @@ services:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
                 image: ${IMAGE:-alpine:3.25}
                 DNSLOOKUP_VERSION: ${DNSLOOKUP_VERSION:-v1.12.0}
-                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.9}
+                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.10}
                 MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.35}
-                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3}
+                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-c7c296e8fd4dea034a05faf1e6b745bf7fb3575558fdf8c76924e9113a8b7056}
                 MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647}
         ports:
             # 127.0.0.1:8081:8080 убран: 8080 в этом контейнере — control API
@@ -250,9 +250,9 @@ services:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
                 image: ${IMAGE:-alpine:3.25}
                 DNSLOOKUP_VERSION: ${DNSLOOKUP_VERSION:-v1.12.0}
-                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.9}
+                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.10}
                 MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.35}
-                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3}
+                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-c7c296e8fd4dea034a05faf1e6b745bf7fb3575558fdf8c76924e9113a8b7056}
                 MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
@@ -382,7 +382,7 @@ services:
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
                 image: ${IMAGE:-alpine:3.25}
-                AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261116}
+                AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261221}
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
                 XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
@@ -442,7 +442,7 @@ services:
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
                 image: ${IMAGE:-alpine:3.25}
-                AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261116}
+                AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261221}
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
                 XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
@@ -496,7 +496,7 @@ services:
             args:
                 image: ${IMAGE:-alpine:3.25}
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                ADGUARD_VERSION: ${ADGUARD_VERSION:-v1.0.2}
+                ADGUARD_VERSION: ${ADGUARD_VERSION:-v1.0.3}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - type: volume
@@ -764,7 +764,7 @@ services:
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
                 image: ${IMAGE:-alpine:3.25}
-                AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261116}
+                AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261221}
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
                 XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
@@ -1215,8 +1215,8 @@ services:
             dockerfile: protocol.dockerfile
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.9}
-                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3}
+                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.10}
+                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-c7c296e8fd4dea034a05faf1e6b745bf7fb3575558fdf8c76924e9113a8b7056}
         environment:
             GODEBUG: multipathtcp=0 # Go 1.24+ иначе слушает MPTCP (CVE-2026-98432)
             PROTOCOL_DESIRED: /config/desired.json
@@ -1288,8 +1288,8 @@ services:
             dockerfile: protocol.dockerfile
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.9}
-                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3}
+                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.10}
+                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-c7c296e8fd4dea034a05faf1e6b745bf7fb3575558fdf8c76924e9113a8b7056}
         environment:
             GODEBUG: multipathtcp=0 # Go 1.24+ иначе слушает MPTCP (CVE-2026-98432)
             PROTOCOL_KIND: tuic
@@ -1445,8 +1445,8 @@ services:
             dockerfile: protocol.dockerfile
             args:
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.9}
-                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3}
+                SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.10}
+                SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-c7c296e8fd4dea034a05faf1e6b745bf7fb3575558fdf8c76924e9113a8b7056}
         environment:
             GODEBUG: multipathtcp=0 # Go 1.24+ иначе слушает MPTCP (CVE-2026-98432)
             PROTOCOL_KIND: shadowtls
