@@ -170,6 +170,13 @@ try {
     adgAssert($bot->migrateDohClientIds() && $yaml()['dns']['allowed_clients']===[$id2]
         && !$bot->migrateDohClientIds(), 'старые формы без постоянной записи не обходят ручной запрет');
 
+    // AdGuard Home с v1.0.3 не запускается с записью users без имени.
+    foreach ([[['password'=>'h']], [['name'=>'','password'=>'h']], [['name'=>null,'password'=>'h']]] as $users) {
+        adgAssert($bot->adguardWrite(['users'=>$users] + $base) && $yaml()['users'][0]==['name'=>'admin','password'=>'h'], 'запись users без имени');
+    }
+    adgAssert($bot->adguardWrite(['users'=>[]] + $base) && $yaml()['users']===[], 'пустой список users не меняется');
+    adgAssert($bot->adguardWrite(['users'=>[['name'=>'root','password'=>'h']]] + $base) && $yaml()['users'][0]['name']==='root', 'своё имя сохраняется');
+
     // ── adguardXrayClients: список разрешённых и лишние перезапуски ─────────
     $bot = $new();
     $id1 = $bot->dohClientId($u1); $id2 = $bot->dohClientId($u2); $idGone = $bot->dohClientId($gone);

@@ -130,7 +130,10 @@ class ServiceSupervisorTest(unittest.TestCase):
         old = self.pid()
         os.kill(old, signal.SIGKILL)
         self.wait_ready(previous=old)
+        owned = self.pid()
         stopped = self.control('stop')
+        # Бот сразу после остановки ищет службу через pgrep: зомби выглядел бы работающим.
+        self.assertFalse(Path(f'/proc/{owned}').exists(), 'stopped process is still visible')
         self.assertEqual((stopped.returncode, stopped.stdout.strip()), (0, 'VPNBOT_SERVICE_STOPPED:sslocal'))
         time.sleep(2)
         self.assertFalse((self.state / 'sslocal/pid').exists())

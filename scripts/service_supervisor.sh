@@ -155,6 +155,10 @@ stop_daemon() {
         fi
         alive && return 1
         wait "$PID" 2>/dev/null || true
+        # Завершённого потомка pgrep видит, пока supervisor его не снял (см.
+        # pause()): бот сразу после остановки показал бы службу работающей.
+        tries=0
+        while [ -e "/proc/$PID" ] && [ "$tries" -lt 20 ]; do sleep .05; tries=$((tries + 1)); done
     fi
     # Старый plugin не должен держать порт после смерти ssserver/sslocal.
     if [ -r "$DIR/pid" ] && read -r PID START < "$DIR/pid"; then

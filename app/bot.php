@@ -13706,6 +13706,11 @@ NFT;
     // наполняется — ни он, ни итоговый файл не бывают читаемы посторонним.
     public function adguardWrite(array $c): bool
     {
+        // AdGuard Home с v1.0.3 не запускается, если у записи users нет имени,
+        // а при пустом `users: []` пароль создаёт именно такую запись.
+        if (isset($c['users'][0]) && trim((string) ($c['users'][0]['name'] ?? '')) === '') {
+            $c['users'][0]['name'] = 'admin';
+        }
         $tmp = $this->adguard . '.' . getmypid() . '.tmp';
         if (is_file($tmp)) {
             unlink($tmp);
@@ -20009,7 +20014,10 @@ DNS-over-HTTPS with IP:
         [$data, $tmp] = $this->listPac('tunpackage', $page, 'tunpackage');
         $text = array_merge($text, $tmp ?: []);
         $data[] = [['text' => $this->t('🇷🇺 Российские приложения мимо VPN', '🇷🇺 Russian apps bypass the VPN'), 'callback_data' => '/tunRuApps']];
-        if ($ru = count((array) ($this->getPacConf()['tunpackageru'] ?? []))) {
+        $pac = $this->getPacConf();
+        // Записи могли удалить по одной или все сразу: считаем оставшиеся.
+        $ru = count(array_intersect((array) ($pac['tunpackageru'] ?? []), array_map('strval', array_keys((array) ($pac['tunpackage'] ?? [])))));
+        if ($ru) {
             $data[] = [['text' => $this->t('Убрать российские приложения', 'Remove Russian apps') . " · $ru", 'callback_data' => '/tunRuApps off']];
         }
         $data[] = [

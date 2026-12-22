@@ -533,9 +533,6 @@ fi
 # прохода до минуты, и всё это время маршруты «через WARP» не работали бы.
 # Файл при запуске не удаляется: сигнал мог прийти, пока скрипт ещё стартовал,
 # и тогда первый проход просто случится сразу.
-# Пауза без запуска sleep: см. pause() в service_supervisor.sh.
-idle=$(mktemp -u) && mkfifo "$idle" && exec 7<>"$idle"
-rm -f "$idle"
 wait_tick() {
     waited=0
     while [ "$waited" -lt 60 ]; do
@@ -543,8 +540,7 @@ wait_tick() {
             rm -f /run/warp-kick
             return 0
         fi
-        read -t 2 _ 2>/dev/null <&7
-        [ $? -gt 128 ] || sleep 2
+        sleep 2
         waited=$((waited + 2))
     done
 }
