@@ -247,12 +247,17 @@ switch (true) {
                 // initData во фрагменте, серверу он не виден, поэтому редактор
                 // забирает JSON отдельным подписанным POST /webapp$hash/load —
                 // тем же способом, что уже используется для save.
-                header('Content-Type: text/html');
+                header('Content-Type: text/html; charset=utf-8');
+                $bot->subSecurityHeaders();
+                // frame-ancestors не задаём: Telegram Web открывает редактор во фрейме.
+                $nonce = base64_encode(random_bytes(18));
+                header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'self' 'unsafe-inline'; "
+                    . "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'");
                 $name = $te ?: 'origin';
                 // Имена уходят в JS-литералы: кавычка в ?te= давала XSS.
-                $jsName = json_encode($name, JSON_UNESCAPED_UNICODE);
-                $jsType = json_encode($ty, JSON_UNESCAPED_UNICODE);
-                $jsTe   = json_encode($te, JSON_UNESCAPED_UNICODE);
+                $jsName = json_encode($name, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+                $jsType = json_encode($ty, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+                $jsTe   = json_encode($te, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
                 echo <<<HTML
                         <!DOCTYPE HTML>
                         <html lang="en" style="height:100%">
@@ -262,14 +267,14 @@ switch (true) {
                             <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
                             <link href="/webapp$hash/jsoneditor.min.css" rel="stylesheet" type="text/css">
-                            <script src="/webapp$hash/jsoneditor.min.js"></script>
-                            <script src="/webapp$hash/jquery-4.1.0.min.js"></script>
-                            <script src="https://telegram.org/js/telegram-web-app.js"></script>
+                            <script nonce="$nonce" src="/webapp$hash/jsoneditor.min.js"></script>
+                            <script nonce="$nonce" src="/webapp$hash/jquery-4.1.0.min.js"></script>
+                            <script nonce="$nonce" src="https://telegram.org/js/telegram-web-app.js"></script>
                         </head>
                         <body style="height:100%">
                             <div id="jsoneditor" style="height:100%"></div>
 
-                            <script>
+                            <script nonce="$nonce">
                                 jQuery(function($) {
                                     var tg = window.Telegram.WebApp;
                                     // create the editor
@@ -390,7 +395,7 @@ switch (true) {
                 // в URI известен любому владельцу подписки. Разрешаем только имя
                 // файла: словарные символы, точка и дефис, и никаких «..».
                 if (preg_match('~^[\w.-]+$~', (string) $type) && !str_contains((string) $type, '..')
-                    && file_exists($file = __DIR__ . "/zapretlists/$type")) {
+                    && is_file($file = __DIR__ . "/zapretlists/$type")) {
                     $pac = file_get_contents($file);
                     // Та же обвязка, что у остальных подписочных ответов:
                     // nosniff, no-store, noindex. Эта ветка её не проходила.

@@ -35,7 +35,8 @@ $check = static function (bool $ok, string $label) use (&$failures) { if (!$ok) 
 $view = static function (string $locator = 'page-locator') use ($bot) {
     $_GET = ['id' => $locator];
     ob_start();
-    try { $bot->sub(); return ob_get_contents(); }
+    // Одноразовый nonce страницы меняется на каждый запрос.
+    try { $bot->sub(); return preg_replace('~nonce="[^"]+"~', '', ob_get_contents()); }
     catch (LogicException $e) { return $e->getMessage(); }
     finally { ob_end_clean(); }
 };

@@ -11,6 +11,7 @@ require_once __DIR__ . '/BotAccessPolicies.php';
 require_once __DIR__ . '/BotServiceDiagnostics.php';
 require_once __DIR__ . '/BotServiceChecks.php';
 require_once __DIR__ . '/BotTurnCall.php';
+require_once __DIR__ . '/SubscriptionPage.php';
 require_once __DIR__ . '/BotAccessBatch.php';
 require_once __DIR__ . '/BotAccessPreview.php';
 require_once __DIR__ . '/BotAccessGroups.php';
@@ -28507,7 +28508,6 @@ DNS-over-HTTPS with IP:
             $this->subNotFound('Subscription temporarily unavailable.');
         }
         $pac = $this->getPacConf();
-        $this->subRateLimit($_GET['s'] ?? '');
         // Resolve by subtoken (preferred) or id (pre-subtoken links).
         $i      = $this->findClientBySid($xr, $_GET['s'] ?? '', (!empty($pac['subtoken_strict']) || !empty($pac['hwid_limit_enabled'])));
         $client = $i === null ? null : $xr['inbounds'][0]['settings']['clients'][$i];
@@ -28521,6 +28521,10 @@ DNS-over-HTTPS with IP:
             $this->subRateLimit('', 'miss');
             $this->subNotFound();
         }
+        // Ведро подписки — только после поиска клиента, как в subscription():
+        // поток случайных sid заводил по записи на каждый и вытеснял из файла
+        // лимитера чужие счётчики вместе с собственным счётчиком промахов.
+        $this->subRateLimit($_GET['s']);
         // Удалённый relay — 404, как в subscription(): иначе подписка, которую
         // клиент брал ради relay, молча переезжала на прямой адрес сервера.
         if ($relayRequested && (empty($_GET['relay']) || !isset($pac['relays'][$_GET['relay']]))) {
@@ -35067,7 +35071,6 @@ DNS-over-HTTPS with IP:
             $this->subNotFound('Subscription temporarily unavailable.');
         }
         $pac    = $this->getPacConf();
-        $this->subRateLimit($_GET['id'] ?? '');
         // Resolve by subtoken (preferred) or, for pre-subtoken links, the id.
         $k      = $this->findClientBySid($xr, $_GET['id'] ?? '', (!empty($pac['subtoken_strict']) || !empty($pac['hwid_limit_enabled'])));
         $client = $k === null ? null : $xr['inbounds'][0]['settings']['clients'][$k];
@@ -35081,6 +35084,7 @@ DNS-over-HTTPS with IP:
             $this->subRateLimit('', 'miss');
             $this->subNotFound();
         }
+        $this->subRateLimit($_GET['id']);
         $linksOnly = $this->subscriptionDeviceLimit($client, $pac) > 0 && $this->isBrowserRequest();
         if (!$this->allowSubscriptionFetch($client, false, $linksOnly)) {
             exit;
@@ -35095,14 +35099,7 @@ DNS-over-HTTPS with IP:
         $fixedRoute = array_key_exists('operator_route', $client);
         if ($fixedRoute && !$this->operatorRouteAllowed($client, $pac, $client['operator_route'])) $this->subNotFound('Relay not found.');
         if ($fixedRoute || $linksOnly || !is_file($page)) {
-            header('Content-Type: text/html; charset=utf-8');
-            echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
-                self::esc($client['email']), '</title><h1>', self::esc($client['email']), '</h1>';
-            $base = "$scheme://{$domain}/pac$hash";
-            $relay = (string) ($client['operator_route'] ?? '');
-            $links = $linksOnly ? $this->protectedSubscriptionLinks($client, $base, $stok, $relay)
-                : $this->subscriptionImportLinks($base, $stok, (string) $client['email'], $relay);
-            echo implode('<br>', $links);
+            $this->subscriptionPage($client, $k, "$scheme://{$domain}/pac$hash", $stok, $linksOnly);
             return;
         }
         try { $st = $this->getXrayStats(); }
@@ -35139,6 +35136,35 @@ DNS-over-HTTPS with IP:
             $configs[$k] = $this->subscription(1);
         }
         require $page;
+    }
+
+    // Встроенная страница: ссылки импорта и адреса подписки, без ключей.
+    private function subscriptionPage(array $client, int $index, string $base, string $sid, bool $protected): void
+    {
+        $this->language = SubscriptionPage::language((string) ($_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? ''), $this->language === 'en' ? 'en' : 'ru');
+        $relay = (string) ($client['operator_route'] ?? '');
+        $links = $manual = [];
+        if (!$protected) {
+            $links = $this->subscriptionImportTargets($base, $sid, (string) $client['email'], $relay);
+            foreach (['vl' => $this->t('Список ссылок (Happ, v2rayNG, Hiddify)', 'Link list (Happ, v2rayNG, Hiddify)'), 's' => 'Xray JSON', 'si' => 'sing-box', 'cl' => 'Mihomo (Clash)'] as $type => $label) {
+                $manual[$label] = $base . '/' . rtrim(strtr(base64_encode(serialize(['h' => $this->getHashBot(), 't' => $type, 's' => $sid]
+                    + ($relay === '' ? [] : ['relay' => $relay]))), '+/', '-_'), '=');
+            }
+        }
+        $page = "$base/sub?id=" . rawurlencode($sid);
+        $nonce = base64_encode(random_bytes(16));
+        header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+        header('Content-Type: text/html; charset=utf-8');
+        echo SubscriptionPage::render([
+            'name'     => (string) $client['email'],
+            'language' => $this->language,
+            'agent'    => (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''),
+            'status'   => array_map('strip_tags', $this->subscriptionCardSummary($client, $index)),
+            'links'    => $links,
+            'manual'   => $manual,
+            'notes'    => $protected ? $this->protectedSubscriptionLinks($client, $base, $sid, $relay) : [],
+            'qr'       => (string) shell_exec('qrencode -t png -s 6 -o - ' . escapeshellarg($page) . ' 2>/dev/null'),
+        ], $nonce);
     }
 
     // Client-side Reality settings block for xray (case 's') configs. Base
@@ -36304,6 +36330,13 @@ DNS-over-HTTPS with IP:
 
     public function subscriptionImportLinks(string $base, string $sid, string $name, string $relay = '', bool $encryptedHwid = false): array
     {
+        return array_values(array_map(static fn($link) => '<a href="' . htmlspecialchars($link[1], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '">import://' . $link[0] . '</a>',
+            $this->subscriptionImportTargets($base, $sid, $name, $relay, $encryptedHwid)));
+    }
+
+    // Код приложения => [название, адрес импорта].
+    private function subscriptionImportTargets(string $base, string $sid, string $name, string $relay = '', bool $encryptedHwid = false): array
+    {
         if (!self::subscriptionDownloadUrlUsesTls($base)) throw new InvalidArgumentException('HTTPS subscription URL required');
         $links = [];
         foreach (['v' => 'v2rayNG', 'sr' => 'Shadowrocket', 'si' => 'sing-box', 'st' => 'Streisand',
@@ -36311,8 +36344,7 @@ DNS-over-HTTPS with IP:
             if ($encryptedHwid && $code !== 'pb') continue;
             $query = ['t' => 's', 'r' => $code, 's' => $sid];
             if ($relay !== '') $query['relay'] = $relay;
-            $url = $base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) . '#' . rawurlencode($name);
-            $links[] = '<a href="' . htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '">import://' . $label . '</a>';
+            $links[$code] = [$label, $base . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) . '#' . rawurlencode($name)];
         }
         return $links;
     }
@@ -37401,6 +37433,7 @@ DNS-over-HTTPS with IP:
     {
         $this->subSecurityHeaders();
         http_response_code(404);
+        header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'");
         header('Content-Type: text/html; charset=utf-8');
         $reason = htmlspecialchars($reason, ENT_QUOTES, 'UTF-8');
         echo "<!doctype html><meta charset=\"utf-8\"><title>404 Not Found</title>"

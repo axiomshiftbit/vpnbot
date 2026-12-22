@@ -1,7 +1,7 @@
 <?php
 // Проверяем диспетчер HTTP без сетевых слушателей и настоящих настроек.
 // Подпись и права владельца отдельно покрыты audit_fixes и adguard_gate.
-if (($argv[1] ?? '') === 'request') {
+if (PHP_SAPI === 'cli-server' || ($argv[1] ?? '') === 'request') {
     class Panel { public static function isPanelListener() { return false; } }
     class AdminAccess {
         public static function read($path) { return []; }
@@ -18,6 +18,16 @@ if (($argv[1] ?? '') === 'request') {
         public function adguardExchangeLink($token) { return $token === 'fixture' ? 'fixture' : null; }
         public function adguardTokenUntil($kind, $until, $owner) { return 'fixture'; }
         public function adguardSetGateCookie($hash, $token) { return true; }
+        public static function subscriptionHttps($server) { return true; }
+        public function subSecurityHeaders() { header('Cache-Control: no-store'); }
+        public function isHostname($name) { return false; }
+        public function i18n($key) { return $key; }
+    }
+    if (PHP_SAPI === 'cli-server') {
+        $c = ['debug' => false, 'key' => ''];
+        $i = [];
+        require getenv('WEB_ROUTES_DIR') . '/index.php';
+        return true;
     }
     [$path, $verb, $_GET, $_POST, $configured] = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
     $c = ['debug' => false, 'key' => $configured ? bin2hex(random_bytes(16)) : ''];
@@ -76,7 +86,29 @@ try {
         $save = ['name' => 'named', 'json' => '{}', 'type' => $type];
         $check('/webappfixture/save', 'POST', $owner, $save, [200, in_array($type, ['sing', 'clash', 'v2ray'], true)]);
     }
+    // Редактор шаблонов и список PAC — через HTTP: здесь важны заголовки.
+    mkdir("$dir/zapretlists", 0700);
+    $probe = stream_socket_server('tcp://127.0.0.1:0');
+    $address = stream_socket_get_name($probe, false);
+    fclose($probe);
+    $server = proc_open([PHP_BINARY, '-d', 'error_reporting=32767', '-d', 'display_errors=1', '-S', $address, __FILE__],
+        [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes, null, ['WEB_ROUTES_DIR' => $dir]);
+    for ($n = 0; $n < 100 && !@fsockopen('127.0.0.1', (int) substr($address, strrpos($address, ':') + 1)); $n++) usleep(50000);
+    $get = static function (string $query) use ($address): array {
+        $body = file_get_contents("http://$address/pacfixture?$query", false, stream_context_create(['http' => ['ignore_errors' => true]]));
+        return [implode("\n", http_get_last_response_headers() ?? []), (string) $body];
+    };
+    [$head, $body] = $get('t=te&ty=sing&te=' . rawurlencode('<!--<script>"'));
+    if (!preg_match("~Content-Security-Policy: default-src 'none'; script-src 'nonce-([^']+)'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'(?:\n|$)~", $head, $m)
+        || !str_contains($head, 'Cache-Control: no-store') || substr_count($body, '<script') !== 4
+        || substr_count($body, '<script nonce="' . $m[1] . '"') !== 4 || str_contains($body, '<!--<script>')) {
+        throw new RuntimeException('Редактор шаблонов: CSP, no-store, nonce у каждого скрипта, имя шаблона не открывает тег');
+    }
+    [$head, $body] = $get('t=.');
+    if (!str_contains($head, ' 404 ') || $body !== '') throw new RuntimeException('Каталог вместо списка PAC: пустой 404 без предупреждений');
 } finally {
+    if (isset($server)) { proc_terminate($server); proc_close($server); }
+    if (is_dir("$dir/zapretlists")) rmdir("$dir/zapretlists");
     foreach ($stubs as $name) unlink("$dir/$name.php");
     unlink("$dir/index.php");
     rmdir("$dir/panel");
