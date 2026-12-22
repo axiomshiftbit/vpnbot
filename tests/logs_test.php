@@ -244,6 +244,87 @@ try {
     $b->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'test'];
     $b->logs();
     logCheck(str_contains($b->lastText, '⚠'), 'В меню видна ошибка автоочистки');
+    // ── Срок хранения и предел размера ──────────────────────────────────────
+    $b->rotated = false;
+    $b->pacFake = [];
+    $b->input['from'] = 1;
+    $trim = new ReflectionMethod(Bot::class, 'trimLog');
+    $file = "$b->dir/xray";
+    @unlink($file);
+    $day = static fn(int $ago, string $format) => date($format, time() - $ago * 86400);
+    $formats = [
+        'xray'    => static fn($n) => $day($n, 'Y/m/d H:i:s') . ".123456 from 198.51.100.1:4000$n accepted tcp:example.com:443 email: alice",
+        'nginx'   => static fn($n) => '2001:db8:1111:2222:3333:4444:5555:6666 [' . $day($n, 'd/M/Y:H:i:s O') . '] "GET /x HTTP/1.1" 200 1',
+        'php'     => static fn($n) => '[' . $day($n, 'd-M-Y H:i:s') . ' Europe/Moscow] PHP Warning: test',
+        'telemt'  => static fn($n) => "\e[2m" . $day($n, 'Y-m-d\TH:i:s') . ".123456Z\e[0m  INFO telemt: test",
+        'openvpn' => static fn($n) => $day($n, 'Y-m-d H:i:s') . ' TLS test',
+        'caddy'   => static fn($n) => '{"level":"info","ts":' . (time() - $n * 86400) . '.123,"msg":"test"}',
+        'json'    => static fn($n) => '{"time":"' . $day($n, DATE_ATOM) . '","path":"/"}',
+    ];
+    foreach ($formats as $label => $line) {
+        file_put_contents($file, implode("\n", array_map($line, [40, 31, 29, 1, 0])) . "\n");
+        $fresh = implode("\n", array_map($line, [29, 1, 0])) . "\n";
+        $inode = fileinode($file);
+        $writer = fopen($file, 'ab');
+        logCheck($trim->invoke(null, $file, time() - 30 * 86400, 0), "$label: обрезка по сроку выполнена");
+        clearstatcache();
+        logCheck(file_get_contents($file) === $fresh && fileinode($file) === $inode, "$label: остались строки не старше срока, inode прежний");
+        fwrite($writer, "next\n"); fclose($writer);
+        logCheck(file_get_contents($file) === $fresh . "next\n", "$label: открытый файл продолжает запись с нового конца");
+    }
+    // Дата в самой записи (путь запроса) не подменяет дату строки; строки без
+    // даты не считаются старыми, пока после них нет просроченной.
+    $x = $formats['nginx'];
+    file_put_contents($file, "old text\n" . $x(40) . "\nstack #1\n" . $x(35) . "\nstack #2\n" . str_replace('/x', '/2001-01-01T00:00:00', $x(0)) . "\ntail\n");
+    $trim->invoke(null, $file, time() - 30 * 86400, 0);
+    logCheck(file_get_contents($file) === "stack #2\n" . str_replace('/x', '/2001-01-01T00:00:00', $x(0)) . "\ntail\n", 'Срок: неизвестный возраст и дата внутри запроса');
+    file_put_contents($file, $spoof = "worker[2001-01-01T00:00:00]: login 2001-01-01 00:00:00\n1.2.3.4 - [01/Jan/2001:00:00:00 [" . $day(0, 'd/M/Y:H:i:s O') . "] \"GET\"\n");
+    $trim->invoke(null, $file, time() - 30 * 86400, 0);
+    logCheck(file_get_contents($file) === $spoof, 'Дата из имени пользователя не управляет удалением');
+    file_put_contents($file, $plain = str_repeat("Accepted publickey for root from 10.10.0.7 port 40000\n", 30000));
+    logCheck($trim->invoke(null, $file, time(), 0) && file_get_contents($file) === $plain, 'Журнал без дат срок не трогает');
+    $trim->invoke(null, $file, 0, 1048576); clearstatcache();
+    logCheck(filesize($file) <= 1048576 && filesize($file) > 1048576 - 100 && str_starts_with(file_get_contents($file), "Accepted publickey"), 'Предел размера режет с начала строки');
+    file_put_contents($file, $exact = str_repeat("0123456\n", 131072));
+    $trim->invoke(null, $file, 0, 1048576);
+    logCheck(file_get_contents($file) === $exact, 'Файл ровно в предел не меняется');
+    file_put_contents($file, "first\n", FILE_APPEND);
+    $trim->invoke(null, $file, 0, 1048576);
+    logCheck(file_get_contents($file) === substr($exact, 8) . "first\n", 'Граница внутри строки: неполная строка убрана');
+    file_put_contents($file, "a\n$exact"); $trim->invoke(null, $file, 0, 1048576);
+    logCheck(file_get_contents($file) === $exact, 'Граница на начале строки: строка сохранена');
+    unlink($file); symlink("$root/outside", $file);
+    logCheck(!$trim->invoke(null, $file, 0, 1) && file_get_contents("$root/outside") === 'keep', 'Ссылка не обрезается');
+    unlink($file);
+
+    // Настройки: по умолчанию выключены, проверка раз в час и сразу после смены.
+    file_put_contents("$b->dir/adguard", $old = $formats['xray'](40) . "\n");
+    $b->checkLogs();
+    logCheck(file_get_contents("$b->dir/adguard") === $old, 'Без настроек журналы не меняются');
+    foreach (['-1', 'abc', '1.5', '3651', ''] as $bad) $b->setLogKeep($bad, 'days');
+    foreach (['10241', '1e3'] as $bad) $b->setLogKeep($bad, 'size');
+    $b->setLogKeep('5', 'other');
+    logCheck($b->pacFake === [], 'Неверные срок, предел и вид настройки отклонены');
+    $b->setLogKeep(' 30 ', 'days');
+    logCheck($b->pacFake === ['logdays' => 30] && str_contains(json_encode($b->buttons, JSON_UNESCAPED_UNICODE), '· 30'), 'Срок сохранён и виден в меню');
+    $b->checkLogs();
+    logCheck(file_get_contents("$b->dir/adguard") === '', 'Просроченные строки убраны ближайшей проверкой');
+    file_put_contents("$b->dir/adguard", $old);
+    foreach ($protected as $name => $data) file_put_contents("$b->dir/$name", str_repeat($data, 600000));
+    $b->checkLogs();
+    logCheck(file_get_contents("$b->dir/adguard") === $old, 'В том же часе повторной проверки нет');
+    $b->setLogKeep('1', 'size');
+    $b->checkLogs();
+    logCheck(file_get_contents("$b->dir/adguard") === '', 'Смена настройки применяется сразу');
+    foreach ($protected as $name => $data) logCheck(file_get_contents("$b->dir/$name") === str_repeat($data, 600000), "Служебный файл $name больше предела не обрезан");
+    $b->setLogKeep('0', 'days'); $b->setLogKeep('0', 'size');
+    logCheck($b->pacFake === [], 'Ноль отключает ограничение');
+    foreach ([['logdays' => '30'], ['logdays' => -5], ['logsize' => 99999], ['logsize' => [1]]] as $bad) {
+        $b->pacFake = $bad;
+        file_put_contents("$b->dir/adguard", $old);
+        $b->checkLogs();
+        logCheck(file_get_contents("$b->dir/adguard") === $old, 'Испорченная настройка из копии ничего не удаляет');
+    }
     echo "logs_test OK: $checks checks\n";
 } finally {
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

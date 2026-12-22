@@ -2868,6 +2868,9 @@ class Bot
             case preg_match('~^/changeFakeDomain$~', $this->input['callback'], $m):
                 $this->changeFakeDomain();
                 break;
+            case preg_match('~^/logKeep (days|size)$~', $this->input['callback'], $m):
+                $this->askLogKeep($m[1]);
+                break;
             case $this->input['callback'] === '/autoCleanLogsOff':
                 $this->setAutoCleanLogs('');
                 break;
@@ -8766,9 +8769,26 @@ NFT;
         return [$at, $period];
     }
 
+    private string $logTrimmed = '';
+
+    // Срок хранения и предел размера журналов. Раз в час, при первом проходе и
+    // сразу после смены настройки: ключ хранит час и сами значения.
+    private function trimLogs(array $pac): void
+    {
+        ['days' => $days, 'size' => $size] = self::logKeep($pac);
+        $key = "$days/$size/" . intdiv(time(), 3600);
+        if ((!$days && !$size) || $key === $this->logTrimmed) return;
+        $this->logTrimmed = $key;
+        foreach ($this->logPaths() as $name => $path) {
+            if (!self::trimLog($path, $days ? time() - $days * 86400 : 0, $size * 1048576)) error_log("trimLogs: could not trim $name");
+        }
+    }
+
     public function checkLogs()
     {
-        if (empty($this->getPacConf()['autocleanlogs'])) return;
+        $pac = $this->getPacConf();
+        $this->trimLogs($pac);
+        if (empty($pac['autocleanlogs'])) return;
         $this->pacConfUpdate(function (&$c) {
             $schedule = self::logSchedule($c['autocleanlogs'] ?? null);
             if (!$schedule) return;
@@ -28199,7 +28219,7 @@ DNS-over-HTTPS with IP:
         foreach ($this->logs as $v) {
             if (!isset($paths[$v]) || !($file = self::openLog($paths[$v], true))) continue;
             try {
-                if (!flock($file, LOCK_EX | LOCK_NB)) continue;
+                if (!flock($file, LOCK_EX)) continue;
                 $write = 0;
                 while (($line = fgets($file)) !== false) {
                     if (str_contains($line, (string) $ip)) continue;
@@ -33321,14 +33341,14 @@ DNS-over-HTTPS with IP:
     }
 
     // После truncate файл может успеть вырасти до прежней длины между опросами.
-    // Сверяем отпечаток последних прочитанных байтов перед продолжением чтения.
+    // Сверяем последние прочитанные байты перед продолжением чтения.
     private static function ipLimitLogAnchor($r): string
     {
         $pos = ftell($r);
-        if (!$pos || fseek($r, max(0, $pos - 128)) !== 0) return '';
-        $data = fread($r, min(128, $pos));
+        if (!$pos || fseek($r, max(0, $pos - 1024)) !== 0) return '';
+        $data = fread($r, min(1024, $pos));
         fseek($r, $pos);
-        return $data === false ? '' : hash('sha256', $data);
+        return (string) $data;
     }
 
     private function readIpLimitLog(&$r, array $pac, string &$anchor): void
@@ -33346,19 +33366,30 @@ DNS-over-HTTPS with IP:
             }
             fclose($r);
             $r = $next;
-        } else {
+            $anchor = '';
+        }
+        // Пока trimLog() или cleanLogs() переносят строки, читать нельзя.
+        if (!flock($r, LOCK_SH | LOCK_NB)) return;
+        try {
             $pos = ftell($r);
-            if ($pos === false) return;
-            $reset = $file['size'] < $pos || ($anchor !== '' && self::ipLimitLogAnchor($r) !== $anchor);
-            if (!$reset && $file['size'] === $pos) return;
+            $size = fstat($r)['size'] ?? false;
+            if ($pos === false || $size === false) return;
+            $reset = $size < $pos || ($anchor !== '' && self::ipLimitLogAnchor($r) !== $anchor);
+            if (!$reset && $size === $pos) return;
             if (fseek($r, $reset ? 0 : $pos) !== 0) {
                 return;
             }
+            // Файл обнулён либо из него убрали часть строк. Учтённые узнаём по
+            // времени: прочитанные заново, они приняли бы старые адреса за новые.
+            $seen = $reset && preg_match_all('~^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d+~m', $anchor, $m) ? end($m[0]) : '';
+            while (($line = fgets($r)) !== false) {
+                if ($seen !== '' && strncmp($line, $seen, strlen($seen)) <= 0) continue;
+                $this->frequencyAnalyze($line, $pac);
+            }
+            $anchor = self::ipLimitLogAnchor($r);
+        } finally {
+            flock($r, LOCK_UN);
         }
-        while (($line = fgets($r)) !== false) {
-            $this->frequencyAnalyze($line, $pac);
-        }
-        $anchor = self::ipLimitLogAnchor($r);
     }
 
     public function analyzeXray()
@@ -40503,6 +40534,11 @@ DNS-over-HTTPS with IP:
         if (!empty($p['autocleanlogs'])) {
             $data[] = [['text' => $this->t('Отключить автоочистку', 'Disable automatic cleanup'), 'callback_data' => '/autoCleanLogsOff']];
         }
+        $keep = self::logKeep($p);
+        $data[] = [
+            ['text' => $this->t('Хранить дней', 'Keep days') . ' · ' . ($keep['days'] ?: $this->i18n('off')), 'callback_data' => '/logKeep days'],
+            ['text' => $this->t('Предел файла', 'File limit') . ' · ' . ($keep['size'] ? $keep['size'] . $this->t(' МиБ', ' MiB') : $this->i18n('off')), 'callback_data' => '/logKeep size'],
+        ];
         $data[] = [
             ['text' => $this->i18n('back'), 'callback_data' => '/menu config'],
             ['text' => '🔄 ' . $this->i18n('refresh'), 'callback_data' => "/logs $page"],
@@ -40515,7 +40551,9 @@ DNS-over-HTTPS with IP:
                     . (empty($p['failed_clean_logs_time']) ? '' : "\n⚠ " . $this->t('Автоочистка выполнена не полностью', 'Automatic cleanup incomplete')
                         . ' · ' . date('d.m.Y H:i', $p['failed_clean_logs_time'])),
                 $this->t('Свежие сверху (по времени последней записи). 📄 — скачать файл, 👁 — последние строки в чате, 🧹 — очистить.',
-                    'Newest first (by last write). 📄 downloads the file, 👁 shows the last lines here, 🧹 clears it.')]),
+                    'Newest first (by last write). 📄 downloads the file, 👁 shows the last lines here, 🧹 clears it.'),
+                $this->t('Срок и предел размера убирают только старые строки, проверка раз в час. Срок действует на журналы с датами в строках.',
+                    'The age and size limits remove only the oldest lines and are checked hourly. The age limit applies to logs with dated lines.')]),
             $data ?: false,
         );
     }
@@ -40679,6 +40717,109 @@ DNS-over-HTTPS with IP:
         } finally {
             fclose($stream);
         }
+    }
+
+    // Срок хранения и предел размера из настроек: 0 — выключено.
+    private const LOG_KEEP_MAX = ['days' => 3650, 'size' => 10240];
+
+    private static function logKeep(array $pac): array
+    {
+        $keep = [];
+        foreach (self::LOG_KEEP_MAX as $kind => $max) {
+            $value = $pac["log$kind"] ?? 0;
+            $keep[$kind] = is_int($value) && $value > 0 && $value <= $max ? $value : 0;
+        }
+        return $keep;
+    }
+
+    // Время строки по дате в её начале. Перед датой допустимы только цвет, адрес
+    // клиента и поле JSON: дата внутри самой записи (путь запроса, имя) не
+    // должна управлять удалением. Часовой пояс не учитываем: срок — в сутках.
+    private static function logTime(string $line): ?int
+    {
+        if (!preg_match('~^(?:\e\[[0-9;]*m)*(?:[+-]\d{4} |[0-9a-f:.]+ (?:- \S+ )?|\{"(?:time|ts|date)":"?|\{"level":"\w+","ts":)?\[?'
+            . '(?:(\d{4})[-/](\d\d)[-/](\d\d)[T ](\d\d:\d\d:\d\d)|(\d\d)[-/]([A-Z][a-z]{2})[-/](\d{4})[: ](\d\d:\d\d:\d\d)|(\d{10})\b)~', $line, $m)) {
+            return null;
+        }
+        if (isset($m[9])) return (int) $m[9];
+        return strtotime($m[1] !== '' ? "$m[1]-$m[2]-$m[3] $m[4]" : "$m[5] $m[6] $m[7] $m[8]") ?: null;
+    }
+
+    // Убирает начало журнала: строки старше $before и всё, что не помещается в
+    // последние $limit байт (0 — не ограничено). inode прежний: демоны пишут в
+    // открытый файл с O_APPEND. Строки, дописанные во время переноса, тоже
+    // переносятся: копируем до конца файла, а не до размера на момент открытия.
+    private static function trimLog(string $path, int $before, int $limit): bool
+    {
+        $file = self::openLog($path, true);
+        if (!$file) return false;
+        try {
+            if (!flock($file, LOCK_EX) || !($stat = fstat($file))) return false;
+            $cut = 0;
+            if ($limit > 0 && $stat['size'] > $limit) {
+                // С начала строки. Байт перед границей — конец предыдущей.
+                if (fseek($file, $stat['size'] - $limit - 1) !== 0) return false;
+                while (($line = fgets($file, 65536)) !== false && !str_ends_with($line, "\n"));
+                $cut = ftell($file);
+            }
+            if ($before > 0) {
+                if (fseek($file, $cut) !== 0) return false;
+                // Режем по последней просроченной строке перед первой свежей.
+                // Возраст строк без даты неизвестен, их не считаем старыми.
+                $start = $cut;
+                $dated = false;
+                while (($line = fgets($file)) !== false) {
+                    if (($time = self::logTime($line)) !== null) {
+                        if ($time >= $before) break;
+                        $dated = true;
+                        $cut = ftell($file);
+                    } elseif (!$dated && ftell($file) - $start > 1048576) {
+                        break;
+                    }
+                }
+            }
+            if ($cut === 0) return true;
+            for ($write = 0; ; $write += strlen($data)) {
+                if (fseek($file, $cut + $write) !== 0 || ($data = fread($file, 1048576)) === false) return false;
+                if ($data === '') return ftruncate($file, $write);
+                if (fseek($file, $write) !== 0 || fwrite($file, $data) !== strlen($data)) return false;
+            }
+        } finally {
+            fclose($file);
+        }
+    }
+
+    public function askLogKeep(string $kind)
+    {
+        $r = $this->send(
+            $this->input['chat'],
+            "@{$this->input['username']} " . ($kind === 'days'
+                ? $this->t('сколько дней хранить строки журналов? 0 — не ограничивать', 'how many days of log lines to keep? 0 means no limit')
+                : $this->t('предел размера одного журнала в МиБ? 0 — не ограничивать', 'size limit of one log in MiB? 0 means no limit')),
+            $this->input['message_id'],
+            reply: $kind === 'days' ? $this->t('например: 30', 'for example: 30') : $this->t('например: 50', 'for example: 50'),
+        );
+        $this->stashReply($r, [
+            'start_message'  => $this->input['message_id'],
+            'start_callback' => $this->input['callback_id'],
+            'callback'       => 'setLogKeep',
+            'args'           => [$kind],
+        ]);
+    }
+
+    public function setLogKeep($text, $kind)
+    {
+        $max = self::LOG_KEEP_MAX[$kind] ?? 0;
+        $value = filter_var(trim((string) $text), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => $max]]);
+        if (!$max || $value === false) {
+            $this->send($this->input['from'], $this->t("Нужно целое число от 0 до $max", "Enter a whole number from 0 to $max"));
+            return $this->logs();
+        }
+        $this->pacConfUpdate(function (&$c) use ($kind, $value) {
+            if ($value) $c["log$kind"] = $value;
+            else unset($c["log$kind"]);
+        });
+        $this->logs();
     }
 
     public function clearLog($name)

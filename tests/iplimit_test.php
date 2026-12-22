@@ -133,6 +133,38 @@ try {
     file_put_contents($b->xrayLog, str_replace('100.1', '100.4', $line . $line));
     $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
     ipCheck(isset($b->pool['alice']['ips']['198.51.100.4']), 'обнуление и запись до прежнего размера');
+
+    // Обрезка начала журнала: прочитанные строки не читаются заново, иначе
+    // старые адреса получили бы текущее время и дали ложное «limit ip».
+    $trim = new ReflectionMethod(Bot::class, 'trimLog');
+    $row = static fn(int $n, string $ip) => gmdate('Y/m/d H:i:s', 1790000000 + $n) . sprintf(".%06d from %s:%d accepted tcp:example.com:443 [vless_tls >> direct] email: alice\n", $n, $ip, 30000 + $n);
+    $body = '';
+    for ($n = 0; $n < 20000; $n++) $body .= $row($n, '198.51.100.' . ($n % 2 ? 1 : 2));
+    foreach (['предел размера' => fn() => $trim->invoke(null, $b->xrayLog, 0, 1048576), 'очистка по адресу' => function () use ($b) {
+        file_put_contents($b->xrayLog, preg_replace('~^.*198\.51\.100\.2:.*\n~m', '', file_get_contents($b->xrayLog), 15000));
+    }] as $label => $cut) {
+        file_put_contents($b->xrayLog, $body);
+        fseek($r, 0, SEEK_END);
+        $anchor = (new ReflectionMethod(Bot::class, 'ipLimitLogAnchor'))->invoke(null, $r);
+        $b->pool = []; $b->alerts = [];
+        $cut();
+        file_put_contents($b->xrayLog, $row(20001, '198.51.100.9') . $row(20002, '198.51.100.9'), FILE_APPEND);
+        $read->invokeArgs($b, [&$r, ['ip_limit' => 300, 'ip_count' => 1], &$anchor]);
+        ipCheck(array_keys($b->pool['alice']['ips'] ?? []) === ['198.51.100.9'] && !$b->alerts, "$label: прочитаны только новые строки, ложного уведомления нет");
+        file_put_contents($b->xrayLog, $row(20003, '198.51.100.8'), FILE_APPEND);
+        $read->invokeArgs($b, [&$r, ['ip_limit' => 300, 'ip_count' => 1], &$anchor]);
+        ipCheck(count($b->alerts) === 1, "$label: настоящее превышение после обрезки замечено");
+    }
+    // Во время переноса строк чтение откладывается до следующего прохода.
+    $lock = fopen($b->xrayLog, 'r+');
+    flock($lock, LOCK_EX);
+    $b->pool = [];
+    file_put_contents($b->xrayLog, $row(20004, '198.51.100.7'), FILE_APPEND);
+    $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
+    ipCheck($b->pool === [], 'занятый журнал не читается');
+    fclose($lock);
+    $read->invokeArgs($b, [&$r, $pac2, &$anchor]);
+    ipCheck(array_keys($b->pool['alice']['ips']) === ['198.51.100.7'], 'после снятия блокировки строка прочитана');
 } finally {
     if (isset($r) && is_resource($r)) fclose($r);
     if (is_file($next)) unlink($next);
