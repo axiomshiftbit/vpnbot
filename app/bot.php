@@ -42269,10 +42269,10 @@ DNS-over-HTTPS with IP:
             return false;
         }
         $log = $this->getInstanceWG() === 'wg1' ? '/logs/wireguard1' : '/logs/wireguard';
-        $this->ssh("mkdir -p /logs; {$this->getWGType((int) $switch)}-quick down wg0 >>$log 2>&1", $this->getInstanceWG());
+        $this->ssh("mkdir -p /logs; {$this->getWGType((int) $switch)}-quick down wg0 >>$log 2>&1; exit \$?", $this->getInstanceWG());
         if ($switch && $this->wireguardTargetMode !== null) {
             // A retry may follow a successful up whose reply or local client commit was lost.
-            $this->ssh("{$this->getWGType()}-quick down wg0 >>$log 2>&1", $this->getInstanceWG());
+            $this->ssh("{$this->getWGType()}-quick down wg0 >>$log 2>&1; exit \$?", $this->getInstanceWG());
         }
         $up = $this->ssh("{$this->getWGType()}-quick up wg0 >>$log 2>&1 && printf VPNBOT_WG_READY", $this->getInstanceWG());
         return !$this->sshFailed && trim($up) === 'VPNBOT_WG_READY';
@@ -42361,6 +42361,9 @@ DNS-over-HTTPS with IP:
         finally { $this->sshInputData = null; }
     }
 
+    // Последняя команда заменяет собой оболочку контейнера. Если весь её вывод
+    // ушёл в файл, канал закрывается сразу: ssh() вернулся бы до её конца и с
+    // кодом 0. Такие команды завершаем «; exit $?» (tests/ssh_completion_test.php).
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null')
     {
         $data = "";
@@ -44200,7 +44203,7 @@ DNS-over-HTTPS with IP:
         $this->ssh(
             "rm -f /etc/openvpn/pki/reqs/$u.req /etc/openvpn/pki/private/$u.key /etc/openvpn/pki/issued/$u.crt && " .
             "EASYRSA_PKI=/etc/openvpn/pki EASYRSA_BATCH=1 EASYRSA_CERT_EXPIRE=3650 /usr/share/easy-rsa/easyrsa build-client-full $u nopass " .
-            ">>/logs/openvpn.log 2>&1",
+            ">>/logs/openvpn.log 2>&1; exit \$?",
             'ovpn'
         );
         clearstatcache();

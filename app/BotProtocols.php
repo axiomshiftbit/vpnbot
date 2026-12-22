@@ -1101,7 +1101,7 @@ trait BotProtocols
                 if (!flock($lock, LOCK_EX)) return false;
                 if (file_get_contents($path) === $after) $write($before);
                 flock($lock, LOCK_UN);
-                $this->ssh('nginx -t >/dev/null 2>&1 && nginx -s reload >/dev/null 2>&1', $service);
+                $this->ssh('nginx -t >/dev/null 2>&1 && nginx -s reload >/dev/null 2>&1; exit $?', $service);
                 return false;
             }
             return false;
