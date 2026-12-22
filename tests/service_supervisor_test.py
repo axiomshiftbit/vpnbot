@@ -16,6 +16,29 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class PauseTest(unittest.TestCase):
+    """Ожидание в циклах присмотра: около секунды и без сдвига из-за гибели процесса."""
+
+    def test_child_death_does_not_restart_the_wait(self):
+        for name in ('service_supervisor.sh', 'start_telemt.sh'):
+            text = (ROOT / 'scripts' / name).read_text()
+            body = text[text.index('\npause() {'):]
+            body = body[:body.index('\n}\n') + 3]
+            with self.subTest(script=name), tempfile.TemporaryDirectory() as directory:
+                script = (f'mkfifo "$1/idle"; exec 7<>"$1/idle"\n{body}\nsleep .8 7>&- &\n'
+                          'sleep() { echo fallback; command sleep "$1"; }\npause\n')
+                started = time.monotonic()
+                result = subprocess.run(['sh', '-c', script, 'pause', directory], check=True, timeout=10,
+                                        capture_output=True, text=True)
+                elapsed = time.monotonic() - started
+                # Запасной sleep — только в оболочке без read -t (код 2); в ash код 1.
+                supported = subprocess.run(['sh', '-c', 'read -t 1 _ </dev/null'], capture_output=True).returncode == 1
+                self.assertEqual(result.stdout, '' if supported else 'fallback\n')
+                # Прежний read -t 1 в ash после гибели процесса ждал 1,8 с.
+                self.assertGreater(elapsed, .9)
+                self.assertLess(elapsed, 1.6)
+
+
 class ServicePortPolicyTest(unittest.TestCase):
     def ports(self, name, content):
         with tempfile.TemporaryDirectory() as directory:

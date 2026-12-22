@@ -38,7 +38,7 @@ select_service() {
     NAME=$1
     case "$NAME" in adguard|ssserver|sslocal|ck-server|simple-tls|naive|trusttunnel|dnstt) ;; *) return 1;; esac
     DIR=$BASE/$NAME
-    [ ! -L "$DIR" ] && mkdir -p "$DIR" && chmod 700 "$DIR"
+    [ ! -L "$DIR" ] && { [ -d "$DIR" ] || { mkdir -p "$DIR" && chmod 700 "$DIR"; }; }
 }
 
 lock_service() {
@@ -192,7 +192,7 @@ start_daemon() {
     sh "$HELPER" enabled "$NAME" || return 1
     rm -f "$DIR/ports" "$DIR/plugin-executable"
     # Закрываем lock/guardian descriptors до exec: демон не удерживает locks.
-    nohup setsid sh "$HELPER" run "$NAME" 9>&- 8>&- </dev/null >>"$DIR/launcher.log" 2>&1 &
+    nohup setsid sh "$HELPER" run "$NAME" 9>&- 8>&- 7>&- </dev/null >>"$DIR/launcher.log" 2>&1 &
     PID=$!
     START=$(identity "$PID") || return 1
     printf '%s %s\n' "$PID" "$START" > "$DIR/pid" || return 1
@@ -204,6 +204,18 @@ start_daemon() {
     done
     stop_daemon || true
     return 1
+}
+
+# Секунда ожидания без запуска sleep: встроенный read ждёт на канале, куда
+# никто не пишет, и по тайм-ауту возвращает код больше 128. Любой другой код
+# (оболочка без read -t, ошибка канала) — обычный sleep. Ждём долями: гибель
+# дочернего процесса запускает отсчёт read в ash заново, и целая секунда каждый
+# раз откладывала бы перезапуск упавшей службы.
+pause() {
+    for quarter in 1 2 3 4; do
+        read -t 0.25 _ 2>/dev/null <&7
+        [ $? -gt 128 ] || { sleep 1; return; }
+    done
 }
 
 guardian_alive() {
@@ -219,6 +231,7 @@ if [ "$ACTION" = supervise ]; then
     esac
     exec 8>"$BASE/guardian.lock" || fail
     flock -n 8 || fail
+    rm -f "$BASE/idle" && mkfifo "$BASE/idle" && exec 7<>"$BASE/idle" || fail
     printf '%s %s\n' "$$" "$(identity "$$")" > "$BASE/guardian"
     printf '%s\n' "$members" > "$BASE/members"
     for member in $members; do
@@ -269,7 +282,7 @@ if [ "$ACTION" = supervise ]; then
                 flock -u 9
             fi
         done
-        sleep 1
+        pause
     done
 fi
 

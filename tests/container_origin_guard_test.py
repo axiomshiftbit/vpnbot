@@ -224,12 +224,12 @@ class OriginTest(unittest.TestCase):
 
 
 class WatchLoopTest(unittest.TestCase):
-    """watch() на поддельных часах: когда идёт полная сверка, а когда — одна nft."""
+    """watch() на поддельных часах: когда полная сверка, когда nft, когда ни того ни другого."""
 
     class Stop(BaseException):
         pass
 
-    def run_watch(self, script, applied=lambda: True, sync_result=lambda n: False, until=200):
+    def run_watch(self, script, applied=lambda: True, sync_result=lambda n: False, until=200, kernel=True):
         clock=[1000.0]; log=[]; procs=[]
         test=self
         class Proc:
@@ -248,11 +248,13 @@ class WatchLoopTest(unittest.TestCase):
                         script.remove((at,kind));clock[0]=max(clock[0],at)
                         if kind=='event':return [1]
                         if kind=='die':procs[-1].dead=True;return []
-                        if kind=='drop':state['applied']=False;continue
+                        if kind=='drop':state['applied']=False;state['generation']+=1;continue
+                        if kind=='foreign':state['generation']+=1;continue
+                        if kind=='silent-drop':state['applied']=False;continue
                 clock[0]+=timeout
                 if clock[0]-1000>until:raise test.Stop
                 return []
-        state={'applied':True}
+        state={'applied':True,'generation':1}
         def fake_applied(*a):
             log.append(('check',clock[0]-1000));return state['applied'] and applied()
         def fake_sync(cfg,report=None):
@@ -265,14 +267,30 @@ class WatchLoopTest(unittest.TestCase):
                 patch.object(origin.time,'monotonic',lambda:clock[0]),patch.object(origin.time,'sleep',lambda s:clock.__setitem__(0,clock[0]+s)),\
                 patch.object(origin.os,'read',lambda fd,n:b'container start\n'),patch.object(origin.os,'set_blocking',lambda *a:None),\
                 patch.object(origin,'load',return_value={}),patch.object(origin,'sync',fake_sync),\
-                patch.object(origin,'applied',fake_applied),patch.object(origin.hashlib,'sha256',lambda b:origin.hashlib.md5(b)),\
+                patch.object(origin,'applied',fake_applied),patch.object(origin,'fingerprint',lambda:(state['generation'],) if kernel else None),patch.object(origin.hashlib,'sha256',lambda b:origin.hashlib.md5(b)),\
                 patch.object(origin,'RUNTIME',Path(os.devnull).parent),patch('builtins.print'):
             with patch.object(Path,'read_bytes',lambda self:b''),self.assertRaises(self.Stop):
                 origin.watch()
         return [round(t,2) for k,t in log if k=='sync'],[t for k,t in log if k=='check'],len(procs)
 
-    def test_idle_full_sync_every_minute_cheap_check_every_two_seconds(self):
+    def test_idle_tables_are_compared_every_ten_seconds(self):
         syncs,checks,_=self.run_watch([],until=125)
+        self.assertEqual([0,60,120],[int(x) for x in syncs])
+        ticks=sorted(checks+syncs)
+        self.assertTrue(all(b-a<=origin.VERIFY+0.01 for a,b in zip(ticks,ticks[1:])))
+        self.assertLessEqual(len(checks),14)
+
+    def test_foreign_nft_change_is_checked_once(self):
+        syncs,checks,_=self.run_watch([(1005.0,'foreign')],until=11)
+        self.assertEqual(1,len(syncs))
+        self.assertEqual(2,len(checks));self.assertLessEqual(checks[1]-5,origin.RETRY+0.01)
+
+    def test_unreported_change_is_restored_within_verify(self):
+        syncs,_,_=self.run_watch([(1007.0,'silent-drop')],until=30)
+        self.assertEqual(2,len(syncs));self.assertLessEqual(syncs[1]-7,origin.VERIFY+0.01)
+
+    def test_without_kernel_answer_tables_are_compared_every_two_seconds(self):
+        syncs,checks,_=self.run_watch([],until=125,kernel=False)
         self.assertEqual([0,60,120],[int(x) for x in syncs])
         self.assertGreaterEqual(len(checks),55)
         ticks=sorted(checks+syncs)  # В момент полной сверки отдельная проверка не нужна.
@@ -298,6 +316,38 @@ class WatchLoopTest(unittest.TestCase):
     def test_restarted_event_stream_forces_full_sync(self):
         syncs,_,procs=self.run_watch([(1015.0,'die')],until=30)
         self.assertEqual(2,procs);self.assertEqual(2,len(syncs));self.assertLessEqual(syncs[1]-15,origin.RETRY+0.01)
+
+
+class FingerprintTest(unittest.TestCase):
+    def answer(self, data, sender=(0,0)):
+        class Socket:
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def settimeout(self,t):pass
+            def sendto(self,*a):pass
+            def recvfrom(self,n):return data,sender
+        with patch.object(origin.socket,'socket',lambda *a:Socket()):
+            return origin.generation()
+
+    def test_only_a_kernel_newgen_answer_is_trusted(self):
+        import struct
+        good=struct.pack('=IHHII',28,10<<8|15,0,1,7)+b'\0'*4+struct.pack('=HH',8,1)+struct.pack('>I',42)
+        self.assertEqual(42,self.answer(good))
+        self.assertIsNone(self.answer(good,(77,0)))
+        error=struct.pack('=IHHII',36,2,0,1,7)+b'\0'*20
+        for bad in (b'',good[:20],good[:-1],error,good[:20]+struct.pack('=HH',8,2)+good[24:],good[:8]+struct.pack('=I',9)+good[12:]):
+            self.assertIsNone(self.answer(bad))
+
+    def test_changed_or_missing_files_are_never_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run,base=Path(tmp),Path(tmp)/'base.nft'
+            with patch.object(origin,'RUNTIME',run),patch.object(origin,'BASE',base),patch.object(origin,'generation',lambda:5):
+                self.assertIsNone(origin.fingerprint())
+                for path in (run/'active.nft',run/'active.json',base):path.write_text('x')
+                first=origin.fingerprint();self.assertEqual(first,origin.fingerprint())
+                for path in (run/'active.nft',run/'active.json',base):
+                    before=origin.fingerprint();path.write_text('y');self.assertNotEqual(before,origin.fingerprint())
+                with patch.object(origin,'generation',lambda:None):self.assertIsNone(origin.fingerprint())
 
 
 if __name__ == '__main__':

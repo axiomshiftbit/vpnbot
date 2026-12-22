@@ -16,7 +16,9 @@ from pathlib import Path
 import re
 import selectors
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -41,10 +43,14 @@ SERVICES = frozenset(('php service dockerproxy ng up xr wg wg1 ad wp proxy ss np
 # Полная сверка с Docker запускает десятки процессов docker/nsenter/ip. Раньше
 # она шла каждые 2 с и на каждое событие Docker, включая exec_* от healthcheck,
 # и занимала ~20 % ядра. Теперь: по событиям, меняющим endpoint, и раз в
-# FULL_SYNC как страховка от потерянного события. Между ними раз в RETRY —
-# одна команда nft, сверяющая свою таблицу (снята/заменена — сразу полная
-# сверка). Неподтверждённый работающий endpoint повторяется через RETRY.
+# FULL_SYNC как страховка от потерянного события. Между ними раз в RETRY
+# спрашиваем у ядра номер поколения правил (generation): он меняется при любой
+# правке nft. Номер и свои файлы прежние — таблицы те же, процессов не нужно.
+# Иначе, а также раз в VERIFY — сверка своих таблиц командами nft (снята или
+# заменена — сразу полная сверка). Неподтверждённый работающий endpoint
+# повторяется через RETRY. Ядро не ответило — сверка таблиц каждые RETRY.
 FULL_SYNC = 60
+VERIFY = 10
 RETRY = 2
 EVENTS = [*DOCKER, 'events', '--format', '{{.Type}} {{.Action}}',
           '--filter', 'type=container', '--filter', 'type=network',
@@ -467,6 +473,36 @@ def applied(transaction, bridges, prefixes):
         return False
 
 
+def generation():
+    """Номер поколения nft этого netns (NFT_MSG_GETGEN, только чтение) или None."""
+    try:
+        # 12 — NETLINK_NETFILTER.
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as s:
+            s.settimeout(0.2)
+            s.sendto(struct.pack('=IHHIIBBH', 20, 10 << 8 | 16, 1, 1, 0, 0, 0, 0), (0, 0))
+            data, sender = s.recvfrom(4096)
+        length, kind, _, sequence, _ = struct.unpack_from('=IHHII', data)
+        # Ответ NEWGEN: заголовки (20 байт) и первым атрибутом NFTA_GEN_ID.
+        if sender[0] != 0 or kind != 10 << 8 | 15 or sequence != 1 or length != len(data) \
+                or struct.unpack_from('=HH', data, 20) != (8, 1):
+            return None
+        return struct.unpack_from('>I', data, 24)[0]
+    except (OSError, struct.error):
+        return None
+
+
+def fingerprint():
+    """Поколение правил и свои файлы; None — подтвердить без nft нельзя."""
+    number = generation()
+    if number is None:
+        return None
+    try:
+        files = [os.stat(p, follow_symlinks=False) for p in (RUNTIME / 'active.nft', RUNTIME / 'active.json', BASE)]
+    except OSError:
+        return None
+    return number, *((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in files)
+
+
 def sync(cfg, locked=False, report=None):
     pending = []
     bridges, endpoints = inventory(cfg, pending)
@@ -518,6 +554,7 @@ def watch():
     events = None
     last_error, last_digest = '', ''
     due, check = 0.0, None  # срок полной сверки; что сверять с nft между ними
+    confirmed, verify = None, 0.0  # что подтвердила последняя сверка таблиц и её срок
     try:
         while True:
             if events is None or events.poll() is not None:
@@ -535,8 +572,16 @@ def watch():
                 time.sleep(0.05)
                 due = 0.0
             try:
-                if check is not None and time.monotonic() < due and applied(*check):
-                    continue
+                if check is not None and time.monotonic() < due:
+                    # Отпечаток берём ДО сверки: правка во время неё изменит
+                    # поколение, и следующий проход сверит таблицы заново.
+                    current = fingerprint()
+                    if current is not None and current == confirmed and time.monotonic() < verify:
+                        continue
+                    if applied(*check):
+                        confirmed, verify = current, time.monotonic() + VERIFY
+                        continue
+                confirmed = None
                 cfg = load()
                 report = {}
                 count = sync(cfg, report=report)

@@ -30,7 +30,7 @@ state_watch=
 watch_state() {
     if command -v python3 >/dev/null && [ -f /telemt_state.py ]; then
         if [ -z "$state_watch" ] || ! kill -0 "$state_watch" 2>/dev/null; then
-            python3 /telemt_state.py watch >/dev/null 2>>/logs/telemt &
+            python3 /telemt_state.py watch >/dev/null 2>>/logs/telemt 7>&- &
             state_watch=$!
         fi
     fi
@@ -58,18 +58,20 @@ shutdown() {
 }
 trap shutdown TERM INT
 
-core_running() {
+core_present() {
     # В отдельном PID namespace достаточно проверить имена процессов.
-    # Если процесс только появился, перепроверяем перед повторным запуском.
     for entry in /proc/[0-9]*/comm; do
         if IFS= read -r name 2>/dev/null < "$entry" && [ "$name" = telemt ]; then
             return 0
         fi
     done
-    pgrep -x telemt >/dev/null
+    return 1
 }
 
-core_requested() {
+# Если процесс только появился, перепроверяем перед повторным запуском.
+core_running() { core_present || pgrep -x telemt >/dev/null; }
+
+core_enabled() {
     [ -s /telemt/telemt.toml ] || return 1
     # Старые установки без флага включены. Как у $(cat ...), допускаются
     # завершающие переводы строки, но не вторая команда или пустой флаг.
@@ -82,17 +84,39 @@ core_requested() {
             done
         } < /telemt/service-enabled || return 1
     fi
+}
+
+core_requested() {
+    core_enabled || return 1
     # Для решения о запуске достаточно первого пользователя.
     awk '/^\[/ { users = ($0 == "[access.users]"); next }
          users && /^[^#[:space:]][^=]*=/ { found = 1; exit }
          END { exit !found }' /telemt/telemt.toml
 }
 
+# Секунда ожидания без запуска sleep: см. pause() в service_supervisor.sh.
+idle=$(mktemp -u) && mkfifo "$idle" && exec 7<>"$idle"
+rm -f "$idle"
+pause() {
+    for quarter in 1 2 3 4; do
+        read -t 0.25 _ 2>/dev/null <&7
+        [ $? -gt 128 ] || { sleep 1; return; }
+    done
+}
+
 # Общая с restartTelemt блокировка исключает запуск старого TOML во время
 # ротации доступа или пересоздания контейнера. Дочернее ядро не наследует lock.
 # Отсутствующий service-enabled совместим с установками до выключателя.
+# Каждую секунду смотрим на выключатель и процесс без запуска программ. Полная
+# проверка под блокировкой (со списком пользователей) — сразу, если они не
+# совпали, и раз в 5 с.
+tick=0
 while :; do
     watch_state
+    tick=$((tick + 1))
+    if [ $((tick % 5)) -ne 0 ]; then
+        if core_enabled; then core_present; else ! core_present; fi && { pause; continue; }
+    fi
     (
         flock -x 9 || exit 1
         if core_requested; then
@@ -110,12 +134,11 @@ while :; do
                     exit 1
                 fi
                 # Как Bot::TELEMT_RUN: без ссылок новых пользователей в журнале.
-                RUST_LOG=info,telemt::links=off telemt run --data-path /telemt/data /telemt/telemt.toml </dev/null >>/logs/telemt 2>&1 9>&- &
+                RUST_LOG=info,telemt::links=off telemt run --data-path /telemt/data /telemt/telemt.toml </dev/null >>/logs/telemt 2>&1 9>&- 7>&- &
             fi
         else
             if core_running; then stop_core; fi
         fi
     ) 9>/logs/.lock.telemt
-    sleep 1 &
-    wait "$!"
+    pause
 done
