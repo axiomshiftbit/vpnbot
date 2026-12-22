@@ -15,9 +15,9 @@ RUN sh /build-tools/build-xray.sh XTLS/Xray-core "$XRAY_VERSION" /out/xray \
         './testing/release/... ./transport/internet/reality/... ./infra/conf/... ./common/mux/... ./transport/internet/splithttp/... ./common/singmux/... ./proxy/vless/...'
 
 # Библиотека помощника выхода ноды закреплена отдельно от серверного образа
-# wireguard. С v3.1.20261116 на раннерах GitHub дважды не поднялся туннель
-# ограниченного помощника: при повторе смотреть DIAGNOSTIC carrier helper в
-# managed-node-awg-native.py.
+# wireguard. Редкий отказ его туннеля давала не она: Landlock запрещал читать
+# net.core.somaxconn, и при полной очереди аудита ядро задерживало открытие
+# порта. Разрешение и тест — в wireproxy-node.patch.
 FROM golang:${PROTOCOL_GO_VERSION}-alpine AS amnezia
 RUN apk add --no-cache ca-certificates curl git
 COPY dockerfile/go-*.sh dockerfile/download-file.sh dockerfile/go-sources.sha256 dockerfile/wireproxy-node.patch /build-tools/
