@@ -248,6 +248,21 @@
       },
       {
         "addruleset": true,
+        "createruleset": [
+          {
+            "name": "block",
+            "interval": "30s",
+            "rules": [
+              {
+                "domain_suffix": "~block~"
+              }
+            ]
+          }
+        ],
+        "action": "reject"
+      },
+      {
+        "addruleset": true,
         "outbound": "domain_warp"
       },
       {
@@ -322,21 +337,6 @@
           }
         ],
         "outbound": "~outbound~"
-      },
-      {
-        "addruleset": true,
-        "createruleset": [
-          {
-            "name": "block",
-            "interval": "30s",
-            "rules": [
-              {
-                "domain_suffix": "~block~"
-              }
-            ]
-          }
-        ],
-        "action": "reject"
       },
       {
         "addruleset": true,

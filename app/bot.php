@@ -33162,6 +33162,9 @@ DNS-over-HTTPS with IP:
             '',
             $this->t('<b>кроме этих</b> — программы из списка идут мимо VPN. <b>только эти</b> — остальные программы идут мимо VPN, а для программ из списка действуют обычные правила подписки. Пустой список ничего не меняет.',
                 '<b>except these</b>: listed programs bypass the VPN. <b>only these</b>: all other programs bypass the VPN, and listed ones follow the usual subscription rules. An empty list changes nothing.'),
+            '',
+            $this->t('Правила <b>block</b> сильнее этих списков. Исключение — Android: если клиент не пускает приложение в VPN, правила профиля его не видят. В Karing и Clash Mi приложения выбирают в самом клиенте.',
+                '<b>block</b> rules override these lists. Android is an exception: if the client keeps an app out of the VPN, the profile rules do not see it. In Karing and Clash Mi, apps are chosen in the client itself.'),
         ];
         $data = [];
         foreach (['tunpackage' => $this->i18n('package'), 'tunprocess' => $this->i18n('process')] as $type => $label) {
@@ -36953,7 +36956,6 @@ DNS-over-HTTPS with IP:
                         $c['outbounds'][$index]['tls']['server_name'] = '~domain~';
                         break;
                 }
-                self::applyTunLists($c, 'si', $pac);
                 break;
             case 'cl':
                 $c['proxies'][$index]['server'] = '~domain~';
@@ -37075,8 +37077,6 @@ DNS-over-HTTPS with IP:
                         $c['proxies'][] = $awgproxy;
                         $c['proxy-groups'][0]['proxies'][] = 'awg';
                     }
-
-                self::applyTunLists($c, 'cl', $pac);
                 break;
         }
         // SMUX кладём ПОСЛЕ веток транспорта: Reality и trojan-grpc пересобирают
@@ -37163,7 +37163,7 @@ DNS-over-HTTPS with IP:
             case 's':
                 break;
             case 'si':
-                $c['route'] = $this->addRuleSet($c['route']);
+                $c['route'] = $this->addRuleSet($c['route'] ?? []);
                 $c['route'] = $this->createRuleSet($c['route'], $stok, $domain);
                 // Защита: убрать из dns/route правил ссылки на rule_set, которые
                 // не были определены в route.rule_set (напр. запись есть в
@@ -37181,6 +37181,7 @@ DNS-over-HTTPS with IP:
                 if (empty($c['route'])) {
                     unset($c['route']);
                 }
+                self::applyTunLists($c, 'si', $pac);
                 break;
             case 'cl':
                 $c = $this->addClashRuleSet($c);
@@ -37196,6 +37197,7 @@ DNS-over-HTTPS with IP:
                         unset($c['rules']);
                     }
                 }
+                self::applyTunLists($c, 'cl', $pac);
                 // Довесок к ~dns~: тот же DoH-эндпоинт на каждом настроенном
                 // домене. ~dns~ строится из $domain, а он приходит из
                 // ?cdn=/Host запроса — то есть покрывает ровно тот адрес, по
@@ -37692,6 +37694,7 @@ DNS-over-HTTPS with IP:
                         ];
                         switch ($target) {
                             case 'REJECT':
+                            case 'REJECT-DROP':
                                 array_unshift($c['rules'], [
                                     'RULE-SET', $name, $target
                                 ]);
@@ -37702,7 +37705,9 @@ DNS-over-HTTPS with IP:
                                 // блокировки, перед списками VPN.
                                 $position = 0;
                                 foreach ($c['rules'] as $rule) {
-                                    if (!in_array($rule['action'] ?? $rule[2] ?? '', ['REJECT', 'REJECT-DROP'], true)) break;
+                                    // Правило шаблона бывает и одной строкой: «AND,(…),REJECT».
+                                    $action = is_array($rule) ? ($rule['action'] ?? implode(',', $rule)) : (string) $rule;
+                                    if (!preg_match('~(?:^|,)\s*REJECT(?:-DROP)?\s*(?:,\s*no-resolve\s*)?$~D', $action)) break;
                                     $position++;
                                 }
                                 array_splice($c['rules'], $position, 0, [['RULE-SET', $name, $target]]);
@@ -37730,9 +37735,10 @@ DNS-over-HTTPS with IP:
         return $c;
     }
 
-    // Списки tun. Приложения Android отбирает сам TUN. Полей для процессов у TUN
-    // нет ни в mihomo, ни в sing-box: процессы задают правила маршрута, первые
-    // после перехвата DNS. В режиме «только эти» прямо идут остальные опознанные
+    // Списки tun стоят сразу после правил block (список block и внешние rule-set
+    // с действием block): блокировка сильнее. Приложения Android отбирает сам TUN.
+    // Полей для процессов у TUN нет ни в mihomo, ни в sing-box: процессы задают
+    // правила маршрута. В режиме «только эти» прямо идут остальные опознанные
     // процессы. Неопознанный процесс (телефон, роутер) подчиняется обычным
     // правилам: иначе на таких устройствах отключился бы весь VPN.
     private static function applyTunLists(array &$c, string $target, array $pac): void
@@ -37740,22 +37746,32 @@ DNS-over-HTTPS with IP:
         $names = static fn(string $key): array => array_map('strval', array_keys(array_filter(is_array($pac[$key] ?? null) ? $pac[$key] : [])));
         $packages  = $names('tunpackage');
         $processes = $names('tunprocess');
+        if (!$packages && !$processes) return;
         [$mode, $other] = empty($pac['tunpackagemode']) ? ['include', 'exclude'] : ['exclude', 'include'];
         $exclude = !empty($pac['tunprocessmode']);
         if ($target === 'cl') {
+            $direct = static fn(array $match): array => array_map(static fn($rule) => "$rule,DIRECT", $match);
+            $tun = [];
             if ($packages) {
                 // Оба списка сразу Android не принимает.
                 unset($c['tun']["$other-package"]);
                 $c['tun']["$mode-package"] = $packages;
+                // Clash Meta for Android и FlClash не берут этот список из подписки,
+                // поэтому он повторён правилами. Там имя процесса — пакет, а путь
+                // пуст; на компьютере у опознанного процесса путь есть всегда.
+                $match = array_map(static fn($name) => "PROCESS-NAME,$name", $packages);
+                $tun = $mode === 'exclude' ? $direct($match)
+                    : ['AND,((PROCESS-PATH-REGEX,^$),(PROCESS-NAME-REGEX,.),(NOT,((OR,((' . implode('),(', $match) . ')))))),DIRECT'];
             }
             if ($processes) {
-                $match = array_map(self::clashProcessRule(...), $processes);
-                // На Android с root путь процесса — общий app_process, а не приложение.
-                $rules = $exclude ? array_map(static fn($rule) => "$rule,DIRECT", $match)
-                    : ['NOT,((OR,((' . implode('),(', [...$match, 'PROCESS-PATH-REGEX,^$', 'PROCESS-PATH-REGEX,app_process[0-9]*$']) . ')))),DIRECT'];
-                $c['rules'] = array_merge($rules, $c['rules'] ?? []);
-                if (($c['find-process-mode'] ?? '') === 'off') $c['find-process-mode'] = 'strict';
+                $match = array_merge(...array_map(self::clashProcessRules(...), $processes));
+                // На Android с root путь процесса — имя пакета или общий app_process.
+                $tun = [...$tun, ...$exclude ? $direct($match)
+                    : ['NOT,((OR,((' . implode('),(', [...$match, 'PROCESS-PATH-REGEX,^[^/\\\\:]*$', 'PROCESS-PATH-REGEX,app_process[0-9]*$']) . ')))),DIRECT']];
             }
+            if (($c['find-process-mode'] ?? '') === 'off') $c['find-process-mode'] = 'strict';
+            $c['rules'] = self::tunRulesAfterBlock($c['rules'] ?? [], $tun, 0,
+                static fn($rule) => is_string($rule) && preg_match('~^RULE-SET,\s*(?:block|rs-[a-f0-9]{16}),\s*REJECT(?:-DROP)?$~D', $rule) === 1);
             return;
         }
         foreach ($c['inbounds'] ?? [] as $n => $inbound) {
@@ -37775,20 +37791,35 @@ DNS-over-HTTPS with IP:
             $action = $rule['action'] ?? '';
             if ($action === 'hijack-dns' || ($action === 'sniff' && $at === 0)) $at = $n + 1;
         }
-        array_splice($rules, $at, 0, [($exclude ? ['process_name' => $processes] : ['type' => 'logical', 'mode' => 'and', 'rules' => [
+        // Адрес и имя узнают до block: иначе не сработают его IP-записи.
+        while (in_array($rules[$at]['action'] ?? '', ['sniff', 'resolve'], true)) $at++;
+        $c['route']['rules'] = self::tunRulesAfterBlock($rules, [($exclude ? ['process_name' => $processes] : ['type' => 'logical', 'mode' => 'and', 'rules' => [
             ['process_path_regex' => ['.']],
             ['process_name' => $processes, 'invert' => true],
-        ]]) + ['outbound' => $direct]]);
-        $c['route']['rules'] = $rules;
+        ]]) + ['outbound' => $direct]], $at,
+            static fn($rule) => ($rule['action'] ?? '') === 'reject' && preg_grep('~^(?:block|(?:block|reject):.*)$~iD', (array) ($rule['rule_set'] ?? [])) !== []);
+    }
+
+    // Шаблон может держать block ниже других правил — тогда он повторяется
+    // перед списками tun, а порядок самого шаблона не меняется.
+    private static function tunRulesAfterBlock(array $rules, array $tun, int $at, callable $block): array
+    {
+        while (isset($rules[$at]) && $block($rules[$at])) $at++;
+        array_splice($rules, $at, 0, [...array_filter(array_slice($rules, $at), $block), ...$tun]);
+        return $rules;
     }
 
     // Запятая и скобки в имени («Helper (Renderer)») — разделители правил mihomo:
     // такое имя передаём регулярным выражением с кодами символов. Регистр
-    // mihomo не различает в обоих видах правил.
-    private static function clashProcessRule(string $name): string
+    // mihomo не различает в обоих видах правил. В Linux программа, обновлённая
+    // на ходу, до перезапуска видна как «имя (deleted)» — для неё второе правило.
+    private static function clashProcessRules(string $name): array
     {
-        if (!preg_match('~[(),]~', $name)) return "PROCESS-NAME,$name";
-        return 'PROCESS-NAME-REGEX,^' . preg_replace_callback('~[!-/:-@\[-`{-\~]~', static fn($m) => sprintf('\\x%02X', ord($m[0])), $name) . '$';
+        $regex = static fn(string $name): string => 'PROCESS-NAME-REGEX,^'
+            . preg_replace_callback('~[!-/:-@\[-`{-\~]~', static fn($m) => sprintf('\\x%02X', ord($m[0])), $name) . '$';
+        $rules = [preg_match('~[(),]~', $name) ? $regex($name) : "PROCESS-NAME,$name"];
+        if (!preg_match('~\.exe$~iD', $name)) $rules[] = $regex("$name (deleted)");
+        return $rules;
     }
 
     public function clashRules($c, $uid, $domain)
@@ -37809,6 +37840,9 @@ DNS-over-HTTPS with IP:
                         header('Content-Type: text/yaml');
                         switch ($v['name']) {
                             case 'process':
+                                echo yaml_emit(['payload' => array_merge(...array_map(self::clashProcessRules(...), array_map('strval', $v['list'])))]);
+                                break;
+
                             case 'package':
                                 echo yaml_emit(['payload' => array_map(fn($e) => "PROCESS-NAME,$e", $v['list'])]);
                                 break;

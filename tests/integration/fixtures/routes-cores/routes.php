@@ -141,8 +141,11 @@ $tun = function (bool $exclude) {
 $tunOff = function () { $bot = new Lab3Bot(); $c = $bot->conf; unset($c['tunprocess'], $c['tunprocessmode'], $c['tunpackage'], $c['tunpackagemode']); $bot->setPacConf($c); };
 $tunCheck = function (string $core, int $port, bool $exclude) use ($probe, $check) {
     [$listed, $other] = [$probe($port, 'example.com'), $probe($port, 'example.com', 'othercurl')];
-    $check([$listed, $other] === ($exclude ? ['DIRECT', 'PROXY'] : ['PROXY', 'DIRECT']) && $probe($port, 'plain.test') === 'DIRECT',
-        "$core: TUN process, режим " . ($exclude ? '«исключить»' : '«только эти»'), "в списке: $listed, посторонний: $other");
+    // Список block и внешний rule-set с действием block сильнее списков TUN.
+    $blocked = [];
+    foreach (['curl', 'othercurl'] as $curl) foreach (['ads.test', 'rsblock.test'] as $host) $blocked[] = $probe($port, $host, $curl);
+    $check([$listed, $other] === ($exclude ? ['DIRECT', 'PROXY'] : ['PROXY', 'DIRECT']) && $probe($port, 'plain.test') === 'DIRECT' && $blocked === array_fill(0, 4, 'BLOCK'),
+        "$core: TUN process, режим " . ($exclude ? '«исключить»' : '«только эти»') . ', block сильнее', "в списке: $listed, посторонний: $other, block: " . implode(' ', $blocked));
 };
 
 // ── sing-box ───────────────────────────────────────────────────────────────

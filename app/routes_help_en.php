@@ -364,7 +364,17 @@ The Xray server cannot see process names on the phone. Adding a package on the s
 To send Telegram through the VPN regardless of its server domains, add Telegram's actual package to package and refresh the profile of a compatible Android client. Higher-priority block rules can still block its connections.
 
 <b>How the TUN lists differ</b>
-The xray → tun lists menu decides which programs use the VPN at all: all "except these" or "only these". The rest connect directly whatever the routes rules say. Processes work on Windows, Linux and macOS, apps on Android. If the client cannot identify the process, the connection follows the usual rules.
+The xray → tun lists menu decides which programs use the VPN at all: all "except these" or "only these". The rest connect directly whatever the routes rules say, except block. Processes work on Windows, Linux and macOS, apps on Android. If the client cannot identify the process, the connection follows the usual rules.
+
+<b>How routes and the TUN lists combine</b>
+Order of checks: block → TUN lists → the other routes lists.
+• A program in process and in TUN "except these" bypasses the VPN.
+• A program in process and in TUN "only these" sends all its traffic through the VPN; other programs bypass it.
+• A program only in TUN "only these" uses the VPN for addresses from domains, subnet and WARP; the rest goes direct.
+• A program only in process sends all its traffic through the VPN; other programs follow the usual rules.
+The same applies to package and Android apps.
+
+An address from block is closed to every program. Android is an exception: if the client keeps an app out of the VPN, the profile rules do not see it.
 TEXT,
     'rule-set: format and examples' => <<<'TEXT'
 A rule-set is a ready-made set of rules the client downloads by URL. It is convenient for large lists: you do not have to maintain each entry by hand.
@@ -527,7 +537,7 @@ Two entries <code>domain:example.com</code> and <code>full:login.example.net</co
 <b>The order of actions is set by the profile</b>
 Routing rules use the first matching action. The position of an entry on the bot's page and the order it was added in do not set its priority.
 
-In the standard profiles blocking comes before routing through the VPN. On the server block rules are also checked before WARP.
+In the standard profiles blocking comes before the TUN lists and routing through the VPN. On the server block rules are also checked before WARP.
 
 <b>An overlap example</b>
 In domains: <code>domain:example.com</code>.
