@@ -22,7 +22,7 @@ class CliBot extends BackupCli
         $this->lockDir = $root . '/';
         $this->clients = "$root/clients.json"; $this->clients1 = "$root/clients1.json";
         $this->i18n = $translations; $this->language = $language; Lang::$en = $language === 'en';
-        $this->key = '1234567890:' . SECRET; $this->update = "$root/update.json"; $this->pac = "$root/pac.json";
+        $this->key = '1234567890:' . SECRET; $this->update = "$root/update.json"; $this->pac = "$root/pac.json"; $this->protocolRoot = "$root/protocols";
         $this->cliOut = fopen('php://memory', 'w+'); $this->cliErr = fopen('php://memory', 'w+');
     }
     public function request($method, $data, $json_header = 0) { throw new LogicException("CLI не обращается к Telegram: $method"); }
