@@ -20,6 +20,17 @@ final class ExitNodeLink
     private const FINGERPRINTS = ['chrome', 'firefox', 'safari', 'ios', 'android', 'edge', '360', 'qq', 'random', 'randomized'];
     private const XHTTP_MODES = ['auto', 'packet-up', 'stream-up', 'stream-one'];
 
+    /**
+     * Mihomo 1.19.31+ без этой отметки убирает X25519MLKEM768 из ClientHello
+     * REALITY, и ядро с обязательным ML-KEM показывает ему маску. В YAML отметка
+     * есть всегда; другие клиенты незнакомый параметр ссылки пропускают.
+     */
+    public static function withMihomoMlkem(string $link): string
+    {
+        return preg_match('~^vless://[^#]*[?&]security=reality(?:[&#]|$)~D', $link)
+            ? substr_replace($link, '&support-x25519mlkem768=true', strcspn($link, '#'), 0) : $link;
+    }
+
     /** Preserve packet bytes when percent encoding would exceed the import limit. */
     public static function withMasks(string $link, array $masks): string
     {
@@ -220,7 +231,7 @@ final class ExitNodeLink
             if ($pair === '') continue;
             [$key, $value] = array_pad(explode('=', $pair, 2), 2, '');
             $key = rawurldecode($key);
-            if (!preg_match('~^[A-Za-z][A-Za-z0-9_]{0,31}$~D', $key)) throw new InvalidArgumentException(Lang::t('неверный параметр ссылки', 'invalid link parameter'));
+            if (!preg_match('~^[A-Za-z][A-Za-z0-9_-]{0,31}$~D', $key)) throw new InvalidArgumentException(Lang::t('неверный параметр ссылки', 'invalid link parameter'));
             if (array_key_exists($key, $result)) throw new InvalidArgumentException(Lang::t('параметр ', 'parameter ') . $key . Lang::t(' повторяется', ' is repeated'));
             $value = rawurldecode(str_replace('+', '%20', $value));
             if (!mb_check_encoding($value, 'UTF-8') || preg_match('~[\x00-\x1f\x7f]~', $value)) throw new InvalidArgumentException(Lang::t('неверное значение ', 'invalid value ') . $key);

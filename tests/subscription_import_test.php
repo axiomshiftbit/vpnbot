@@ -35,7 +35,8 @@ if (getenv('VPNBOT_IMPORT_TEST_SERVER') === '1') {
             };
         }
         public function subRateLimit($sid, $scope = '') {}
-        public function subscriptionCompatibilityError(array $xr, array $pac, string $type): string { return ''; }
+        public function subscriptionCompatibilityError(array $xr, array $pac, string $type): string { return $type === 'si' && isset($_GET['enc']) ? 'vless encryption singbox' : ''; }
+        public function realityRequiresMlkem(): bool { return isset($_GET['mlkem']); }
         public function linkXray($i, $s = false) { return 'trojan://credential@example.test:443'; }
         public function expandClientExt(array $client): array { return []; }
         public function recordSubClient(array $client): void {}
@@ -159,6 +160,17 @@ try {
         importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === 302, "$code: browser gets an app redirect before HWID registration");
         importAssert(str_contains((string) $response, 'Location: ' . $schemes[$code] . '://'), "$code: real HTTP Location");
         importAssert(!str_contains((string) $response, 'credential'), "$code: redirect does not expose VPN credentials");
+    }
+    // Karing: переключатель ML-KEM включает только ядро, которое его требует.
+    // VLESS Encryption не закрывает импорт в Hiddify, но закрывает sing-box и Karing.
+    foreach ([['k&mlkem=1', 302, true], ['k', 302, false], ['si&mlkem=1', 302, false], ['h&mlkem=1', 302, false],
+        ['h&enc=1', 302, false], ['si&enc=1', 404, false], ['k&enc=1', 404, false]] as [$query, $status, $hint]) {
+        $ch = curl_init("http://$address/?t=s&s=subscription-token&r=$query");
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_TIMEOUT => 5]);
+        $response = (string) curl_exec($ch);
+        importAssert(curl_getinfo($ch, CURLINFO_HTTP_CODE) === $status, "$query: import availability");
+        importAssert(preg_match('~^Location: karing://\S+&support-x25519mlkem768=true\r?$~m', $response) === (int) $hint
+            && str_contains($response, 'mlkem768') === $hint, "$query: Karing ML-KEM switch");
     }
     // Follow the actual redirect and download the same profile a manual link would return.
     foreach (['', 'north'] as $via) {

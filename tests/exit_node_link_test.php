@@ -54,6 +54,16 @@ exitLinkCheck($r['outbound']['protocol'] === 'trojan' && $r['address'] === '2001
 exitLinkCheck($r['outbound']['settings']['servers'][0]['password'] === 'p@ss:word-123', 'Trojan: пароль');
 exitLinkCheck($r['outbound']['streamSettings']['grpcSettings'] === ['serviceName' => 'grpcabc', 'multiMode' => false], 'Trojan: gRPC');
 
+// Отметка ML-KEM для Mihomo: только VLESS с REALITY, перед именем; узлу выхода она не мешает.
+$reality = "vless://$uuid@fi.example.org:443?type=tcp&security=reality&sni=a.example.com&pbk=$pbk&sid=ab";
+$hinted = ExitNodeLink::withMihomoMlkem("$reality#a&security=tls");
+exitLinkCheck($hinted === "$reality&support-x25519mlkem768=true#a&security=tls", 'отметка Mihomo перед именем');
+exitLinkCheck(ExitNodeLink::withMihomoMlkem($reality) === "$reality&support-x25519mlkem768=true", 'отметка Mihomo без имени');
+exitLinkCheck(ExitNodeLink::parse($hinted)['outbound'] === ExitNodeLink::parse("$reality#a")['outbound'], 'узел выхода принимает ссылку с отметкой');
+foreach (['', "vless://$uuid@fi.example.org:443?security=tls&type=ws#security=reality", 'trojan://p@fi.example.org:443?security=reality#t'] as $other) {
+    exitLinkCheck(ExitNodeLink::withMihomoMlkem($other) === $other, 'другие ссылки без отметки Mihomo');
+}
+
 // Пробелы и перевод строки по краям — обычный след копирования.
 exitLinkCheck(ExitNodeLink::parse("  vless://$uuid@fi.example.org:443?security=tls&type=ws&path=%2F&sni=fi.example.org\n")['port'] === 443, 'края обрезаются');
 

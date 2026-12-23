@@ -28503,6 +28503,11 @@ DNS-over-HTTPS with IP:
                 if (str_starts_with($link, 'vless://')) {
                     $link = str_replace('#', '&encryption=' . rawurlencode($encryption) . '#', $link);
                 }
+                // «Профиль для узла» читает другой сервер с ботом: Mihomo там нет,
+                // а прежние версии бота параметр с дефисом не принимают.
+                if (empty($c['inbounds'][0]['settings']['clients'][$i]['exit_relay'])) {
+                    $link = ExitNodeLink::withMihomoMlkem($link);
+                }
                 // fm — FinalMask клиента по стандарту ссылок XTLS (Xray 26.3.27+):
                 // те же маски DPI, что в JSON-профиле (applyDpiFragment()).
                 // Формат freedom в ссылку не переносится: у неё нет такого поля.
@@ -31940,8 +31945,8 @@ DNS-over-HTTPS with IP:
         }
         // REALITY с обязательным ML-KEM sing-box принимает с 1.14.5 (замер
         // 2026-12-07): выдачу не закрываем, меню Xray предупреждает, что
-        // клиентам на более старом sing-box (Hiddify, Karing, NekoBox) нужен
-        // другой транспорт или ядро без требования (решение владельца).
+        // клиентам на более старом sing-box нужен другой транспорт или ядро
+        // без требования (решение владельца).
         if ($type === 'si' && $encryption !== 'none') {
             return 'vless encryption singbox';
         }
@@ -36627,10 +36632,11 @@ DNS-over-HTTPS with IP:
 
         // Формат deep-link определяется клиентом r, а не исходным t.
         $targetFormat = $ruleSetReq ? $_GET['t'] : match ($_GET['r'] ?? '') {
-            // Hiddify imports a share list but still uses a sing-box-based core.
-            'si', 'k', 'h' => 'si',
+            'si', 'k' => 'si',
             'c', 'rh', 'pb' => 'cl',
-            'sr', 'st', 'v', 'happ', 'happcrypt', 'happjson' => 's',
+            // Ядро Hiddify — форк sing-box, но VLESS Encryption из ссылок понимает
+            // (стенд 23.12.2026: 5.9.15 и 6.2.1).
+            'sr', 'st', 'v', 'h', 'happ', 'happcrypt', 'happjson' => 's',
             default => $_GET['t'],
         };
         $compatibilityError = $ruleSetReq ? '' : $this->subscriptionCompatibilityError($xr, $pac, $targetFormat);
@@ -36677,6 +36683,9 @@ DNS-over-HTTPS with IP:
                 http_response_code(503);
                 return;
             }
+            // Karing 1.2.29.3207+: включить в профиле «Support [Reality-X25519MLKEM768]».
+            // По умолчанию он выключен, и ядро с обязательным ML-KEM отвечает маской.
+            if ($_GET['r'] === 'k' && $this->realityRequiresMlkem()) $location .= '&support-x25519mlkem768=true';
             header('Location: ' . $location);
             exit;
         }

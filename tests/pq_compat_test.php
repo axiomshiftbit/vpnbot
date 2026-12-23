@@ -94,6 +94,7 @@ $bot->mlkem = true;
 $notes = $bot->fingerprintPqNotes($bot->p);
 pqAssert(count($notes) === 1 && str_contains($notes[0], 'sing-box 1.14.5+') && str_contains($notes[0], 'Mihomo 1.19.34+'), 'ML-KEM обязателен: клиенты и версии');
 pqAssert(str_contains($notes[0], 'Shadowrocket 2.2.94+') && str_contains($notes[0], 'не Chrome120'), 'ML-KEM обязателен: отпечаток Shadowrocket');
+pqAssert(str_contains($notes[0], 'Hiddify 5.9.15+') && str_contains($notes[0], 'Karing — chrome, firefox, если в профиле включён'), 'ML-KEM обязателен: Hiddify и Karing');
 $bot->mlkem = false;
 pqAssert(str_contains($bot->fingerprintPqNotes($bot->p)[0], 'не требует ML-KEM'), 'ядро без требования ML-KEM');
 pqAssert(str_contains($bot->fingerprintPqNotes($bot->p)[0], 'qq и Shadowrocket подключатся без него'), 'ядро без требования ML-KEM: Shadowrocket');

@@ -974,8 +974,8 @@ $i = [
         'ru' => 'VLESS Encryption добавляет шифрование внутри TLS/REALITY. Выберите аутентификацию X25519 или постквантовую ML-KEM-768; обмен временными ключами в обоих случаях постквантовый. Режимы: native, xorpub, random. Параметры Xray: билеты 600 с, возобновление 0-RTT, автоматический padding. После изменения настроек или ротации все клиенты должны обновить профили. Ключи REALITY независимы.',
     ],
     'vless encryption singbox' => [
-        'en' => 'VLESS Encryption needs Xray-core 25.9.5+ or Mihomo 1.19.13+. sing-box does not support it (checked 1.14.8 and 1.15.0-alpha.17). Disable Encryption to use sing-box.',
-        'ru' => 'VLESS Encryption требует Xray-core 25.9.5+ или Mihomo 1.19.13+. sing-box её не поддерживает (проверены 1.14.8 и 1.15.0-alpha.17). Для sing-box отключите Encryption.',
+        'en' => 'VLESS Encryption works in Xray-core 25.9.5+, Mihomo 1.19.13+, Hiddify 5.9.15+ and Shadowrocket 2.2.78+ (iOS). sing-box does not support it (checked 1.14.11 and 1.15.0-beta.5), and in Karing UDP does not pass. Disable Encryption to use them.',
+        'ru' => 'VLESS Encryption работает в Xray-core 25.9.5+, Mihomo 1.19.13+, Hiddify 5.9.15+ и Shadowrocket 2.2.78+ (iOS). sing-box её не поддерживает (проверены 1.14.11 и 1.15.0-beta.5), а в Karing не проходит UDP. Для них отключите Encryption.',
     ],
     'vless encryption transport' => [
         'en' => 'Select a VLESS transport (REALITY, WebSocket or XHTTP) first. Encryption does not apply to Trojan.',
@@ -1010,8 +1010,8 @@ $i = [
         'ru' => 'Требовать ML-KEM',
     ],
     'reality require mlkem hint' => [
-        'en' => 'Require ML-KEM (fork 26.10.13+): the REALITY server rejects a ClientHello without the X25519MLKEM768 key share and shows the cover site, as original Xray always does. Turned away: sing-box before 1.14.5, mihomo without support-x25519mlkem768, Xray fingerprints ios/edge/qq. Accepted: chrome, firefox, safari.',
-        'ru' => 'Требовать ML-KEM (форк 26.10.13+): сервер REALITY отклоняет ClientHello без ключа X25519MLKEM768 и показывает сайт-маску, как всегда делает оригинальный Xray. Не подключатся: sing-box до 1.14.5, mihomo без support-x25519mlkem768, отпечатки Xray ios/edge/qq. Подключатся: chrome, firefox, safari.',
+        'en' => 'Require ML-KEM (fork 26.10.13+): the REALITY server rejects a ClientHello without the X25519MLKEM768 key share and shows the cover site, as original Xray always does. Turned away: sing-box before 1.14.5, mihomo without support-x25519mlkem768, Karing without «Support [Reality-X25519MLKEM768]», Xray fingerprints ios/edge/qq. Accepted: chrome, firefox, safari.',
+        'ru' => 'Требовать ML-KEM (форк 26.10.13+): сервер REALITY отклоняет ClientHello без ключа X25519MLKEM768 и показывает сайт-маску, как всегда делает оригинальный Xray. Не подключатся: sing-box до 1.14.5, mihomo без support-x25519mlkem768, Karing без «Support [Reality-X25519MLKEM768]», отпечатки Xray ios/edge/qq. Подключатся: chrome, firefox, safari.',
     ],
     'reality mlkem origin always' => [
         'en' => 'Original Xray core: REALITY always requires X25519MLKEM768 (not configurable). The fork core lets you choose.',
@@ -1030,8 +1030,8 @@ $i = [
         'ru' => 'Форк-ядро в образе xr старше 26.10.13 (или xr недоступен) и не знает этой настройки. Сначала обновите образ xr.',
     ],
     'reality singbox mlkem' => [
-        'en' => '⚠ This REALITY core requires X25519MLKEM768: sing-box connects only from 1.14.5 (chrome, firefox, safari, random). Hiddify, Karing, NekoBox and other apps on older sing-box will get the cover site: give them Xray/mihomo, a server core without the requirement (26.7.28 or the fork without «Require ML-KEM»), or WebSocket/TLS or Trojan/gRPC.',
-        'ru' => '⚠ Это ядро REALITY требует X25519MLKEM768: sing-box подключится только с версии 1.14.5 (chrome, firefox, safari, random). Hiddify, Karing, NekoBox и другие приложения на более старом sing-box получат сайт-маску — им нужен Xray/mihomo, серверное ядро без требования (26.7.28 или форк без «Требовать ML-KEM») либо WebSocket/TLS или Trojan/gRPC.',
+        'en' => '⚠ This REALITY core requires X25519MLKEM768: sing-box connects only from 1.14.5 (chrome, firefox, safari, random), Hiddify from 5.9.15. Karing needs «Support [Reality-X25519MLKEM768]» in the profile: the import button of the bot turns it on in Karing 1.2.29.3210+, in a profile added earlier turn it on by hand. NekoBox and other apps on older sing-box will get the cover site: give them Xray/mihomo, a server core without the requirement (26.7.28 or the fork without «Require ML-KEM»), or WebSocket/TLS or Trojan/gRPC.',
+        'ru' => '⚠ Это ядро REALITY требует X25519MLKEM768: sing-box подключится только с версии 1.14.5 (chrome, firefox, safari, random), Hiddify — с 5.9.15. В Karing нужен переключатель профиля «Support [Reality-X25519MLKEM768]»: кнопка импорта бота включает его в Karing 1.2.29.3210+, в добавленном раньше профиле включите его вручную. NekoBox и другие приложения на более старом sing-box получат сайт-маску — им нужен Xray/mihomo, серверное ядро без требования (26.7.28 или форк без «Требовать ML-KEM») либо WebSocket/TLS или Trojan/gRPC.',
     ],
     'xhttp singbox warn'   => [
         'en' => '⚠️ XHTTP is an Xray transport: stock sing-box has no such transport type and will reject the config. Use v2rayNG / v2rayN / mihomo, or a sing-box build with XHTTP support.',
@@ -3067,8 +3067,8 @@ $i = [
         'ru' => 'Ядро REALITY требует X25519MLKEM768 (оригинальный Xray 26.9.8+ или форк с «Требовать ML-KEM»). Отпечатки с пометкой ⚠ не подключатся.',
     ],
     'fp pq mlkem required' => [
-        'en' => "🔐 Post-quantum key exchange (X25519MLKEM768) is mandatory on this core. Will connect:\n• Xray clients (v2rayN, v2rayNG, Happ and others on Xray-core 26.3.27+): chrome, firefox, safari;\n• Mihomo 1.19.34+ (Clash Verge Rev, FlClash and others): chrome, firefox, safari; older Mihomo: chrome only;\n• sing-box 1.14.5+: chrome, firefox, safari, random; older sing-box: none;\n• Shadowrocket 2.2.94+ (iOS): the fingerprint is chosen in the app itself. Take one marked X25519MLKEM768, such as Chrome140 or Safari26_3, not Chrome120.\nrandom in Xray and Mihomo picks a sample at start and connects only sometimes; ios, edge, qq, android and 360 will not connect.",
-        'ru' => "🔐 Постквантовый обмен ключами (X25519MLKEM768) на этом ядре обязателен. Подключатся:\n• клиенты Xray (v2rayN, v2rayNG, Happ и другие на Xray-core 26.3.27+) — chrome, firefox, safari;\n• Mihomo 1.19.34+ (Clash Verge Rev, FlClash и другие) — chrome, firefox, safari; более старые Mihomo — только chrome;\n• sing-box 1.14.5+ — chrome, firefox, safari, random; более старые sing-box — ни с одним;\n• Shadowrocket 2.2.94+ (iOS) — отпечаток выбирают в самом приложении: с пометкой X25519MLKEM768, например Chrome140 или Safari26_3, но не Chrome120.\nrandom у Xray и Mihomo выбирает образец при запуске и подключается не всегда; ios, edge, qq, android и 360 не подключатся.",
+        'en' => "🔐 Post-quantum key exchange (X25519MLKEM768) is mandatory on this core. Will connect:\n• Xray clients (v2rayN, v2rayNG, Happ and others on Xray-core 26.3.27+): chrome, firefox, safari;\n• Mihomo 1.19.34+ (Clash Verge Rev, FlClash and others): chrome, firefox, safari; older Mihomo: chrome only;\n• sing-box 1.14.5+: chrome, firefox, safari, random; older sing-box: none;\n• Hiddify 5.9.15+: chrome, firefox, safari, ios, edge, random (the app adds the missing key itself);\n• Karing: chrome, firefox, with «Support [Reality-X25519MLKEM768]» on in the profile (the bot's import button turns it on in 1.2.29.3210+);\n• Shadowrocket 2.2.94+ (iOS): the fingerprint is chosen in the app itself. Take one marked X25519MLKEM768, such as Chrome140 or Safari26_3, not Chrome120.\nrandom in Xray and Mihomo picks a sample at start and connects only sometimes; in the other clients ios, edge, qq, android and 360 will not connect.",
+        'ru' => "🔐 Постквантовый обмен ключами (X25519MLKEM768) на этом ядре обязателен. Подключатся:\n• клиенты Xray (v2rayN, v2rayNG, Happ и другие на Xray-core 26.3.27+) — chrome, firefox, safari;\n• Mihomo 1.19.34+ (Clash Verge Rev, FlClash и другие) — chrome, firefox, safari; более старые Mihomo — только chrome;\n• sing-box 1.14.5+ — chrome, firefox, safari, random; более старые sing-box — ни с одним;\n• Hiddify 5.9.15+ — chrome, firefox, safari, ios, edge, random (недостающий ключ приложение добавляет само);\n• Karing — chrome, firefox, если в профиле включён «Support [Reality-X25519MLKEM768]» (кнопка импорта бота включает его в 1.2.29.3210+);\n• Shadowrocket 2.2.94+ (iOS) — отпечаток выбирают в самом приложении: с пометкой X25519MLKEM768, например Chrome140 или Safari26_3, но не Chrome120.\nrandom у Xray и Mihomo выбирает образец при запуске и подключается не всегда; ios, edge, qq, android и 360 в остальных клиентах не подключатся.",
     ],
     'fp pq mlkem optional' => [
         'en' => '🔐 This core does not require ML-KEM: post-quantum key exchange (X25519MLKEM768) is used when the client offers it, that is chrome, firefox and safari (sing-box from 1.14.5, Mihomo older than 1.19.34 chrome only). ios, edge, qq and Shadowrocket connect without it; android and 360 do not connect.',
@@ -3079,8 +3079,8 @@ $i = [
         'ru' => '🔐 ML-DSA-65 включена: подпись проверяют только клиенты Xray (Xray-core 25.7.26+, параметр ссылки pqv); Mihomo и sing-box подключаются без её проверки. На выбор отпечатка не влияет.',
     ],
     'fp pq vless' => [
-        'en' => '🔐 VLESS Encryption is on: clients on Xray-core 25.9.5+ and Mihomo 1.19.13+; sing-box (1.14.8, 1.15.0-alpha.17) does not support it. It does not limit the fingerprint.',
-        'ru' => '🔐 VLESS Encryption включена: клиенты на Xray-core 25.9.5+ и Mihomo 1.19.13+; sing-box (1.14.8, 1.15.0-alpha.17) её не поддерживает. На выбор отпечатка не влияет.',
+        'en' => '🔐 VLESS Encryption is on: clients on Xray-core 25.9.5+ and Mihomo 1.19.13+, Hiddify 5.9.15+, Shadowrocket 2.2.78+; sing-box (1.14.11, 1.15.0-beta.5) does not support it, in Karing UDP does not pass. It does not limit the fingerprint.',
+        'ru' => '🔐 VLESS Encryption включена: клиенты на Xray-core 25.9.5+ и Mihomo 1.19.13+, Hiddify 5.9.15+, Shadowrocket 2.2.78+; sing-box (1.14.11, 1.15.0-beta.5) её не поддерживает, в Karing не проходит UDP. На выбор отпечатка не влияет.',
     ],
     'fp reality core any' => [
         'en' => 'REALITY core: accepts any fingerprint with TLS 1.3 (the fork without «Require ML-KEM»).',

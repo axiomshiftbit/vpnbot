@@ -177,6 +177,12 @@ foreach ($pairs as $auth => $settings) {
         foreach (['Websocket', 'xhttp', 'Reality'] as $transport) {
             $bot->p['transport'] = $transport;
             $bot->x['inbounds'][0]['streamSettings']['realitySettings'] = ['serverNames' => ['example.test'], 'shortIds' => ['ab']];
+            // Mihomo берёт отметку ML-KEM и из ссылки; профиль другого сервера с ботом её не содержит.
+            $hint = '&support-x25519mlkem768=true';
+            veAssert(substr_count(strstr($bot->linkXray(0), '#', true), $hint) === ($transport === 'Reality' ? 1 : 0), "$transport: отметка ML-KEM для Mihomo в ссылке");
+            $bot->x['inbounds'][0]['settings']['clients'][0]['exit_relay'] = 1;
+            veAssert(!str_contains($bot->linkXray(0), $hint), "$transport: профиль для узла без отметки Mihomo");
+            unset($bot->x['inbounds'][0]['settings']['clients'][0]['exit_relay']);
             foreach (['s', 'cl'] as $format) {
                 if ($format === 'cl' && !function_exists('yaml_emit')) { continue; }
                 $_GET = ['s' => 'test-sub', 't' => $format];
@@ -305,7 +311,7 @@ veAssert($profile['proxies'][0]['client-fingerprint'] === 'firefox', 'WebSocket 
 // Ограничение применяется и к ссылке импорта sing-box из другого формата.
 $bot->generated = $output;
 $bot->applyVlessEncryption('x25519', 'native');
-foreach (['si', 'k', 'h'] as $deepLink) {
+foreach (['si', 'k'] as $deepLink) {
     $_GET = ['s' => 'test-sub', 't' => 's', 'r' => $deepLink];
     veAssert($bot->subscription(true) === '', 'Несовместимый deep-link блокируется до редиректа');
 }
