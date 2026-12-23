@@ -9997,8 +9997,10 @@ NFT;
     private function restoreBackup($file): bool
     {
         $undoPorts = null;
-        try { return $this->applyBackup($file, $undoPorts); }
+        $resumeSync = null;
+        try { return $this->applyBackup($file, $undoPorts, $resumeSync); }
         finally {
+            if ($resumeSync) $resumeSync();
             // Сбой отката портов не подменяет итог восстановления и его
             // сообщение: о нём отдельное предупреждение.
             if ($undoPorts) {
@@ -10012,7 +10014,7 @@ NFT;
         }
     }
 
-    private function applyBackup($file, ?callable &$undoPorts): bool
+    private function applyBackup($file, ?callable &$undoPorts, ?callable &$resumeSync): bool
     {
         if (!empty($file)) {
             $raw = $this->backupReadFile($file);
@@ -10091,14 +10093,15 @@ NFT;
             $pendingPorts = $ports === null ? [] : $this->backupPendingPorts($ports);
             $modulesBefore = $this->protocolModulesSnapshot();
             if (array_key_exists('managed_protocols', $json)) {
-                try { $this->importManagedProtocols($json['managed_protocols'], false); }
+                try {
+                    $resumeSync = $this->pauseXrayProtocolSync();
+                    $this->importManagedProtocols($json['managed_protocols'], false);
+                }
                 catch (Throwable $e) { return $this->backupImportError('protocols', !empty($file), $e); }
             } else {
                 try { $this->restoreLegacyModules($json); }
                 catch (Throwable $e) { return $this->backupImportError('protocols', !empty($file), $e); }
             }
-            $notice = $this->backupArchiveNotice($json);
-            if ($notice !== '') $out[] = $notice;
             // Старый полный снимок возвращает набор по умолчанию. На установках
             // без файла переключателей обработчик модулей не запускается.
             $requested = $json['managed_protocols']['modules']
@@ -43879,6 +43882,8 @@ DNS-over-HTTPS with IP:
             return 0755;
         }
         $secret = str_starts_with($rel, 'pki/private/')
+            // Готовые профили easy-rsa содержат приватный ключ целиком.
+            || str_starts_with($rel, 'pki/inline/private/')
             // revoked/private_by_serial — те же приватные ключи, просто
             // отозванных клиентов; 0644 им ни к чему.
             || str_starts_with($rel, 'pki/revoked/private_by_serial/')

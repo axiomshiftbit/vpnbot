@@ -24,6 +24,8 @@ class RoundTripBot extends Bot {
  public string $nodeGeneration = '1234567890abcdef1234567890abcdef';
  public array $nodeProfile = [];
  public string $nodeSnapshot = '';
+ public ?RoundTripBot $cron = null;
+ public int $cronRuns = 0;
  protected function managedNodeTransport(string $id, string $action, $value = null): array {
   if ($id!=='c0ffee00') throw new RuntimeException('Unexpected fixture node');
   if (!$this->nodeOnline) { $this->offlineRequests++; throw new RuntimeException('Fixture node offline'); }
@@ -47,7 +49,8 @@ class RoundTripBot extends Bot {
  protected function syncOcUsers(?array $clients=null):array{return [];}
  public function protocolModuleEnabled(string $service):bool{return false;}
  public function ssh($cmd,$service='wg',$wait=true,$log='/dev/null'){return '';}
- public function restartNaive(){return true;}
+ // Вызывается после PAC и до Xray: здесь в работу вклинивается фоновый процесс.
+ public function restartNaive(){if($this->cron){$this->cron->syncXrayProtocolUsers();$this->cronRuns++;}return true;}
  public function pacUpdate($import=''){}
  public function stopAd(){} public function startAd(){}
  public function update($chat,$message_id,$text,$button=false,$reply=false,$mode='HTML'){}
@@ -105,6 +108,10 @@ try{
   'snapshot.json'=>$b->nodeSnapshot];
  mkdir("$root/nodes/c0ffee00",0700,true);
  foreach ($nodeFiles as $n=>$v) { file_put_contents("$root/nodes/c0ffee00/$n",$v); chmod("$root/nodes/c0ffee00/$n",0600); }
+ // Списки TUN вместе с выключенными записями, режимами и отметкой загруженного списка.
+ $tunLists=['tunpackage'=>['org.telegram.messenger'=>true,'ru.example.bank'=>true,'ru.example.off'=>false],'tunpackagemode'=>1,'tunpackageru'=>['ru.example.bank'],
+  'tunprocess'=>['Helper (Renderer)'=>true,'123'=>true,'off.exe'=>false],'tunprocessmode'=>1];
+ $pac=$tunLists+$pac;
  $b->setPacConf($pac);
  $b->ensureDefaultTemplates();
  $pac=$b->getPacConf();unset($pac['singtemplates']['15_dns_google']);
@@ -191,6 +198,12 @@ try{
   $listPath=ShadowrocketStore::path($issued,$signingKey,ShadowrocketProfile::id('local.list').'.list');
   $sr->requestCheck();
  }
+ // Пользователи протоколов, связанные с VLESS: пароль, ссылка и расход обязаны пережить перенос.
+ $linked=$b->protocolStore('shadowtls');
+ $owned=$b->getXray()['inbounds'][0]['settings']['clients'][0];$linkedSource=ManagedProtocol::xraySource($owned);
+ $linked->syncXrayUsers([$linkedSource=>['name'=>'user','enabled'=>false,'expires'=>null,'quota'=>null,'xray_credential'=>ManagedProtocol::xrayCredential($owned)]]);
+ $linkedUsers=$linked->read()['users'];$linkedId=array_key_first($linkedUsers);
+ ManagedProtocol::writeJson($linked->directory().'/runtime/usage.json',['time'=>time(),'users'=>[$linkedId=>['upload'=>4096,'download'=>8192,'reset'=>$linkedUsers[$linkedId]['reset']]]]);
  $json=$b->export();$snapshot=json_decode($json,true,512,JSON_THROW_ON_ERROR);file_put_contents($b->update,$json);
  if (isset($sr)) {
   rtCheck(count($live)===5 && $snapshot['shadowrocket']===$live && isset($snapshot['shadowrocket_draft']),'Shadowrocket сохраняет рабочие файлы и ручной черновик');
@@ -254,7 +267,17 @@ try{
  file_put_contents("$root/config/turn/target","wg\n");unlink("$root/config/call/call.json");
  rtCheck(($snapshot['ad']['dns']['port']??null)===53,'В копию попали рабочие настройки AdGuard');
  file_put_contents("$root/config/adguard/AdGuardHome.yaml","dns: {port: 5353}\n");
+ // Чистый сервер: ни протоколов, ни пользователей VLESS, а фоновая синхронизация уже работает.
+ rtRemove($linked->directory());
+ $b->cron=new RoundTripBot($root,$i);
  rtCheck($b->importFile($b->update)===true,'Полное восстановление возвращает успех');
+ rtCheck($b->cronRuns>0 && $linked->read()['users']===$linkedUsers,'Синхронизация во время восстановления не пересоздаёт связанных с VLESS пользователей');
+ rtCheck(($linked->snapshot()['usage']['users'][$linkedId]??null)===['upload'=>4096,'download'=>8192,'reset'=>$linkedUsers[$linkedId]['reset']],'Расход связанных пользователей сохранён');
+ $restoredXray=file_get_contents("$root/config/xray.json");
+ file_put_contents("$root/config/xray.json",'{"inbounds":[{"settings":{"clients":[]}}],"outbounds":[],"routing":{"rules":[]}}');
+ $b->cron->syncXrayProtocolUsers();
+ rtCheck($linked->read()['users']===[],'После восстановления синхронизация снова удаляет доступы без пользователя VLESS');
+ file_put_contents("$root/config/xray.json",$restoredXray);
  rtCheck($b->adguardConf()===$snapshot['ad'],'Восстановлены настройки AdGuard в отдельном каталоге');
  rtCheck(file_get_contents("$root/config/AdGuardHome.yaml")==="dns: {}\n",'Восстановление не перезаписало шаблон AdGuard');
  if (isset($sr)) {
@@ -271,6 +294,8 @@ try{
  rtCheck(file_get_contents("$root/config/turn/target")==="wg1\n" && (fileperms("$root/config/turn/target")&0777)===0644,'Назначение TURN восстановлено и читается контейнером (nobody)');
  rtCheck(file_get_contents("$root/config/call/call.json")===$callConf && (fileperms("$root/config/call/call.json")&0777)===0600,'Устройства call восстановлены, файл закрыт');
  rtCheck(is_file("$root/config/call/cookies-telemost.json"),'Восстановление не трогает cookies этого сервера');
+ rtCheck(array_intersect_key($b->getPacConf(),$tunLists)==$tunLists && ($b->getPacConf()['tunprocess'][123]??null)===true,'Списки TUN, режимы и выключенные записи восстановлены');
+ rtCheck($b->ovpnFileMode('pki/inline/private/user.inline')===0600 && $b->ovpnFileMode('pki/issued/user.crt')===0644,'Готовый профиль OpenVPN с приватным ключом закрыт после восстановления');
  rtCheck($b->syncedDomain===$snapshot['pac']['domain'],'Маршруты протоколов применены после восстановления домена');
  $after=json_decode($b->export(),true,512,JSON_THROW_ON_ERROR);
  foreach(['pac','telemt_quota','extra_files','wg','wg1','ssl','ss','sl','xray','ad','tt'] as $section)rtCheck($after[$section]===$snapshot[$section],"$section: данные пережили полный цикл");

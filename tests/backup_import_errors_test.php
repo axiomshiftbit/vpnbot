@@ -14,7 +14,7 @@ class BackupErrorBot extends Bot {
         $this->lockDir = $root . '/';
         $this->clients = "$root/clients.json"; $this->clients1 = "$root/clients1.json";
         $this->i18n = $translations; $this->language = 'ru'; $this->update = "$root/local.json";
-        $this->pac="$root/pac.json"; $this->file = "$root/"; $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => false, 'file_id' => 'synthetic-file'];
+        $this->pac="$root/pac.json"; $this->protocolRoot = $root; $this->file = "$root/"; $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => false, 'file_id' => 'synthetic-file'];
     }
     public function request($method, $data, $json_header = 0) { if ($method !== 'getFile') throw new LogicException('Unexpected API'); return $this->apiResult; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->messages[] = $text; }

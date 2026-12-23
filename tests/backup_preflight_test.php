@@ -133,7 +133,7 @@ try {
     foreach ([false, ['service'=>[]], ['service'=>'unknown'], ['secrets'=>[[]]], ['secrets'=>[1=>'']]] as $drive) {
         try { $b->validateBackup(['pac'=>['xdrive'=>$drive]]); $failed[]='pac.xdrive'; } catch (InvalidArgumentException) {}
     }
-    foreach (['packagelist'=>'abc', 'warplist'=>5, 'tunpackage'=>true] as $key=>$value) {
+    foreach (['packagelist'=>'abc', 'warplist'=>5, 'tunpackage'=>true, 'tunpackageru'=>'abc'] as $key=>$value) {
         try { $b->validateBackup(['pac'=>[$key=>$value]]); $failed[]="pac.$key"; } catch (InvalidArgumentException) {}
     }
     if ($failed) throw new RuntimeException('Повреждённые секции изменили настройки: '.implode(', ',$failed));

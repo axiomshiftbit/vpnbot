@@ -241,13 +241,13 @@ try {
     [$code, $out] = $runLegacy();
     check($code === 0 && !is_file("$root/protocol-services.json"), 'Старая установка без переключателей');
 
-    // Проверка и импорт старой копии явно сообщают, что контейнер не будет запущен.
+    // Старая копия с выведенным модулем принимается без упоминания о нём.
     $retired = json_encode(['managed_protocols'=>['modules'=>['snolc'=>true], 'protocols'=>[]]]);
     foreach ([['--check'], []] as $args) {
         $b = new CliBot($root, $i);
         [$code, $out] = $b->run($args, $retired);
-        check($code === 0 && substr_count($out, 'SNOLC') === 1 && $b->applied === (int)!$args,
-            'Старый флаг даёт одно предупреждение об отключённом модуле');
+        check($code === 0 && stripos($out, 'snolc') === false && $b->applied === (int)!$args,
+            'Старый флаг выведенного модуля принимается без сообщения о нём');
     }
 
     // Список разделов один для меню и CLI.

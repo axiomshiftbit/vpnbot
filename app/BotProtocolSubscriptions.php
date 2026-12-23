@@ -47,8 +47,41 @@ trait BotProtocolSubscriptions
         if (!$entered) throw new RuntimeException('Could not lock the Xray protocol snapshot');
     }
 
+    // Копия возвращает протоколы раньше пользователей VLESS, с которыми они связаны.
+    // Синхронизация между этими шагами не находит таких пользователей, удаляет их
+    // записи и затем создаёт новые: с другим паролем, другой ссылкой и без расхода.
+    // Поэтому до конца восстановления она отложена и выполняется один раз после него.
+    private function pauseXrayProtocolSync(): callable
+    {
+        $lock = $this->xrayProtocolPauseLock(LOCK_EX);
+        if (!$lock) throw new RuntimeException($this->t('Не удалось заблокировать синхронизацию протоколов', 'Could not lock the protocol sync'));
+        return function () use ($lock): void {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+            try { $this->syncXrayProtocolUsers(); }
+            catch (Throwable $e) { error_log('syncXrayProtocolUsers: failed; background retry pending'); }
+        };
+    }
+
+    /** @return resource|false false — восстановление ещё идёт */
+    private function xrayProtocolPauseLock(int $mode)
+    {
+        if (!is_dir($this->protocolRoot) && !@mkdir($this->protocolRoot, 0700, true) && !is_dir($this->protocolRoot)) {
+            throw new RuntimeException($this->t('Не удалось создать каталог протокола', 'Could not create the protocol directory'));
+        }
+        $old = umask(0077);
+        $lock = @fopen($this->protocolRoot . '/restore.lock', 'c');
+        umask($old);
+        if (!$lock) throw new RuntimeException($this->t('Не удалось открыть блокировку синхронизации протоколов', 'Could not open the protocol sync lock'));
+        if (flock($lock, $mode)) return $lock;
+        fclose($lock);
+        return false;
+    }
+
     private function syncXrayProtocolUsersWithApplyLock(): void
     {
+        $pause = $this->xrayProtocolPauseLock(LOCK_SH | LOCK_NB);
+        if (!$pause) return;
         // Serialize the snapshot AND its application across cron and UI workers.
         // Per-protocol write locks alone let an older snapshot undo a revocation.
         $old = umask(0077);
@@ -61,6 +94,8 @@ trait BotProtocolSubscriptions
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
+            flock($pause, LOCK_UN);
+            fclose($pause);
         }
     }
 

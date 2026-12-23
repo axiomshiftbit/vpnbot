@@ -73,14 +73,6 @@ trait BotBackup
         if ($modules->read() !== ProtocolModules::DEFAULTS) $modules->setMany(ProtocolModules::DEFAULTS);
     }
 
-    protected function backupArchiveNotice(array $json): string
-    {
-        $data = $json['managed_protocols'] ?? [];
-        if (empty($data['modules']['snolc']) && !isset($data['protocols']['snolc'])) return '';
-        return $this->t('SNOLC отключён. Данные модуля из копии сохраняются в архиве. Контейнер не запускается.',
-            'SNOLC is disabled. Module data in the backup is kept in the archive. The container stays off.');
-    }
-
     public function protocolModulesSnapshot(): ?array
     {
         try { return (new ProtocolModules($this->protocolModulesFile))->read(); }
@@ -541,7 +533,7 @@ trait BotBackup
         foreach ($pac['domain_aliases'] ?? [] as $domain) if (!ManagedProtocol::hostname($domain)) throw new InvalidArgumentException($this->t('Неверный домен', 'Invalid domain'));
         // Списки routes: прежние версии могли хранить пустой список как false или null —
         // это допустимое пустое значение; иное значение не списком отвергается до записи.
-        foreach (['includelist', 'blocklist', 'warplist', 'packagelist', 'processlist', 'subnetlist', 'rulessetlist', 'tunpackage', 'tunprocess'] as $key) {
+        foreach (['includelist', 'blocklist', 'warplist', 'packagelist', 'processlist', 'subnetlist', 'rulessetlist', 'tunpackage', 'tunpackageru', 'tunprocess'] as $key) {
             if (isset($pac[$key]) && $pac[$key] !== false && $pac[$key] !== '' && !is_array($pac[$key])) throw new InvalidArgumentException($this->t('Неверные настройки бота', 'Invalid bot settings'));
         }
         foreach (['wg', 'wg1'] as $key) if (isset($json[$key])) {
