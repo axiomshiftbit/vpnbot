@@ -61,7 +61,7 @@ trait BotManagedNodeSubscriptions
             if (!empty($after['pending']) || ($after['generation'] ?? '') !== $status['generation']) throw new RuntimeException('Node changed during export');
             $document = ['hwid_user' => 'node:' . $id . ':' . self::exitEntryKey($peer['id']), 'mime' => $format === 'sub' ? 'text/plain' : 'application/json', 'name' => $peer['name'],
                 'body' => $format === 'sub' ? base64_encode($profile['link'] . "\n")
-                    : json_encode($parsed['managed_outbound'] + ['tag' => $peer['name']], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)];
+                    : json_encode(XrayOutbound::client($parsed['managed_outbound']) + ['tag' => $peer['name']], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)];
         });
         return $document;
     }

@@ -14,7 +14,7 @@ foreach (['1.5','2.0','3.0','3.1'] as $version) {
     [$vless,$awg]=$panel['outbounds'];
     $check($awg['protocol']==='amneziawg' && $awg['tag']==='panel-awg','native panel AWG outbound');
     $check($vless['streamSettings']['sockopt']['dialerProxy']===$awg['tag'],'VLESS uses selected AWG carrier');
-    $check($vless['settings']['vnext'][0]['address']==='10.77.78.1' && $vless['settings']['vnext'][0]['port']===443,'carrier reaches only fixed VLESS listener');
+    $check($vless['settings']['address']==='10.77.78.1' && $vless['settings']['port']===443,'carrier reaches only fixed VLESS listener');
     $check($vless['streamSettings']['tlsSettings']['serverName']==='node.example.test','TLS name retained through the carrier');
     $check($awg['settings']['peers'][0]['allowedIPs']===['10.77.78.1/32'],'panel carrier route stays narrow');
     $check($awg['settings']['address']===['10.77.78.3/32'],'external client gets its own tunnel address');

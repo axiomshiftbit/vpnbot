@@ -123,7 +123,7 @@ try:
  # профиля бота, сервер — nginx стенда на 127.0.0.1:443, CA — сертификат
  # сервера (ядро 26.10.10+ читает SSL_CERT_FILE только с useSystemCa).
  node=next(o for o in json.loads((R/'bot/logs/audit-profiles/xray.json').read_text())['outbounds'] if o.get('protocol') in ('vless','trojan'))
- node['tag']='proxy';node['settings']['vnext' if node['protocol']=='vless' else 'servers'][0]['address']='127.0.0.1'
+ node['tag']='proxy';node['settings']['address']='127.0.0.1'
  if isinstance(node.get('streamSettings',{}).get('tlsSettings'),dict):node['streamSettings']['tlsSettings']['useSystemCa']=True
  (O/'client.json').write_text(json.dumps({'log':{'loglevel':'warning'},'inbounds':[{'listen':'127.0.0.1','port':SOCKS,'protocol':'socks'}],'outbounds':[node]}))
  client=subprocess.Popen(['/opt/vpnbot-hosted-ci/tests/xray','run','-c',str(O/'client.json')],stdout=(O/'client.log').open('w'),stderr=subprocess.STDOUT,

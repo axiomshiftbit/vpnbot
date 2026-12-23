@@ -68,7 +68,7 @@ class VlessEncryptionTestBot extends Bot
     {
         if (isset($this->templates[$type])) { return $this->templates[$type]; }
         return match ($type) {
-            'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['vnext' => [['port' => 443]]]]]],
+            'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['port' => 443]]]],
             'clash' => ['proxies' => [['name' => '~outbound~', 'type' => 'vless', 'port' => 443, 'tls' => true, 'udp' => true]]],
             'sing' => ['outbounds' => [['tag' => '~outbound~', 'type' => 'vless', 'server' => '~domain~', 'server_port' => 443,
                 'tls' => ['enabled' => true, 'utls' => ['enabled' => true, 'fingerprint' => 'chrome'], 'reality' => ['enabled' => true]],
@@ -188,7 +188,7 @@ foreach ($pairs as $auth => $settings) {
                 $_GET = ['s' => 'test-sub', 't' => $format];
                 $body = $bot->subscription(true);
                 $config = $format === 'cl' ? yaml_parse($body) : json_decode($body, true);
-                $value = $format === 'cl' ? $config['proxies'][0]['encryption'] : $config['outbounds'][0]['settings']['vnext'][0]['users'][0]['encryption'];
+                $value = $format === 'cl' ? $config['proxies'][0]['encryption'] : $config['outbounds'][0]['settings']['encryption'];
                 veAssert($value === $pair['encryption'], 'Подписка передаёт Encryption во всех VLESS транспортах');
                 $private = explode('.', $pair['decryption']);
                 veAssert(!str_contains($body, end($private)), 'Серверный секрет не попадает в подписку');

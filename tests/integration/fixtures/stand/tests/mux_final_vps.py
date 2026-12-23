@@ -27,7 +27,7 @@ def profile(kind, port):
     full=json.loads((RUN/f'full-{kind}.json').read_text())
     if kind=='xray':
         node=next(n for n in full['outbounds'] if n['protocol'] in ('vless','trojan')); node['tag']='proxy'
-        node['settings']['vnext' if node['protocol']=='vless' else 'servers'][0]['address']='127.0.0.1'
+        node['settings']['address']='127.0.0.1'
         # Xray 26.10.10+ без useSystemCa доверяет только встроенным корням и не читает SSL_CERT_FILE с CA стенда.
         if isinstance(node.get('streamSettings',{}).get('tlsSettings'),dict):node['streamSettings']['tlsSettings']['useSystemCa']=True
         return {'log':{'loglevel':'warning'},'inbounds':[{'listen':'127.0.0.1','port':port,'protocol':'socks','settings':{'udp':True}}],'outbounds':[node]}

@@ -4,6 +4,7 @@ require_once __DIR__ . '/ComposePorts.php';
 require_once __DIR__ . '/Lang.php';
 require_once __DIR__ . '/ClashTemplateValidator.php';
 require_once __DIR__ . '/VlessEncryption.php';
+require_once __DIR__ . '/XrayOutbound.php';
 require_once __DIR__ . '/BotProtocols.php';
 require_once __DIR__ . '/PanelPasswordVault.php';
 require_once __DIR__ . '/BotHysteria.php';
@@ -14978,15 +14979,10 @@ NFT;
         switch ($type) {
             case 's':
                 $ob = &$c['outbounds'][$index]['settings'];
-                if (isset($ob['vnext'][0])) {
-                    $ob['vnext'][0]['address'] = $addr;
-                    if (isset($ob['vnext'][0]['port'])) {
-                        $ob['vnext'][0]['port'] = $port($ob['vnext'][0]['port']);
-                    }
-                } elseif (isset($ob['servers'][0])) {
-                    $ob['servers'][0]['address'] = $addr;
-                    if (isset($ob['servers'][0]['port'])) {
-                        $ob['servers'][0]['port'] = $port($ob['servers'][0]['port']);
+                if (isset($ob['address'])) {
+                    $ob['address'] = $addr;
+                    if (isset($ob['port'])) {
+                        $ob['port'] = $port($ob['port']);
                     }
                 }
                 unset($ob);
@@ -36589,7 +36585,7 @@ DNS-over-HTTPS with IP:
         // clashRules() решают, что отдать.
         $tpl = match (true) {
             $deviceSlot === null => $this->subTemplate($template, $type, $pac),
-            $type === 'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['vnext' => [['port' => 443]]]]]],
+            $type === 'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['port' => 443]]]],
             default => ['proxies' => [['name' => '~outbound~', 'type' => 'vless', 'port' => 443, 'udp' => true, 'tls' => true]]],
         };
         $rName      = (string) ($this->subToken['r'] ?? '');
@@ -36751,23 +36747,25 @@ DNS-over-HTTPS with IP:
 
         switch ($_GET['t']) {
             case 's':
-                $c['outbounds'][$index]['settings']['vnext'][0]['address']  = '~domain~';
-                $c['outbounds'][$index]['settings']['vnext'][0]['users'][0] = [
+                // Адрес, доступ, flow и mux задаёт бот; из шаблона берём порт и
+                // прочие поля settings. Прежний вид шаблона (vnext) тоже читаем.
+                $own = $c['outbounds'][$index]['settings'] ?? [];
+                $c['outbounds'][$index]['settings'] = [
+                    'address'    => '~domain~',
+                    'port'       => $own['vnext'][0]['port'] ?? $own['port'] ?? 443,
                     'id'         => '~uid~',
                     'encryption' => $encryption,
-                ];
+                ] + array_diff_key($own, array_flip(['vnext', 'servers', 'flow', 'multiplex']));
                 switch ($pac['transport']) {
                     case 'Reality':
-                        $c['outbounds'][$index]['settings']['vnext'][0]['users'][0]["flow"] = "xtls-rprx-vision";
-                        $c['outbounds'][$index]['streamSettings']                           = [
+                        $c['outbounds'][$index]['settings']['flow'] = "xtls-rprx-vision";
+                        $c['outbounds'][$index]['streamSettings']   = [
                             "network"         => "tcp",
                             "security"        => "reality",
                             "realitySettings" => $this->realityClientSettings($fingerprint, $pac),
                         ];
-                        $c['outbounds'][$index]['mux'] = [
-                            "enabled"     => false,
-                            "concurrency" => -1
-                        ];
+                        // Без блока mux выключен везде; ядро 26.12.22+ на него предупреждает.
+                        unset($c['outbounds'][$index]['mux']);
                         break;
                     case 'xhttp':
                         $c['outbounds'][$index]['streamSettings'] = [
@@ -36803,13 +36801,9 @@ DNS-over-HTTPS with IP:
                             'tag'      => $outbound,
                             'protocol' => 'trojan',
                             'settings' => [
-                                'servers' => [
-                                    [
-                                        'address'  => '~domain~',
-                                        'port'     => 443,
-                                        'password' => '~uid~',
-                                    ]
-                                ]
+                                'address'  => '~domain~',
+                                'port'     => 443,
+                                'password' => '~uid~',
                             ],
                             'streamSettings' => [
                                 'network'      => 'grpc',
@@ -37095,6 +37089,10 @@ DNS-over-HTTPS with IP:
         // outbound/proxy целиком, и блок, положенный раньше, они бы стёрли.
         // Внутри — ранний выход, если ядро не форковое или smux выключен.
         $this->applyClientSmux($c, $index, $pac, (string) ($_GET['t'] ?? ''));
+        // Последними: собственные выходы шаблона в прежнем формате и mux главного.
+        if ($_GET['t'] === 's') {
+            $c['outbounds'] = array_map(static fn($o) => is_array($o) ? XrayOutbound::client($o) : $o, $c['outbounds']);
+        }
         if ($connectionOnly) {
             $c = self::connectionNodes($c, (string) $_GET['t'], (int) $index);
         }

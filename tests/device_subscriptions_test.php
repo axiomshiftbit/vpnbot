@@ -35,7 +35,7 @@ final class DeviceTestBot extends Bot
         $rows = $this->x['inbounds'][0]['settings']['clients'];
         $i = $slot === null ? 1 : array_search($slot, array_column($rows, 'device_slot', 'id'), true);
         $uuid = $slot === null ? $rows[$i]['id'] : $i;
-        if (($_GET['t'] ?? '') === 's') return json_encode(['outbounds'=>[['tag'=>'proxy', 'protocol'=>'vless', 'settings'=>['vnext'=>[['users'=>[['id'=>$uuid]]]]]]]]);
+        if (($_GET['t'] ?? '') === 's') return json_encode(['outbounds'=>[['tag'=>'proxy', 'protocol'=>'vless', 'settings'=>['id'=>$uuid]]]]);
         return json_encode(['proxies'=>[['type'=>'vless', 'uuid'=>$uuid, 'name'=>'test', 'server'=>'vpn.example.test', 'port'=>443]]]);
     }
     /** Captures both new messages and edits so tests can assert which Telegram method ran. */

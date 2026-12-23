@@ -324,12 +324,11 @@ trait BotXdrive
                 'tag' => 'proxy',
                 'protocol' => 'vless',
                 // Адрес сервера транспорту не нужен: соединение идёт через хранилище.
-                'settings' => ['vnext' => [['address' => '127.0.0.1', 'port' => 10444,
-                    'users' => [['id' => $client['id'], 'encryption' => $pair['encryption']]]]]],
+                'settings' => ['address' => '127.0.0.1', 'port' => 10444, 'id' => $client['id'], 'encryption' => $pair['encryption']],
                 'streamSettings' => self::xdriveStream($s),
                 // Ядро 26.10.17+ не загружает клиента XDRIVE без Mux.Cool: все
-                // соединения идут одной сессией через хранилище. Старым ядрам
-                // блок не мешает.
+                // соединения идут одной сессией через хранилище. Ядро 26.12.22+
+                // включает его само, старым ядрам блок не мешает.
                 'mux' => ['enabled' => true],
             ]],
         ];

@@ -53,22 +53,11 @@
             "tag": "~outbound~",
             "protocol": "vless",
             "settings": {
-                "vnext": [
-                    {
-                        "address": "~domain~",
-                        "port": 443,
-                        "users": [
-                            {
-                                "id": "~uid~",
-                                "alterId": 0,
-                                "email": "t@t.tt",
-                                "security": "auto",
-                                "encryption": "none",
-                                "flow": "xtls-rprx-vision"
-                            }
-                        ]
-                    }
-                ]
+                "address": "~domain~",
+                "port": 443,
+                "id": "~uid~",
+                "encryption": "none",
+                "flow": "xtls-rprx-vision"
             },
             "streamSettings": {
                 "network": "tcp",
@@ -81,10 +70,6 @@
                     "shortId": "~short_id~",
                     "spiderX": ""
                 }
-            },
-            "mux": {
-                "enabled": false,
-                "concurrency": -1
             }
         },
         {

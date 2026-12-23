@@ -79,7 +79,7 @@ $jsonDoc=$b->managedNodeSubscriptionDocument($id,$token,'json');
 $check($jsonDoc!==null && !str_contains($jsonDoc['body'],'private-counter-fixture') && !str_contains($jsonDoc['body'],'76543210'),'node subscription JSON excludes reset receipts and admin counters');
 $doc=$b->managedNodeSubscriptionDocument($id,$token,'json');
 $parsed=json_decode($doc['body'],true,flags:JSON_THROW_ON_ERROR);
-$check($parsed['settings']['vnext'][0]['users'][0]['id']===$uuid && $parsed['streamSettings']['sockopt']['tcpMptcp']===false,'JSON retains identity and MPTCP protection');
+$check($parsed['settings']['id']===$uuid && $parsed['streamSettings']['sockopt']['tcpMptcp']===false,'JSON retains identity and MPTCP protection');
 foreach (['wireguard','amnezia'] as $channel) {
     $b=new NodeSubscriptionFixture();$b->managedNodePeerExport($id,$key,'https');
     $token=$b->pacState['managed_nodes'][$id]['subscriptions'][$key]['token'];

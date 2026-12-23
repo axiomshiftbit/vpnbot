@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/ExitNodeLink.php';
 require_once __DIR__ . '/XrayNoise.php';
+require_once __DIR__ . '/XrayOutbound.php';
 
 /** A node may describe its client, never supply arbitrary local Xray config. */
 final class ManagedNodeProfile
@@ -175,7 +176,7 @@ final class ManagedNodeProfile
         if (!preg_match('~^[A-Za-z0-9_.-]{1,40}$~D',$name)) throw new InvalidArgumentException('Invalid panel tag');
         $parsed=self::parse($profile,$core);
         $outbound=$parsed['managed_outbound']; $outbound['tag']=$name;
-        if (($profile['channel']??'vless')!=='amnezia') return $outbound;
+        if (($profile['channel']??'vless')!=='amnezia') return XrayOutbound::client($outbound);
         $awg=$parsed['managed_amnezia']; $params=$awg['parameters'];
         $settings=['secretKey'=>$awg['private'],'address'=>['10.77.78.'.(($awg['slot']??0)+2).'/32'],
             'mtu'=>$awg['mtu'],'s3'=>0,'s4'=>0,'randomTrailers'=>($awg['version']??'3.1')==='3.1','disableCookies'=>false,
@@ -189,7 +190,7 @@ final class ManagedNodeProfile
         $outbound['streamSettings']['sockopt']['dialerProxy']=$tag;
         // The carrier exposes only the VLESS listener, never arbitrary LAN
         // forwarding. Route to the VLESS tag, which retains TLS/REALITY.
-        return ['outbounds'=>[$outbound,['tag'=>$tag,'protocol'=>'amneziawg','settings'=>$settings]]];
+        return ['outbounds'=>[XrayOutbound::client($outbound),['tag'=>$tag,'protocol'=>'amneziawg','settings'=>$settings]]];
     }
 
     public static function credential(array $outbound): string

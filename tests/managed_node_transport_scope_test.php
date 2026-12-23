@@ -55,7 +55,7 @@ if($outbound['settings']['servers'][0]['address']!=='127.0.0.1'||isset($outbound
 $v=['settings'=>['vnext'=>[['address'=>'a','port'=>1,'users'=>[['id'=>$uuid]]]]]];ManagedNodeProfile::setEndpoint($v,'127.0.0.1',10920);
 if($v['settings']['vnext'][0]['port']!==10920||ManagedNodeProfile::credential($v)!==$uuid)throw new RuntimeException('VLESS carrier endpoint');
 $panel=ManagedNodeProfile::panel($profile,'origin','panel');
-if($panel['protocol']!=='trojan'||$panel['tag']!=='panel')throw new RuntimeException('Trojan panel export');
+if($panel['protocol']!=='trojan'||$panel['tag']!=='panel'||$panel['settings']!==['address'=>'11.77.0.4','port'=>443,'password'=>$uuid])throw new RuntimeException('Trojan panel export');
 $checks+=3;
 // Card names the protocol actually in use.
 $b=new NodeScopeFixture();$b->set(['transport'=>'trojan-grpc','amnezia'=>['enabled'=>true,'active'=>true]]);

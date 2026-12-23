@@ -400,7 +400,7 @@ try {
             foreach (['/work/peer-link.txt', '/work/peer-outbound.json', '/work/peer-subscription.txt'] as $file) @unlink($file);
             foreach (['link', 'json', 'sub'] as $format) $bot->managedNodePeerExport('aabbccdd', $key, $format);
             $out = json_decode(file_get_contents('/work/peer-outbound.json'), true, 64, JSON_THROW_ON_ERROR);
-            verify($out['settings']['vnext'][0]['users'][0]['id'] === $peer['id'], 'exported JSON contains dedicated external identity');
+            verify($out['settings']['id'] === $peer['id'], 'exported JSON contains dedicated external identity');
             $link = html_entity_decode(strip_tags(file_get_contents('/work/peer-link.txt')), ENT_QUOTES);
             verify(base64_decode(file_get_contents('/work/peer-subscription.txt'), true) === $link."\n", 'link JSON and subscription exports agree');
             $client = ['log' => ['loglevel' => 'none'], 'inbounds' => [['listen' => '127.0.0.1', 'port' => 10873, 'protocol' => 'socks']], 'outbounds' => [$out]];

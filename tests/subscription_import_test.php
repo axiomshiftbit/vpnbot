@@ -30,7 +30,7 @@ if (getenv('VPNBOT_IMPORT_TEST_SERVER') === '1') {
             if ($template === 'mine') return parent::subTemplate($template, $type, $pac);
             return match ($type) {
                 'clash' => ['proxies' => [['name' => '~outbound~', 'type' => 'vless', 'port' => 443]]],
-                'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['vnext' => [['port' => 443]]]]]],
+                'v2ray' => ['outbounds' => [['tag' => '~outbound~', 'protocol' => 'vless', 'settings' => ['port' => 443]]]],
                 'sing' => ['outbounds' => [['tag' => '~outbound~', 'type' => 'vless', 'server_port' => 443]]],
             };
         }

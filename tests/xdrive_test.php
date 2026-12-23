@@ -318,12 +318,12 @@ $check(strpos($restart, '$this->ensureXdriveInbound($c, $pac);') !== false
 $alice = $bot->confXray['inbounds'][0]['settings']['clients'][0];
 $profile = $bot->xdriveClientConfig($alice);
 $out = $profile['outbounds'][0];
-$check($out['protocol'] === 'vless' && $out['settings']['vnext'][0]['users'] === [['id' => $alice['id'], 'encryption' => VlessEncryption::pair($bot->confPac['xdrive']['enc'])['encryption']]], 'профиль: свой идентификатор и ключ шифрования');
+$check($out['protocol'] === 'vless' && $out['settings'] === ['address' => '127.0.0.1', 'port' => 10444, 'id' => $alice['id'], 'encryption' => VlessEncryption::pair($bot->confPac['xdrive']['enc'])['encryption']], 'профиль: свой идентификатор и ключ шифрования');
 $check($out['streamSettings'] === $tag($bot->confXray)[0]['streamSettings'], 'профиль и сервер смотрят в одну папку одним способом');
 $check(array_column($profile['inbounds'], 'port') === [10808, 10809] && array_unique(array_column($profile['inbounds'], 'listen')) === ['127.0.0.1'], 'локальные SOCKS и HTTP только на своём компьютере');
 $json = json_encode($profile);
 $check(!str_contains($json, '22222222-2222') && !str_contains($json, $bot->confPac['xdrive']['enc']['decryption']), 'в профиле нет чужих идентификаторов и серверного ключа');
-$check(!isset($out['settings']['vnext'][0]['users'][0]['flow']) && !isset($out['streamSettings']['security']), 'без flow и без TLS: их у транспорта нет');
+$check(!isset($out['settings']['flow']) && !isset($out['streamSettings']['security']), 'без flow и без TLS: их у транспорта нет');
 $check($out['mux'] === ['enabled' => true], 'профиль с Mux.Cool: без него ядро 26.10.17+ клиента не загружает');
 $check($bot->xdriveClientConfig(['email' => 'no-id']) === null && $bot->xdriveClientConfig($alice, ['xdrive' => ['enabled' => 0] + $bot->confPac['xdrive']]) === null
     && $bot->xdriveClientConfig($alice, ['xdrive' => ['folder' => ''] + $bot->confPac['xdrive']]) === null, 'профиль не выдаётся без идентификатора, при выключенном или неполном XDRIVE');
@@ -419,7 +419,7 @@ array_unshift($bot->confXray['inbounds'][0]['settings']['clients'], ['id' => '44
 $bot->xdriveProfile($keyBob);
 [$file, $caption] = end($bot->files);
 $sent = json_decode($file->data, true);
-$check($file->postname === 'xdrive-bob_.._x.json' && $file->mime === 'application/json' && $sent['outbounds'][0]['settings']['vnext'][0]['users'][0]['id'] === '22222222-2222-4222-8222-222222222222'
+$check($file->postname === 'xdrive-bob_.._x.json' && $file->mime === 'application/json' && $sent['outbounds'][0]['settings']['id'] === '22222222-2222-4222-8222-222222222222'
     && !str_contains($file->data, '11111111-1111') && str_contains((string) $caption, 'Не пересылайте'), 'профиль отправляется файлом; имя файла безопасно; чужих данных нет');
 $bot->xdriveProfile('0000000000000000');
 $bot->xdriveProfile(Bot::xdriveClientKey(['id' => 'удалённый']));

@@ -182,7 +182,7 @@ try {
         $other = $bot->xdriveClientConfig($override + $users[1]);
         if (!$override) {
             $foreign = VlessEncryption::parseOutput((string) shell_exec(escapeshellarg($binary) . ' vlessenc 2>/dev/null'))['mlkem768'];
-            $other['outbounds'][0]['settings']['vnext'][0]['users'][0]['encryption'] = VlessEncryption::pair($foreign)['encryption'];
+            $other['outbounds'][0]['settings']['encryption'] = VlessEncryption::pair($foreign)['encryption'];
         }
         $port = xdPort();
         $other['inbounds'] = [['listen' => '127.0.0.1', 'port' => $port, 'protocol' => 'socks']];

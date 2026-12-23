@@ -58,7 +58,7 @@ try {
     $bot->xr['inbounds'][0]['settings']['clients'][] = $protected;
     $_GET = ['t'=>'s'];
     $deviceConfig = json_decode($bot->subscription(['approved_device'=>$protected['device_slot']]), true, flags: JSON_THROW_ON_ERROR);
-    sharedCheck(count($deviceConfig['outbounds'])===1 && $deviceConfig['outbounds'][0]['settings']['vnext'][0]['users'][0]['id']===$protected['id'],
+    sharedCheck(count($deviceConfig['outbounds'])===1 && $deviceConfig['outbounds'][0]['settings']['id']===$protected['id'],
         'Protected Happ profile renders the bound Xray client using its own outbound template');
     array_pop($bot->xr['inbounds'][0]['settings']['clients']);
     $modules = new ProtocolModules($bot->protocolModulesFile); $legacy = [];

@@ -54,7 +54,7 @@ foreach (['ru', 'en'] as $language) {
         $body = $bot->deliveries[0][1];
         if ($format === 'json') {
             $out = json_decode($body->data, true, 64, JSON_THROW_ON_ERROR);
-            $check($out['settings']['vnext'][0]['users'][0]['id'] === $uuid && $out['streamSettings']['sockopt']['tcpMptcp'] === false, 'JSON preserves identity and MPTCP guard');
+            $check($out['settings']['id'] === $uuid && $out['streamSettings']['sockopt']['tcpMptcp'] === false, 'JSON preserves identity and MPTCP guard');
         } elseif ($format === 'sub') $check(base64_decode($body->data, true) === $bot->profile['link']."\n", 'subscription contains validated peer link');
         else $check(str_contains($body, $uuid), 'link contains selected identity');
     }
