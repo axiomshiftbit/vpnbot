@@ -40386,10 +40386,12 @@ DNS-over-HTTPS with IP:
         $ports = [
             'hy'   => ['443/udp'],
             'tt'   => ['8443/tcp', '8443/udp'],
+            // UDP нужен для QUIC и DNS через Shadowsocks: ssserver слушает оба протокола.
+            'ss'   => ['8388/tcp', '8388/udp'],
             'ovpn' => array_map(static fn($proto) => "1194/$proto", $this->ovpnListenProtos()),
         ];
         foreach ($this->ports as $service => $target) {
-            $ports[$service] = [$target];
+            $ports[$service] ??= [$target];
         }
         // Port value that means "remove from override" for each service.
         // hy uses 443 (its in-container port); tt/ovpn have no port mapping in

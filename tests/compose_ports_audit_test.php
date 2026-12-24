@@ -177,6 +177,17 @@ $bot->setPort('53909', 'hy');
 $bot->interleave = null;
 $after = yaml_parse_file($f)['services'];
 $check(isset($after['turn']['ports'], $after['hy']['ports'], $after['ad']['restart']), 'simultaneous TURN and Hysteria edits both survive');
+// Shadowsocks нужен и по UDP. Порт, заданный раньше только по TCP, дополняется повторным вводом того же номера.
+$bot->ports = ['ss' => '8388', 'ad' => '853'];
+file_put_contents($f, "services:\n  ss:\n    restart: always\n    ports: ['8999:8388/tcp']\n");
+$bot->setPort('8999', 'ss');
+$bot->setPort('8853', 'ad');
+$after = yaml_parse_file($f)['services'];
+$check($after['ss'] == ['restart' => 'always', 'ports' => ['8999:8388/tcp', '8999:8388/udp']], 'Shadowsocks port is published over TCP and UDP');
+$check($after['ad']['ports'] === ['8853:853/tcp'], 'other services keep their own protocol');
+$bot->setPort('0', 'ss');
+$check(yaml_parse_file($f)['services']['ss'] == ['restart' => 'always'], 'removing the Shadowsocks port removes both protocols');
+$bot->ports = [];
 $other = "services:\n  turn:\n    ports: ['56001:56000/udp']\n";
 file_put_contents($f, "services:\n  turn:\n    restart: always\n");
 $bot->interleave = fn() => file_put_contents($f, $other);
