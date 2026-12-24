@@ -107,7 +107,10 @@ try {
     putenv('VPNBOT_TAG=sha-locked');
     $check(!$run($auto)->backups, 'pin');
     putenv('VPNBOT_TAG=dev');
-    $check(!$run($auto+['backupOk'=>false])->queued && !file_exists("$root/json.auto"), 'backup failure');
+    $bot = $run($auto+['backupOk'=>false]);
+    $check(!$bot->queued && !file_exists("$root/json.auto"), 'backup failure');
+    (new ReflectionProperty(Bot::class,'nextVersionCheck'))->setValue($bot,0); $bot->checkVersion();
+    $check($bot->backups===2 && count($bot->sent)===1 && str_contains($bot->sent[0][1],'Автообновление отложено'), 'backup failure is reported once');
     $check(!$run($auto+['disableDuringBackup'=>true])->queued && !file_exists("$root/json.auto"), 'cancelled');
     $check(!$run($auto+['queueOk'=>false])->queued && !file_exists("$root/json.auto"), 'queue failure');
     $waiting->checkVersion(); $bot = $waiting;

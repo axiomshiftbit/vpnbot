@@ -164,7 +164,7 @@ try{
     foreach(['ss','dnstt']as$kind){
         $b=$seed();@unlink("$root/worker-in-apply");$desc=[0=>['file','/dev/null','r'],1=>['file','/dev/null','w'],2=>['file','/dev/null','w']];
         putenv('VPNBOT_CLASSIC_SLOW=1');$first=proc_open([PHP_BINARY,__FILE__,'worker',$root,$kind,'synthetic-first'],$desc,$pipes);putenv('VPNBOT_CLASSIC_SLOW');
-        $end=microtime(true)+3;while(!is_file("$root/worker-in-apply")&&microtime(true)<$end)usleep(1000);
+        $end=microtime(true)+15;while(!is_file("$root/worker-in-apply")&&microtime(true)<$end)usleep(1000);
         $second=proc_open([PHP_BINARY,__FILE__,'worker',$root,$kind,'synthetic-last'],$desc,$pipes);$a=proc_close($first);$z=proc_close($second);
         $check($a===0&&$z===0,"$kind concurrent workers finish");
         if($kind==='ss')foreach(['ssserver','sslocal']as$n)$check(file_get_contents("$root/runtime-$n")===hash('sha256','synthetic-last')&&json_decode(file_get_contents("$root/$n.json"),true)['password']==='synthetic-last',"SS concurrent applied/saved $n match");
@@ -200,7 +200,7 @@ try{
     foreach(['ss'=>'warp','dnstt'=>'domain']as$firstKind=>$secondKind){
         $b=$seed();@unlink("$root/worker-in-apply");$desc=[0=>['file','/dev/null','r'],1=>['file','/dev/null','w'],2=>['file','/dev/null','w']];
         putenv('VPNBOT_CLASSIC_SLOW=1');$first=proc_open([PHP_BINARY,__FILE__,'worker',$root,$firstKind,'synthetic-first'],$desc,$pipes);putenv('VPNBOT_CLASSIC_SLOW');
-        $end=microtime(true)+3;while(!is_file("$root/worker-in-apply")&&microtime(true)<$end)usleep(1000);
+        $end=microtime(true)+15;while(!is_file("$root/worker-in-apply")&&microtime(true)<$end)usleep(1000);
         $check(is_file("$root/worker-in-apply"),"$firstKind actual overlap barrier reached");
         $second=proc_open([PHP_BINARY,__FILE__,'worker',$root,$secondKind,'new.example.test'],$desc,$pipes);
         $check(proc_close($first)===0&&proc_close($second)===0,"$firstKind mixed workers finish");

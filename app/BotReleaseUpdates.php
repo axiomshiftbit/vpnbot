@@ -5,6 +5,7 @@ trait BotReleaseUpdates
     private ?bool $updateFetchSucceeded = null;
     private int $nextVersionCheck = 0;
     private ?string $waitingForRelease = null;
+    private string $autoUpdateNotice = '';
 
     protected function updateRepository(): string { return '/'; }
 
@@ -118,7 +119,13 @@ trait BotReleaseUpdates
             $queued = false;
             try {
                 $this->input = ['chat'=>$owner, 'from'=>$owner];
-                if (!$this->pinBackup($this->update . '.auto')) return false;
+                if (!$this->pinBackup($this->update . '.auto')) {
+                    // Попытка повторяется каждые 5 минут; о причине пишем один раз на выпуск.
+                    $notice = $wanted . $this->backupRefusal;
+                    if ($this->autoUpdateNotice !== $notice && !empty($this->send($owner, $this->t('⚠️ Автообновление отложено: бэкап не создан. Бот повторяет попытку каждые 5 минут.',
+                        '⚠️ Auto-update is postponed: the backup was not created. The bot retries every 5 minutes.') . $this->backupRefusal)['ok'])) $this->autoUpdateNotice = $notice;
+                    return false;
+                }
                 if (empty($this->getPacConf()['autoupdate']) || self::releaseRange($this->updateRepository()) !== $range
                     || !$this->updateWorkerReady() || @file_get_contents("$dir/release-ready") !== $wanted) return false;
                 $queued = $this->queueUpdateCommand('auto:' . $wanted, []);
