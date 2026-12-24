@@ -11221,7 +11221,7 @@ NFT;
         }
         $data[] = [
             [
-                'text'          => 'mihomo awg3: ' . (!empty($c['mihomo_awg3']) ? 'on' : 'off'),
+                'text'          => 'mihomo awg3: ' . (($c['mihomo_awg3'] ?? 1) ? 'on' : 'off'),
                 'callback_data' => "/awg3mihomo $inst $page",
             ],
         ];
@@ -11447,7 +11447,7 @@ NFT;
     public function toggleMihomoAwg3($page = 0)
     {
         $this->pacConfUpdate(function (&$c) {
-            $c['mihomo_awg3'] = empty($c['mihomo_awg3']) ? 1 : 0;
+            $c['mihomo_awg3'] = ($c['mihomo_awg3'] ?? 1) ? 0 : 1;
         });
         $this->awg3Menu($page);
     }
@@ -37591,9 +37591,9 @@ DNS-over-HTTPS with IP:
         if ($host === '' || !preg_match('~^[0-9]{1,5}$~D', $port) || (int) $port < 1 || (int) $port > 65535) return false;
 
         return [
-            // Блок 3.0 уезжает в mihomo только при включённом тумблере
-            // mihomo_awg3: его понимают лишь свежие сборки, а нужные ИМЕНА
-            // полей у mihomo свои (см. MIHOMO_AWG3_KEYS).
+            // Блок 3.0 выдаётся, пока владелец не выключил mihomo_awg3 (Mihomo
+            // 1.19.30+): без него узел не подключится к серверу с header
+            // protection. ИМЕНА полей у mihomo свои (см. MIHOMO_AWG3_KEYS).
             // Набор прогоняем через amneziaKeysUsable() — тот же срез, что
             // уходит в wg0.conf: иначе подписка объявила бы клиенту header
             // protection, которого на сервере нет, и handshake молча не прошёл
@@ -37604,7 +37604,7 @@ DNS-over-HTTPS with IP:
                     $this->awgSupports3Cached($container),
                     $this->awgSupports31Cached($container)
                 ),
-                !empty($c['mihomo_awg3'])
+                (bool) ($c['mihomo_awg3'] ?? 1)
             ),
             // После выключения Amnezia её пресет/PSK остаётся в PAC для
             // следующего включения. Экспорт берёт ключ действующего peer.

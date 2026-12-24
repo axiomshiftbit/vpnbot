@@ -720,8 +720,8 @@ trait BotMenuHelp
                         '<b>RandomTrailers</b> добавляет случайный хвост к пакетам; клиент должен использовать то же значение. При включении бот задаёт одинаковые S1–S4, а при включённом header protection — и H1–H4 = 1–4, как советует документация AmneziaWG: иначе часть пакетов теряется. Чтение подписки само по себе сервер не меняет. <b>DisableCookies</b> отключает cookie-reply и штатную защиту WireGuard от потока поддельных запросов подключения. Эти параметры требуют AWG 3.1 на обеих сторонах.',
                         '<b>RandomTrailers</b> adds random packet trailers and requires the same client setting. Enabling it sets equal S1–S4 and, with header protection on, H1–H4 = 1–4 as the AmneziaWG documentation recommends: otherwise some packets are lost. Reading a subscription does not change the live server. <b>DisableCookies</b> disables cookie replies and WireGuard flood protection. Both require AWG 3.1 on both ends.'),
                     'mihomo awg3' => $t(
-                        'Включает блок AWG 3.0 в подписке Mihomo: <code>amnezia-wg-option</code> и <code>version: 3</code>. Нужен совместимый клиент. Старый клиент может игнорировать эти поля и не подключиться к серверу AWG 3.0.',
-                        'Includes <code>amnezia-wg-option</code> and <code>version: 3</code> in Mihomo subscriptions. Older clients may ignore these fields and fail to connect to AWG 3.0.'),
+                        'Добавляет в подписку Mihomo блок AWG 3.0: <code>amnezia-wg-option</code> и <code>version: 3</code>. Включён по умолчанию, нужен Mihomo 1.19.30 или новее. Без этого блока Mihomo не подключится к серверу с header protection.',
+                        'Adds the AWG 3.0 block to Mihomo subscriptions: <code>amnezia-wg-option</code> and <code>version: 3</code>. On by default, requires Mihomo 1.19.30 or newer. Without this block Mihomo cannot connect to a server with header protection.'),
                 ]];
             case 'relay':
                 if ($context !== '' && !preg_match('~^[\w.-]{1,32}$~D', $context)) return [];

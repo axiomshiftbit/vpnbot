@@ -32,6 +32,16 @@ try {
         || $awg['pre-shared-key'] !== 'active-peer-psk') {
         throw new RuntimeException('Экспорт второго инстанса не совпадает с его peer');
     }
+    // Сервер AWG 3.0 с header protection: без блока 3.0 узел Mihomo не подключится, поэтому он выдаётся, пока его не выключили.
+    $b->settings['wg1_amnezia_keys'] = ['Jc' => 7, 'S1' => 20, 'S2' => 36, 'S3' => 28, 'S4' => 24, 'H1' => 1, 'H2' => 2, 'H3' => 3, 'H4' => 4,
+        'HeaderProtectionKey' => base64_encode(str_repeat('k', 32))];
+    foreach ([[null, true], [1, true], [0, false]] as [$flag, $want]) {
+        if ($flag === null) unset($b->settings['mihomo_awg3']); else $b->settings['mihomo_awg3'] = $flag;
+        $awg = $b->getAwgClient('test-private-1')['amnezia-wg-option'];
+        if ((($awg['version'] ?? null) === 3) !== $want || isset($awg['header-protection-key']) !== $want) {
+            throw new RuntimeException('Блок AWG 3.0 в подписке Mihomo не соответствует переключателю: ' . json_encode($flag));
+        }
+    }
 } finally {
     unlink($b->clients);
     unlink($b->clients1);
