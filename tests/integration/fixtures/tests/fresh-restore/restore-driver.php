@@ -421,7 +421,7 @@ switch ($action) {
         break;
     case 'naive-export':
         $p=$b->getPacConf();
-        file_put_contents('/logs/audit-naive.json',json_encode(['user'=>$p['naive']['user'],'password'=>$p['naive']['pass'], 'host'=>$b->getHashSubdomain('np').'.vpnbot.test']));
+        file_put_contents('/logs/audit-naive.json',json_encode(['user'=>$p['naive']['user'],'password'=>$p['naive']['pass'], 'host'=>$b->getHashSubdomain('np').'.vpnbot.test','mihomo'=>$b->naiveMihomo()]));
         break;
     case 'tt-init':
         $p=$b->getPacConf();$p['domain']='vpnbot.test';$b->setPacConf($p);

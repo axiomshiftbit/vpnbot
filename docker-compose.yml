@@ -173,9 +173,9 @@ services:
                 image: ${IMAGE:-alpine:3.25}
                 DNSLOOKUP_VERSION: ${DNSLOOKUP_VERSION:-v1.12.0}
                 SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.11}
-                MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.35}
+                MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.36}
                 SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-908c737fe93e1c30c68ab3603cb0967db2b29f87027c072ca5fc26ca607336be}
-                MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647}
+                MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-5aa7833cb1aa17b39131f6423da2c87180d7a7e18a556634b3339b809b00122a}
         ports:
             # 127.0.0.1:8081:8080 убран: 8080 в этом контейнере — control API
             # unit, у которого нет аутентификации. Он переведён на unix-сокет
@@ -251,9 +251,9 @@ services:
                 image: ${IMAGE:-alpine:3.25}
                 DNSLOOKUP_VERSION: ${DNSLOOKUP_VERSION:-v1.12.0}
                 SINGBOX_VERSION: ${SINGBOX_VERSION:-v1.14.11}
-                MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.35}
+                MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.36}
                 SINGBOX_SOURCE_SHA256: ${SINGBOX_SOURCE_SHA256:-908c737fe93e1c30c68ab3603cb0967db2b29f87027c072ca5fc26ca607336be}
-                MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647}
+                MIHOMO_SOURCE_SHA256: ${MIHOMO_SOURCE_SHA256:-5aa7833cb1aa17b39131f6423da2c87180d7a7e18a556634b3339b809b00122a}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./config/php.ini:/etc/php85/php.ini:ro

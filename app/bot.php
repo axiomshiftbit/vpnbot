@@ -29895,6 +29895,22 @@ DNS-over-HTTPS with IP:
             . "@$host" . ($port !== '' ? ":$port" : '');
     }
 
+    // Та же ссылка записью для раздела proxies: Naive есть в Mihomo с 1.19.36.
+    // Кавычки JSON обязательны: логин или пароль вида 1e10 YAML прочёл бы числом.
+    // Ключа udp нет намеренно: Caddy с forwardproxy передаёт только TCP.
+    public function naiveMihomo($relay = null, string $name = 'NaiveProxy'): string
+    {
+        $link = parse_url($this->linkNaive($relay));
+        return '- ' . json_encode(['name' => $name, 'type' => 'naive', 'server' => $link['host'], 'port' => $link['port'] ?? 443,
+            'username' => rawurldecode($link['user']), 'password' => rawurldecode($link['pass'])], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    private function naiveMihomoText($relay = null, string $name = 'NaiveProxy'): string
+    {
+        return $this->t('Mihomo 1.19.36+, раздел proxies:', 'Mihomo 1.19.36+, the proxies section:')
+            . "\n<pre><code class=\"language-yaml\">" . self::esc($this->naiveMihomo($relay, $name)) . '</code></pre>';
+    }
+
     public function naiveMenu()
     {
         $pac    = $this->getPacConf();
@@ -29903,7 +29919,7 @@ DNS-over-HTTPS with IP:
         // вида «https://:@np.domain» только путала бы. Тот же гард, что на
         // экране relay. htmlspecialchars — сообщение уходит с parse_mode HTML.
         $text[] = self::naiveReady($pac)
-            ? '<code>' . htmlspecialchars($this->linkNaive(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</code>'
+            ? '<code>' . htmlspecialchars($this->linkNaive(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>\n\n" . $this->naiveMihomoText()
             : $this->i18n('naive no link');
         $ver    = $this->naiveVersion();
         if ($ver['running'] !== '' || $ver['pinned'] !== '') {
@@ -30030,7 +30046,7 @@ DNS-over-HTTPS with IP:
         }
         $text[] = $this->i18n('naive relay short');
         $text[] = $link !== ''
-            ? "\n<code>" . htmlspecialchars($link, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</code>'
+            ? "\n<code>" . htmlspecialchars($link, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>\n\n" . $this->naiveMihomoText($relay, "NaiveProxy · $name")
             : "\n" . $this->i18n($routed ? 'naive no link' : 'naive relay sni skipped');
 
         $data[] = $this->menuHelpButton('naive_relay', (string) $name);

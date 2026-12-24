@@ -87,6 +87,8 @@ try:
    nodes=[('mihomo',n),('mihomo',{**n,'quic':True})]
   else:raise RuntimeError('unknown case')
   for kind,node in nodes:
+   # The Mihomo entry from the bot's menu; only the address and the stand's certificate are added.
+   if protocol=='naive' and kind=='sing-box':nodes.append(('mihomo',{**json.loads(a['mihomo'].removeprefix('- ')),'server':node['server'],'sni':a['host'],'ca':(ROOT/'bot/certs/cert_public').read_text()}))
    label=protocol+'-'+kind+('-quic' if node.get('quic') else '')
    if not start(kind,label,profile(kind,copy.deepcopy(node))):continue
    for scheme in ['http','https']:

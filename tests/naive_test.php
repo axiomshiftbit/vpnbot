@@ -15,6 +15,14 @@
 
 require_once __DIR__ . '/../app/bot.php';
 
+class NaiveMihomoTestBot extends Bot
+{
+    public $pac = [];
+    public function getPacConf(): array { return $this->pac; }
+    public function getDomain($domain = null) { return 'example.com'; }
+    public function getHashSubdomain($subdomain) { return $subdomain; }
+}
+
 $failed = 0;
 
 function npAssert(bool $cond, string $msg): void
@@ -85,6 +93,17 @@ npAssert(!str_contains($mkLink('u', 'a/b', 'h'), 'a/b'), '/ в пароле ко
 // Сообщение уходит с parse_mode HTML — экранирование обязательно.
 $esc = htmlspecialchars($mkLink('u', 'a&b', 'h'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 npAssert(!str_contains($esc, '&b'), '& экранируется для HTML');
+
+// Запись для Mihomo 1.19.36+ строится из той же ссылки: реквизиты возвращаются
+// без кодирования, а логин и пароль вида 0123 и 1e10 остаются строками.
+$mihomoBot = (new ReflectionClass(NaiveMihomoTestBot::class))->newInstanceWithoutConstructor();
+foreach ([['user', 'p@ss:w0rd~!', null, 'np.example.com', 443], ['0123', '1e10', ['np_address' => 'relay.example.com', 'np_port' => '8443'], 'relay.example.com', 8443]] as [$u, $p, $r, $h, $port]) {
+    $mihomoBot->pac = ['naive' => ['user' => $u, 'pass' => $p]];
+    $yaml = $mihomoBot->naiveMihomo($r, 'NaiveProxy · r1');
+    npAssert(yaml_parse($yaml) === [['name' => 'NaiveProxy · r1', 'type' => 'naive', 'server' => $h, 'port' => $port, 'username' => $u, 'password' => $p]],
+        'запись Mihomo: ' . $yaml);
+    npAssert(str_starts_with($yaml, '- {') && !str_contains($yaml, "\n"), 'запись — одна строка списка proxies');
+}
 
 // Выбор проверенной пары Caddy/forwardproxy исполняется в naive_version_pin_test.php.
 
