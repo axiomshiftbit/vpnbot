@@ -164,8 +164,9 @@ try {
     xdAssert(@stream_socket_client('tcp://127.0.0.1:10444', $errno, $error, 0.3) === false, 'порт входа XDRIVE не открыт');
 
     // 3. В хранилище нет открытого текста: ни адреса запроса, ни идентификатора пользователя.
-    $stored = '';
-    foreach (glob("$work/dav/vpnbot-xdrive/*") as $file) $stored .= file_get_contents($file);
+    // Ядро 26.12.22 держит прочитанные файлы до 250 мс: копии одного файла не копим, иначе тесту не хватает памяти.
+    $stored = [];
+    foreach (glob("$work/dav/vpnbot-xdrive/*") as $file) $stored[] = (string) @file_get_contents($file);
     $seen = false;
     for ($n = 0; $n < 20 && !$seen; $n++) {
         // Файлы обмена удаляются после чтения: ловим их во время запроса.
@@ -177,12 +178,13 @@ try {
             curl_multi_exec($multi, $running);
             foreach (glob("$work/dav/vpnbot-xdrive/*") as $file) {
                 $data = @file_get_contents($file);
-                if ($data !== false && strlen($data) > 0) { $stored .= $data; $seen = true; }
+                if ($data !== false && strlen($data) > 0) { $stored[md5($data)] = $data; $seen = true; }
             }
             usleep(2000);
         } while ($running);
         curl_multi_remove_handle($multi, $ch);
     }
+    $stored = implode("\n", $stored);
     xdAssert($seen && strlen($stored) > 100, 'файлы обмена в хранилище прочитаны (' . strlen($stored) . ' байт)');
     xdAssert(!str_contains($stored, $marker) && !str_contains($stored, '22222222-2222-4222-8222-222222222222') && !str_contains($stored, "127.0.0.1:$web"),
         'хранилище не видит ни содержимого, ни адреса запроса, ни идентификатора пользователя');
