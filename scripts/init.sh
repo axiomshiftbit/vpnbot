@@ -522,10 +522,10 @@ install_nft_logging() {
 # Ноде профиль обязателен; полный бот без него работает, но без защиты хоста.
 if ! python3 -I scripts/nft_profile_install.py --mode "$MODE"; then
     if [ "$MODE" = node ]; then
-        echo 'Профиль nftables ноды не установлен; установка остановлена (см. readme, раздел о ноде).' >&2
+        echo 'Профиль nftables ноды не установлен; установка остановлена. Причина указана выше: устраните её и запустите установку ещё раз.' >&2
         exit 1
     fi
-    echo 'WARN: профиль nftables не установлен; бот будет работать без защиты хоста (см. readme).' >&2
+    echo 'WARN: профиль nftables не установлен (причина выше); бот будет работать без защиты хоста. Повторить: python3 -I /root/vpnbot/scripts/nft_profile_install.py --mode full' >&2
 fi
 
 if [ "$MODE" = node ]; then
