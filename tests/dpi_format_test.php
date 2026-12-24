@@ -91,8 +91,8 @@ $binary = getenv('VLESS_TEST_XRAY');
 if ($binary && is_executable($binary)) {
     foreach (['freedom', 'finalmask'] as $format) {
         $c = ['inbounds' => [['listen' => '127.0.0.1', 'port' => 24480, 'protocol' => 'socks']], 'outbounds' => [
-            ['tag' => 'proxy', 'protocol' => 'vless', 'settings' => ['vnext' => [['address' => '127.0.0.1', 'port' => 24443,
-                'users' => [['id' => '11111111-2222-4333-8444-555555555555', 'encryption' => 'none']]]]], 'streamSettings' => ['network' => 'tcp']],
+            ['tag' => 'proxy', 'protocol' => 'vless', 'settings' => ['address' => '127.0.0.1', 'port' => 24443,
+                'id' => '11111111-2222-4333-8444-555555555555', 'encryption' => 'none'], 'streamSettings' => ['network' => 'tcp']],
             ['tag' => 'direct', 'protocol' => 'freedom']]];
         $bot->applyDpiFragment($c, 0, ['dpi' => $dpi + ['format' => $format]]);
         $file = sys_get_temp_dir() . '/vpnbot-dpi-format-' . bin2hex(random_bytes(4)) . '.json';

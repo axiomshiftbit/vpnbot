@@ -107,7 +107,7 @@ esCheck($node['sub'] === $sub && $node['link'] === $link('new.example.net', '444
     'из подписки берётся первая ссылка, прошедшая разбор и проверку адреса (неверная и петля пропущены)');
 esCheck(str_contains($bot->last()[0], 'ссылка узла обновлена'), 'админ видит, что ссылка обновлена');
 $rule = array_values(array_filter($bot->confXray['outbounds'], static fn($o) => ($o['tag'] ?? '') === Bot::EXIT_TAG . $id))[0] ?? [];
-esCheck(($rule['settings']['vnext'][0]['address'] ?? '') === 'new.example.net', 'в конфиге Xray новый адрес узла');
+esCheck(($rule['settings']['address'] ?? '') === 'new.example.net', 'в конфиге Xray новый адрес узла');
 
 // Подписка без подходящей ссылки — прежняя ссылка остаётся, ошибка видна.
 $bot->subBody[$sub] = [$link('vpn.example.org')];

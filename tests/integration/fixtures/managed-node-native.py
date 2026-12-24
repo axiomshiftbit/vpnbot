@@ -287,27 +287,29 @@ try:
             imported = run([bot_parser, options['core']], input=json.dumps(exported))
             check(label+'-main-bot-profile', imported.returncode == 0)
             outbound = json.loads(imported.stdout)
-        endpoint = outbound['settings'].get('vnext', [outbound['settings']])[0]
+        # Mux.Cool тоже идёт через форк и в том виде, в какой его приводит бот
+        # (XrayOutbound::client): оригинальное ядро прежний блок mux пропускает.
+        if outbound.pop('mux', None):
+            outbound['settings']['multiplex'] = {'maxInnerConns': 8, 'xudpMaxInnerConns': 16, 'xudpProxyUDP443': 'allow'}
+        client_core = cores/'fork' if advanced.get('smux', {}).get('enabled') or advanced.get('xhttp', {}).get('mux') else cores/'x31'
+        endpoint = outbound['settings']
         endpoint.update(address='127.0.0.1' if connection == 4 else '::1', port=8443)
         client_stream = outbound['streamSettings']
-        if 'servers' in outbound['settings']:
-            endpoint = outbound['settings']['servers'][0]
-            endpoint.update(address='127.0.0.1' if connection == 4 else '::1', port=8443)
-        user = endpoint.get('users', [endpoint])[0]
+        user = endpoint
         if transport != 'reality':
             client_stream['tlsSettings']['certificates'] = [{'usage': 'verify', 'certificateFile': str(root/'cert.pem')}]
             if transport == 'xhttp':
                 client_stream['xhttpSettings']['mode'] = 'stream-up'
         client = {'log': {'loglevel': 'none'}, 'inbounds': [{'listen': '127.0.0.1', 'port': 10871, 'protocol': 'socks'}],
                   'outbounds': [outbound]}
-        process = start(cores/'fork' if advanced.get('smux', {}).get('enabled') else cores/'x31', label+'-client', client)
+        process = start(client_core, label+'-client', client)
         check(label+'-real-traffic', request('http://'+target+':18080/', positive=True))
         if variant.startswith('torrent-'):
             check(label+'-bittorrent-payload', torrent_request() == (not advanced['block_torrent']))
         check(label+'-private-target-blocked', not request('http://127.0.0.1:18080/'))
         stop(process)
         user['password' if transport == 'trojan-grpc' else 'id'] = str(uuid.uuid4())
-        process = start(cores/'fork' if advanced.get('smux', {}).get('enabled') else cores/'x31', label+'-unauthorized', client)
+        process = start(client_core, label+'-unauthorized', client)
         check(label+'-wrong-identity-blocked', not request('http://'+target+':18080/'))
         stop(process)
         stop(server)

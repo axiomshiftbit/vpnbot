@@ -4481,6 +4481,7 @@ PYTHON;
         }
         if (!$this->finalmaskCoreCompatible($pac, $this->xrayCoreSelection($pac))) return false;
         $this->ensureFinalmaskInbound($c);
+        $this->ensureCoreFormat($c, $pac);
         // Выход узла из профиля или ссылки с noise exp (fm) старое ядро не
         // загрузит: отказ с причиной, а не общий отказ проверки конфига.
         if (XrayNoise::configUsesExpressions($c) && !$this->xrayCoreSupportsNoiseExp($this->xrayCoreSelection($pac))) {
@@ -5062,6 +5063,7 @@ PYTHON;
         // xray.json из редактора, и гейт wg-in не должен теряться при ручной
         // правке конфига.
         $this->ensureWgGuard($c);
+        $this->ensureCoreFormat($c, $this->getPacConf());
         // Как и в restartXray(): FALSE от кодировщика превратился бы в пустой
         // xray.json (file_put_contents($f, false) пишет '' и рапортует успех),
         // то есть в потерю всех клиентов при следующем старте ядра.
@@ -5247,6 +5249,25 @@ PYTHON;
             $ob['settings']['finalRules'] = $current;
         }
         unset($ob);
+    }
+
+    // Прежний вид остаётся у того, что бот не собирает сам: у выходов,
+    // добавленных вручную, и в восстановленных копиях xray.json. Ядро 26.12.22
+    // с vnext и servers не запускается, а с блоком dns без servers не разрешает
+    // ни одного имени (Xray-core #7739); localhost — то же, что ядро подставляло само.
+    public function ensureCoreFormat(array &$c, array $pac): void
+    {
+        $core = $this->xrayCoreSelection($pac);
+        $strict = $core === 'fork' ? null : false;
+        foreach (is_array($c['outbounds'] ?? null) ? $c['outbounds'] : [] as $k => $outbound) {
+            if (!is_array($outbound)) continue;
+            // Мультиплексор держим в обоих видах: каждое ядро читает свой. Форк
+            // 26.12.23 с прежним блоком не запускается: на нём (и когда xr не
+            // ответил) остаётся только новый.
+            if (isset($outbound['mux'])) $strict ??= version_compare($this->xrayCoreInventory()[$core] ?? XrayOutbound::MULTIPLEX_CORE, XrayOutbound::MULTIPLEX_CORE, '>=');
+            $c['outbounds'][$k] = $strict ? XrayOutbound::client($outbound) : XrayOutbound::multiplex(XrayOutbound::flat($outbound));
+        }
+        if (isset($c['dns']) && is_array($c['dns']) && empty($c['dns']['servers'])) $c['dns']['servers'] = ['localhost'];
     }
 
     // Свернуть session в global — общий и по каждому клиенту. Вынесено из
@@ -8302,6 +8323,7 @@ NFT;
             'checkManagedNodes',
             'checkXrayCore',
             'checkRealityMask',
+            'checkXdriveWire',
             'warmGeoCache',
             'refreshMenuStatusCache',
             'refreshMenuVersionsCache',
@@ -9731,6 +9753,8 @@ NFT;
         // их до сборки конфига, иначе их маршруты появились бы только с cron.
         foreach (array_keys($this->exitNodes()) as $id) $this->exitRefreshRulesets((string) $id);
         $core = $this->xrayCoreSelection();
+        // Копия могла быть снята на прежнем ядре: до проверки новым — в его вид.
+        $this->ensureCoreFormat($config, $this->getPacConf());
         if (!$this->protocolModuleEnabled('xr')) {
             $raw = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
             $this->revokeXrayGrantsForRestore();
@@ -16797,12 +16821,8 @@ DNS-over-HTTPS with IP:
                 "protocol" => "socks",
                 "tag"      => "warp",
                 "settings" => [
-                    'servers' => [
-                        [
-                            "address" => "10.10.0.13",
-                            "port"    => 1080,
-                        ],
-                    ],
+                    "address" => "10.10.0.13",
+                    "port"    => 1080,
                 ],
             ],
         ];
@@ -32608,10 +32628,11 @@ DNS-over-HTTPS with IP:
         }
         $previousJson = $this->readXrayJson();
         // Вход XDRIVE проверяется в том виде, в каком его соберёт restartXray()
-        // для нового ядра: ядру без нужного хранилища (S3 на форке) вход не
+        // для нового ядра: ядру без нужного хранилища (S3 до 26.10.29) вход не
         // отдаётся, и отказывать в смене ядра из-за него не нужно.
         $check = $candidate;
         $this->ensureXdriveInbound($check, ['xray_core' => $core] + $p);
+        $this->ensureCoreFormat($check, ['xray_core' => $core] + $p);
         if (($candidate['inbounds'][0]['settings']['decryption'] ?? 'none') !== 'none'
             && !$this->validateXrayConfig($check, self::XRAY_BINARIES[$core])) {
             return ['ok' => false, 'note' => ['vless encryption check failed']];
@@ -36180,9 +36201,9 @@ DNS-over-HTTPS with IP:
                 continue;
             }
             $node[$k] = $block;
-            // mux (mux.cool) и smux на одном outbound'е Build() запрещает явно.
+            // Mux.Cool и smux на одном outbound'е Build() запрещает явно.
             if ($t === 's') {
-                unset($node['mux']);
+                unset($node['mux'], $node['settings']['multiplex']);
             }
         }
     }
@@ -36204,9 +36225,9 @@ DNS-over-HTTPS with IP:
                 if (!isset($c['outbounds'][$index])) {
                     return;
                 }
-                // mux (mux.cool) и smux на одном outbound'е Build() запрещает
+                // Mux.Cool и smux на одном outbound'е Build() запрещает
                 // явно — снимаем чужой блок, если шаблон его нёс.
-                unset($c['outbounds'][$index]['mux']);
+                unset($c['outbounds'][$index]['mux'], $c['outbounds'][$index]['settings']['multiplex']);
                 $c['outbounds'][$index]['smux'] = $this->smuxBlock($pac, $t);
                 break;
             case 'si':

@@ -251,7 +251,7 @@ $check(ExitNodeLink::parse($reality . rawurlencode('/' . str_repeat('a', 255)))[
 $check($rejects(fn() => ExitNodeLink::parse($reality . rawurlencode('/' . str_repeat('a', 256)))), 'R4: spiderX длиннее 256 отклоняется');
 foreach (['A ' . bin2hex(random_bytes(6)) . ' B', 'Ж' . bin2hex(random_bytes(6)), str_repeat('x', 130)] as $password) {
     $link = 'trojan://' . rawurlencode($password) . '@node.example.test:443?type=grpc&serviceName=svc&security=tls&sni=node.example.test';
-    $check(ExitNodeLink::parse($link)['outbound']['settings']['servers'][0]['password'] === $password, 'T1: пароль Trojan с пробелом, кириллицей или длинный импортируется');
+    $check(ExitNodeLink::parse($link)['outbound']['settings']['password'] === $password, 'T1: пароль Trojan с пробелом, кириллицей или длинный импортируется');
 }
 foreach (['short', "line\nbreak1"] as $password) {
     $link = 'trojan://' . rawurlencode($password) . '@node.example.test:443?type=grpc&serviceName=svc&security=tls&sni=node.example.test';
@@ -267,7 +267,7 @@ foreach (['Фраза с пробелом' => true, str_repeat('y', 129) => fals
     $b->setXrPwd($password, 0);
     $stored = $b->x['inbounds'][0]['settings']['clients'][0]['password'];
     if ($allowed) {
-        $parsed = ExitNodeLink::parse($b->linkXray(0))['outbound']['settings']['servers'][0]['password'];
+        $parsed = ExitNodeLink::parse($b->linkXray(0))['outbound']['settings']['password'];
         $check($stored === $password && $parsed === $password, 'T1: допустимый ручной пароль сохраняется и импортируется');
     } else {
         $check($stored === $old && count($b->sent) === 1, 'T1: недопустимый ручной пароль не сохраняется, причина названа');

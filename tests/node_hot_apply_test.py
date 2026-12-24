@@ -123,6 +123,13 @@ class NodeHotApply(unittest.TestCase):
         self.assertFalse(self.runtime.try_hot_apply(g))
         self.assertNotIn('adu', self.calls)
 
+    def test_fork_adds_users_without_restart_but_restarts_for_rules(self):
+        self.version = b'26.12.23-1733'
+        self.confirm(self.candidate([self.peer]))
+        self.assertIn('adu', self.calls)
+        self.assertFalse(self.runtime.try_hot_apply(self.candidate(options={'xray':{'block_torrent':True}})))
+        self.assertNotIn('adrules', self.calls)
+
     def test_reject_mismatched_runtime_and_guards(self):
         g = self.candidate([self.peer])
         self.runtime.firewall_intact.return_value = False
@@ -225,8 +232,8 @@ class NodeHotApply(unittest.TestCase):
             path = self.store.root/f'client-{listener}.json'
             path.write_bytes(state.encode({'inbounds': [dict(port=listener, listen='127.0.0.1',
                 protocol='dokodemo-door', settings=dict(address='127.0.0.1', port=marker.server_port))],
-                'outbounds': [dict(protocol='vless', settings={'vnext':[dict(address='127.0.0.1',
-                    port=server_port, users=[dict(id=user, encryption='none')])]})]}))
+                'outbounds': [dict(protocol='vless', settings=dict(address='127.0.0.1',
+                    port=server_port, id=user, encryption='none'))]}))
             start(path, listener)
             connection = http.client.HTTPConnection('127.0.0.1', listener, timeout=3)
             self.addCleanup(connection.close)
@@ -247,7 +254,7 @@ class NodeHotApply(unittest.TestCase):
             receive(conn)
             live = conn.sock
             g = self.candidate([self.peer])
-            if version not in (b'26.10.29', b'26.10.31', b'26.11.9', b'26.11.10-1249'):
+            if version not in (b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22'):
                 self.assertFalse(self.runtime.try_hot_apply(g))
             else:
                 self.confirm(g)

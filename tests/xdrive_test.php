@@ -113,6 +113,10 @@ class XdBot extends Bot
     }
     public function validateXrayConfig(array $config, string $binary = 'xray'): bool { $this->validations++; return $this->valid; }
     public function xrayCoreInventory(): array { return $this->inventory; }
+    public array $notices = [];
+    public function notifyAdmins(string $text): void { $this->notices[] = $text; }
+    // Тот же сервер после пересоздания контейнеров: версии ядер бот читает заново.
+    public function renewed(array $inventory): self { $b = new self(); $b->confPac = $this->confPac; $b->inventory = $inventory; return $b; }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null')
     {
         $this->sshFailed = !$this->sshOk;
@@ -324,7 +328,26 @@ $check(array_column($profile['inbounds'], 'port') === [10808, 10809] && array_un
 $json = json_encode($profile);
 $check(!str_contains($json, '22222222-2222') && !str_contains($json, $bot->confPac['xdrive']['enc']['decryption']), 'в профиле нет чужих идентификаторов и серверного ключа');
 $check(!isset($out['settings']['flow']) && !isset($out['streamSettings']['security']), 'без flow и без TLS: их у транспорта нет');
-$check($out['mux'] === ['enabled' => true], 'профиль с Mux.Cool: без него ядро 26.10.17+ клиента не загружает');
+$check($out['mux'] === ['enabled' => true], 'профиль с Mux.Cool: без него ядра 26.10.17–26.11 клиента не загружают');
+foreach (['origin' => ['26.12.22', false], 'fork' => ['26.12.23-1733', false], 'origin2' => ['26.11.9', true]] as $core => [$version, $mux]) {
+    $b = new XdBot(); $b->inventory = [$core => $version]; $b->confPac = ['xray_core' => $core] + $bot->confPac;
+    $check(isset($b->xdriveClientConfig($alice)['outbounds'][0]['mux']) === $mux, "профиль для ядра $version: Mux.Cool " . ($mux ? 'нужен' : 'не выдаётся, форк с ним не запускается'));
+}
+// Обмен файлами сменился в 26.12.22: администратор узнаёт об этом один раз.
+$b = new XdBot(); $b->confPac = $bot->confPac; $sent = &$b->notices;
+$b->checkXdriveWire();
+$check($sent === [] && $b->confPac['xdrive_wire'] === 0, 'ядро не менялось: сообщения нет');
+unset($b->confPac['xdrive_wire']);   // настройки прежней версии бота
+$b = $b->renewed(['origin' => '26.12.22', 'origin2' => '26.11.9']); $sent = &$b->notices;
+$b->checkXdriveWire(); $b->checkXdriveWire();
+$check(count($sent) === 1 && str_contains($sent[0], 'выдайте профили заново') && str_contains($sent[0], '26.12.22 или новее') && $b->confPac['xdrive_wire'] === 1, 'обновление на 26.12.22: одно сообщение');
+$b->confPac['xray_core'] = 'origin2';
+$b->checkXdriveWire();
+$check(count($sent) === 2 && str_contains($sent[1], 'от 26.9.30 до 26.11'), 'возврат на прежнее ядро: снова сообщение');
+$b = $b->renewed([]); $b->confPac['xdrive_wire'] = 1; $b->checkXdriveWire();
+$check($b->notices === [] && $b->confPac['xdrive_wire'] === 1, 'контейнер xr не ответил: ничего не решаем');
+$b = $b->renewed(['origin2' => '26.12.22']); $b->confPac['xdrive']['enabled'] = 0; $b->confPac['xdrive_wire'] = 0; $b->checkXdriveWire();
+$check($b->notices === [], 'XDRIVE выключен: сообщения нет');
 $check($bot->xdriveClientConfig(['email' => 'no-id']) === null && $bot->xdriveClientConfig($alice, ['xdrive' => ['enabled' => 0] + $bot->confPac['xdrive']]) === null
     && $bot->xdriveClientConfig($alice, ['xdrive' => ['folder' => ''] + $bot->confPac['xdrive']]) === null, 'профиль не выдаётся без идентификатора, при выключенном или неполном XDRIVE');
 
@@ -541,10 +564,22 @@ $b->inventory['origin'] = '26.10.29';
 $check($b->applyXdrive(['enabled' => 1] + $s3) === '' && ($tag($b->confXray)[0]['streamSettings']['xdriveSettings']['service'] ?? '') === 's3', 'S3: ядро 26.10.29 — вход включён');
 $b->confPac['xray_core'] = 'fork';
 $check(!$b->xdriveCoreReady(null, 's3') && $b->xdriveCoreReady(null, 'webdav'), 'S3: форк 26.10.6 S3 не знает, WebDAV знает');
-$fork = new XdBot(); $fork->confPac['xray_core'] = 'fork'; $fork->inventory['fork'] = '26.11.30-0101';
-$check(!$fork->xdriveCoreReady(null, 's3'), 'S3: форк не получает S3 по одному номеру версии, пока поддержка не подтверждена');
+foreach (['26.10.28-1202' => 'xdrive s3 core old', '26.11.10-1249' => '', '26.12.23-1733' => ''] as $version => $result) {
+    $fork = new XdBot(); $fork->resolved = $b->resolved; $fork->confPac['xray_core'] = 'fork'; $fork->inventory['fork'] = $version;
+    $check($fork->applyXdrive(['enabled' => 1] + $s3) === $result && count($tag($fork->confXray)) === ($result === '' ? 1 : 0), "S3 на форке $version: " . ($result === '' ? 'включается' : 'отказ'));
+}
 $b->confPac['xray_core'] = 'origin';
-$profile = $b->xdriveClientConfig($b->confXray['inbounds'][0]['settings']['clients'][0]);
+$user = $b->confXray['inbounds'][0]['settings']['clients'][0];
+$profile = $b->xdriveClientConfig($user);
+// Ядро 26.12.22+ подключается к S3 и Google Drive по адресу выхода.
+$front = static function (array $over) use ($b, $user, $s3): string {
+    $settings = $b->xdriveClientConfig($user, ['xdrive' => $over + ['enc' => $b->confPac['xdrive']['enc'], 'enabled' => 1] + $s3] + $b->confPac)['outbounds'][0]['settings'];
+    return $settings['address'] . ' ' . $settings['port'];
+};
+$check($front([]) === 's3.example-disk.net 443' && $front(['path_style' => 0]) === 'vpnbot-bucket.s3.example-disk.net 443', 'S3: клиент подключается к узлу хранилища, с бакетом в имени — к нему');
+$check($front(['url' => 'http://s3.example-disk.net:9000']) === 's3.example-disk.net 9000' && $front(['url' => 'http://s3.example-disk.net']) === 's3.example-disk.net 80'
+    && $front(['url' => 'https://[2606:4700:4700::1111]:9443']) === '2606:4700:4700::1111 9443', 'S3: свой порт, http без порта и адрес IPv6 без скобок');
+$check($front(['service' => 'gdrive', 'folder' => '1AbC_dEfGhIjKlMnOpQrStUvWxYz012', 'secrets' => ['id.apps.googleusercontent.com', 'GOCSPX-x', '1//refresh']]) === 'www.googleapis.com 443', 'Google Drive: клиент подключается к www.googleapis.com');
 $check(($profile['outbounds'][0]['streamSettings']['xdriveSettings']['s3']['bucket'] ?? '') === 'vpnbot-bucket' && ($profile['outbounds'][0]['mux']['enabled'] ?? false), 'S3: профиль клиента с бакетом и Mux.Cool');
 
 $b->storage = new XdS3Storage();

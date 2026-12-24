@@ -187,7 +187,7 @@ class HotPlanTest(unittest.TestCase):
                 calls = []
                 identity = {'pid': 1, 'start': '1', 'binary': '/x'}
                 with patch.object(hot, 'STATE', state), patch.object(hot, 'CONFIG', conf), \
-                        patch.object(hot, 'atomic_router', return_value=True), \
+                        patch.object(hot, 'exercised_core', return_value=True), \
                         patch.object(hot, 'read_private', return_value={**identity, 'digest': hot.digest(old)}), \
                         patch.object(hot, 'process_identity', return_value=identity), \
                         patch.object(hot, 'owns_api', return_value=True), \
@@ -276,12 +276,22 @@ class HotPlanTest(unittest.TestCase):
                 hot.api('adu', payload)
 
     def test_only_verified_atomic_router_versions_are_allowed(self):
-        for version, expected in [('26.7.28', False), ('26.9.30', True), ('26.10.29', True), ('26.10.31', True), ('26.11.9', True),
-                                  ('26.10.28-1202', True), ('26.11.1-1424', True), ('26.11.10-1249', True), ('26.10.28-unknown', False),
-                                  ('27.1.1', False)]:
+        # Правила, пользователи: у форка во время ReloadRules запрос проходил мимо block.
+        for version, rules, users in [('26.7.28', False, False), ('26.9.30', True, True), ('26.10.31', True, True), ('26.11.9', True, True),
+                                      ('26.12.22', True, True), ('26.11.10-1249', False, True), ('26.12.23-1733', False, True),
+                                      ('26.10.28-unknown', False, False), ('27.1.1', False, False)]:
             with self.subTest(version=version), patch.object(hot.subprocess, 'run', return_value=
                     subprocess.CompletedProcess([], 0, stdout=f'Xray {version} (Xray)\n'.encode())):
-                self.assertEqual(hot.atomic_router(), expected)
+                self.assertEqual((hot.exercised_core(True), hot.exercised_core(False)), (rules, users))
+
+    def test_fork_restarts_for_rules_and_keeps_sessions_for_users(self):
+        rules, users = config(), config()
+        rules['routing']['rules'].append({'type': 'field', 'domain': ['domain:new.test'], 'outboundTag': 'block'})
+        users['inbounds'][1]['settings']['clients'].append({'email': 'new@example.test', 'id': 'another'})
+        with patch.object(hot.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=b'Xray 26.12.23-1733 (Xray)\n')):
+            with patch.object(hot, 'read_private', side_effect=ValueError('дошли до маркера')):
+                self.assertRaisesRegex(ValueError, 'atomic', hot.apply, config(), rules)
+                self.assertRaisesRegex(ValueError, 'маркера', hot.apply, config(), users)
 
     def test_pinned_cores_keep_hot_apply(self):
         # Смена пина в .env без проверки нового ядра молча выключала бы горячее
@@ -292,7 +302,7 @@ class HotPlanTest(unittest.TestCase):
             version = re.search(r'(?m)^' + key + r'=v?(\S+)$', env)[1]
             with self.subTest(key=key), patch.object(hot.subprocess, 'run', return_value=
                     subprocess.CompletedProcess([], 0, stdout=f'Xray {version} (Xray)\n'.encode())):
-                self.assertTrue(hot.atomic_router(), f'{key}={version}: проверьте атомарность ReloadRules и добавьте в atomic_router()')
+                self.assertTrue(hot.exercised_core(key != 'XRAY_FORK_VERSION'), f'{key}={version}: проверьте атомарность ReloadRules и добавьте в списки exercised_core()')
 
     def test_mark_waits_for_child_exec_without_accepting_pid_reuse(self):
         identity = {'pid': 123, 'start': '10', 'binary': '/usr/bin/xray'}

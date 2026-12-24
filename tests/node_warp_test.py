@@ -61,7 +61,7 @@ class NodeWarp(unittest.TestCase):
         private = node_warp.isolate_resolver(body, WARP_ID)
         inlet, = private['inbounds']
         self.assertEqual((inlet['listen'], inlet['port'], inlet['protocol']), ('127.0.0.1',node.WARP_CORE_PORT,'trojan'))
-        hop = next(o for o in body['outbounds'] if o['tag']=='warp')['settings']['servers'][0]
+        hop = next(o for o in body['outbounds'] if o['tag']=='warp')['settings']
         self.assertEqual(hop['password'],inlet['settings']['clients'][0]['password'])
         self.assertNotIn(hop['password'],json.dumps(node.export_profile(OPTIONS4,HOST,IDENTITY)))
         self.assertEqual(private['outbounds'][0]['tag'],'block')

@@ -83,7 +83,7 @@ def isolate_resolver(main, warp_id):
     address, port = '127.0.0.1', node_config.WARP_CORE_PORT
     main['outbounds'] = [o for o in main['outbounds'] if o['tag'] not in ('warp', 'warp-resolve')]
     main['outbounds'].append({'tag': 'warp', 'protocol': 'trojan',
-                              'settings': {'servers': [{'address': address, 'port': port, 'password': password}]}})
+                              'settings': {'address': address, 'port': port, 'password': password}})
     main['routing']['rules'] = [r for r in rules if r not in checks]
     for rule in main['routing']['rules']:
         if rule.get('outboundTag') == 'warp-resolve':

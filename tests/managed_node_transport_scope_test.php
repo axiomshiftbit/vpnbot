@@ -51,9 +51,9 @@ $parsed=ManagedNodeProfile::parse($profile,'origin');
 if($parsed['protocol']!=='trojan'||ManagedNodeProfile::credential($parsed['outbound'])!==$uuid
  ||($parsed['managed_outbound']['streamSettings']['sockopt']['tcpMptcp']??true)!==false)throw new RuntimeException('Trojan profile');
 $outbound=$parsed['managed_outbound'];ManagedNodeProfile::setEndpoint($outbound,'127.0.0.1',10920);
-if($outbound['settings']['servers'][0]['address']!=='127.0.0.1'||isset($outbound['settings']['vnext']))throw new RuntimeException('Trojan carrier endpoint');
-$v=['settings'=>['vnext'=>[['address'=>'a','port'=>1,'users'=>[['id'=>$uuid]]]]]];ManagedNodeProfile::setEndpoint($v,'127.0.0.1',10920);
-if($v['settings']['vnext'][0]['port']!==10920||ManagedNodeProfile::credential($v)!==$uuid)throw new RuntimeException('VLESS carrier endpoint');
+if($outbound['settings']['address']!=='127.0.0.1'||$outbound['settings']['port']!==10920||isset($outbound['settings']['servers']))throw new RuntimeException('Trojan carrier endpoint');
+$v=['settings'=>['address'=>'a','port'=>1,'id'=>$uuid]];ManagedNodeProfile::setEndpoint($v,'127.0.0.1',10920);
+if($v['settings']['port']!==10920||ManagedNodeProfile::credential($v)!==$uuid)throw new RuntimeException('VLESS carrier endpoint');
 $panel=ManagedNodeProfile::panel($profile,'origin','panel');
 if($panel['protocol']!=='trojan'||$panel['tag']!=='panel'||$panel['settings']!==['address'=>'11.77.0.4','port'=>443,'password'=>$uuid])throw new RuntimeException('Trojan panel export');
 $checks+=3;

@@ -85,7 +85,7 @@ try:
     check(str(i)+'-'+kind+'-legacy-packet-up-real-traffic',len(ns['lab'].RESULTS)>before and all(r['passed'] for r in ns['lab'].RESULTS[before:]))
    ns['fetch']()
  # Mux.Cool поверх XHTTP (форк 26.10.5+): сервер с KeepAlive, клиент Xray берёт
- # блок mux из подписки. Ядро возвращаем сами: маркер ядра не входит в files.
+ # settings.multiplex из подписки. Ядро возвращаем сами: маркер ядра не входит в files.
  core0=json.loads((B/'config/pac.json').read_text()).get('xray_core','origin')
  bot('transport','xhttp');check('muxcool-fork-selected',bot('xray-core','fork')['result'].get('ok'));bot('xray-smux','off')
  try:
@@ -93,7 +93,7 @@ try:
   x=json.loads((B/'config/xray.json').read_text());extra=x['inbounds'][0]['streamSettings']['xhttpSettings']['extra']
   check('muxcool-server-keepalive',extra.get('muxKeepAliveSecs')=='20-40' and extra.get('muxKeepAliveBytes')=='64-512')
   ns['fetch']();node=next(o for o in json.loads((O/'clients/full-xray.json').read_text())['outbounds'] if o['protocol']=='vless')
-  check('muxcool-client-profile',node.get('mux',{}).get('enabled') is True and node['mux'].get('concurrency')==8 and 'smux' not in node)
+  check('muxcool-client-profile',node['settings'].get('multiplex',{}).get('maxInnerConns')==8 and 'mux' not in node and 'smux' not in node)
   for engine in ('xray','mihomo'):
    before=len(ns['lab'].RESULTS);ns['exchange']('muxcool-xhttp',engine,binary=pathlib.Path('/opt/vpnbot-hosted-ci/tests/xray') if engine=='xray' else pathlib.Path('/opt/vpnbot-hosted-ci/clients')/engine)
    check('muxcool-'+engine+'-real-traffic',len(ns['lab'].RESULTS)>before and all(r['passed'] for r in ns['lab'].RESULTS[before:]))
@@ -101,7 +101,7 @@ try:
   x=json.loads((B/'config/xray.json').read_text())
   check('muxcool-server-keepalive-removed','muxKeepAliveSecs' not in x['inbounds'][0]['streamSettings']['xhttpSettings'].get('extra',{}))
   ns['fetch']();node=next(o for o in json.loads((O/'clients/full-xray.json').read_text())['outbounds'] if o['protocol']=='vless')
-  check('muxcool-client-profile-clean','mux' not in node)
+  check('muxcool-client-profile-clean','mux' not in node and 'multiplex' not in node['settings'])
   before=len(ns['lab'].RESULTS);ns['exchange']('muxcool-off-xhttp','xray',binary=pathlib.Path('/opt/vpnbot-hosted-ci/tests/xray'));check('muxcool-off-xray-real-traffic',all(r['passed'] for r in ns['lab'].RESULTS[before:]))
  finally:
   check('muxcool-core-returned',bot('xray-core',core0)['result'].get('ok'))

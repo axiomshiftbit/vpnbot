@@ -143,8 +143,8 @@ final class ManagedNodeProfile
         if (!is_string($uuid) || !preg_match('~^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$~D', $uuid)) {
             throw new InvalidArgumentException('Invalid WARP controller identity');
         }
-        if ($outbound['protocol'] === 'vless') $login =& $outbound['settings']['vnext'][0]['users'][0]['id'];
-        elseif ($outbound['protocol'] === 'trojan') $login =& $outbound['settings']['servers'][0]['password'];
+        if ($outbound['protocol'] === 'vless') $login =& $outbound['settings']['id'];
+        elseif ($outbound['protocol'] === 'trojan') $login =& $outbound['settings']['password'];
         else throw new InvalidArgumentException('Unsupported WARP controller channel');
         if (!is_string($login) || strtolower($login) === $uuid) throw new InvalidArgumentException('WARP needs a separate login');
         $login = $uuid;
@@ -195,14 +195,13 @@ final class ManagedNodeProfile
 
     public static function credential(array $outbound): string
     {
-        return (string) ($outbound['settings']['vnext'][0]['users'][0]['id'] ?? $outbound['settings']['servers'][0]['password'] ?? '');
+        return (string) ($outbound['settings']['id'] ?? $outbound['settings']['password'] ?? '');
     }
 
     public static function setEndpoint(array &$outbound, string $address, int $port): void
     {
-        $list = isset($outbound['settings']['servers']) ? 'servers' : 'vnext';
-        $outbound['settings'][$list][0]['address'] = $address;
-        $outbound['settings'][$list][0]['port'] = $port;
+        $outbound['settings']['address'] = $address;
+        $outbound['settings']['port'] = $port;
     }
 
     private static function amnezia($value, string $address): array

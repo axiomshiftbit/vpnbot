@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-repo=$1; version=$2; output=$3; tags=${4:-}; tests=${5:-}
+repo=$1; version=$2; output=$3; tests=${4:-}
+[ $# -le 4 ] || { echo 'build-xray.sh: лишний аргумент, тесты не были бы запущены' >&2; exit 2; }
 # Сохраняем выбор стабильного/prerelease, но новый источник обязан иметь
 # проверенную контрольную сумму. Слоты и выбор пользователя не меняются.
 case "$version" in
@@ -45,7 +46,7 @@ timing='^TestFlowFastReaderKeepsThroughput$|^TestFlowClientKeepsThroughput$'
 timing_tests() {
     timing_log=$(mktemp)
     timing_code=0
-    CGO_ENABLED=0 sh /build-tools/go-retry.sh go test ${tags:+-tags "$tags"} -count=1 -timeout 10m -v \
+    CGO_ENABLED=0 sh /build-tools/go-retry.sh go test -count=1 -timeout 10m -v \
         -run "$timing" ./transport/internet/splithttp/ >"$timing_log" 2>&1 || timing_code=$?
     grep -E '^--- (PASS|FAIL|SKIP)|_test\.go:[0-9]+:' "$timing_log" || true
     timing_passed=$(grep -cE '^--- PASS: TestFlow(FastReader|Client)KeepsThroughput ' "$timing_log" || true)
@@ -62,28 +63,20 @@ if [ -n "$tests" ]; then
     for pattern in $tests; do
         [ ! -d "${pattern%/...}" ] || present="$present $pattern"
     done
-    # Форк 26.10.13 добавил в testing/release проверки самого репозитория:
-    # им нужны git-чекаут (git check-ignore, ls-files) и bash, а сборка идёт
-    # из архива исходников на Alpine. Тег http2legacy сверяется ниже по
-    # готовому бинарнику. Тесты скорости splithttp идут отдельно, ниже.
-    skip="Geodata|^TestAgentDocPathsExist\$|^TestExplicitBuildTagsKeepHTTP2Legacy\$|^TestSetupWorktree|^TestGates|$timing"
+    # Форк 26.10.13 добавил в testing/release проверки самого репозитория (его
+    # сценариев сборки): им нужны git-чекаут (git check-ignore, ls-files) и bash,
+    # а сборка идёт из архива на Alpine. Тесты скорости splithttp идут отдельно, ниже.
+    skip="Geodata|^TestAgentDocPathsExist\$|^TestSetupWorktree|^TestGates|$timing"
+    skip="$skip|^TestReleaseBuildsUseGo|^TestShippedBuildsUseOneHTTP2Stack\$|^TestBuildFilesPassOnlyTags"
     # На сборщике с 2 vCPU параллельные пакеты задерживают тесты отмены
     # соединений с пределом 200–250 мс. Выполняем пакеты последовательно,
     # сохраняя сами проверки и их исходные таймауты.
     # shellcheck disable=SC2086
-    [ -z "$present" ] || CGO_ENABLED=0 sh /build-tools/go-retry.sh go test ${tags:+-tags "$tags"} -p 1 -count=1 -timeout 15m -skip "$skip" $present
+    [ -z "$present" ] || CGO_ENABLED=0 sh /build-tools/go-retry.sh go test -p 1 -count=1 -timeout 15m -skip "$skip" $present
     case " $present " in
         *' ./transport/internet/splithttp/... '*) timing_tests ;;
     esac
 fi
-CGO_ENABLED=0 sh /build-tools/go-retry.sh go build ${tags:+-tags "$tags"} -trimpath -buildvcs=false \
+CGO_ENABLED=0 sh /build-tools/go-retry.sh go build -trimpath -buildvcs=false \
     -ldflags '-s -w -X github.com/xtls/xray-core/core.build=vpnbot-security.1' -o "$output" ./main
 "$output" version
-# Тег сборки меняет поведение ядра, а без него сборка тоже проходит: сверяем
-# то, что реально записано в бинарнике.
-if [ -n "$tags" ]; then
-    go version -m "$output" | grep -Eq -- "-tags=([^[:space:]]*,)?$tags(,|\$)" || {
-        echo "Ядро $repo/$version собрано без тега $tags" >&2
-        exit 1
-    }
-fi

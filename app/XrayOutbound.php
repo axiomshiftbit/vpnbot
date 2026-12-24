@@ -1,13 +1,18 @@
 <?php
 
-/** Выход Xray для клиента: плоский settings и Mux.Cool в обоих видах. */
+/** Выход Xray в виде ядра 26.12.22: плоский settings и settings.multiplex вместо mux. */
 final class XrayOutbound
 {
+    // С этой версии (у форка — с 26.12.23) mux заменён на settings.multiplex:
+    // оригинальное ядро прежний блок пропускает, форк с ним не запускается.
+    public const MULTIPLEX_CORE = '26.12.22';
     private const LISTS = ['vless' => 'vnext', 'vmess' => 'vnext', 'trojan' => 'servers', 'shadowsocks' => 'servers', 'socks' => 'servers', 'http' => 'servers'];
 
     public static function client(array $outbound): array
     {
-        return self::multiplex(self::flat($outbound));
+        $outbound = self::multiplex(self::flat($outbound));
+        unset($outbound['mux']);
+        return $outbound;
     }
 
     // Ядро 26.12.22 не загружает settings.vnext и settings.servers. Поля сервера
@@ -28,8 +33,6 @@ final class XrayOutbound
         return $outbound;
     }
 
-    // С 26.12.22 блок mux выхода пропускается, его заменил settings.multiplex;
-    // прежние ядра наоборот. Каждое читает свой блок и не замечает чужой.
     public static function multiplex(array $outbound): array
     {
         $mux = $outbound['mux'] ?? null;

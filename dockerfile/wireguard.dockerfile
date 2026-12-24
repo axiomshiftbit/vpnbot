@@ -4,14 +4,14 @@ FROM golang:${PROTOCOL_GO_VERSION}-alpine AS helpers
 ARG WGCF_VERSION=v2.3.1
 ARG TUN2SOCKS_VERSION=v2.7.0
 ARG AWG_GO_VERSION=v3.1.20261221
-ARG XRAY_VERSION=v26.11.9
+ARG XRAY_VERSION=v26.12.22
 RUN apk add --no-cache ca-certificates curl git jq
 COPY dockerfile/go-*.sh dockerfile/download-file.sh dockerfile/go-sources.sha256 dockerfile/build-xray.sh /build-tools/
 # Прокси WARP собирается из того же ядра. В режиме MASQUE он сам держит туннель
 # до Cloudflare, поэтому на дереве с поднятыми зависимостями (go-security.sh)
 # прогоняются собственные тесты ядра для этого транспорта: рукопожатие WARP по
 # HTTP/3 и HTTP/2, сверка ключа узла, отказ при чужом ключе.
-RUN sh /build-tools/build-xray.sh XTLS/Xray-core "$XRAY_VERSION" /out/warp-socks '' \
+RUN sh /build-tools/build-xray.sh XTLS/Xray-core "$XRAY_VERSION" /out/warp-socks \
         './transport/internet/masque/... ./proxy/masque/...'
 RUN sh /build-tools/go-source.sh ViRb3/wgcf "$WGCF_VERSION" /wgcf \
     && cd /wgcf && sh /build-tools/go-security.sh \

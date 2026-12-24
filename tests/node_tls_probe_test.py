@@ -13,7 +13,9 @@ import unittest
 from unittest.mock import patch, Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from node_runtime import Runtime
-from node_config_test import HOST, OPTIONS
+import node_config
+import node_state
+from node_config_test import HOST, KEYS, OPTIONS
 
 class NodeTlsProbe(unittest.TestCase):
     def runtime(self, options=None):
@@ -77,6 +79,29 @@ class NodeTlsProbe(unittest.TestCase):
                             with self.assertRaises(ssl.SSLCertVerificationError):Runtime.probe_tls('127.0.0.1',server.getsockname()[1],name)
                     thread.join(timeout=6);self.assertFalse(thread.is_alive())
                     if success:self.assertEqual(completed,[True], 'Peer did not finish the TLS handshake')
+
+    def test_renewal_probe_profile_is_accepted_by_the_fork(self):
+        # Форк 26.12.23 не запускается с прежним блоком mux: проба отклоняла бы
+        # каждый новый сертификат ноды с XHTTP и Mux.Cool.
+        with tempfile.TemporaryDirectory(prefix='node-renewal-') as d:
+            root=Path(d);cert=root/'cert.pem';key=root/'key.pem';(root/'runtime/core').mkdir(parents=True)
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=node.example.test',
+                '-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+            for advanced,field in (({'xhttp':{'mux':True}},'multiplex'),({'smux':{'enabled':True}},'smux'),({},None)):
+                options=OPTIONS | {'family':4,'core':'fork','transport':'xhttp','domain':'node.example.test','xray':advanced}
+                server=node_config.core_config(options,HOST,KEYS)
+                for item in server['inbounds'][0]['streamSettings']['tlsSettings']['certificates']:item.update(certificateFile=str(cert),keyFile=str(key))
+                (root/'runtime/core/xray.json').write_bytes(node_state.encode(server,node_state.CORE_CONFIG_BYTES))
+                store=Mock(load=lambda _:{'options':options,'identity':KEYS,'images':{'xr':'xr','ng':'ng'}},path=lambda _:root)
+                with self.subTest(advanced=advanced),patch('node_runtime.command') as command:
+                    Runtime(store,HOST).probe_renewal('g')
+                    sent=command.call_args.kwargs['data'];client=json.loads(sent)['outbounds'][1]
+                    self.assertNotIn('mux',client)
+                    self.assertEqual([name for name in ('multiplex','smux') if name in client or name in client['settings']],[field] if field else [])
+                    core=os.environ.get('XRAY_FORK_TEST_BINARY')
+                    if core:
+                        checked=subprocess.run([core,'run','-test','-format','json','-config','stdin:'],input=sent,capture_output=True,timeout=30)
+                        self.assertEqual(checked.returncode,0,checked.stdout[-300:])
 
     def test_malformed_and_oversized_tls_response_rejected(self):
         for reply in (b'', b'\x17\x03\x03\xff\xff', b'not TLS'):

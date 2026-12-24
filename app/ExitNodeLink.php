@@ -172,11 +172,11 @@ final class ExitNodeLink
             if ($flow !== '' && $type !== 'tcp' && $encryption === 'none') throw new InvalidArgumentException(Lang::t('для Vision требуется TCP или VLESS Encryption', 'Vision requires TCP or VLESS Encryption'));
             $user = ['id' => strtolower($credential), 'encryption' => $encryption];
             if ($flow !== '') $user['flow'] = $flow;
-            $outbound = ['protocol' => 'vless', 'settings' => ['vnext' => [['address' => $host, 'port' => $port, 'users' => [$user]]]]];
+            $outbound = ['protocol' => 'vless', 'settings' => ['address' => $host, 'port' => $port] + $user];
         } else {
             if ($security !== 'tls' || $type !== 'grpc') throw new InvalidArgumentException(Lang::t('Trojan поддерживается только с TLS и gRPC', 'Trojan is supported only with TLS and gRPC'));
             if (!self::trojanPassword($credential)) throw new InvalidArgumentException(Lang::t('неверный пароль Trojan', 'invalid Trojan password'));
-            $outbound = ['protocol' => 'trojan', 'settings' => ['servers' => [['address' => $host, 'port' => $port, 'password' => $credential]]]];
+            $outbound = ['protocol' => 'trojan', 'settings' => ['address' => $host, 'port' => $port, 'password' => $credential]];
         }
         // fm — FinalMask клиента в формате обмена ссылками XTLS (JSON). Раньше
         // разбор молча его отбрасывал и менял заданный автором профиль (аудит

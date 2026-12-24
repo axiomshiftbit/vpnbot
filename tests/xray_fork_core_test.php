@@ -76,11 +76,8 @@ try {
 
     $raw = (string) file_get_contents($binary);
     if (version_compare($version, '26.10.5', '>=')) {
-        // Без http2legacy XHTTP поверх HTTP/2 открывает соединение на каждый
-        // запрос, пока висит рукопожатие; автор форка тестирует только с тегом.
         // Точные строки Go build info: регулярное выражение по бинарнику в
         // десятки мегабайт упирается в лимиты PCRE.
-        fcAssert(str_contains($raw, "build\t-tags=http2legacy\n"), 'ядро собрано с тегом http2legacy');
         fcAssert(str_contains($raw, "=>\t./third_party/reality\t"), 'REALITY собран из дерева форка');
     }
     $symlink = $work . '/xray';
@@ -92,6 +89,41 @@ try {
     fcAssert(preg_match('~^v0\.0\.0-\d{14}-[0-9a-f]+$~D', $probe['reality']) === 1, 'проба бота находит сборку REALITY в бинарнике');
     fcAssert($probe['reality_local'] === version_compare($version, '26.10.5', '>='),
         'проба отличает REALITY из дерева форка от апстримного модуля');
+
+    // ── Запрет внутренних адресов ────────────────────────────────────────────
+    // Правила ip обязаны узнавать IPv4 и в записи IPv6 (исправление форка #112).
+    // Вход — VLESS, как на сервере: у него свой разбор адреса, через SOCKS ошибка
+    // не видна. «Без запрета» — контроль: запрос обязан дойти. Основное ядро
+    // проверяем тем же, когда CI его передал.
+    $sink = stream_socket_server('tcp://127.0.0.1:0');
+    $target = (int) substr(strrchr(stream_socket_get_name($sink, false), ':'), 1);
+    $probeSocket = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int) substr(strrchr(stream_socket_get_name($probeSocket, false), ':'), 1);
+    fclose($probeSocket);
+    $allow = [['action' => 'allow']];
+    foreach (array_filter(['форк' => $binary, 'основное ядро' => (string) getenv('VLESS_TEST_XRAY')]) as $name => $tested) foreach ([
+        'без запрета' => [$allow, []],
+        'правило маршрутизации' => [$allow, [['type' => 'field', 'ip' => ['127.0.0.0/8'], 'outboundTag' => 'block']]],
+        'finalRules' => [[['action' => 'block', 'ip' => ['127.0.0.0/8']], ...$allow], []],
+    ] as $guard => [$final, $rules]) {
+        file_put_contents($work . '/guard.json', json_encode(['log' => ['loglevel' => 'none'],
+            'inbounds' => [['tag' => 'in', 'listen' => '127.0.0.1', 'port' => $port, 'protocol' => 'vless',
+                'settings' => ['decryption' => 'none', 'clients' => [['id' => '11111111-2222-4333-8444-555555555555']]]]],
+            'outbounds' => [['tag' => 'direct', 'protocol' => 'freedom', 'settings' => ['finalRules' => $final]], ['tag' => 'block', 'protocol' => 'blackhole']],
+            'routing' => ['rules' => $rules]], JSON_UNESCAPED_SLASHES));
+        $core = proc_open([$tested, 'run', '-config', $work . '/guard.json'], [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        try {
+            foreach (['127.0.0.1' => "\x01\x7f\0\0\x01", '::ffff:127.0.0.1' => "\x03" . str_repeat("\0", 10) . "\xff\xff\x7f\0\0\x01"] as $address => $encoded) {
+                for ($try = 0; $try < 50 && !($c = @stream_socket_client("tcp://127.0.0.1:$port", $e, $m2, 1)); $try++) usleep(100000);
+                fcAssert($c !== false, "$name: запущено");
+                fwrite($c, "\0" . hex2bin('11111111222243338444555555555555') . "\0\x01" . pack('n', $target) . $encoded . 'x');
+                $open = $guard === 'без запрета';
+                fcAssert((@stream_socket_accept($sink, $open ? 5 : 1) !== false) === $open, "$name, $guard: $address");
+                fclose($c);
+            }
+        } finally { proc_terminate($core); proc_close($core); }
+    }
+    fclose($sink);
 
     // ── Серверный блок sing-mux из меню ──────────────────────────────────────
     $server = static fn(array $inbound) => [
@@ -128,8 +160,8 @@ try {
     // ── Клиентский блок sing-mux для Xray-клиента ────────────────────────────
     $client = static fn(array $smux) => [
         'inbounds' => [['protocol' => 'socks', 'listen' => '127.0.0.1', 'port' => 24480, 'settings' => ['udp' => true]]],
-        'outbounds' => [['protocol' => 'vless', 'smux' => $smux, 'settings' => ['vnext' => [['address' => '127.0.0.1',
-            'port' => 24443, 'users' => [['id' => '11111111-2222-4333-8444-555555555555', 'encryption' => 'none']]]]]]],
+        'outbounds' => [['protocol' => 'vless', 'smux' => $smux, 'settings' => ['address' => '127.0.0.1',
+            'port' => 24443, 'id' => '11111111-2222-4333-8444-555555555555', 'encryption' => 'none']]],
     ];
     $limits = [['max_streams' => 8], ['max_streams' => 0, 'max_connections' => 4, 'min_streams' => 2],
         ['max_streams' => 0, 'max_connections' => 0, 'min_streams' => 0], []];
@@ -183,14 +215,14 @@ try {
         $mux = $bot->xhttpMuxClient($pac);
         $out = $client([]);
         unset($out['outbounds'][0]['smux']);
-        $out['outbounds'][0]['mux'] = $mux;
+        $out['outbounds'][0] = XrayOutbound::client(['mux' => $mux] + $out['outbounds'][0]);
         $out['outbounds'][0]['streamSettings'] = ['network' => 'xhttp', 'security' => 'tls',
             'xhttpSettings' => ['host' => 'vpn.example.test', 'mode' => 'packet-up', 'path' => '/ws',
                 'extra' => $bot->xhttpClientExtra()],
             'tlsSettings' => ['serverName' => 'vpn.example.test', 'alpn' => ['h2', 'http/1.1'], 'fingerprint' => 'chrome']];
         fcAssert($mux !== null && fcAccepts($out), 'ядро принимает клиентский XHTTP с Mux.Cool');
         $out['outbounds'][0]['smux'] = $bot->smuxBlock(['xray_core' => 'fork', 'smux' => ['enabled' => 1]], 's');
-        fcAssert(!fcAccepts($out), 'ядро отвергает Mux.Cool и SMUX на одном выходе');
+        fcAssert(isset($out['outbounds'][0]['settings']['multiplex']) && !fcAccepts($out), 'ядро отвергает Mux.Cool и SMUX на одном выходе');
     }
     echo "xray_fork_core_test OK ($checks проверок форк-ядром $version)\n";
 } finally {

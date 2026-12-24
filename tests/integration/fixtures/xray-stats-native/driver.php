@@ -53,7 +53,7 @@ function nativeProcess(array $command) { return proc_open($command, [0 => ['file
 function nativePayload(string $id): bool
 {
     $profile = ['log' => ['loglevel' => 'error'], 'inbounds' => [['listen' => '127.0.0.1', 'port' => 10801, 'protocol' => 'socks', 'settings' => ['auth' => 'noauth']]],
-        'outbounds' => [['protocol' => 'vless', 'settings' => ['vnext' => [['address' => '127.0.0.1', 'port' => 12345, 'users' => [['id' => $id, 'encryption' => 'none']]]]],
+        'outbounds' => [['protocol' => 'vless', 'settings' => ['address' => '127.0.0.1', 'port' => 12345, 'id' => $id, 'encryption' => 'none'],
             'streamSettings' => ['network' => 'tcp', 'security' => 'none']]]];
     file_put_contents('/tmp/client.json', json_encode($profile));
     $p = nativeProcess(['/tmp/ledger-client', 'run', '-c', '/tmp/client.json']);

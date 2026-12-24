@@ -52,6 +52,47 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(inode, path.stat().st_ino)
             self.assertEqual(before, (root/'update/nginx.before-protocols.conf').read_text())
 
+    def test_stored_xray_config_is_converted_before_the_core_starts(self):
+        # Ядро 26.12.22 с settings.servers и settings.vnext не запускается, а стартует
+        # оно раньше, чем бот перепишет xray.json: после обновления Xray не поднялся бы.
+        server, user = {'address': '192.0.2.1', 'port': 443}, {'id': 'u', 'encryption': 'none', 'flow': ''}
+        config = {'outbounds': [{'tag': 'direct', 'protocol': 'freedom'},
+            {'tag': 'warp', 'protocol': 'socks', 'settings': {'servers': [{'address': '192.0.2.13', 'port': 1080}]}},
+            {'tag': 'own', 'protocol': 'vless', 'settings': {'vnext': [server | {'users': [user | {'alterId': 0}]}]}, 'mux': {'enabled': True, 'xudpConcurrency': 16, 'xudpProxyUDP443': 'skip'}},
+            {'tag': 'two', 'protocol': 'trojan', 'settings': {'servers': [server, server]}}],
+            'dns': {'hosts': {'a.test': '1.1.1.1'}}, 'inbounds': [{'settings': {'clients': [{'email': 'Алиса/1'}]}}]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); (root/'config').mkdir(); (root/'logs/core').mkdir(parents=True)
+            path = root/'config/xray.json'
+            modules.prepare_xray(root)
+            self.assertFalse(path.exists())
+            for core, mux in (('origin', True), ('fork', False)):
+                with self.subTest(core=core):
+                    (root/'logs/core/xray_core').write_text(core + '\n')
+                    path.write_text(json.dumps(config, ensure_ascii=False)); inode = path.stat().st_ino
+                    modules.prepare_xray(root)
+                    after = json.loads(path.read_text())
+                    direct, warp, own, two = after['outbounds']
+                    self.assertEqual((direct, two), (config['outbounds'][0], config['outbounds'][3]))
+                    self.assertEqual(warp['settings'], {'address': '192.0.2.13', 'port': 1080})
+                    # Свой выход с mux форк 26.12.23 иначе не примет, а потерять настройку нельзя.
+                    moved = {} if mux else {'multiplex': {'maxInnerConns': 8, 'xudpMaxInnerConns': 16, 'xudpProxyUDP443': 'skip'}}
+                    self.assertEqual(own['settings'], user | server | moved)
+                    self.assertEqual('mux' in own, mux)
+                    self.assertEqual(after['dns'], {'hosts': {'a.test': '1.1.1.1'}, 'servers': ['localhost']})
+                    self.assertEqual(after['inbounds'], config['inbounds'])
+                    self.assertEqual(path.stat().st_ino, inode)
+                    text = path.read_text(); stamp = path.stat().st_mtime_ns
+                    modules.prepare_xray(root)
+                    self.assertEqual((path.read_text(), path.stat().st_mtime_ns), (text, stamp))
+            # Пустой файл новой установки и повреждённый файл не трогаем: их разбирает бот.
+            for broken in ('', '[]', '{"outbounds": null}', '{"outbounds": ["x", {"protocol": "vless", "settings": []}]}',
+                           '{"outbounds": [{"protocol": "vless", "settings": {}, "mux": {"enabled": true, "concurrency": "x"}}]}'):
+                path.write_text(broken); modules.prepare_xray(root); self.assertEqual(path.read_text(), broken)
+            path.write_text('{"outbounds": [')
+            modules.prepare_xray(root)
+            self.assertEqual(path.read_text(), '{"outbounds": [')
+
     def test_fresh_install_creates_self_certificate_before_nginx_check(self):
         # Чистая установка: nginx -t в compose up шёл раньше, чем php создавал
         # /certs/self_*, и make start отказывал на «cannot load certificate».

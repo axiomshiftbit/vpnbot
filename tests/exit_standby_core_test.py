@@ -98,7 +98,7 @@ class StandbyTest(unittest.TestCase):
                 inlet.update(listen='127.0.0.1', port=listen if inlet['tag']=='in' else free_port())
                 if inlet['protocol'] == 'trojan':
                     hop = next(o for o in conf['outbounds'] if o['tag'] == inlet['tag'])
-                    hop['settings']['servers'][0]['port'] = inlet['port']
+                    hop['settings']['port'] = inlet['port']
             conf['api'] = {'tag':'api', 'listen':f'127.0.0.1:{api}', 'services':['RoutingService']}
             conf['dns'] = {'hosts':{'sample.test':'198.51.100.10','blocked.sample.test':'198.51.100.10',
                                     'backup-only.test':'198.51.100.10','controller.test':'203.0.113.9','internal.test':'10.10.0.8'},

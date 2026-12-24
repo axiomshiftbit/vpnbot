@@ -52,7 +52,7 @@ $base = ['inbounds' => [
             'privateKey' => rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '='), 'shortIds' => ['a1b2']]]],
     ['tag' => 'api', 'listen' => '127.0.0.1', 'port' => 8080, 'protocol' => 'dokodemo-door', 'settings' => ['address' => '127.0.0.1']],
 ], 'outbounds' => [['tag' => 'direct', 'protocol' => 'freedom'], ['tag' => 'block', 'protocol' => 'blackhole'],
-    ['tag' => 'warp', 'protocol' => 'socks', 'settings' => ['servers' => [['address' => '10.10.0.13', 'port' => 1080]]]]],
+    ['tag' => 'warp', 'protocol' => 'socks', 'settings' => ['address' => '10.10.0.13', 'port' => 1080]]],
 'routing' => ['rules' => [
     ['type' => 'field', 'inboundTag' => ['api'], 'outboundTag' => 'api'],
     ['type' => 'field', 'outboundTag' => 'block', 'ruleTag' => 'vpnbot:routes:block:domain', 'domain' => ['domain:ads.example']],
@@ -107,7 +107,7 @@ if (($argv[1] ?? '') === '--fallback-fixture') {
     // Pass only generated routing fields to the real-core test.
     $hops = array_values(array_filter($guarded['outbounds'], static fn($o) => $o['protocol'] === 'loopback' || $o['tag'] === $fallback));
     $listeners = array_values(array_filter($guarded['inbounds'], static fn($i) => $i['tag'] === $fallback));
-    foreach ($hops as &$o) unset($o['settings']['servers'][0]['password']);
+    foreach ($hops as &$o) unset($o['settings']['password']);
     foreach ($listeners as &$i) unset($i['settings']['clients'][0]['password']);
     echo json_encode(['outbounds' => $hops, 'inbounds' => $listeners,
         'rules' => array_values(array_filter($guarded['routing']['rules'], static fn($r) => isset($r['balancerTag']) || str_contains($r['ruleTag'] ?? '', ':fallback-'))),
@@ -329,8 +329,8 @@ foreach ([false,true] as $full) {
     $check($probe['listen'] === '127.0.0.1' && $probe['protocol'] === 'trojan'
         && $probe['settings']['clients'][0]['password'] === hash_hmac('sha256', 'vpnbot:warp-probe:'.$id, $wid),
         'authenticated TCP loopback probe uses a separate credential');
-    $check($byTag[$wt]['settings']['vnext'][0]['users'][0]['id'] === $wid
-        && $byTag[Bot::EXIT_TAG.$id]['settings']['vnext'][0]['users'][0]['id'] === $uuid, 'independent node logins');
+    $check($byTag[$wt]['settings']['id'] === $wid
+        && $byTag[Bot::EXIT_TAG.$id]['settings']['id'] === $uuid, 'independent node logins');
     $users = array_filter($c['routing']['rules'], static fn($r) => ($r['outboundTag'] ?? '') === $wt && !empty($r['user']));
     $check(!$users, 'no user rule selects the node WARP');
     $normal = array_column($c['routing']['rules'], null, 'ruleTag')[Bot::EXIT_RULE.$id.($full ? ':full' : ':domain')];
@@ -389,7 +389,7 @@ foreach (['auto',$id,$second] as $choice) {
         $members = $balancers[$route['balancerTag'] ?? '']['selector'] ?? [];
         $bridge = array_values(array_diff($members,[Bot::EXIT_TAG.$id]))[0] ?? '';
         $peer = array_column($c['inbounds'],null,'tag')[$bridge] ?? [];
-        $server = $byTag[$bridge]['settings']['servers'][0] ?? [];
+        $server = $byTag[$bridge]['settings'] ?? [];
         $check(($peer['listen']??'')==='127.0.0.1' && ($server['address']??'')==='127.0.0.1'
             && $server['port']===$peer['port'] && strlen($server['password'])===64
             && $peer['settings']['clients'][0]['password']===$server['password'], 'group health and client connections share an authenticated local IPv4 hop');

@@ -577,6 +577,10 @@ class Runtime:
         inbound['listen'] = '127.0.0.1'
         client = config.client_outbound(options, self.host, value['identity'], 'client')
         client['settings'].update(address='127.0.0.1', port=8443)
+        # Описание профиля для бота хранит прежний блок mux (его сверяют и старые
+        # боты), а форк 26.12.23 с ним не запускается: проба отклонила бы сертификат.
+        if client.pop('mux', None):
+            client['settings']['multiplex'] = {'maxInnerConns': 8, 'xudpMaxInnerConns': 16, 'xudpProxyUDP443': 'allow'}
         probe = {
             'log': {'loglevel': 'none'},
             'inbounds': [inbound, {'tag': 'probe', 'listen': '127.0.0.1', 'port': 1080, 'protocol': 'socks'}],
@@ -782,7 +786,11 @@ exit 1"""
             binary = config.CORES[options['core']]
             prefix = ['docker', 'exec', '-i', info['Id'], binary]
             version = command(prefix + ['version'], timeout=3).stdout.split()
-            if version[0] != b'Xray' or version[1] not in (b'26.10.29', b'26.10.31', b'26.11.9', b'26.11.10-1249'):
+            # У форка ReloadRules не атомарен (см. xray_hot_apply.FORKS): без перезапуска
+            # на нём добавляются только пользователи.
+            exercised = (b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22') \
+                + (() if old_rules != rules else (b'26.11.10-1249', b'26.12.23-1733'))
+            if version[0] != b'Xray' or version[1] not in exercised:
                 return False
             def invoke(operation, payload=None):
                 args = prefix + ['api', operation, '--server=unix://' + node_counters.SOCKET, '--timeout=4']

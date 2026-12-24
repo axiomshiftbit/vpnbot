@@ -102,8 +102,8 @@ for core in CORES:
             with open('/tmp/client.json', 'w') as f:
                 json.dump({'log': {'loglevel': 'warning'},
                            'inbounds': [{'listen': '127.0.0.1', 'port': socks, 'protocol': 'socks', 'settings': {'udp': False}}],
-                           'outbounds': [{'protocol': 'vless', 'settings': {'vnext': [{'address': '127.0.0.1', 'port': server_port,
-                                          'users': [{'id': UUID, 'flow': 'xtls-rprx-vision', 'encryption': 'none'}]}]},
+                           'outbounds': [{'protocol': 'vless', 'settings': {'address': '127.0.0.1', 'port': server_port,
+                                          'id': UUID, 'flow': 'xtls-rprx-vision', 'encryption': 'none'},
                                           'streamSettings': {'network': 'tcp', 'security': 'reality', 'realitySettings': {
                                               'serverName': SNI, 'fingerprint': fingerprint, 'publicKey': public.group(1), 'shortId': SID}}}]}, f)
             client = subprocess.Popen([core, 'run', '-config', '/tmp/client.json'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

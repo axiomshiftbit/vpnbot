@@ -30,14 +30,14 @@ $enc = 'mlkem768x25519plus.native.0rtt.' . $pbk;
 $r = ExitNodeLink::parse("vless://$uuid@203.0.113.7:443?security=reality&sni=www.example.com&fp=firefox&pbk=$pbk&sid=a1b2&type=tcp&flow=xtls-rprx-vision&spx=%2Fx&encryption=none#%F0%9F%87%AB%F0%9F%87%AE%20node-example");
 $s = $r['outbound']['streamSettings'];
 exitLinkCheck($r['outbound']['protocol'] === 'vless' && $r['address'] === '203.0.113.7' && $r['port'] === 443, 'REALITY: адрес');
-exitLinkCheck($r['outbound']['settings']['vnext'][0]['users'][0] === ['id' => $uuid, 'encryption' => 'none', 'flow' => 'xtls-rprx-vision'], 'REALITY: пользователь');
+exitLinkCheck($r['outbound']['settings'] === ['address' => '203.0.113.7', 'port' => 443, 'id' => $uuid, 'encryption' => 'none', 'flow' => 'xtls-rprx-vision'], 'REALITY: адрес и пользователь прямо в settings');
 exitLinkCheck($s === ['network' => 'tcp', 'security' => 'reality', 'realitySettings' => ['serverName' => 'www.example.com', 'fingerprint' => 'firefox', 'publicKey' => $pbk, 'shortId' => 'a1b2', 'spiderX' => '/x']], 'REALITY: поток');
 exitLinkCheck($r['remark'] === '🇫🇮 node-example', 'имя из #fragment');
 
 // WebSocket + TLS + VLESS Encryption.
 $r = ExitNodeLink::parse("vless://$uuid@fi.example.org:443?flow=&path=%2Fwsabc123&security=tls&sni=fi.example.org&fp=chrome&type=ws&encryption=" . rawurlencode($enc) . '#n');
 exitLinkCheck($r['outbound']['streamSettings'] === ['network' => 'ws', 'security' => 'tls', 'tlsSettings' => ['serverName' => 'fi.example.org', 'fingerprint' => 'chrome'], 'wsSettings' => ['path' => '/wsabc123']], 'WS: поток');
-exitLinkCheck($r['outbound']['settings']['vnext'][0]['users'][0] === ['id' => $uuid, 'encryption' => $enc], 'WS: шифрование');
+exitLinkCheck($r['outbound']['settings'] === ['address' => 'fi.example.org', 'port' => 443, 'id' => $uuid, 'encryption' => $enc], 'WS: шифрование');
 
 // XHTTP с extra и alpn.
 $extra = rawurlencode(json_encode(['xmux' => ['maxConcurrency' => '16-32'], 'noGRPCHeader' => false]));
@@ -51,7 +51,7 @@ $r = ExitNodeLink::parse("vless://$uuid@fi.example.org:443?type=grpc&serviceName
 exitLinkCheck($r['outbound']['protocol'] === 'vless' && $r['outbound']['streamSettings']['grpcSettings']['serviceName'] === 'nodegrpc', 'VLESS: gRPC управляемой ноды');
 $r = ExitNodeLink::parse('trojan://' . rawurlencode('p@ss:word-123') . '@[2001:db8::7]:8443?type=grpc&serviceName=grpcabc&mode=gun&security=tls&sni=fi.example.org&fp=chrome&alpn=h2#t');
 exitLinkCheck($r['outbound']['protocol'] === 'trojan' && $r['address'] === '2001:db8::7' && $r['port'] === 8443, 'Trojan: адрес IPv6');
-exitLinkCheck($r['outbound']['settings']['servers'][0]['password'] === 'p@ss:word-123', 'Trojan: пароль');
+exitLinkCheck($r['outbound']['settings']['password'] === 'p@ss:word-123', 'Trojan: пароль');
 exitLinkCheck($r['outbound']['streamSettings']['grpcSettings'] === ['serviceName' => 'grpcabc', 'multiMode' => false], 'Trojan: gRPC');
 
 // Отметка ML-KEM для Mihomo: только VLESS с REALITY, перед именем; узлу выхода она не мешает.
@@ -71,7 +71,7 @@ exitLinkCheck(ExitNodeLink::parse("  vless://$uuid@fi.example.org:443?security=t
 foreach (['tcp', 'raw'] as $network) {
     $plain = ExitNodeLink::parse("vless://$uuid@node.example.test:443?security=tls&type=$network&sni=node.example.test&flow=xtls-rprx-vision");
     if ($plain['outbound']['streamSettings']['network'] !== 'tcp'
-        || $plain['outbound']['settings']['vnext'][0]['users'][0]['flow'] !== 'xtls-rprx-vision') throw new RuntimeException('TLS Vision raw/TCP import');
+        || $plain['outbound']['settings']['flow'] !== 'xtls-rprx-vision') throw new RuntimeException('TLS Vision raw/TCP import');
 }
 $ok = "vless://$uuid@fi.example.org:443?security=reality&sni=a.example.com&fp=chrome&pbk=$pbk&sid=ab&type=tcp&flow=xtls-rprx-vision";
 foreach ([

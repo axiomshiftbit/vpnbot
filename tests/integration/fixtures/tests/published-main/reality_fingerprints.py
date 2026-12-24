@@ -100,7 +100,8 @@ echo json_encode($out);"""
   strict=(json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode==0 and r.stdout.strip() else {}).get(CORES['fork'],{}).get('accepted',{})
   (O/'accepted-require-mlkem.json').write_text(json.dumps(strict,indent=2))
   for fingerprint in required:check('fork-requireMlkem-accepts-%s'%fingerprint,strict.get(fingerprint) is True)
-  for fingerprint in ('ios','edge','qq'):check('fork-requireMlkem-rejects-%s'%fingerprint,strict.get(fingerprint) is False)
+  # edge не в списке: клиент форка 26.12.23+ (своя uTLS) уже шлёт в нём ML-KEM, остальные ядра — нет.
+  for fingerprint in ('ios','qq'):check('fork-requireMlkem-rejects-%s'%fingerprint,strict.get(fingerprint) is False)
   probe_fork=probe(work/CORES['fork'],report[CORES['fork']]['version'],'fork')
   check('fork-requireMlkem-bot-rule',bot({'probe':probe_fork,'pac':pac}) is True)
 finally:

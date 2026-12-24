@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory() as temp:
         threading.Thread(target=relays,daemon=True).start()
         try:
             for core in [CORE]+([OLD] if OLD else []):
-                conf=server_config(p,stream);conf['outbounds']=[{'protocol':'socks','settings':{'servers':[{'address':'127.0.0.1','port':relay_port}]}}]
+                conf=server_config(p,stream);conf['outbounds']=[{'protocol':'socks','settings':{'address':'127.0.0.1','port':relay_port}}]
                 server=start(core,'server',conf)
                 try:
                     if not ready(p,server):raise RuntimeError('Vision data server did not start')

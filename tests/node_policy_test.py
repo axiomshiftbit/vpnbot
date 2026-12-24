@@ -277,7 +277,7 @@ class NodePolicy(unittest.TestCase):
                     client.pop('flow',None)
                 for out in core['outbounds']:
                     if out['protocol'] == 'trojan':
-                        out['settings']['servers'][0]['port'] = tunnel_port
+                        out['settings']['port'] = tunnel_port
                     elif out['tag'] in ports:
                         tag = out['tag']
                         out.clear()

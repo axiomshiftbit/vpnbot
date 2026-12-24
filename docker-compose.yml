@@ -385,7 +385,7 @@ services:
                 AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261221}
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
-                XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
+                XRAY_VERSION: ${XRAY_VERSION:-v26.12.22}
         volumes:
             - ./logs/wireguard:/logs/wireguard
             - ./logs/block_torrent:/logs/block_torrent
@@ -445,7 +445,7 @@ services:
                 AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261221}
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
-                XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
+                XRAY_VERSION: ${XRAY_VERSION:-v26.12.22}
         volumes:
             - ./logs/wireguard1:/logs/wireguard1
             - ./logs/block_torrent1:/logs/block_torrent
@@ -767,7 +767,7 @@ services:
                 AWG_GO_VERSION: ${AWG_GO_VERSION:-v3.1.20261221}
                 AWG_TOOLS_VERSION: ${AWG_TOOLS_VERSION:-v3.1.20260812}
                 WGCF_VERSION: ${WGCF_VERSION:-v2.3.1}
-                XRAY_VERSION: ${XRAY_VERSION:-v26.11.9}
+                XRAY_VERSION: ${XRAY_VERSION:-v26.12.22}
         environment:
             VPNBOT_HOST_ADDRS: ${VPNBOT_HOST_ADDRS:-${IP:-}}
         cap_add:
@@ -1324,8 +1324,8 @@ services:
             dockerfile: masque.dockerfile
             args:
                 MASQUE_GO_VERSION: ${MASQUE_GO_VERSION:-1.27.5}
-                MASQUE_XRAY_VERSION: ${MASQUE_XRAY_VERSION:-v26.11.9}
-                MASQUE_SOURCE_SHA256: ${MASQUE_SOURCE_SHA256:-d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d}
+                MASQUE_XRAY_VERSION: ${MASQUE_XRAY_VERSION:-v26.12.22}
+                MASQUE_SOURCE_SHA256: ${MASQUE_SOURCE_SHA256:-afc60fed6a42fe60e9206ebf29a3137a84367ab7df68c9e99dee5acbd8e9152f}
         environment:
             GODEBUG: multipathtcp=0 # Go 1.24+ иначе слушает MPTCP (CVE-2026-98432)
             PROTOCOL_DESIRED: /config/desired.json

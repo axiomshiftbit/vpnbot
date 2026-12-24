@@ -61,8 +61,9 @@ class XrayOutboundBot extends Bot
     public function nginxGetTypeCert() { return 'test'; }
     public function flagName(string $name, string|array $hosts, bool $cacheOnly = true): string { return $name; }
     public function fingerprint() { return 'chrome'; }
-    public function xrayCoreProbe(bool $fresh = false): array { return ['ok' => true, 'active' => $this->core, 'running' => $this->core, 'version' => 'Xray 26.11.10']; }
-    public function xrayCoreInventory(): array { return ['origin' => '26.11.9', 'fork' => '26.11.10']; }
+    public function xrayCoreProbe(bool $fresh = false): array { return ['ok' => true, 'active' => $this->core, 'running' => $this->core, 'version' => 'Xray 26.12.23-1733']; }
+    public array $versions = ['origin' => '26.12.22', 'fork' => '26.12.23-1733'];
+    public function xrayCoreInventory(): array { return $this->versions; }
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { throw new RuntimeException('SSH в тесте не нужен'); }
 }
 $bundled = json_decode((string) file_get_contents(__DIR__ . '/../config/v2ray.json'), true, flags: JSON_THROW_ON_ERROR);
@@ -116,9 +117,29 @@ foreach (['Websocket', 'xhttp', 'Reality', 'trojan-grpc'] as $transport) foreach
 }
 $fork = ['xray_core' => 'fork', 'xhttp_mux' => ['enabled' => 1]];
 $main = array_column($build('xhttp', $bundled, $fork)['outbounds'], null, 'tag')['proxy'];
-$check($main['mux']['concurrency'] === 8 && $main['settings']['multiplex'] === ['maxInnerConns' => 8, 'xudpMaxInnerConns' => 16, 'xudpProxyUDP443' => 'allow'], 'mux поверх XHTTP: оба блока, UDP/443 разрешён');
+$check(!isset($main['mux']) && $main['settings']['multiplex'] === ['maxInnerConns' => 8, 'xudpMaxInnerConns' => 16, 'xudpProxyUDP443' => 'allow'], 'Mux.Cool поверх XHTTP: только settings.multiplex (прежний блок форк 26.12.23 не принимает), UDP/443 разрешён');
 $main = array_column($build('xhttp', $bundled, $fork + ['smux' => ['enabled' => 1]])['outbounds'], null, 'tag')['proxy'];
 $check(isset($main['smux']) && !isset($main['mux']) && !isset($main['settings']['multiplex']), 'SMUX старше: Mux.Cool не выдаётся ни в одном виде');
+
+// --- Сервер: сохранённый xray.json приводится к виду выбранного ядра ----------
+$own = [['tag' => 'direct', 'protocol' => 'freedom'],
+    ['tag' => 'warp', 'protocol' => 'socks', 'settings' => ['servers' => [['address' => '10.10.0.13', 'port' => 1080]]]],
+    ['tag' => 'chain', 'protocol' => 'vless', 'settings' => ['vnext' => [$server + ['users' => [$user]]]], 'mux' => ['enabled' => true, 'concurrency' => 4]]];
+foreach ([['origin', '26.12.22', true], ['origin2', '26.11.9', true], ['fork', '26.12.23-1733', false], ['fork', '26.11.10-1249', true], ['fork', '', false]] as [$core, $version, $mux]) {
+    $bot = new XrayOutboundBot(); $bot->versions = $version === '' ? [] : [$core => $version];
+    $c = ['outbounds' => $own, 'dns' => ['queryStrategy' => 'UseIPv4']];
+    $bot->ensureCoreFormat($c, ['xray_core' => $core]);
+    [$direct, $warp, $chainOut] = $c['outbounds'];
+    $check($direct === $own[0] && $warp['settings'] === ['address' => '10.10.0.13', 'port' => 1080], "$version: WARP и прямой выход");
+    $check($chainOut['settings']['address'] === $server['address'] && !isset($chainOut['settings']['vnext']) && isset($chainOut['mux']) === $mux && isset($chainOut['settings']['multiplex']), "$version: свой выход администратора и его mux");
+    $check($c['dns'] === ['queryStrategy' => 'UseIPv4', 'servers' => ['localhost']], "$version: блок dns без servers получает localhost");
+    $again = $c; $bot->ensureCoreFormat($again, ['xray_core' => $core]);
+    $check($again === $c, "$version: повтор ничего не меняет");
+}
+$bot = new XrayOutboundBot();
+foreach ([['outbounds' => [$own[0]]], ['outbounds' => [$own[0]], 'dns' => ['servers' => ['1.1.1.1']]], ['outbounds' => ['не выход']], ['outbounds' => 'не список'], []] as $same) {
+    $c = $same; $bot->ensureCoreFormat($c, []); $check($c === $same, 'без прежних полей конфиг не меняется');
+}
 
 // --- Те же профили загружают настоящие ядра ----------------------------------
 foreach (array_unique(array_filter([getenv('VLESS_TEST_XRAY'), getenv('XRAY_FORK_TEST_BINARY')])) as $binary) {

@@ -63,8 +63,8 @@ def exercise(binary, directory):
         server['inbounds'][-1]['listen'] = str(sock)
         client = {'inbounds': [{'listen': '127.0.0.1', 'port': tunnel, 'protocol': 'dokodemo-door',
                                 'settings': {'address': '127.0.0.1', 'port': echo.server_address[1], 'network': 'tcp'}}],
-                  'outbounds': [{'protocol': 'vless', 'settings': {'vnext': [{'address': '127.0.0.1', 'port': inbound,
-                                 'users': [{'id': peer['id'], 'encryption': 'none'}]}]}}]}
+                  'outbounds': [{'protocol': 'vless', 'settings': {'address': '127.0.0.1', 'port': inbound,
+                                 'id': peer['id'], 'encryption': 'none'}}]}
         def transfer(count):
             body = b'z' * count
             with socket.create_connection(('127.0.0.1', tunnel), timeout=4) as s:

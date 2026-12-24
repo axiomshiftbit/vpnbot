@@ -264,7 +264,7 @@ $stop();
 $x = json_decode($sub('s'), true);
 foreach ($x['outbounds'] as $i => $o) {
     if (!in_array($o['protocol'] ?? '', ['freedom', 'blackhole', 'dns'], true)) {
-        $x['outbounds'][$i] = ['tag' => $o['tag'], 'protocol' => 'http', 'settings' => ['servers' => [['address' => '127.0.0.1', 'port' => 3128]]]];
+        $x['outbounds'][$i] = ['tag' => $o['tag'], 'protocol' => 'http', 'settings' => ['address' => '127.0.0.1', 'port' => 3128]];
     }
 }
 $x['inbounds'] = [['listen' => '127.0.0.1', 'port' => 1091, 'protocol' => 'socks', 'settings' => ['udp' => false], 'sniffing' => ['enabled' => false]]];
@@ -292,7 +292,7 @@ $cfg = end($srv->written);
 $tags = array_column($cfg['outbounds'], 'tag');
 $check(in_array('warp', $tags, true) && in_array('block', $tags, true) && in_array('direct', $tags, true), 'сервер: выходы direct, block и warp на месте', json_encode($tags));
 foreach ($cfg['outbounds'] as $i => $o) {
-    if (($o['tag'] ?? '') === 'warp') $cfg['outbounds'][$i] = ['tag' => 'warp', 'protocol' => 'http', 'settings' => ['servers' => [['address' => '127.0.0.1', 'port' => 3128]]]];
+    if (($o['tag'] ?? '') === 'warp') $cfg['outbounds'][$i] = ['tag' => 'warp', 'protocol' => 'http', 'settings' => ['address' => '127.0.0.1', 'port' => 3128]];
 }
 $cfg['inbounds'] = [['listen' => '127.0.0.1', 'port' => 1092, 'protocol' => 'socks', 'settings' => ['udp' => false]]];
 file_put_contents('/work/server.json', json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));

@@ -29,7 +29,7 @@ class ExitFallbackCoreTest(unittest.TestCase):
             password = secrets.token_hex(32)
             listener['settings']['clients'][0] = {'password': password}
             out = next(hop for hop in routes['outbounds'] if hop['tag'] == listener['tag'])
-            out['settings']['servers'][0].update(port=listener['port'], password=password)
+            out['settings'].update(port=listener['port'], password=password)
         with ExitStack() as stack:
             tcp = stack.enter_context(socketserver.ThreadingTCPServer(('127.0.0.1', 0), Echo))
             udp = stack.enter_context(socketserver.ThreadingUDPServer(tcp.server_address, Echo))

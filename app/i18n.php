@@ -718,8 +718,8 @@ $i = [
         'ru' => 'Задайте ключ доступа (без косой черты, пробелов и запятых) и секретный ключ.',
     ],
     'xdrive s3 core old' => [
-        'en' => 'S3 needs the upstream Xray core 26.10.29+; the fork does not support it yet. Select it in Xray → Core / version.',
-        'ru' => 'Для S3 нужно оригинальное ядро Xray 26.10.29+, форк его пока не поддерживает. Выберите его в Xray → Ядро / версия.',
+        'en' => 'S3 needs the upstream Xray core 26.10.29+ or the fork 26.11.10+. Select it in Xray → Core / version.',
+        'ru' => 'Для S3 нужно оригинальное ядро Xray 26.10.29+ или форк 26.11.10+. Выберите его в Xray → Ядро / версия.',
     ],
     'xdrive s3 dotted bucket' => [
         'en' => 'A bucket name with dots does not fit the storage certificate when the bucket is in the host name: turn path-style on or use a name without dots.',
@@ -760,6 +760,18 @@ $i = [
     'xdrive s3 clients' => [
         'en' => 'S3 client profiles need Xray 26.10.29+ on the device.',
         'ru' => 'Профилям для S3 нужен Xray 26.10.29+ на устройстве.',
+    ],
+    'xdrive clients new' => [
+        'en' => 'Clients need Xray 26.12.22 or newer on the device: older apps do not see this core. Profiles issued on an older core must be issued again.',
+        'ru' => 'Клиентам нужен Xray 26.12.22 или новее на устройстве: с этим ядром прежние приложения не работают. Профили, выданные на прежнем ядре, выдайте заново.',
+    ],
+    'xdrive clients old' => [
+        'en' => 'Clients need Xray from 26.9.30 to 26.11 on the device: 26.12.22 and newer do not see this core.',
+        'ru' => 'Клиентам нужен Xray от 26.9.30 до 26.11 на устройстве: 26.12.22 и новее с этим ядром не работают.',
+    ],
+    'xdrive reissue' => [
+        'en' => 'XDRIVE: the Xray core on the server has changed, and profiles issued earlier may stop working. Update the app on the device and issue the profiles again: Xray → XDRIVE → Client profiles.',
+        'ru' => 'XDRIVE: на сервере сменилось ядро Xray, выданные раньше профили могут перестать работать. Обновите приложение на устройстве и выдайте профили заново: Xray → XDRIVE → Профили клиентов.',
     ],
     'xdrive hint bucket' => [
         'en' => 'Bucket name as in the storage console, e.g. vpnbot-xdrive-1. Use a separate bucket or at least a separate key for XDRIVE.',

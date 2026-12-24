@@ -1018,7 +1018,7 @@ trait BotExitNodes
         $c['inbounds'][] = ['tag' => $tag, 'listen' => '127.0.0.1', 'port' => $port, 'protocol' => 'trojan',
             'settings' => ['clients' => [['password' => $login]]]];
         $c['outbounds'][] = ['tag' => $tag, 'protocol' => 'trojan',
-            'settings' => ['servers' => [['address' => '127.0.0.1', 'port' => $port, 'password' => $login]]]];
+            'settings' => ['address' => '127.0.0.1', 'port' => $port, 'password' => $login]];
     }
 
     /** Preserve the selected exits' confirmed blocks before sending traffic through a fallback. */
@@ -3512,7 +3512,8 @@ AWK;
         $inbounds = [];
         foreach (array_keys($cases) as $k) $inbounds[] = ['tag' => "w$k", 'listen' => '127.0.0.1', 'port' => $base + $k, 'protocol' => 'socks', 'settings' => ['auth' => 'noauth', 'udp' => false]];
         // Запросы DNS самого ядра (IPIfNonMatch) — мимо проверяемых правил.
-        $dns = is_array($x['dns'] ?? null) ? $x['dns'] : ['servers' => ['localhost']];
+        $dns = is_array($x['dns'] ?? null) ? $x['dns'] : [];
+        if (empty($dns['servers'])) $dns['servers'] = ['localhost'];
         $dns['tag'] = 'trace-dns';
         $routing = ['domainStrategy' => $x['routing']['domainStrategy'] ?? 'AsIs', 'rules' => $rules];
         if (isset($x['routing']['domainMatcher'])) $routing['domainMatcher'] = $x['routing']['domainMatcher'];

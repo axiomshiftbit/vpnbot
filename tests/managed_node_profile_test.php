@@ -21,7 +21,7 @@ $wrong = $base;
 $wrong['outbound']['settings'] = ['address' => '127.0.0.1', 'port' => 22];
 $wrong['outbound']['streamSettings']['tlsSettings'] = ['allowInsecure' => true];
 $out = ManagedNodeProfile::parse($wrong, 'origin')['managed_outbound'];
-nodeProfileCheck($out['settings']['vnext'][0]['address'] === '1.1.1.1' && !isset($out['streamSettings']['tlsSettings']['allowInsecure']), 'raw target and insecure flags ignored');
+nodeProfileCheck($out['settings']['address'] === '1.1.1.1' && !isset($out['streamSettings']['tlsSettings']['allowInsecure']), 'raw target and insecure flags ignored');
 $smux = ['enabled' => true, 'protocol' => 'smux', 'maxConnections' => 3, 'minStreams' => 4, 'maxStreams' => 0,
     'padding' => true, 'onlyTcp' => false, 'logicalHalfClose' => 'require'];
 $profile = $base;

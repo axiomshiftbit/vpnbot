@@ -3,7 +3,8 @@
 
 s3_server.py АДРЕС ПОРТ БАКЕТ РЕГИОН КЛЮЧ СЕКРЕТ
 
-Адресация через путь (/<бакет>/<ключ>), объекты в памяти. Подпись AWS SigV4
+Адресация через путь (/<бакет>/<ключ>) и через имя узла (<бакет>.<узел>/<ключ>),
+объекты в памяти, список страницами по max-keys. Подпись AWS SigV4
 проверяется по-настоящему: неверный ключ, секрет, регион или искажённый
 запрос получают 403 SignatureDoesNotMatch, как от настоящего S3. Нужен тесту
 на ядре: внешнее хранилище в проверках не используется.
@@ -79,6 +80,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.error(403, 'SignatureDoesNotMatch')
             return None
         path, _, raw_query = self.path.partition('?')
+        if self.headers.get('Host', '').startswith(BUCKET + '.'):
+            path = f'/{BUCKET}{path}'
         bucket, _, key = urllib.parse.unquote(path).lstrip('/').partition('/')
         if bucket != BUCKET:
             self.error(404, 'NoSuchBucket')
@@ -104,19 +107,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if query.get('list-type') != '2':
             return self.error(400, 'InvalidArgument')
         prefix, delimiter = query.get('prefix', ''), query.get('delimiter', '')
+        limit, after = int(query.get('max-keys', 1000)), query.get('continuation-token', '')
         with LOCK:
-            keys = sorted(name for name in OBJECTS if name.startswith(prefix))
-        contents, folders = [], set()
-        for name in keys:
-            rest = name[len(prefix):]
-            if delimiter and delimiter in rest:
-                folders.add(prefix + rest.split(delimiter, 1)[0] + delimiter)
+            sizes = {name: len(data) for name, data in OBJECTS.items() if name.startswith(prefix)}
+        found = {}
+        for name in sorted(sizes):
+            head, slash, _ = name[len(prefix):].partition(delimiter) if delimiter else ('', '', '')
+            if slash:
+                found[prefix + head + slash] = f'<CommonPrefixes><Prefix>{escape(prefix + head + slash)}</Prefix></CommonPrefixes>'
             else:
-                contents.append(f'<Contents><Key>{escape(name)}</Key><Size>{len(OBJECTS.get(name, b""))}</Size></Contents>')
-        common = ''.join(f'<CommonPrefixes><Prefix>{escape(name)}</Prefix></CommonPrefixes>' for name in sorted(folders))
+                found[name] = f'<Contents><Key>{escape(name)}</Key><Size>{sizes[name]}</Size></Contents>'
+        names = [name for name in found if name > after]
+        page, more = names[:limit], len(names) > limit
         self.reply(200, ('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>' + escape(BUCKET) + '</Name><Prefix>'
-                         + escape(prefix) + '</Prefix><KeyCount>' + str(len(contents)) + '</KeyCount><IsTruncated>false</IsTruncated>'
-                         + ''.join(contents) + common + '</ListBucketResult>').encode())
+                         + escape(prefix) + f'</Prefix><KeyCount>{len(page)}</KeyCount><IsTruncated>{str(more).lower()}</IsTruncated>'
+                         + (f'<NextContinuationToken>{escape(page[-1])}</NextContinuationToken>' if more else '')
+                         + ''.join(found[name] for name in page) + '</ListBucketResult>').encode())
 
     def do_DELETE(self):
         found = self.target()

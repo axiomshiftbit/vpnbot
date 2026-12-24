@@ -50,7 +50,7 @@ final class MasqueProfile
                     'streamSettings' => $stream],
                 ['tag' => 'api', 'listen' => '127.0.0.1', 'port' => 10085, 'protocol' => 'dokodemo-door', 'settings' => ['address' => '127.0.0.1']]],
             'outbounds' => [['tag' => 'direct', 'protocol' => 'freedom'], ['tag' => 'block', 'protocol' => 'blackhole'],
-                ['tag' => 'warp', 'protocol' => 'socks', 'settings' => ['servers' => [['address' => '10.10.0.13', 'port' => 1080]]]]],
+                ['tag' => 'warp', 'protocol' => 'socks', 'settings' => ['address' => '10.10.0.13', 'port' => 1080]]],
             'routing' => ['rules' => [
                 ['type' => 'field', 'inboundTag' => ['api'], 'outboundTag' => 'api'],
                 ['type' => 'field', 'ip' => $blocked, 'outboundTag' => 'block'],

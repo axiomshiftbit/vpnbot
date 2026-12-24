@@ -21,7 +21,8 @@ class XdCoreBot extends Bot
     public string $coreVersion = '';
     public function getPacConf() { return $this->confPac; }
     // Версию сообщает сам проверяемый бинарник.
-    public function xrayCoreInventory(): array { return ['origin' => $this->coreVersion]; }
+    public string $forkVersion = '';
+    public function xrayCoreInventory(): array { return ['origin' => $this->coreVersion, 'fork' => $this->forkVersion]; }
     // Хранилище теста живёт на этом же компьютере: проверяется транспорт, а
     // запрет внутренних адресов — в xdrive_test.php.
     public function xdriveHostPublic(string $url): bool { return true; }
@@ -89,6 +90,12 @@ try {
     $bot = new XdCoreBot();
     $bot->xrayConf = "$work/xray.json";
     $bot->coreVersion = $v[1];
+    $fork = getenv('XRAY_FORK_TEST_BINARY');
+    $fork = $fork && is_executable($fork) ? $fork : null;
+    if ($fork) {
+        preg_match('~^Xray\s+v?([0-9][\w.+-]*)~', (string) shell_exec(escapeshellarg($fork) . ' version 2>/dev/null | head -n1'), $f);
+        $bot->forkVersion = $f[1] ?? '';
+    }
     $dav = xdPort(); $web = xdPort(); $socks = xdPort(); $stranger = xdPort();
     $base = ['enabled' => 1, 'enc' => $pairs['mlkem768']];
     $services = [
@@ -120,10 +127,13 @@ try {
         xdAssert($client !== null && xdConfigOk($binary, $client, $work), "ядро принимает профиль клиента: $name");
     }
     // Форк-ядро, если оно есть в окружении теста, принимает те же конфиги.
-    $fork = getenv('XRAY_FORK_TEST_BINARY');
-    if ($fork && is_executable($fork)) {
-        $config = $server($base + $services['webdav']);
-        xdAssert(xdConfigOk($fork, $config, $work) && xdConfigOk($fork, $bot->xdriveClientConfig($users[0]), $work), 'форк-ядро принимает конфиг сервера и профиль клиента');
+    if ($fork) {
+        $bot->confPac['xray_core'] = 'fork';
+        foreach ($services as $name => $settings) {
+            $config = $server($base + $settings);
+            xdAssert(xdConfigOk($fork, $config, $work) && xdConfigOk($fork, $bot->xdriveClientConfig($users[0]), $work), "форк-ядро принимает конфиг сервера и профиль клиента: $name");
+        }
+        $bot->confPac['xray_core'] = 'origin';
     }
     $broken = $server($base + $services['webdav']);
     $broken['inbounds'][1]['streamSettings']['xdriveSettings']['service'] = 'Dropbox';
@@ -198,7 +208,7 @@ try {
     xdAssert($code === 200, 'свой клиент продолжает работать после чужих попыток');
 
     // 5. Хранилище S3 (ядро 26.10.29+): заглушка проверяет подпись SigV4 и ядра, и бота.
-    $s3 = xdPort(); $s3socks = xdPort();
+    $s3 = xdPort();
     $s3Settings = ['service' => 's3', 'url' => "http://127.0.0.1:$s3", 'bucket' => 'vpnbot-bucket', 'region' => 'ru-central1', 'path_style' => 1,
         'folder' => 'vpnbot-xdrive', 'secrets' => ['AKIDVPNBOTTEST', 'wJalr/K7MDENG+bPxRfiCY']];
     $s3Server = $server(['poll' => 500] + $base + $s3Settings);
@@ -215,18 +225,29 @@ try {
         xdAssert($bot->xdriveProbe($bot->xdriveSettings()) === '', 'проверка бота: подпись принята, запись, чтение, список и удаление');
         $wrong = ['secrets' => ['AKIDVPNBOTTEST', 'other-secret']] + $bot->xdriveSettings();
         xdAssert($bot->xdriveProbe($wrong) === 'xdrive probe auth', 'проверка бота с чужим секретом: отказ подписи');
-        file_put_contents("$work/s3-server.json", json_encode($s3Server, JSON_UNESCAPED_SLASHES));
-        $profile = $bot->xdriveClientConfig($users[1]);
-        $profile['inbounds'] = [['listen' => '127.0.0.1', 'port' => $s3socks, 'protocol' => 'socks']];
-        file_put_contents("$work/s3-client.json", json_encode($profile, JSON_UNESCAPED_SLASHES));
-        $processes[] = xdStart([$binary, 'run', '-c', "$work/s3-server.json"], "$work/s3-server.log");
-        $processes[] = xdStart([$binary, 'run', '-c', "$work/s3-client.json"], "$work/s3-client.log");
-        xdAssert(xdWait($s3socks), 'клиент Xray для S3 запущен');
-        usleep(700000);
-        [$code, $body] = xdFetch($s3socks, "http://127.0.0.1:$web/$marker.txt");
-        xdAssert($code === 200 && $body === str_repeat($marker . "\n", 4000), "ответ прошёл через S3 без искажений (код $code, " . strlen($body) . ' байт)');
-        xdAssert(!str_contains((string) @file_get_contents("$work/s3-server.log") . @file_get_contents("$work/s3-client.log"), 'SignatureDoesNotMatch'),
-            'ядро подписывает запросы так, как ждёт S3');
+        // Сервер и клиент — оригинал и форк во всех сочетаниях, каждый со своей папкой.
+        $cores = ['origin' => $binary] + ($fork ? ['fork' => $fork] : []);
+        foreach ($cores as $serverCore => $serverBinary) foreach ($cores as $clientCore => $clientBinary) {
+            $pair = "$clientCore → $serverCore";
+            $bot->confPac['xray_core'] = $serverCore;
+            xdAssert($bot->xdriveCoreReady(null, 's3'), "бот считает ядро готовым к S3: $serverCore");
+            $s3socks = xdPort();
+            $s3Server = $server(['poll' => 500, 'folder' => "xd-$serverCore-$clientCore"] + $base + $s3Settings);
+            $profile = $bot->xdriveClientConfig($users[1]);
+            $profile['inbounds'] = [['listen' => '127.0.0.1', 'port' => $s3socks, 'protocol' => 'socks']];
+            file_put_contents("$work/s3-server.json", json_encode($s3Server, JSON_UNESCAPED_SLASHES));
+            file_put_contents("$work/s3-client.json", json_encode($profile, JSON_UNESCAPED_SLASHES));
+            $pairProcesses = [xdStart([$serverBinary, 'run', '-c', "$work/s3-server.json"], "$work/s3-server.log"),
+                xdStart([$clientBinary, 'run', '-c', "$work/s3-client.json"], "$work/s3-client.log")];
+            array_push($processes, ...$pairProcesses);
+            xdAssert(xdWait($s3socks), "клиент Xray для S3 запущен: $pair");
+            usleep(700000);
+            [$code, $body] = xdFetch($s3socks, "http://127.0.0.1:$web/$marker.txt");
+            xdAssert($code === 200 && $body === str_repeat($marker . "\n", 4000), "ответ прошёл через S3 без искажений: $pair (код $code, " . strlen($body) . ' байт)');
+            xdAssert(!str_contains((string) @file_get_contents("$work/s3-server.log") . @file_get_contents("$work/s3-client.log"), 'SignatureDoesNotMatch'),
+                "ядро подписывает запросы так, как ждёт S3: $pair");
+            foreach ($pairProcesses as $process) proc_terminate($process);
+        }
     }
 
     echo "xdrive_core_test OK ($checks проверок ядром " . $v[1] . ")\n";

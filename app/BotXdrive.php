@@ -21,13 +21,15 @@ trait BotXdrive
     public const XDRIVE_TAG = 'xdrive';
     // Первый выпуск ядра с транспортом; форк включает его с 26.10.5.
     public const XDRIVE_MIN_CORE = '26.9.30';
-    // Хранилище S3 появилось в оригинальном ядре 26.10.29. Форк его пока не
-    // знает (26.10.28): нумерация у форка своя, поэтому для него порог задаётся
-    // отдельно и только после проверки выпуска; null — не поддерживает.
-    // Проверка конфига ядром (run -test) тут не защищает: 26.9.30 и форк
-    // 26.10.28 пропускают service "s3", хотя работать с ним не умеют.
+    // Хранилище S3: оригинальное ядро с 26.10.29, форк — с 26.11.10 (проверено
+    // обменом). Проверка конфига ядром (run -test) тут не защищает: 26.9.30 и
+    // форк 26.10.28 пропускают service "s3", хотя работать с ним не умеют.
     public const XDRIVE_S3_MIN_CORE = '26.10.29';
-    public const XDRIVE_S3_FORK_MIN = null;
+    public const XDRIVE_S3_FORK_MIN = '26.11.10';
+    // С этой версии у WebDAV, своего шаблона и Google Drive другой обмен файлами:
+    // сервер и клиент по разные стороны границы друг друга не видят. S3 работает
+    // в любом сочетании.
+    public const XDRIVE_NEW_WIRE = '26.12.22';
     public const XDRIVE_SERVICES = ['webdav' => 'WebDAV', 's3' => 'S3', 'gdrive' => 'Google Drive', 'template' => 'template'];
     // Имя файла — последняя часть ссылки в ответе PROPFIND; префикс пространства
     // имён у серверов разный (d:, D:, lp1:), сама папка заканчивается на «/».
@@ -250,18 +252,44 @@ trait BotXdrive
     // объект бота живёт часами.
     public function xdriveCoreReady(?array $p = null, ?string $service = null): bool
     {
+        $p = $p ?? $this->getPacConf();
+        $minimum = self::XDRIVE_MIN_CORE;
+        if (($service ?? $this->xdriveSettings($p)['service']) === 's3') {
+            $minimum = $this->xrayCoreSelection($p) === 'fork' ? self::XDRIVE_S3_FORK_MIN : self::XDRIVE_S3_MIN_CORE;
+        }
+        $version = $this->xdriveCoreVersion($p);
+        return $version !== '' && version_compare($version, $minimum, '>=');
+    }
+
+    private function xdriveCoreVersion(array $p): string
+    {
         if ($this->xdriveInventory === null || time() - $this->xdriveInventory[0] >= 60) {
             $this->xdriveInventory = [time(), $this->xrayCoreInventory()];
         }
-        $p = $p ?? $this->getPacConf();
-        $core = $this->xrayCoreSelection($p);
-        $minimum = self::XDRIVE_MIN_CORE;
-        if (($service ?? $this->xdriveSettings($p)['service']) === 's3') {
-            $minimum = $core === 'fork' ? self::XDRIVE_S3_FORK_MIN : self::XDRIVE_S3_MIN_CORE;
-            if ($minimum === null) return false;
-        }
-        $version = (string) ($this->xdriveInventory[1][$core] ?? '');
-        return $version !== '' && version_compare($version, $minimum, '>=');
+        return (string) ($this->xdriveInventory[1][$this->xrayCoreSelection($p)] ?? '');
+    }
+
+    // Новый ли обмен у выбранного ядра. Пустая версия (xr не ответил) — прежний.
+    public function xdriveNewWire(array $p): bool
+    {
+        return version_compare($this->xdriveCoreVersion($p), self::XDRIVE_NEW_WIRE, '>=');
+    }
+
+    // Обновление или смена ядра могли поменять обмен: выданные профили тогда не
+    // работают, и администратору надо сказать об этом один раз. Без отметки в
+    // настройках профили выданы прежней версией бота, то есть для прежнего обмена.
+    public function checkXdriveWire(): void
+    {
+        $p = $this->getPacConf();
+        if (empty($p['xdrive']['enabled']) || $this->xdriveCoreVersion($p) === '') return;
+        $wire = (int) $this->xdriveNewWire($p);
+        if (($p['xdrive_wire'] ?? 0) === $wire) return;
+        $saved = $this->withLock('pac', function () use ($wire) {
+            $p = $this->getPacConf();
+            $p['xdrive_wire'] = $wire;
+            return $this->setPacConf($p) !== false;
+        }, 5, false);
+        if ($saved) $this->notifyAdmins('⚠️ ' . $this->i18n('xdrive reissue') . "\n" . $this->i18n($wire ? 'xdrive clients new' : 'xdrive clients old'));
     }
 
     // Работает ли вход сейчас: включён, настроен, ключи целы, ядро умеет.
@@ -303,6 +331,20 @@ trait BotXdrive
         ];
     }
 
+    // Куда подключается клиент. Ядро 26.12.22+ открывает соединения с S3 и Google
+    // Drive по этому адресу, а не по адресу хранилища: заглушка 127.0.0.1 там
+    // оставляет клиента без связи. Прежним ядрам, WebDAV и своему шаблону он не нужен.
+    private static function xdriveFront(array $s): array
+    {
+        $url = match ($s['service']) {
+            's3' => parse_url((string) self::xdriveS3Base($s)),
+            'gdrive' => ['scheme' => 'https', 'host' => 'www.googleapis.com'],
+            default => [],
+        };
+        if (empty($url['host'])) return ['address' => '127.0.0.1', 'port' => 10444];
+        return ['address' => trim($url['host'], '[]'), 'port' => $url['port'] ?? (strtolower($url['scheme']) === 'http' ? 80 : 443)];
+    }
+
     // Готовый конфиг клиента Xray для одного пользователя. null — выдавать нечего.
     public function xdriveClientConfig(array $client, ?array $p = null): ?array
     {
@@ -313,7 +355,7 @@ trait BotXdrive
         if (empty($s['enabled']) || $pair === null || array_diff($this->xdriveProblems($s), ['xdrive unresolved']) || !is_string($client['id'] ?? null) || $client['id'] === '') {
             return null;
         }
-        return [
+        $profile = [
             'log' => ['loglevel' => 'warning'],
             'inbounds' => [
                 ['tag' => 'socks', 'listen' => '127.0.0.1', 'port' => 10808, 'protocol' => 'socks', 'settings' => ['udp' => true],
@@ -323,15 +365,15 @@ trait BotXdrive
             'outbounds' => [[
                 'tag' => 'proxy',
                 'protocol' => 'vless',
-                // Адрес сервера транспорту не нужен: соединение идёт через хранилище.
-                'settings' => ['address' => '127.0.0.1', 'port' => 10444, 'id' => $client['id'], 'encryption' => $pair['encryption']],
+                'settings' => self::xdriveFront($s) + ['id' => $client['id'], 'encryption' => $pair['encryption']],
                 'streamSettings' => self::xdriveStream($s),
-                // Ядро 26.10.17+ не загружает клиента XDRIVE без Mux.Cool: все
-                // соединения идут одной сессией через хранилище. Ядро 26.12.22+
-                // включает его само, старым ядрам блок не мешает.
-                'mux' => ['enabled' => true],
             ]],
         ];
+        // Все соединения идут одной сессией через хранилище. Ядро 26.12.22+
+        // включает Mux.Cool само, а форк 26.12.23+ блок mux не принимает;
+        // ядра 26.10.17–26.11 без этого блока клиента XDRIVE не загружают.
+        if (!$this->xdriveNewWire($p)) $profile['outbounds'][0]['mux'] = ['enabled' => true];
+        return $profile;
     }
 
     // HTTP-запрос к хранилищу; в тестах подменяется. [код, тело] либо [0, ''].
@@ -520,6 +562,7 @@ trait BotXdrive
                     }
                 }
                 $p['xdrive'] = $s;
+                $p['xdrive_wire'] = (int) $this->xdriveNewWire($p);
                 if (empty($s['enabled']) && empty($old['xdrive']['enabled'])) {
                     // Вход и был, и остаётся выключен: Xray не трогаем, чтобы
                     // заполнение полей не рвало соединения пользователей.
@@ -553,7 +596,7 @@ trait BotXdrive
         $text[] = $this->i18n('xdrive service') . ': <b>' . self::XDRIVE_SERVICES[$s['service']] . '</b>';
         foreach ($problems as $problem) $text[] = '• ' . $this->i18n($problem);
         if (in_array($s['service'], ['webdav', 's3'], true) && str_starts_with(strtolower($s['url']), 'http://')) $text[] = '⚠️ ' . $this->i18n('xdrive plain http');
-        if ($s['service'] === 's3') $text[] = $this->i18n('xdrive s3 clients');
+        $text[] = $this->i18n($this->xdriveNewWire($p) ? 'xdrive clients new' : ($s['service'] === 's3' ? 'xdrive s3 clients' : 'xdrive clients old'));
         $field = static fn(string $label, string $name, string $value) => [['text' => "$label: $value", 'callback_data' => '/xdriveSet ' . $name]];
         $data = [
             [['text' => 'XDRIVE: ' . $this->i18n(!empty($s['enabled']) ? 'on' : 'off'), 'callback_data' => '/xdriveToggle']],

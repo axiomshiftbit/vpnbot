@@ -4,6 +4,20 @@
 set -eu
 mkdir proxy/nodepayload
 cp "$(dirname "$0")/node-payload.go" proxy/nodepayload/counters.go
+# v26.12.22 removed features/: an outbound now takes its managers from
+# core/runtime, and core itself imports every proxy (an import cycle here).
+if [ -d core/runtime ]; then
+    sed -i '
+        s#xray-core/core"#xray-core/core/runtime"#
+        s#xray-core/features/policy"#xray-core/app/proxyman/outbound"#
+        s#xray-core/features/stats"#xray-core/app/stats"#
+        s#session.FullHandlerFromContext(ctx)#outbound.FromContext(ctx)#
+        s#core.MustFromContext(ctx)#runtime.MustFromContext(ctx)#
+        s#v.GetFeature(policy.ManagerType()).(policy.Manager)#v.Policy#
+        s#v.GetFeature(stats.ManagerType()).(stats.Manager)#v.Stats#
+    ' proxy/nodepayload/counters.go
+    gofmt -w proxy/nodepayload/counters.go
+fi
 for kind in wireguard masque; do
     file=proxy/$kind/client.go
     if [ "$kind" = masque ] && [ ! -f "$file" ]; then continue; fi

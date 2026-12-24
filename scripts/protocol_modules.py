@@ -209,6 +209,63 @@ def prepare_upstream(root, filename='upstream.conf'):
         raise RuntimeError('upstream changed during migration')
 
 
+XRAY_NESTED = {'vless': 'vnext', 'vmess': 'vnext', 'trojan': 'servers', 'shadowsocks': 'servers', 'socks': 'servers', 'http': 'servers'}
+
+
+def migrate_xray(config, fork=False):
+    """Двойник Bot::ensureCoreFormat для сохранённого xray.json. Ядро стартует раньше
+    бота, а 26.12.22 с settings.vnext и settings.servers не запускается и с блоком
+    dns без servers не разрешает имена; форк 26.12.23 не запускается и с включённым
+    mux: переносим его в settings.multiplex. Меняет config; True — есть что записать."""
+    changed = False
+    outbounds = config.get('outbounds')
+    for outbound in outbounds if isinstance(outbounds, list) else []:
+        if not isinstance(outbound, dict): continue
+        settings = outbound.get('settings')
+        key = XRAY_NESTED.get(str(outbound.get('protocol', '')).lower())
+        mux = outbound.pop('mux', None) if fork else None
+        if mux is not None: changed = True
+        if isinstance(mux, dict) and mux.get('enabled') and key == 'vnext' and isinstance(settings, dict) and 'multiplex' not in settings:
+            inner, xudp = max(0, int(mux.get('concurrency') or 8)), max(0, int(mux.get('xudpConcurrency') or 0))
+            if inner + xudp:
+                settings['multiplex'] = {'maxInnerConns': inner, 'xudpMaxInnerConns': xudp} \
+                    | {name: mux[name] for name in ('xudpProxyUDP443',) if mux.get(name) is not None}
+        nested = settings.get(key) if key and isinstance(settings, dict) else None
+        if not isinstance(nested, list) or len(nested) != 1 or not isinstance(nested[0], dict): continue
+        server = dict(nested[0])
+        users = server.pop('users', None) or [{}]
+        if not isinstance(users, list) or len(users) != 1 or not isinstance(users[0], dict): continue
+        user = {name: value for name, value in users[0].items() if name != 'alterId'}
+        del settings[key]
+        outbound['settings'] = user | server | settings
+        changed = True
+    dns = config.get('dns')
+    if dns is not None and not (isinstance(dns, dict) and dns.get('servers')) and isinstance(dns, (dict, list)):
+        config['dns'] = (dns if isinstance(dns, dict) else {}) | {'servers': ['localhost']}
+        changed = True
+    return changed
+
+
+def prepare_xray(root):
+    path, core = root / 'config/xray.json', root / 'logs/core/xray_core'
+    if not path.is_file(): return
+    fork = core.is_file() and core.read_text(errors='replace').strip() == 'fork'
+    # Тот же inode и та же блокировка, что у бота: файл смонтирован отдельно.
+    with open(path, 'r+') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        before = stream.read()
+        try:
+            config = json.loads(before)
+            if not isinstance(config, dict) or not migrate_xray(config, fork): return
+        except (ValueError, TypeError): return  # Испорченный файл запуск остальных служб не держит.
+        def write(text):
+            stream.seek(0); stream.write(text); stream.truncate(); stream.flush(); os.fsync(stream.fileno())
+        try: write(json.dumps(config, indent=4, ensure_ascii=False))
+        except OSError:
+            write(before)
+            raise
+
+
 def ensure_self_certificate(root):
     """nginx -t и сам nginx требуют /certs/self_*, а на свежей установке их ещё
     нет: start_php.sh создаёт пару только при первом запуске php, позже этой
@@ -1320,6 +1377,7 @@ def main():
             prepare_upstream(root)
             for filename in ('nginx.conf', 'nginx_default.conf'):
                 prepare_upstream(root, filename)
+            prepare_xray(root)
         return compose(settings(root), sys.argv[2:]).returncode
     raise ValueError("unknown operation")
 

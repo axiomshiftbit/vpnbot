@@ -79,14 +79,14 @@ jobs:
           xray_test_dir="$RUNNER_TEMP/vpnbot-xray"
           mkdir -p "$xray_test_dir"
           cd "$xray_test_dir"
-          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" Xray-linux-64.zip
-          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  Xray-linux-64.zip' | sha256sum --check
+          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip" Xray-linux-64.zip
+          echo '70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  Xray-linux-64.zip' | sha256sum --check
           unzip -q Xray-linux-64.zip xray
           chmod +x xray
           # Форк-ядро того же пина, что XRAY_FORK_VERSION в .env: xray_fork_core_test
           # сверяет версию и отказывает, если пин обновили, а эту ссылку — нет.
-          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/Jolymmiles/Xray-core/releases/download/v26.11.10-1249/Xray-linux-64.zip" Xray-fork-linux-64.zip
-          echo 'fdf5013e2b2ea6abf5a34b5b462a493b65fda424ea15fafcf75457a9f6134048  Xray-fork-linux-64.zip' | sha256sum --check
+          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/Jolymmiles/Xray-core/releases/download/v26.12.23-1733/Xray-linux-64.zip" Xray-fork-linux-64.zip
+          echo '7027f4be32bbaab4e5cd9e348384ee757e878c59c2d6422176545a77572a0d92  Xray-fork-linux-64.zip' | sha256sum --check
           mkdir -p fork && unzip -q Xray-fork-linux-64.zip xray -d fork
           chmod +x fork/xray
           sudo install -d -m 1777 /logs
@@ -179,14 +179,14 @@ jobs:
           xray_test_dir="$RUNNER_TEMP/vpnbot-xray"
           mkdir -p "$xray_test_dir"
           cd "$xray_test_dir"
-          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip" Xray-linux-64.zip
-          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  Xray-linux-64.zip' | sha256sum --check
+          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip" Xray-linux-64.zip
+          echo '70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  Xray-linux-64.zip' | sha256sum --check
           unzip -q Xray-linux-64.zip xray
           chmod +x xray
           # Форк-ядро того же пина, что XRAY_FORK_VERSION в .env: xray_fork_core_test
           # сверяет версию и отказывает, если пин обновили, а эту ссылку — нет.
-          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/Jolymmiles/Xray-core/releases/download/v26.11.10-1249/Xray-linux-64.zip" Xray-fork-linux-64.zip
-          echo 'fdf5013e2b2ea6abf5a34b5b462a493b65fda424ea15fafcf75457a9f6134048  Xray-fork-linux-64.zip' | sha256sum --check
+          sh "$GITHUB_WORKSPACE/dockerfile/download-file.sh" "https://github.com/Jolymmiles/Xray-core/releases/download/v26.12.23-1733/Xray-linux-64.zip" Xray-fork-linux-64.zip
+          echo '7027f4be32bbaab4e5cd9e348384ee757e878c59c2d6422176545a77572a0d92  Xray-fork-linux-64.zip' | sha256sum --check
           mkdir -p fork && unzip -q Xray-fork-linux-64.zip xray -d fork
           chmod +x fork/xray
 

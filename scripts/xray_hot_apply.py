@@ -235,12 +235,18 @@ def online(email):
     return value
 
 
-def atomic_router():
+# Explicitly exercised cores; unknown ones use a full restart.
+ATOMIC_ROUTERS = (b'26.9.30', b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22')
+# The fork swaps its domain index apart from the rules: while ReloadRules runs, a
+# request can miss a block rule (measured under load on both last releases).
+# New users and outbounds are still applied without a restart.
+FORKS = (b'26.10.28-1202', b'26.11.1-1424', b'26.11.10-1249', b'26.12.23-1733')
+
+
+def exercised_core(routing):
     result = subprocess.run(['xray', 'version'], capture_output=True, timeout=5, check=True)
     match = re.match(rb'Xray (\S+) ', result.stdout)
-    # Explicitly exercised cores. Unknown/future forks use a full restart until
-    # their ReloadRules implementation has also been checked for atomicity.
-    return bool(match and match[1] in (b'26.9.30', b'26.10.29', b'26.10.31', b'26.11.9', b'26.10.28-1202', b'26.11.1-1424', b'26.11.10-1249'))
+    return bool(match and match[1] in (ATOMIC_ROUTERS if routing else ATOMIC_ROUTERS + FORKS))
 
 
 def mark(pid):
@@ -268,7 +274,7 @@ def mark(pid):
 
 def apply(previous, target):
     operations = plan(previous, target)
-    if not atomic_router():
+    if not exercised_core(operations['routing'] is not None):
         raise ValueError('core lacks atomic routing')
     state = read_private(STATE / 'state.json')
     identity = process_identity(state['pid'])

@@ -144,8 +144,8 @@ try {
             $socks = $freePort();
             file_put_contents("$work/client.json", json_encode(['log' => ['loglevel' => 'warning'],
                 'inbounds' => [['listen' => '127.0.0.1', 'port' => $socks, 'protocol' => 'socks', 'settings' => ['udp' => false]]],
-                'outbounds' => [['protocol' => 'vless', 'settings' => ['vnext' => [['address' => '127.0.0.1', 'port' => $serverPort,
-                    'users' => [['id' => $uuid, 'flow' => 'xtls-rprx-vision', 'encryption' => 'none']]]]],
+                'outbounds' => [['protocol' => 'vless', 'settings' => ['address' => '127.0.0.1', 'port' => $serverPort,
+                    'id' => $uuid, 'flow' => 'xtls-rprx-vision', 'encryption' => 'none'],
                     'streamSettings' => ['network' => 'tcp', 'security' => 'reality', 'realitySettings' => [
                         'serverName' => 'mask.example.test', 'fingerprint' => 'chrome', 'publicKey' => $pub[1], 'shortId' => 'abcd1234']]]],
             ], JSON_UNESCAPED_SLASHES));

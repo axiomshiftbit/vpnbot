@@ -308,7 +308,7 @@ def resolved_path(main, strict, direct, mode, earlier, tag):
     if mode == 'direct' or unavailable:
         return tag
     relay = deepcopy(next(o for o in main['outbounds'] if o['tag'] == 'warp'))
-    server = relay['settings']['servers'][0]
+    server = relay['settings']
     password = hmac.digest(server['password'].encode(), tag.encode(), 'sha256').hex()
     server['password'] = password
     main['outbounds'].append(dict(relay, tag=tag))
@@ -349,7 +349,7 @@ def probe_routes(main, strict):
         probe = deepcopy(out)
         probe['tag'] = targets[tag] = 'probe-' + tag
         if tag != 'direct':
-            server = probe['settings']['servers'][0]
+            server = probe['settings']
             password = hmac.digest(server['password'].encode(), b'probe', 'sha256').hex()
             server['password'] = password
             user = 'vpnbot/probe-' + tag
