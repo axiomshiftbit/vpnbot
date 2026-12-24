@@ -61,6 +61,21 @@ foreach (['Websocket', 'trojan-grpc', 'xhttp'] as $transport) {
     }
 }
 
+// Первое включение Trojan-gRPC создаёт пароли, но доступ человека остаётся прежним:
+// иначе связанные AnyTLS, ShadowTLS, TUIC, Mieru и MASQUE получали новые пароли
+// (ManagedProtocol::xrayCredential), и выданные профили отказывали. Стенд 24.12.2026.
+$bot = new TransportTransactionBot();
+$bot->server['inbounds'][0]['settings']['clients'] = [['id' => 'on'], ['id' => 'random', 'off' => 'paused'], ['id' => 'own', 'password' => 'own-password']];
+$credentials = static fn(): array => array_map([ManagedProtocol::class, 'xrayCredential'], $bot->server['inbounds'][0]['settings']['clients']);
+$before = $credentials();
+$bot->changeTransport('trojan-grpc');
+[$on, $paused, $own] = $clients = $bot->server['inbounds'][0]['settings']['clients'];
+if ($credentials() !== $before) throw new RuntimeException('Первый пароль Trojan сменил доступ в связанных протоколах');
+if (strlen($on['password']) !== 32 || isset($on['off_pwd']) || $own !== ['id' => 'own', 'password' => 'own-password']) throw new RuntimeException('Пароль Trojan создан неверно');
+if (strlen($paused['off_pwd'] ?? '') !== 32 || $paused['password'] === $paused['off_pwd']) throw new RuntimeException('Отключённый пользователь получил рабочий пароль Trojan');
+foreach (['Websocket', 'trojan-grpc'] as $transport) $bot->changeTransport($transport);
+if ($bot->server['inbounds'][0]['settings']['clients'] !== $clients) throw new RuntimeException('Повторное переключение сменило пароль Trojan');
+
 foreach ([false, 'removed-transport'] as $transport) {
     $bot = new TransportTransactionBot();
     $before = [$bot->settings, $bot->server];
@@ -93,4 +108,4 @@ foreach ([$pair, "Private key: $secret\nPublic key: $public\n", "PrivateKey: $se
         throw new RuntimeException('Корректная пара REALITY не применена');
     }
 }
-echo "xray_transport_transaction: 23 сценария OK\n";
+echo "xray_transport_transaction: 24 сценария OK\n";

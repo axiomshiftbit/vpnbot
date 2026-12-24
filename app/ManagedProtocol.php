@@ -326,8 +326,12 @@ final class ManagedProtocol
 
     public static function xrayCredential(array $client): string
     {
+        // Пароль Trojan, созданный ботом при смене транспорта (password_auto),
+        // доступ человека не меняет: иначе первое включение Trojan-gRPC выпускало
+        // бы новые пароли AnyTLS, ShadowTLS, TUIC, Mieru и MASQUE, и выданные
+        // профили переставали бы работать.
         return hash('sha256', (!empty($client['off']) ? $client['off'] : $client['id']) . ':'
-            . (!empty($client['off_pwd']) ? $client['off_pwd'] : ($client['password'] ?? '')));
+            . (!empty($client['password_auto']) ? '' : (!empty($client['off_pwd']) ? $client['off_pwd'] : ($client['password'] ?? ''))));
     }
 
     /** One independent credential per protocol, linked by a stable subscription identity. */

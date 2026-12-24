@@ -30736,6 +30736,8 @@ DNS-over-HTTPS with IP:
             $this->xray();
             return;
         }
+        // Пароль, заданный вручную, меняет доступ: см. ManagedProtocol::xrayCredential().
+        unset($c['inbounds'][0]['settings']['clients'][$i]['password_auto']);
         $password = trim((string) $pwd) ?: bin2hex(random_bytes(16));
         // Пароль уходит в ссылки, подписки и импорт узла выхода: перевод строки
         // и другие управляющие символы ломают их, а импорт (ExitNodeLink) его
@@ -41426,7 +41428,11 @@ DNS-over-HTTPS with IP:
                 $x['inbounds'][0]['protocol'] = 'trojan';
                 foreach ($x['inbounds'][0]['settings']['clients'] as $k => $v) {
                     unset($x['inbounds'][0]['settings']['clients'][$k]['flow']);
-                    $x['inbounds'][0]['settings']['clients'][$k]['password'] = $v['password'] ?? bin2hex(random_bytes(16));
+                    if (isset($v['password'])) continue;
+                    // password_auto: доступ человека прежний, см. ManagedProtocol::xrayCredential().
+                    // У отключённого рабочий пароль лежит в off_pwd, как после switchXr().
+                    $x['inbounds'][0]['settings']['clients'][$k] = array_replace($x['inbounds'][0]['settings']['clients'][$k],
+                        ['password' => bin2hex(random_bytes(16)), 'password_auto' => 1], empty($v['off']) ? [] : ['off_pwd' => bin2hex(random_bytes(16))]);
                 }
                 $x['inbounds'][0]['streamSettings'] = [
                     "network"      => "grpc",

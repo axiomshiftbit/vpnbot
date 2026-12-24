@@ -34,4 +34,17 @@ $before = $b->getXray();
 $b->setXrPwd('stale', 99);
 if ($b->getXray() !== $before) throw new RuntimeException('Старый callback не должен создавать пользователя');
 if ($b->notices !== 1) throw new RuntimeException('Устаревшая команда должна вызвать одно уведомление');
+// Пароль, созданный сменой транспорта, доступ не меняет ни сам, ни при
+// отключении; пароль, заданный человеком, меняет — как и раньше.
+$b->config['inbounds'][0]['settings']['clients'][0] = ['id' => 'fixture', 'email' => 'test', 'password' => 'automatic', 'password_auto' => 1];
+$credential = static fn(): string => ManagedProtocol::xrayCredential($b->getXray()['inbounds'][0]['settings']['clients'][0]);
+$before = $credential();
+if ($before !== ManagedProtocol::xrayCredential(['id' => 'fixture'])) throw new RuntimeException('Автоматический пароль Trojan сменил доступ');
+foreach (['отключение', 'включение'] as $step) {
+    $b->switchXr(0, 1);
+    if ($credential() !== $before) throw new RuntimeException("$step сменило доступ");
+}
+if ($b->getXray()['inbounds'][0]['settings']['clients'][0]['password'] !== 'automatic') throw new RuntimeException('Включение потеряло пароль Trojan');
+$b->setXrPwd('chosen-password', 0);
+if ($credential() === $before || isset($b->getXray()['inbounds'][0]['settings']['clients'][0]['password_auto'])) throw new RuntimeException('Новый пароль Trojan должен сменить доступ');
 echo "trojan_user_lifecycle_test OK\n";
