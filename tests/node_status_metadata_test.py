@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import node_manager
 import node_runtime
 from node_config_test import HOST, OPTIONS, KEYS
 
@@ -29,6 +30,29 @@ class MetadataTest(unittest.TestCase):
         with patch.object(node_runtime, 'brutal_available', return_value=False), self.assertRaisesRegex(ValueError, 'Brutal'):
             runtime.validate('fixture')
         self.assertEqual(runtime.stage, 'brutal')
+
+    def test_mldsa_needs_a_long_cover_certificate(self):
+        from types import SimpleNamespace
+        def tls(*sizes):
+            blocks = ''.join('-----BEGIN CERTIFICATE-----\n' + base64.encodebytes(b'x'*size).decode() + '-----END CERTIFICATE-----\n' for size in sizes)
+            return {'fullchain.pem': base64.b64encode(blocks.encode()).decode()}
+        # 25 bytes of TLS framing and 5 for every certificate: 3539 is the shortest record with the signature.
+        self.assertTrue(node_runtime.Runtime.mldsa_fits(tls(1143, 1100, 1256)))
+        self.assertFalse(node_runtime.Runtime.mldsa_fits(tls(1143, 1100, 1255)))
+        def refused(chain, **changes):
+            options = OPTIONS | {'domain':'node.example.test', 'cover':True, 'xray':{'reality':{'mldsa':True}}} | changes
+            runtime = node_runtime.Runtime(SimpleNamespace(load=lambda g:{'options':options, 'tls':chain, 'peers':[], 'identity':KEYS}), HOST)
+            with patch.object(node_runtime.config, 'client_link', side_effect=StopIteration):
+                try:
+                    runtime.validate('fixture')
+                except StopIteration:
+                    return False
+                except ValueError as error:
+                    return node_manager.failure_reason(error, runtime.stage)
+        self.assertEqual(refused(tls(630, 840)), 'mldsa_cover')
+        self.assertFalse(refused(tls(1143, 655, 682, 1140)))
+        self.assertFalse(refused(tls(630, 840), xray={'reality':{'mldsa':False}}))
+        self.assertFalse(refused({}, cover=False))
 
     def test_public_status_has_versions_certificate_without_private_material(self):
         value = {'options': copy.deepcopy(OPTIONS), 'identity': KEYS,

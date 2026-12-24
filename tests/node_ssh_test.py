@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import base64
 import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
 import node_ssh as transport
@@ -79,13 +81,43 @@ print('{"ok":true,"result":{"schema":1}}')
             self.assertEqual(counter.read_text(), '1')
 
     def test_busy_retries_are_bounded_and_ssh_failure_is_never_replayed(self):
-        for action, status, expected in [('status', 1, 4), ('submit', 1, 4), ('confirm', 1, 1), ('submit', 255, 1)]:
+        for action, status, expected in [('status', 1, 4), ('submit', 1, 4), ('confirm', 1, 1), ('reject', 1, 4), ('submit', 255, 1)]:
             with tempfile.TemporaryDirectory() as tmp:
                 client = transport.Client('aabbccdd', Path(tmp)/'nodes')
                 command, counter = self.busy_peer(tmp, 100, status)
                 with patch.object(client, 'ssh', return_value=command), self.assertRaises(ValueError):
                     client.request({'action': action, 'request': {}}, target={})
                 self.assertEqual(counter.read_text(), str(expected))
+
+    def test_ssh_refusal_is_named_without_its_text(self):
+        cases = [('Host key for 203.0.113.9 has changed and you have requested strict checking.', 255, 'host_key_changed'),
+                 ('WARNING\nHost key for [2001:db8::1]:7384 has changed and you have requested strict checking.\nHost key verification failed.', 255, 'host_key_changed'),
+                 ('vpnbot-ctl@203.0.113.9: Permission denied (publickey).', 255, 'key_rejected'),
+                 ('ssh: connect to host 203.0.113.9 port 22: Connection timed out', 255, 'unreachable'),
+                 # The pinned hop inside this server is not the node; a command's own output is not ssh's verdict.
+                 ('Host key for xr has changed and you have requested strict checking.', 255, 'ssh_failed'),
+                 ('vpnbot-ctl@203.0.113.9: Permission denied (publickey).', 1, 'ssh_failed'),
+                 ('synthetic-secret', 255, 'ssh_failed')]
+        for text, status, reason in cases:
+            command = [sys.executable, '-c', 'import sys;print(sys.argv[1],file=sys.stderr);sys.exit(int(sys.argv[2]))', text, str(status)]
+            with self.subTest(text=text, status=status), tempfile.TemporaryDirectory() as tmp:
+                client = transport.Client('aabbccdd', Path(tmp)/'nodes')
+                with patch.object(client, 'ssh', return_value=command), self.assertRaises(ValueError) as error:
+                    client.request({'action': 'ping'}, target={})
+                self.assertEqual((str(error.exception), isinstance(error.exception, transport.Unreachable)), (reason, reason != 'ssh_failed'))
+        php = (Path(transport.__file__).parent/'BotManagedNodes.php').read_text()
+        for reason, _ in transport.SSH_REASONS:
+            self.assertEqual(php.count("'"+reason+"'"), 2, 'the controller accepts and explains '+reason)
+
+    def test_a_busy_node_is_reported_as_busy_and_not_as_a_failure(self):
+        source = Path(transport.__file__).read_text()
+        tail = source[source.index("if __name__ == '__main__':"):]
+        for error, reported in ((transport.NodeBusy('node_busy_timeout'), 'node_busy'), (transport.Unreachable('key_rejected'), 'key_rejected'),
+                                (ValueError('synthetic-secret'), 'node_connection_failed')):
+            with self.subTest(reported=reported), patch('sys.stdout', new=io.StringIO()) as out, self.assertRaises(SystemExit) as stop:
+                exec(tail, vars(transport) | {'__name__': '__main__', 'main': Mock(side_effect=error)})
+            self.assertEqual((json.loads(out.getvalue()), stop.exception.code), ({'ok': False, 'error': reported}, 1))
+        self.assertIn("$reason === 'node_busy'", (Path(transport.__file__).parent/'BotManagedNodes.php').read_text())
 
     def test_only_literal_public_endpoints(self):
         for address in ('127.0.0.1', '192.168.0.1', '169.254.169.254', '::1', 'fd42::1',

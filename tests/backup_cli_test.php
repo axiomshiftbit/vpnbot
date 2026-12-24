@@ -48,6 +48,23 @@ class CliBot extends BackupCli
     }
 }
 
+// Состояние хоста, которое меняется между чтениями: каждое следующее чтение отдаёт следующий ответ.
+final class HostStatus
+{
+    public static array $answers = [];
+    public $context;
+    private string $body = '';
+    public function stream_open(string $path): bool
+    {
+        $this->body = json_encode(str_ends_with($path, '.status.json') ? array_shift(self::$answers) : ProtocolModules::DEFAULTS);
+        return true;
+    }
+    public function stream_read(): string { [$body, $this->body] = [$this->body, '']; return $body; }
+    public function stream_eof(): bool { return $this->body === ''; }
+    public function stream_stat(): array { return []; }
+    public function url_stat(): array { return ['mode' => 0100600]; }
+}
+
 $root = sys_get_temp_dir() . '/vpnbot-backup-cli-' . bin2hex(random_bytes(6));
 mkdir($root, 0700);
 ini_set('error_log', "$root/errors.log");
@@ -137,20 +154,22 @@ try {
     $b = new CliBot($root, $i); $b->protocolModulesFile = "$root/mods/protocol-services.json"; @mkdir("$root/mods", 0700);
     file_put_contents($b->protocolModulesFile, json_encode($fresh));
     $before = $b->protocolModulesSnapshot();
+    // Предел с запасом: занятый диск задерживает и сами файлы, ожидание длилось бы всю минуту.
     $t = microtime(true);
-    check($b->waitProtocolModulesApplied($before, 5) && microtime(true) - $t < 1, 'без изменений — сразу');
+    check($b->waitProtocolModulesApplied($before, 60) && microtime(true) - $t < 30, 'без изменений — сразу');
     check(!$b->waitProtocolModulesApplied(null, 5), 'повреждённый файл до восстановления — отказ без ложного успеха');
     file_put_contents($b->protocolModulesFile, json_encode(ProtocolModules::DEFAULTS));
-    check(!$b->waitProtocolModulesApplied($before, 5) && microtime(true) - $t < 1, 'нет файла состояния — обработчик не работал, не ждём');
+    $t = microtime(true);
+    check(!$b->waitProtocolModulesApplied($before, 60) && microtime(true) - $t < 30, 'нет файла состояния — обработчик не работал, не ждём');
     $status = "$root/mods/protocol-services.status.json";
     file_put_contents($status, json_encode(['ok' => false, 'settings' => $fresh, 'errors' => ['oc' => 'operation_pending']]));
     $t = microtime(true);
     check(!$b->waitProtocolModulesApplied($before, 2) && microtime(true) - $t >= 1.5, 'не применено — ждёт до предела');
-    // Подтверждение поступило во время последнего интервала опроса.
-    $ready = json_encode(['ok' => true, 'settings' => ProtocolModules::DEFAULTS]);
-    $writer = proc_open([PHP_BINARY, '-r', 'usleep(250000); file_put_contents($argv[1], $argv[2]);', $status, $ready], [], $pipes);
-    $applied = $b->waitProtocolModulesApplied($before, 1);
-    check(proc_close($writer) === 0 && $applied, 'подтверждение в последнем интервале принято');
+    // Подтверждение поступило во время последнего интервала опроса: при первом чтении его нет, при втором есть.
+    stream_wrapper_register('host', HostStatus::class);
+    HostStatus::$answers = [['ok' => false, 'settings' => $fresh], ['ok' => true, 'settings' => ProtocolModules::DEFAULTS]];
+    $late = new CliBot($root, $i); $late->protocolModulesFile = 'host://mods/protocol-services.json';
+    check($late->waitProtocolModulesApplied($before, 1) && !HostStatus::$answers, 'подтверждение в последнем интервале принято');
     file_put_contents($status, json_encode(['ok' => false, 'settings' => array_replace(ProtocolModules::DEFAULTS, ['ss' => false]), 'errors' => ['ss' => 'operation_failed']]));
     $b->sshWaited = [];
     check(!$b->waitProtocolModulesApplied($before, 5), 'отказ модуля завершает ожидание ошибкой');

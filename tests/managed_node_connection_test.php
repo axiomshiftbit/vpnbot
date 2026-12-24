@@ -33,6 +33,29 @@ foreach ([[true, false], [false, true], [true, true], [true, null]] as [$local, 
     if (!empty($node['draft']['xray']['smux']['brutal']['enabled'])) throw new RuntimeException('Cannot disable Brutal');
     unset($node);
 }
+// Мультиплексор без форка с обеих сторон: отказ до отправки на ноду, а не откат через две минуты.
+foreach ([
+    ['fork', 'fork', ['smux'=>['enabled'=>true]], 'reality', false, ''],
+    ['origin', 'fork', ['smux'=>['enabled'=>true]], 'reality', false, 'SMUX'],
+    ['fork', 'origin', ['smux'=>['enabled'=>true]], 'reality', false, 'SMUX'],
+    ['origin', 'fork', ['xhttp'=>['mux'=>true]], 'xhttp', false, 'XHTTP'],
+    ['origin', 'fork', ['xhttp'=>['mux'=>true]], 'ws', false, ''],
+    ['origin', 'fork', ['smux'=>['enabled'=>true]], 'reality', true, ''],
+] as [$main, $remote, $xray, $transport, $wireguard, $refused]) {
+    $b = new NodeConnectionFixture(); $b->pacState['xray_core'] = $main; $b->mask = ['status'=>'none', 'cert'=>0];
+    $node = &$b->pacState['managed_nodes'][$id];
+    $node['draft'] = ['transport'=>$transport, 'core'=>$remote, 'xray'=>$xray, 'wireguard'=>['enabled'=>$wireguard, 'active'=>$wireguard]] + $node['status']['options'];
+    unset($node); $b->click("/nodeApply $id"); $text = end($b->screens)[0] ?? '';
+    if (in_array('submit', $b->events, true) !== ($refused === '')
+        || ($refused !== '' && (!str_contains($text, $refused) || !str_contains($text, "на ноде — $remote, на основном боте — $main"))))
+        throw new RuntimeException("Multiplexer cores $main/$remote $transport: " . $text);
+}
+foreach (["/nwMode $id masque h2"=>true, "/nwMode $id masque 4500"=>true, "/nwMode $id wireguard"=>true, "/nwMode $id masque h3"=>false, "/nwPorts $id masque"=>false] as $button=>$submits) {
+    $b = new NodeConnectionFixture();
+    $b->pacState['managed_nodes'][$id]['status'] += ['warp_egress'=>true, 'warp_account'=>true];
+    $b->click($button);
+    if (in_array('submit', $b->events, true) !== $submits || ($submits || str_contains($button, 'nwPorts')) !== (bool) $b->screens) throw new RuntimeException("WARP button $button");
+}
 $b = new NodeConnectionFixture();
 $b->click("/nodeField $id xray.encryption.auth");
 $b->click("/nodeChoice $id transport trojan-grpc");
@@ -59,6 +82,21 @@ $before = $b->pacState;
 $b->click("/nodeApply $id");
 if ($b->pacState !== $before || $b->events) throw new RuntimeException('Own domain submitted as an external target');
 $b->saveManagedNodeField('node.example.test', $id, 'domain');
+// Сайт, с которым REALITY отвергнет клиентов, не отправляется на ноду: иначе связь пропала бы до отката.
+$short = ['status'=>'short', 'cert'=>0, 'record'=>23]; $small = ['status'=>'ok', 'cert'=>2861, 'record'=>38];
+foreach ([[['status'=>'tls12'], 'origin3', false, 'TLS 1.3'], [$short, 'origin', false, 'ALPN'], [$short, 'origin3', false, ''],
+          [$small, 'origin', true, 'ML-DSA'], [$small, 'origin', false, ''], [['status'=>'fail'], 'origin', true, '']] as [$mask, $core, $mldsa, $refusal]) {
+    $m = new NodeConnectionFixture();
+    $m->mask = $mask;
+    $node = &$m->pacState['managed_nodes'][$id];
+    $node['status']['cores'] = ['origin'=>'26.12.22', 'origin3'=>'26.7.28'];
+    $node['draft'] = ['transport'=>'reality', 'core'=>$core, 'xray'=>['reality'=>['mldsa'=>$mldsa]]] + $node['status']['options'];
+    unset($node);
+    $m->click("/nodeApply $id");
+    if ($m->maskTargets !== [['mask.example.test:443', 'mask.example.test']]) throw new RuntimeException('Mask not probed');
+    if (in_array('submit', $m->events, true) !== ($refusal === '') || ($refusal !== '' && (!str_contains(end($m->screens)[0], $refusal)
+        || !isset($m->pacState['managed_nodes'][$id]['draft'])))) throw new RuntimeException("Mask refusal: $core {$mask['status']}");
+}
 $b->saveManagedNodeField('27.0.0', $id, 'xray.reality.minClientVer');
 $before = $b->pacState;
 $b->saveManagedNodeField('26.0.0', $id, 'xray.reality.maxClientVer');
@@ -70,6 +108,8 @@ foreach (['dpi','finalmask'] as $group) {
 }
 foreach (['wireguard.mtu'=>['1279','1421'], 'amnezia.mtu'=>['0','1421'],
           'wireguard.keepalive'=>['65536'], 'amnezia.keepalive'=>['65536','25-10'],
+          'amnezia.parameters.Jmin'=>['63','1025'], 'amnezia.parameters.S4'=>['11','33'],
+          'amnezia.parameters.H1'=>['0','5-4','2147483648'], 'amnezia.parameters.RekeyAfterTime'=>['109','110-131','-'],
           'xray.sniffing.ipsExcluded'=>['invalid','2001:db8::/129','192.0.2.0/33'],
           'xray.sniffing.destOverride'=>['udp','http tls quic tls'],
           'xray.sniffing.domainsExcluded'=>[str_repeat('x',254)]] as $path=>$inputs) {
@@ -88,6 +128,7 @@ foreach (['dpi','finalmask'] as $group) {
 }
 $b=new NodeConnectionFixture();
 foreach (['wireguard.mtu'=>'1280','amnezia.mtu'=>'1420','wireguard.keepalive'=>'65535','amnezia.keepalive'=>'0-65535',
+    'amnezia.parameters.Jmin'=>'64','amnezia.parameters.H1'=>'5-2147483647','amnezia.parameters.RekeyAfterTime'=>'110',
     'xray.dpi.fragment.packets'=>'tlshello','xray.finalmask.fragment.length'=>'1-16384','xray.dpi.fragment.delay'=>'0',
     'xray.dpi.fragment.maxSplit'=>'-','xray.finalmask.noise.reset'=>'86400',
     'xray.sniffing.ipsExcluded'=>'192.0.2.1 2001:db8::/32','xray.sniffing.destOverride'=>'http tls quic'] as $path=>$input) {
@@ -99,6 +140,12 @@ $b->click("/nodeChoice $id amnezia.version 2.0");
 $before=$b->pacState;
 $b->saveManagedNodeField('10-20',$id,'amnezia.keepalive');
 if ($b->pacState!==$before) throw new RuntimeException('Legacy keepalive must be fixed');
+$b->saveManagedNodeField('0',$id,'amnezia.parameters.S1');
+$b->click("/nodeChoice $id amnezia.version 1.5");
+$b->saveManagedNodeField('4294967295',$id,'amnezia.parameters.H1');
+$before=$b->pacState;
+$b->saveManagedNodeField('5-9',$id,'amnezia.parameters.H1');
+if ($b->pacState!==$before || ($b->pacState['managed_nodes'][$id]['draft']['amnezia']['parameters']['H1'] ?? '')!=='4294967295') throw new RuntimeException('AWG 1.5 headers must be fixed numbers');
 foreach (['enabled','metadataOnly'] as $name) {
     $b=new NodeConnectionFixture();
     $b->pacState['managed_nodes'][$id]['status']['options']['xray']['sniffing']=['enabled'=>true,'metadataOnly'=>false];
@@ -139,4 +186,11 @@ $profile=$b->profile;
 $profile['outbound']['streamSettings']['finalmask']=['udp'=>[['type'=>'noise','settings'=>['reset'=>'5-10','noise'=>[$packet]]]]];
 $before=$b->pacState;
 if ($b->managedNodeUseProfile($id,$profile)==='' || $before!==$b->pacState) throw new RuntimeException('Old controller accepted exp profile');
+// Пустое поле видно как «—»: и на кнопке раздела, и на экране поля.
+$b=new NodeConnectionFixture();
+$b->pacState['managed_nodes'][$id]['status']['options']['domain']='';
+$b->click("/nodeSettings $id domains"); $button='';
+foreach (array_merge(...end($b->screens)[1]) as $item) if (($item['callback_data']??'')==="/nodeField $id domain") $button=$item['text'];
+$b->click("/nodeField $id domain");
+if (!str_ends_with($button,'—') || !str_contains(end($b->screens)[0],'<code>—</code>')) throw new RuntimeException('Empty value is invisible: '.$button);
 echo "PASS connection capabilities and draft checks\n";

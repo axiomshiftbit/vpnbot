@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -197,6 +198,10 @@ def install(lib, units, modules, services, launcher, command):
             recover(lib, units, command)
             raise
         recover(lib, units, command)
+        # The running upgrade unit still imports from the previous generation; older ones have no user.
+        for path in (lib/'releases').iterdir():
+            if path.name not in (candidate, previous) and re.fullmatch('[a-f0-9]{32}', path.name):
+                shutil.rmtree(path, ignore_errors=True)
 
 
 def main():

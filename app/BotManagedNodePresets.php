@@ -98,7 +98,8 @@ trait BotManagedNodePresets
             $options = $node['status']['options'] ?? [];
             $awg = $options['amnezia'] ?? [];
             $days = $awg['rotation_days'] ?? 0;
-            if (empty($awg['enabled']) || !in_array($days,[1,3,7,14,30],true)
+            // Внешний сервер с прежними параметрами остался бы без связи, и никто бы об этом не узнал.
+            if (empty($awg['enabled']) || !in_array($days,[1,3,7,14,30],true) || $this->managedNodeAmneziaPeers($id) !== ''
                 || (int) ($awg['generated_at'] ?? 0)+$days*86400 > time()
                 || (int) ($node['awg_rotation_attempt'] ?? 0)+3600 > time()) return;
             $this->managedNodeWrite($id, static function (&$node) { $node['awg_rotation_attempt'] = time(); });

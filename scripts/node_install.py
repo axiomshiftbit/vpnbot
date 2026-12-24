@@ -131,10 +131,17 @@ def accounts(mark=None):
                      '--shell', shell, name])
             # An impossible password permits key-only authentication even with UsePAM=no.
             command(['usermod', '--password', '*', name])
-        home = Path('/var/empty')/name
-        state.trusted(home)
-        home.mkdir(mode=0o755, parents=True, exist_ok=True)
     return pwd.getpwnam(CORE)
+
+
+def homes(root=Path('/var/empty')):
+    """Empty root-owned homes. sshd enters them as the account itself: root's umask must not close them."""
+    for name in (CONTROL, CORE, COVER, AWG):
+        state.trusted(root/name)
+        (root/name).mkdir(parents=True, exist_ok=True)
+        for path in (root, root/name):
+            if path.stat().st_mode & 0o005 != 0o005:
+                path.chmod(0o755)
 
 
 def install_code(source):
@@ -147,6 +154,7 @@ def install_code(source):
     # before the first write, never leave old and new modules mixed.
     modules = {name: (Path(source)/name).read_bytes() for name in node_upgrade.MODULES}
     services = units()
+    homes()
     node_code.install(LIB, Path('/etc/systemd/system'), modules, services,
                       (Path(source)/'node_code.py').read_bytes(), command)
 

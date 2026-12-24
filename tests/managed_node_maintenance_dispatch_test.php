@@ -13,6 +13,7 @@ foreach (['ru','en'] as $language) {
         $b=new NodeChoiceDispatchFixture(); $b->language=$language;
         $options=&$b->pacState['managed_nodes'][$id]['status']['options'];
         $options['transport']='reality';
+        $options['cover']=!str_ends_with($callback,'certificate_delete');
         $options['xray']['encryption']=['auth'=>'mlkem768'];
         $options['xray']['reality']['mldsa']=true;
         $options['wireguard']['enabled']=$options['amnezia']['enabled']=true;

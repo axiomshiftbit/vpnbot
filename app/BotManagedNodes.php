@@ -144,12 +144,13 @@ trait BotManagedNodes
                 $pac = $this->getPacConf();
                 $node = $this->managedNodes($pac)[$id] ?? null;
                 if (!$node) return;
-                if (!empty($node['job']) || !empty($node['backup_stale'])) throw new RuntimeException($this->t(
-                    'Операция ноды или сохранение её снимка ещё не завершено. Повторите резервное копирование позже.',
-                    'A node operation or its snapshot is still pending. Retry the backup later.'));
-                if (!empty($node['connected']) && empty($node['recovery_required']) && !isset($node['confirmed_snapshot'])) throw new RuntimeException($this->t(
-                    'Для первого общего бэкапа после обновления нужна связь с нодой. Восстановите SSH и повторите создание копии.',
-                    'The first full backup after this upgrade needs the node online. Restore SSH connectivity and retry.'));
+                $refuse = fn(string $reason) => throw new RuntimeException($this->t('Нода', 'Node') . ' «' . $node['name'] . '»: ' . $reason, self::BACKUP_REFUSED);
+                if (!empty($node['job']) || !empty($node['backup_stale'])) $refuse($this->t(
+                    'операция или сохранение её копии ещё не завершены. Повторите резервное копирование позже.',
+                    'an operation or its snapshot is still pending. Retry the backup later.'));
+                if (!empty($node['connected']) && empty($node['recovery_required']) && !isset($node['confirmed_snapshot'])) $refuse($this->t(
+                    'для первого общего бэкапа после обновления нужна связь с ней. Восстановите SSH и повторите создание копии.',
+                    'the first full backup after this upgrade needs it online. Restore SSH connectivity and retry.'));
                 $files = [];
                 if (!empty($node['connected'])) {
                     $files = $this->withManagedNodeBackupLocks([(string) $id], LOCK_SH, function () use ($id) {
@@ -162,8 +163,9 @@ trait BotManagedNodes
                         }
                         return $hashes;
                     });
-                    if (isset($node['confirmed_snapshot']) && !self::managedNodeSnapshotMatches($node, $files['snapshot.json'])) throw new RuntimeException($this->t(
-                        'Сохранённый снимок ноды изменился. Повторите создание копии.', 'The saved node snapshot changed. Retry the backup.'));
+                    if (isset($node['confirmed_snapshot']) && !self::managedNodeSnapshotMatches($node, $files['snapshot.json'])) $refuse($this->t(
+                        'сохранённая копия не соответствует её состоянию. Нажмите «🔄 Обновить состояние» в карточке ноды и повторите.',
+                        'the saved copy does not match its state. Press 🔄 Refresh on the node card and retry.'));
                 }
                 $mark[$id] = [!empty($node['connected']), $node['status']['generation'] ?? null, !empty($node['recovery_required']), $files,
                     array_intersect_key($pac['exits'][$id] ?? [], array_flip(['link', 'managed_profile', 'policy']))];
@@ -180,7 +182,7 @@ trait BotManagedNodes
                 $path = $this->managedNodeRoot . "/$id/$name";
                 if (!is_file($path) || is_link($path) || filesize($path) === 0) {
                     throw new RuntimeException($this->t('Бэкап ноды неполон: отсутствует обязательный файл. Переподключите ноду и повторите резервное копирование.',
-                        'Node backup is incomplete: a required file is missing. Reconnect the node and retry the backup.'));
+                        'Node backup is incomplete: a required file is missing. Reconnect the node and retry the backup.'), self::BACKUP_REFUSED);
                 }
             }
         }
@@ -223,6 +225,7 @@ trait BotManagedNodes
             }
             $reply = json_decode($response, true, 64, JSON_THROW_ON_ERROR);
             if (is_array($reply) && ($reply['ok'] ?? null) === false && ($reply['error'] ?? '') === 'lists_missing') throw new NodeListsDigestException('lists_missing');
+            if (is_array($reply) && in_array($reply['error'] ?? '', ['host_key_changed', 'key_rejected', 'unreachable', 'node_busy'], true)) throw new NodeUnreachableException($reply['error']);
             if (!is_array($reply) || ($reply['ok'] ?? false) !== true || !is_array($reply['result'] ?? null)) throw new RuntimeException('Node request failed');
             return $reply['result'];
         } finally {
@@ -275,6 +278,8 @@ trait BotManagedNodes
                 if ($node !== null || isset($pac['managed_nodes'][$id]) || isset($pac['exits'][$id]) || count($nodes) >= self::EXIT_MAX) return false;
             } elseif ($node === null) return true;
             if ($edit($node) === false) return true;
+            // Состояние, полученное после неудачной проверки (операция, смена SSH-адреса), отменяет её отметку.
+            if ($node !== null && ($node['checked'] ?? 0) > ($node['status_attempt'] ?? 0)) unset($node['status_error']);
             if ($node === null) unset($pac['managed_nodes'][$id]);
             else $pac['managed_nodes'][$id] = $node;
             return $this->setPacConf($pac) !== false;
@@ -360,9 +365,12 @@ trait BotManagedNodes
         // Restarting the remote core invalidates VLESS Encryption's in-memory
         // 0-RTT ticket. The first request can require a fresh handshake. Allow
         // one real retry; a persistent failure still prevents confirmation.
-        if (empty($this->exitProbe($id, false)['ok']) && empty($this->exitProbe($id, false)['ok'])) return false;
-        return !isset($this->exitNodes()[$id]['managed_profile']['warp_uuid']) || $this->exitWarpProbe($id);
+        if (empty($this->exitProbe($id, false, false)['ok']) && empty($this->exitProbe($id, false, false)['ok'])) return false;
+        return !($this->managedNodeWarpFailed = isset($this->exitNodes()[$id]['managed_profile']['warp_uuid']) && !$this->exitWarpProbe($id));
     }
+
+    // Последняя проверка: основной канал прошёл, WARP ноды не ответил.
+    private bool $managedNodeWarpFailed = false;
 
     public function managedNodeSubmit(string $id, string $operation, $value, ?string $expectedGeneration = null): void
     {
@@ -406,6 +414,11 @@ trait BotManagedNodes
             && !empty($value['xray']['smux']['brutal']['enabled']) && $this->managedNodeBrutalBlocked($node, true)) {
             throw new DomainException('brutal_unavailable');
         }
+        // Мультиплексор есть только у форка. Без него на основном боте профиль ноды не принимается,
+        // а нода вернула бы прежние настройки лишь через две минуты без связи.
+        $wanted = $operation === 'restore' ? ($value['options'] ?? []) : ($operation === 'configure' ? $value : []);
+        if (($mux = self::managedNodeMux($wanted)) !== ''
+            && (($wanted['core'] ?? '') !== 'fork' || $this->xrayCoreSelection() !== 'fork')) throw new DomainException($mux . '_fork');
         // Lists of unknown origin are kept by every other change: an absent local list is not an empty one.
         if ($operation === 'configure' && $applyLists && !$replaceLists && $this->nodeRoutesForeign($node)) $applyLists = false;
         // A node that reports digests keeps its running lists when a request names them by digest.
@@ -553,9 +566,12 @@ trait BotManagedNodes
         $reverted = $settled && ($status['generation'] ?? '') === ($pending['before'] ?? null);
         if (($job['state'] ?? '') !== 'done' || $reverted) {
             $this->managedNodeRestoreClient($id, $saved['before']);
+            // Последняя проба относилась к отвергнутым настройкам: без новой карточка
+            // до плановой проверки показывала бы отказ на работающем канале.
+            if ($reverted) try { $this->exitCardProbes($id); } catch (Throwable $error) { error_log('managed node ' . $id . ': rollback probe failed (' . get_class($error) . ')'); }
             // The code phase of a full update stopped before any image change.
             $stage = ($job['error'] ?? '') === 'code_upgrade_failed' ? (preg_match('~^[a-z_]{1,24}$~D', (string) ($job['stage'] ?? '')) ? $job['stage'] : 'unexpected') : '';
-            $this->managedNodeFinish($id, $saved, static function (&$node) use ($status, $saved, $stage, $job) {
+            $this->managedNodeFinish($id, $saved, static function (&$node) use ($status, $saved, $stage, $job, $reverted) {
                 foreach (($saved['draft'] ?? []) as $key=>$value) $node[$key] = $value;
                 $node['job'] = null; $node['status'] = $status; $node['checked'] = time(); $node['error'] = $stage === '' ? 'rolled_back' : 'code_upgrade_failed';
                 // The traffic check failed and the node has now rolled back: keep that reason.
@@ -563,6 +579,9 @@ trait BotManagedNodes
                 if ($stage === '') unset($node['error_stage']); else $node['error_stage'] = $stage;
                 // The stage the node failed in (no error text): the card tells what to check.
                 if (preg_match('~^[a-z_]{1,24}$~D', (string) ($job['reason'] ?? ''))) $node['error_reason'] = $job['reason'];
+                elseif (!empty($saved['warp_failed'])) $node['error_reason'] = 'warp_probe';
+                // Нода вернулась сама, не дождавшись подтверждения: откат завершён, проверять нечего.
+                elseif ($reverted && $node['error'] === 'rolled_back') $node['error_reason'] = 'unconfirmed';
                 else unset($node['error_reason']);
                 // A refused automatic resend of refreshed sources is retried daily, not hourly.
                 if (isset($saved['lists_auto'])) $node['lists_auto'] = ['digest' => $saved['lists_auto'], 'time' => time()];
@@ -573,6 +592,7 @@ trait BotManagedNodes
             if ($saved['phase'] === 'wait_rollback' && !empty($status['pending'])) return;
             $confirmed = ($status['generation'] ?? '') === $pending['after']
                 || ($job['result']['confirmed_generation'] ?? '') === $pending['after'];
+            $this->managedNodeWarpFailed = false;
             try {
                 $this->managedNodeVerifyProfile($id, $status, $settled);
                 if (isset($job['result']['certificate_result']) && $this->managedNodeCertificateResult($job, $status) === 'unverified') throw new RuntimeException('Installed certificate not verified');
@@ -585,9 +605,15 @@ trait BotManagedNodes
                     return;
                 }
                 $this->managedNodeRestoreClient($id, $saved['before']);
-                $this->managedNodeWrite($id, static function (&$node) {
+                $warp = $this->managedNodeWarpFailed;
+                $this->managedNodeWrite($id, static function (&$node) use ($warp) {
                     $node['job']['phase'] = 'wait_rollback'; $node['error'] = 'probe_failed'; unset($node['error_reason']);
+                    if ($warp) $node['job']['warp_failed'] = true;
                 });
+                // Отказ уже виден: нода возвращает прежние настройки сразу, а не через две минуты без связи.
+                // Прежний код ноды такой команды не знает и дождётся своего срока.
+                try { $this->managedNodeRpc($id, ['action' => 'reject', 'nonce' => $pending['nonce']]); }
+                catch (Throwable $error) { error_log('managed node ' . $id . ': early rollback not accepted (' . get_class($error) . ')'); }
                 return;
             }
             if ($settled && !$confirmed) {
@@ -689,6 +715,10 @@ trait BotManagedNodes
             return $this->t('Нода перешла на другую конфигурацию. Трафик проверен, результат последней операции неизвестен. Проверьте состояние ноды.',
                 'The node changed configuration. Traffic passed but the last operation is unverified. Check the node state.');
         }
+        if (($node['error'] ?? '') === 'adopt_failed') {
+            return $this->t('⚠️ Настройки ноды новее, чем в основном боте (восстановлен более старый бэкап), и он не смог их принять: трафик через ноду не проходит. Если на ноде включён SMUX или Mux.Cool, выберите на основном боте ядро fork. Или верните настройки ноды на дату копии: «Обслуживание» → «Восстановить сохранённую копию ноды».',
+                '⚠️ The node settings are newer than the main bot has (an older backup was restored) and it could not accept them: traffic through the node does not pass. If the node uses SMUX or Mux.Cool, select the fork core on the main bot. Or return the node to the saved copy: Maintenance → Restore saved node snapshot.');
+        }
         if (($node['error'] ?? '') === 'confirmed_traffic_unavailable') {
             return $this->t('Ожидающего изменения на ноде нет. Не удалось проверить текущий профиль и трафик. Проверьте связь и последнюю конфигурацию.',
                 'No change is pending on the node. The current profile and traffic could not be verified. Check connectivity and current settings.');
@@ -701,29 +731,38 @@ trait BotManagedNodes
             return $this->t('Нода перезапущена, но трафик через неё недоступен. Проверьте соединение или восстановите настройки из копии.',
                 'The node restarted, but traffic through it is unavailable. Check connectivity or restore the saved settings.');
         }
-        $what = match (($node['error'] ?? '') === 'probe_failed' ? 'probe_failed' : (string) ($node['error_reason'] ?? '')) {
-            'probe_failed' => $this->t('нода применила изменение, но проверка трафика через неё не прошла. Нода сама возвращается к прежним настройкам',
-                'the node applied the change, but the traffic check through it failed. The node returns to its previous settings by itself'),
+        $what = match ((string) ($node['error_reason'] ?? (($node['error'] ?? '') === 'probe_failed' ? 'probe_failed' : ''))) {
+            'probe_failed' => $this->t('с новыми настройками проверка трафика через ноду не прошла',
+                'the traffic check through the node failed with the new settings'),
+            'warp_probe' => $this->t('основной канал работал, но WARP ноды не ответил. Выберите другой порт или MASQUE по HTTP/2 в «🌐 WARP»',
+                'the main channel worked, but the node WARP did not answer. Choose another port or MASQUE over HTTP/2 in 🌐 WARP'),
             'profile_too_long' => $this->t('ссылка профиля превышает 6000 байт. Уменьшите пакеты UDP noise в разделе «DPI клиента»',
                 'the profile link exceeds 6000 bytes. Reduce the UDP noise packets in Client DPI'),
             'config_too_large' => $this->t('конфигурация ядра получилась больше лимита ноды. Уменьшите списки «Блокировка» и WARP',
                 'the core configuration exceeds the node limit. Make the Block and WARP lists smaller'),
-            'warp' => $this->t('нода не получила профиль WARP: Cloudflare не ответил или порт закрыт. Попробуйте другой порт в «🌐 WARP»',
-                'the node could not get its WARP profile: Cloudflare did not answer or the port is blocked. Try another port in 🌐 WARP'),
-            'warp_register' => $this->t('регистрация WARP не удалась: Cloudflare не ответил или ключ WARP+ не принят. Прежний аккаунт оставлен',
-                'WARP registration failed: Cloudflare did not answer or the WARP+ key was rejected. The previous account stays'),
+            'warp' => $this->t('нода не получила профиль WARP: Cloudflare не ответил или временно ограничил регистрации с её адреса. Повторите через несколько минут',
+                'the node could not get its WARP profile: Cloudflare did not answer or temporarily limited registrations from its address. Try again in a few minutes'),
+            'warp_register' => $this->t('регистрация WARP не удалась: Cloudflare не ответил, временно ограничил регистрации с адреса ноды или не принял ключ WARP+. Прежний аккаунт оставлен, повторите через несколько минут',
+                'WARP registration failed: Cloudflare did not answer, temporarily limited registrations from the node address, or rejected the WARP+ key. The previous account stays; try again in a few minutes'),
             'compile' => $this->t('нода не собрала конфигурацию из этих настроек', 'the node could not build a configuration from these settings'),
             'brutal' => $this->t('нода не поддерживает TCP Brutal. Отключите Brutal в SMUX', 'TCP Brutal is unavailable on the node. Disable Brutal in SMUX'),
+            'mldsa_cover' => $this->t('подпись ML-DSA не помещается в сертификат заглушки: его цепочка короче 3539 байт. Выключите ML-DSA, добавьте дополнительные имена домена или выберите внешний сайт',
+                'the ML-DSA signature does not fit the cover certificate: its chain is shorter than 3539 bytes. Turn off ML-DSA, add domain aliases or choose an external site'),
+            'mask_address' => $this->t('нода не нашла в DNS адрес сайта REALITY для своего выхода в интернет: у сайта нет IPv6 (или IPv4) либо имя с ошибкой. Выберите другой сайт или другой выход в разделе «IPv4 / IPv6»',
+                'the node found no DNS address of the REALITY site for its Internet egress: the site has no IPv6 (or IPv4), or the name is misspelled. Choose another site or another egress in IPv4 / IPv6'),
             'core_test' => $this->t('ядро Xray отклонило новую конфигурацию', 'the Xray core rejected the new configuration'),
             'firewall' => $this->t('правила nftables ноды не прошли проверку', 'the node nftables rules failed the check'),
             'start' => $this->t('ядро не запустилось с новой конфигурацией', 'the core did not start with the new configuration'),
-            'certificate' => $this->t('сертификат не выпущен: домен должен указывать на ноду, а TCP/80 — быть доступен снаружи',
-                'no certificate: the domain must point to the node and TCP/80 must be reachable from outside'),
+            'certificate' => $this->t('сертификат не выпущен: домен должен указывать на ноду, а TCP/80 — быть доступен снаружи. Если это так, центр сертификации мог не ответить: повторите позже',
+                'no certificate: the domain must point to the node and TCP/80 must be reachable from outside. If both hold, the certificate authority may not have answered: try again later'),
+            'unexpected' => $this->t('нода не выполнила операцию', 'the node did not carry out the operation'),
+            'unconfirmed' => $this->t('основной бот не подтвердил его за две минуты — не было связи с нодой или она перезагрузилась',
+                'the main bot did not confirm it within two minutes: the node was unreachable or restarted'),
             default => null,
         };
         if ($what === null) return $this->t('Последнее изменение не подтверждено; проверьте связь и состояние отката.', 'The last change was not confirmed; check connectivity and rollback status.');
         return '↩️ ' . $this->t('Изменение не применено: ', 'Change not applied: ') . $what . '.'
-            . (($node['error'] ?? '') === 'probe_failed' ? '' : $this->t(' Нода работает на прежних настройках.', ' The node runs its previous settings.'));
+            . $this->t(' Нода работает на прежних настройках.', ' The node runs its previous settings.');
     }
 
     private function managedNodeTakeSnapshot(string $id, string $generation): array
@@ -738,21 +777,57 @@ trait BotManagedNodes
         $generation = $node['status']['generation'] ?? '';
         if (empty($node['confirmed_snapshot']['sha256']) || ($node['confirmed_snapshot']['generation'] ?? null) !== $generation) {
             // Verify the installed client before binding a legacy snapshot or an externally changed generation.
-            $exit = $this->exitNodes()[$id] ?? [];
             $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
-            if ($profile != ($exit['managed_profile'] ?? null) || ($profile['link'] ?? null) !== ($exit['link'] ?? null)
-                || self::compactNodePolicy($node['status']['options']['policy'] ?? []) != self::compactNodePolicy($exit['policy'] ?? [])) {
-                throw new RuntimeException('Snapshot client configuration changed');
-            }
+            if (!$this->managedNodeClientCurrent($id, $node, $profile)) throw new RuntimeException('Snapshot client configuration changed');
         }
         return $this->managedNodeTakeSnapshot($id, $generation);
+    }
+
+    /** The client installed on the main bot is the one the node expects now. */
+    private function managedNodeClientCurrent(string $id, array $node, array $profile): bool
+    {
+        $exit = $this->exitNodes()[$id] ?? [];
+        return $profile == ($exit['managed_profile'] ?? null) && ($profile['link'] ?? null) === ($exit['link'] ?? null)
+            && self::compactNodePolicy($node['status']['options']['policy'] ?? []) == self::compactNodePolicy($exit['policy'] ?? []);
+    }
+
+    /**
+     * Восстановлен более старый бэкап основного бота, а нода с тех пор изменилась: бот подключался бы к ней
+     * с прежними ключами. Её подтверждённая конфигурация новее — берём её профиль. Сохранённая копия ноды
+     * остаётся на дату бэкапа, к ней можно вернуться.
+     */
+    private function managedNodeAdopt(string $id): void
+    {
+        $this->managedNodeLocked($id, function () use ($id) {
+            $node = $this->managedNodes()[$id] ?? [];
+            $generation = $node['status']['generation'] ?? null;
+            $saved = $node['confirmed_snapshot']['generation'] ?? null;
+            if (empty($node['connected']) || !empty($node['job']) || !empty($node['recovery_required']) || !empty($node['status']['pending'])
+                || $saved === null || in_array($generation, [$saved, $node['client_generation'] ?? null], true)) return;
+            $profile = $this->managedNodeRpc($id, ['action' => 'profile', 'peer' => null]);
+            $changed = !$this->managedNodeClientCurrent($id, $node, $profile);
+            $failed = false;
+            if ($changed) {
+                try { $failed = $this->managedNodeUseProfile($id, $profile, $node['status']['options'] ?? []) !== ''; }
+                catch (Throwable $error) { $failed = true; }
+            }
+            $this->managedNodeWrite($id, static function (&$node) use ($generation, $changed, $failed) {
+                // Причина может исчезнуть (например, на основном боте выбрали fork): повторяем каждую минуту.
+                if ($failed) { $node['error'] = 'adopt_failed'; unset($node['error_reason']); return; }
+                $node['client_generation'] = $generation;
+                if ($changed) $node['adopted'] = true;
+                if (($node['error'] ?? '') === 'adopt_failed') unset($node['error']);
+            });
+            if ($changed && !$failed) try { $this->exitCardProbes($id); }
+            catch (Throwable $error) { error_log('managed node ' . $id . ': adopted profile probe failed (' . get_class($error) . ')'); }
+        });
     }
 
     private static function managedNodeRecordSnapshot(array &$node, array $snapshot): void
     {
         $node['confirmed_snapshot'] = $snapshot;
         $node['backup_time'] = time();
-        unset($node['backup_stale']);
+        unset($node['backup_stale'], $node['client_generation'], $node['adopted']);
     }
 
     private static function managedNodeSnapshotMatches(array $node, string $digest): bool
@@ -761,7 +836,8 @@ trait BotManagedNodes
         $generation = $record['generation'] ?? null;
         return is_string($generation) && preg_match('~^[a-f0-9]{32}$~D', $generation)
             && ($record['sha256'] ?? null) === $digest
-            && (!empty($node['recovery_required']) || $generation === ($node['status']['generation'] ?? null));
+            // Непринятая конфигурация ноды: клиент и копия в основном боте по-прежнему от одного поколения.
+            && (!empty($node['recovery_required']) || ($node['error'] ?? '') === 'adopt_failed' || $generation === ($node['status']['generation'] ?? null));
     }
 
     private function managedNodeFinish(string $id, array $saved, callable $edit): void
@@ -819,6 +895,7 @@ trait BotManagedNodes
                     $current=$this->managedNodes()[$id];
                     if ($current['connected'] && !$current['job'] && time()-(int)($current['status_attempt'] ?? 0)>=60) {
                         $this->managedNodeCheckStatus((string)$id);
+                        $this->managedNodeAdopt((string)$id);
                         $this->managedNodeBackupRetry((string)$id);
                         $this->syncControllerIps((string)$id);
                         $this->syncNodeRoutes((string)$id);
@@ -901,8 +978,9 @@ trait BotManagedNodes
                 . "\n" . $this->t('Данные на ', 'Data as of ') . self::managedNodeTime((int) ($node['checked'] ?? 0), true)
                 . $this->t(' · раз в минуту', ' · every minute');
             if (!empty($node['status_error'])) {
+                $reason = $this->managedNodeUnreachableText($node['status_error']);
                 $text[] = $this->t('⚠️ Не удалось обновить состояние ', '⚠️ Status check failed ')
-                    . self::managedNodeTime((int) ($node['status_attempt'] ?? 0), true);
+                    . self::managedNodeTime((int) ($node['status_attempt'] ?? 0), true) . ($reason === '' ? '' : ': ' . $reason);
             }
             $alerts = [];
             if (empty($this->exitNodes()[$id]['enabled'])) $alerts[] = $this->managedNodeDisabledNotice();
@@ -916,6 +994,8 @@ trait BotManagedNodes
                 $data[] = [['text' => $this->t('Восстановить копию ноды', 'Restore node snapshot'), 'callback_data' => "/nodeRestore $id"]];
             }
             if (isset($node['draft'])) $alerts[] = $this->t('📝 Есть черновик настроек. Перед обслуживанием или изменением внешних подключений примените либо отмените его в «Xray и подключение».', '📝 A settings draft is pending. Apply or discard it in Xray and connection before maintenance or external peer changes.');
+            if (!empty($node['adopted'])) $alerts[] = $this->t('ℹ️ Восстановлен бэкап основного бота, который старше настроек ноды. Бот принял её текущие настройки и ключи. Вернуть настройки на дату копии можно до следующего общего бэкапа: «Обслуживание» → «Восстановить сохранённую копию ноды».',
+                'ℹ️ The restored main-bot backup is older than the node settings. The bot accepted the current node settings and keys. Until the next full backup you can return to the saved copy: Maintenance → Restore saved node snapshot.');
             if (!empty($node['last_operation']['certificate_result']) && empty($node['error']) && !$node['job']) $alerts[] = $this->managedNodeCertificateNotice($node['last_operation']['certificate_result']);
             if (($node['last_operation']['operation'] ?? '') === 'rotate' && empty($node['error']) && !$node['job']) $alerts[] = $this->t('Основной бот получил обновлённый профиль автоматически. После смены общих ключей REALITY, Encryption или ML-DSA обновите профили во внешних панелях. Секретные ключи в карточке не публикуются.',
                 'The main bot received the updated profile automatically. After rotating shared REALITY, Encryption or ML-DSA keys, update profiles in external panels. Secret keys are not published in this card.');
@@ -1023,7 +1103,9 @@ trait BotManagedNodes
             });
             $this->managedNodeMenu($id, $this->t('SSH-соединение проверено, адрес сохранён.', 'SSH connection verified, address saved.'));
         } catch (Throwable $error) {
-            $this->managedNodeMenu($id, $this->t('Не удалось изменить SSH-подключение. Проверьте доступность адреса, порт, ключ сервера и IPv6 основного бота; дождитесь окончания изменений на ноде.',
+            $reason = $error instanceof NodeUnreachableException ? $this->managedNodeUnreachableText($error->getMessage()) : '';
+            $this->managedNodeMenu($id, $reason !== '' ? $this->t('Не удалось изменить SSH-подключение: ', 'The SSH connection was not changed: ') . $reason
+                : $this->t('Не удалось изменить SSH-подключение. Проверьте доступность адреса, порт, ключ сервера и IPv6 основного бота; дождитесь окончания изменений на ноде.',
                 'Could not change the SSH connection. Check address, port, server key and the main bot’s IPv6; wait for any node changes to finish.'));
         }
     }
@@ -1057,7 +1139,9 @@ trait BotManagedNodes
             });
             $this->managedNodeMenu($id, $this->t('Нода подключена. Выберите маршруты и пользователей.', 'Node connected. Select routes and users.'));
         } catch (Throwable $error) {
-            $this->managedNodeMenu($id, $this->t('Подключение не завершено. Проверьте адрес, ключ сервера и разрешённые источники SSH. Для IPv6 сначала настройте IPv6 основного бота; для SMUX нужно fork-ядро с обеих сторон.',
+            $reason = $error instanceof NodeUnreachableException ? $this->managedNodeUnreachableText($error->getMessage()) : '';
+            $this->managedNodeMenu($id, $reason !== '' ? $this->t('Подключение не завершено: ', 'Connection did not complete: ') . $reason
+                : $this->t('Подключение не завершено. Проверьте адрес, ключ сервера и разрешённые источники SSH. Для IPv6 сначала настройте IPv6 основного бота; для SMUX нужно fork-ядро с обеих сторон.',
                 'Connection did not complete. Check address, server key and permitted SSH sources. Prepare the main bot’s IPv6 first; SMUX needs the fork on both sides.'));
         }
     }
@@ -1103,9 +1187,26 @@ trait BotManagedNodes
             });
             $this->managedNodeMenu($id, $this->t('SSH проверен. Теперь восстановите сохранённую копию ноды.', 'SSH verified. Now restore the saved node snapshot.'));
         } catch (Throwable $error) {
-            $this->managedNodeMenu($id, $this->t('Привязка не завершена. Проверьте публичный ключ SSH, адрес, разрешённые источники и наличие сохранённой копии; дождитесь завершения операций на ноде.',
+            $reason = $error instanceof NodeUnreachableException ? $this->managedNodeUnreachableText($error->getMessage()) : '';
+            $this->managedNodeMenu($id, $reason !== '' ? $this->t('Привязка не завершена: ', 'Rebinding did not complete: ') . $reason
+                : $this->t('Привязка не завершена. Проверьте публичный ключ SSH, адрес, разрешённые источники и наличие сохранённой копии; дождитесь завершения операций на ноде.',
                 'Rebinding did not complete. Check the SSH public key, address, permitted sources and saved snapshot; wait for node operations to finish.'));
         }
+    }
+
+    /** Почему запрос не дошёл до ноды или не принят; пустая строка — причина не определена. */
+    private function managedNodeUnreachableText($reason): string
+    {
+        return match ($reason) {
+            'host_key_changed' => $this->t('сервер отвечает другим ключом SSH, чем указан для этой ноды. Возьмите ключ в выводе установщика или в консоли сервера. Если ОС ноды переустановлена: «Обслуживание» → «Привязать SSH после переустановки».',
+                'the server answers with an SSH key other than the one recorded for this node. Take the key from the installer output or the server console. After an OS reinstall: Maintenance → Rebind SSH after reinstall.'),
+            'key_rejected' => $this->t('сервер не принял ключ управления этой карточки: в установщик введён ключ другой карточки или ключ на ноде заменён. Сохраните ключ этой карточки в файл на ноде и выполните <code>python3 -I /root/vpnbot/scripts/node_setup.py --controller-key ФАЙЛ</code>.',
+                'the server rejected this card’s controller key: the installer was given another card’s key, or the key on the node was replaced. Save this card’s key to a file on the node and run <code>python3 -I /root/vpnbot/scripts/node_setup.py --controller-key FILE</code>.'),
+            'unreachable' => $this->t('SSH-порт ноды не отвечает: сервер выключен, другой адрес или порт SSH, либо IP этого бота не разрешён на ноде. Разрешённые адреса меняет команда на ноде: <code>python3 -I /root/vpnbot/scripts/node_setup.py --access</code>.',
+                'the node’s SSH port does not answer: the server is down, the address or SSH port differs, or this bot’s IP is not allowed on the node. The allowed addresses are changed on the node: <code>python3 -I /root/vpnbot/scripts/node_setup.py --access</code>.'),
+            'node_busy' => $this->t('нода занята плановой проверкой или другой операцией. Повторите через минуту.', 'the node is busy with a scheduled check or another operation. Retry in a minute.'),
+            default => '',
+        };
     }
 
     private function managedNodeCheckStatus(string $id): void
@@ -1123,7 +1224,7 @@ trait BotManagedNodes
             // The node renews 30 days ahead on its own; 14 days left means its
             // daily attempts have failed for about two weeks.
             $expires = $status['certificate']['expires'] ?? null;
-            $usesCertificate = ($status['options']['transport'] ?? '') !== 'reality' || !empty($status['options']['cover']);
+            $usesCertificate = self::managedNodeUsesCertificate($status['options'] ?? []);
             $expiring = $usesCertificate && is_int($expires) && $expires > 0 && $expires - time() < 14*86400;
             $alert = $failed = null;
             $this->managedNodeWrite($id, static function (&$node) use ($status, $usesCertificate, $expiring, &$alert, &$failed) {
@@ -1143,9 +1244,20 @@ trait BotManagedNodes
                 . (is_int($expires) ? ' · '.date('Y-m-d H:i', $expires) : ''));
             if (!empty($this->managedNodes()[$id]['peer_resets'])) $this->deliverPeerResets($id);
         } catch (Throwable $error) {
-            $this->managedNodeWrite($id, static function (&$node) { $node['status_error']=true; });
+            $this->managedNodeWrite($id, static function (&$node) use ($error) {
+                $reason = $error instanceof NodeUnreachableException ? $error->getMessage() : true;
+                // Занятая нода отвечает: прежние данные в силе, пока не устареют.
+                if ($reason === 'node_busy') unset($node['status_error']);
+                else $node['status_error'] = $reason;
+            });
             throw $error;
         }
+    }
+
+    /** Same rule as needs_certificate() on the node. */
+    private static function managedNodeUsesCertificate(array $options): bool
+    {
+        return ($options['transport'] ?? '') !== 'reality' || !empty($options['cover']);
     }
 
     private function managedNodeCertificateAlert(string $name, int $expires): string
@@ -1168,7 +1280,10 @@ trait BotManagedNodes
             try {
                 $this->managedNodePoll($id);
                 $this->managedNodeCheckStatus($id);
-            } catch (Throwable $error) { $issues[] = $this->t('состояние ноды', 'node status'); }
+                $this->managedNodeAdopt($id);
+            } catch (Throwable $error) {
+                $issues[] = $this->t('состояние ноды', 'node status') . ($error->getMessage() === 'node_busy' ? ' (' . $this->t('нода занята, повторите через минуту', 'the node is busy, retry in a minute') . ')' : '');
+            }
             $node = $this->managedNodes()[$id] ?? [];
             if (!empty($node['job']) || !empty($node['status']['pending'])) {
                 return $this->t('Изменение ещё не подтверждено. Пробы отложены.', 'Change not confirmed yet. Probes deferred.');
@@ -1230,7 +1345,9 @@ trait BotManagedNodes
                     : match ($node['error']) {
                         'code_upgrade_failed' => $this->managedNodeUpgradeFailure((string) ($node['error_stage'] ?? '')),
                         'restart_traffic_unavailable', 'unchanged_traffic_unavailable', 'confirmed_traffic_unavailable', 'generation_changed' => $this->managedNodeFailureText($node),
-                        default => $this->t('↩️ Не применено, нода вернула прежнее состояние: ', '↩️ Not applied, the node restored its previous state: ').self::esc($this->managedNodeOperationLabel($job)),
+                        default => ($node['error_reason'] ?? '') !== '' || $node['error'] === 'probe_failed'
+                            ? self::esc($this->managedNodeOperationLabel($job)) . ".\n" . $this->managedNodeFailureText($node)
+                            : $this->t('↩️ Не применено, нода вернула прежнее состояние: ', '↩️ Not applied, the node restored its previous state: ').self::esc($this->managedNodeOperationLabel($job)),
                     }));
             } else {
                 $this->managedNodeMenu($id);
@@ -1294,6 +1411,14 @@ trait BotManagedNodes
         };
         if (!$active) { $this->managedNodeMaintenance($id, $this->t('Этот протокол или вид шифрования отключён. Сначала включите и примените его настройки. Ключи не менялись.',
             'This protocol or encryption feature is disabled. Enable and apply it first. No keys were changed.')); return; }
+        // The node refuses these at once and leaves the connection alone: say why instead of a failed change.
+        $certificate = self::managedNodeUsesCertificate($options);
+        if (in_array($action, ['renew', 'renew_force'], true) && !$certificate) { $this->managedNodeCertificateMenu($id, $this->t(
+            'Сертификат сейчас не нужен: REALITY работает с внешним сайтом. Он выпустится сам, когда вы включите заглушку на своём домене, WS, gRPC или XHTTP.',
+            'No certificate is needed now: REALITY uses an external site. It is issued when you enable a cover on your own domain, WS, gRPC or XHTTP.')); return; }
+        if ($action === 'certificate_delete' && $options && $certificate) { $this->managedNodeCertificateMenu($id, $this->t(
+            'Сертификат используется, удалить его нельзя. Сначала примените REALITY с внешним сайтом и отключённой заглушкой.',
+            'The certificate is in use and cannot be deleted. First apply REALITY with an external site and no cover.')); return; }
         if (!$confirmed) {
             $imagesOnly = !$upgrade && $operations[$action][0] === 'update';
             $help = $this->managedNodeActionHelp($imagesOnly ? 'images_' . $operations[$action][1] : $action);
@@ -1358,6 +1483,10 @@ trait BotManagedNodes
                     $this->managedNodeSubmitLocked($id, 'restore', $saved['snapshot'], (string) ($status['generation'] ?? ''));
                 } catch (NodeRoutesException $error) {
                     $this->managedNodeMenu($id, $this->nodeRoutesError($error));
+                    return;
+                } catch (DomainException $error) {
+                    $this->managedNodeMenu($id, $this->t('Восстановление не запущено: в этой копии включён SMUX или Mux.Cool, им нужно ядро fork и на основном боте. Выберите fork в Xray → Ядро / версия и повторите.',
+                        'Restore not started: this snapshot uses SMUX or Mux.Cool, which needs the fork core on the main bot too. Select fork in Xray → Core / version and try again.'));
                     return;
                 }
                 $this->managedNodeMenu($id);

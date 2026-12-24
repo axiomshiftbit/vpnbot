@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -280,6 +281,21 @@ class ImageBundleTests(unittest.TestCase):
             fetch.assert_not_called()
         with patch.dict(os.environ, {}, clear=True), patch.object(bundle, 'command', return_value='f' * 40):
             with self.assertRaises(ValueError): bundle.ensure(self.root)
+
+
+    def test_refusal_names_the_step_without_command_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'docker').write_text('#!/bin/sh\necho https://user:private@registry.example >&2\nexit 1\n')
+            (root / 'docker').chmod(0o755)
+            (root / 'private.json').write_text('private')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}')
+            for args, reason in ((('fetch', 'dev', str(root / 'out/bundle.json')), 'RuntimeError: docker pull failed'),
+                                 (('activate', str(root / 'private.json')), 'JSONDecodeError: operation rejected'),
+                                 (('activate', str(root / 'missing-private.json')), 'FileNotFoundError: operation rejected')):
+                with self.subTest(args=args[0], reason=reason):
+                    result = subprocess.run([sys.executable, str(ROOT / 'scripts/image_bundle.py'), *args], cwd=root, env=env, capture_output=True, text=True)
+                    self.assertEqual((1, f'image bundle: {reason}\n'), (result.returncode, result.stderr))
 
 
 if __name__ == '__main__':

@@ -51,6 +51,12 @@ $check(str_contains($bot->sent[0][1], 'yt'), 'notice names the node');
 $bot->state['managed_nodes']['aabbccdd']['error'] = 'rolled_back'; $bot->sent = [];
 $screen->invoke($bot, 'aabbccdd', array_replace_recursive($job, ['origin' => ['moved' => true]]));
 $check(count($bot->sent) === 1 && !str_contains($bot->sent[0][1], '✅'), 'rolled back change is not reported as completed');
+foreach ([['probe_failed', null], ['rolled_back', 'warp_probe'], ['rolled_back', 'unconfirmed']] as [$error, $reason]) {
+    $bot->state['managed_nodes']['aabbccdd'] = ['error' => $error, 'error_reason' => $reason] + $bot->state['managed_nodes']['aabbccdd']; $bot->sent = [];
+    $screen->invoke($bot, 'aabbccdd', array_replace_recursive($job, ['origin' => ['moved' => true]]));
+    $check(count($bot->sent) === 1 && str_contains($bot->sent[0][1], 'Изменение не применено: ') && !str_contains($bot->sent[0][1], 'Последнее изменение'), "moved origin names the reason: $error $reason");
+}
+unset($bot->state['managed_nodes']['aabbccdd']['error_reason']);
 
 class NodeScreenRaceFixture extends NodeScreenFixture {
     public string $moveAt = '';
@@ -70,7 +76,7 @@ class NodeScreenRaceFixture extends NodeScreenFixture {
         $this->managedNodeTrackScreen();
         $this->input = $input;
     }
-    public function exitProbe(string $id, bool $full = true): array { return ['ok'=>true]; }
+    public function exitProbe(string $id, bool $full = true, bool $history = true): array { return ['ok'=>true]; }
     public function applyExitNodes(callable $edit, bool $force = false): string { return ''; }
     protected function managedNodeTransport(string $id, string $action, $value = null): array {
         if ($this->moveAt === $action) $this->navigate();

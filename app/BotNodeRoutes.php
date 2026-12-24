@@ -1,10 +1,18 @@
 <?php
 
 /** A node list that cannot be expanded or sent; the message names the reason for the admin. */
-class NodeRoutesException extends RuntimeException {}
+class NodeRoutesException extends RuntimeException
+{
+    public function __construct(string $reason, public readonly string $entry = '')
+    {
+        parent::__construct($reason);
+    }
+}
 
 /** A configure request named lists by digest and the node refused it; the caller resends them in full. */
 class NodeListsDigestException extends RuntimeException {}
+/** Запрос не дошёл до ноды или не принят; сообщение — причина из SSH_REASONS в node_ssh.py либо node_busy. */
+class NodeUnreachableException extends RuntimeException {}
 
 /**
  * Shared Block and WARP lists of a managed node. They route all traffic the node
@@ -27,6 +35,16 @@ trait BotNodeRoutes
                 'rulesets' => is_array($list['rulesets'] ?? null) ? $list['rulesets'] : []];
         }
         return $result;
+    }
+
+    /** Enabled entries of all node lists: their .dat files are downloaded and refreshed like those of the main lists. */
+    private function nodeListRoutes(array $conf): array
+    {
+        $entries = [];
+        foreach ($conf['managed_nodes'] ?? [] as $node) {
+            foreach ($this->nodeRoutesSource((array) $node) as $list) $entries += array_filter($list['routes']);
+        }
+        return $entries;
     }
 
     private static function nodeRoutesLegacy(array $node): array
@@ -103,6 +121,8 @@ trait BotNodeRoutes
     private function nodeRoutesParts(array $list, int &$budget = self::NODE_ROUTES_MAX_ENTRIES): array
     {
         $entries = array_filter($list['routes']);
+        // The first geosite/geoip/ext entry of the bot may be this one: its .dat is not here yet.
+        $this->exitFetchDat($entries);
         // Charge only new unique entries: overlapping sets and categories count once.
         $spend = static function (int $added) use (&$budget) {
             $budget -= $added;
@@ -118,7 +138,7 @@ trait BotNodeRoutes
                 $cache = $this->exitRulesetView((string) $url, $set);
             }
             $items = $cache['entries'] ?? [];
-            if (!$items) throw new NodeRoutesException('set');
+            if (!$items) throw new NodeRoutesException('set', (string) $url);
             $before = count($entries);
             foreach ($items as $entry) $entries[$entry] = 1;
             $spend(count($entries) - $before);
@@ -128,7 +148,7 @@ trait BotNodeRoutes
             $entry = $this->classifyRouteEntry((string) $raw);
             if (!in_array($entry['kind'], ['ext', 'extip', 'geosite', 'geoip'], true)) continue;
             unset($entries[$raw]);
-            try { $expanded = $this->nodePolicyDat($entry); } catch (Throwable $e) { throw new NodeRoutesException('dat'); }
+            try { $expanded = $this->nodePolicyDat($entry); } catch (Throwable $e) { throw new NodeRoutesException('dat', (string) $raw); }
             // The reference (already removed, charged above) is replaced by its new entries.
             $before = count($entries);
             foreach ($expanded as $value) $entries[$value] = 1;
@@ -138,11 +158,11 @@ trait BotNodeRoutes
         $parts = [];
         foreach (array_keys($entries) as $raw) {
             $entry = $this->classifyRouteEntry((string) $raw);
-            if (!$this->routeEntryUsable($entry)) throw new NodeRoutesException('entry');
+            if (!$this->routeEntryUsable($entry)) throw new NodeRoutesException('entry', (string) $raw);
             if ($entry['kind'] === 'ip') $parts['ip'][$entry['value']] = true;
             elseif (in_array($entry['kind'], ['full', 'suffix', 'domain', 'regexp', 'keyword'], true)) {
                 $parts['domain'][($entry['kind'] === 'keyword' ? 'keyword:' : '') . $this->xrayDomainToken($entry)] = true;
-            } else throw new NodeRoutesException('entry');
+            } else throw new NodeRoutesException('entry', (string) $raw);
         }
         // The node stores JSON with sorted keys and hashes it in that order: the first entry's
         // kind (IP or domain) must not decide the field order, or the digests never match.
@@ -233,10 +253,11 @@ trait BotNodeRoutes
 
     private function nodeRoutesError(Throwable $error): string
     {
+        $entry = $error instanceof NodeRoutesException && $error->entry !== '' ? ' <code>' . self::esc(mb_strimwidth($error->entry, 0, 200, '…')) . '</code>' : '';
         return match ($error instanceof NodeRoutesException ? $error->getMessage() : '') {
-            'set' => $this->t('Набор .srs/.mrs недоступен, а сохранённой копии нет. Проверьте ссылку или выключите набор.', 'An .srs/.mrs set is unreachable and has no saved copy. Check the URL or disable the set.'),
-            'dat' => $this->t('Категория geosite/geoip/ext недоступна: нет файла .dat или категории. Проверьте источники .dat основного бота.', 'A geosite/geoip/ext category is unavailable: the .dat file or category is missing. Check the main bot’s .dat sources.'),
-            'entry' => $this->t('В списке есть запись, которую нельзя передать ноде. Удалите её.', 'The list has an entry that cannot be sent to the node. Delete it.'),
+            'set' => $this->t('Набор .srs/.mrs недоступен, а сохранённой копии нет. Проверьте ссылку или выключите набор:', 'An .srs/.mrs set is unreachable and has no saved copy. Check the URL or disable the set:') . $entry,
+            'dat' => $this->t('Категория geosite/geoip/ext недоступна: нет файла .dat или такой категории в нём. Проверьте запись и источники .dat основного бота:', 'A geosite/geoip/ext category is unavailable: the .dat file or the category in it is missing. Check the entry and the main bot’s .dat sources:') . $entry,
+            'entry' => $this->t('В списке есть запись, которую нельзя передать ноде. Удалите её:', 'The list has an entry that cannot be sent to the node. Delete it:') . $entry,
             'size' => $this->t('Списки после разворачивания категорий .dat и наборов больше лимита ноды (3 МБ, около 150–200 тыс. записей). Уменьшите их или выключите крупные наборы и категории.',
                 'After expanding .dat categories and sets the lists exceed the node limit (3 MB, about 150–200 thousand entries). Make them smaller or disable large sets and categories.'),
             'frame' => $this->t('Превышен лимит ноды. Допускается до 200 000 запретов IP основного сервера и до 4 МиБ на всё задание вместе со списками.', 'Node limit exceeded. Up to 200,000 controller IP blocks and 4 MiB for the complete request including the lists are supported.'),

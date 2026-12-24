@@ -207,7 +207,7 @@ def operation(request):
     return result
 
 
-FAILURE_STAGES = ('warp', 'compile', 'core_test', 'firewall', 'start', 'warp_register', 'certificate', 'brutal')
+FAILURE_STAGES = ('warp', 'compile', 'core_test', 'firewall', 'start', 'warp_register', 'certificate', 'brutal', 'mldsa_cover', 'mask_address')
 
 
 def failure_reason(error, stage):
@@ -308,6 +308,10 @@ class Manager:
         if name == 'configure':
             previous = value['options']
             config.endpoint(data, self.runtime.host)
+            if (data['transport'] == 'reality' and not data.get('cover') and not data.get('wireguard', {}).get('active')
+                    and not self.runtime.mask_address(data)):
+                self.runtime.stage = 'mask_address'
+                raise ValueError('mask site has no address of the egress family')
             if data.get('cover') and not previous.get('cover'):
                 # Older snapshots retained an inactive cover's stale image.
                 value['images'].pop('ng', None)
@@ -557,7 +561,7 @@ class Manager:
             raise ValueError('invalid RPC request')
         action = request['action']
         fields = {'ping': set(), 'status': set(), 'tls_probe': set(), 'backup': set(), 'profile': {'peer'},
-                  'reset_peer_counter': {'peer', 'sequence'}, 'confirm': {'nonce'}, 'submit': {'request'}, 'job': {'id'}, 'warp_info': set(), 'routes': set()}
+                  'reset_peer_counter': {'peer', 'sequence'}, 'confirm': {'nonce'}, 'reject': {'nonce'}, 'submit': {'request'}, 'job': {'id'}, 'warp_info': set(), 'routes': set()}
         if action not in fields or set(request) != fields[action] | {'action'}:
             raise ValueError('unknown action or fields')
         if action == 'ping':
@@ -626,6 +630,12 @@ class Manager:
             self.runtime.prune_images()
             self.runtime.prune_warp_accounts()
             return {'confirmed': True}
+        if action == 'reject':
+            self.store.reject(request['nonce'])
+            # The recovery pass has no 12-second limit of this call; if it finds the
+            # lock still held, its timer repeats it within 15 seconds.
+            command(['systemctl', 'start', '--no-block', 'vpnbot-node-watch.service'], timeout=5, required=False)
+            return {'rejected': True}
         if action == 'submit':
             return self.submit(request['request'])
         job = self.store.read('job.json')
@@ -668,10 +678,10 @@ def main():
         return
     descriptor = os.open(ROOT/'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        # Workers can start before submit releases its lock; boot can race
-        # the recovery timer. Both must wait for serialized state access.
+        # Workers can start before submit releases its lock; boot and the daily
+        # renewal can race the recovery timer. They wait for serialized state access.
         # RPC/watch still return busy without blocking polling.
-        fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if mode in ('worker', 'boot') else fcntl.LOCK_NB))
+        fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if mode in ('worker', 'boot', 'renew') else fcntl.LOCK_NB))
         state.trusted(DEPLOYMENT)
         with DEPLOYMENT.open('rb') as stream:
             host = state.decode(stream.read(state.MAX_DEPLOYMENT_BYTES+1), state.MAX_DEPLOYMENT_BYTES)  # Runtime validates it.

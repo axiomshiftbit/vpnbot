@@ -1260,11 +1260,11 @@ class Bot
             case preg_match('~^/nodeWarp ([a-f0-9]{8})$~D', $this->input['callback'], $m):
                 $this->managedNodeWarp($m[1]);
                 break;
-            case preg_match('~^/nwMode ([a-f0-9]{8}) (off|wireguard|masque)$~D', $this->input['callback'], $m):
-                $this->managedNodeWarpMode($m[1], $m[2]);
+            case preg_match('~^/nwMode ([a-f0-9]{8}) (off|wireguard|masque)(?: (h2|\d{3,4}))?$~D', $this->input['callback'], $m):
+                $this->managedNodeWarpMode($m[1], $m[2], $m[3] ?? '');
                 break;
-            case preg_match('~^/nwPorts ([a-f0-9]{8})$~D', $this->input['callback'], $m):
-                $this->managedNodeWarpPorts($m[1]);
+            case preg_match('~^/nwPorts ([a-f0-9]{8})(?: (wireguard|masque))?$~D', $this->input['callback'], $m):
+                $this->managedNodeWarpPorts($m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/nwPort ([a-f0-9]{8}) (default|\d{3,4})$~D', $this->input['callback'], $m):
                 $this->managedNodeWarpPort($m[1], $m[2]);
@@ -2920,7 +2920,7 @@ class Bot
                 $this->addOverrideHtml();
                 break;
             case preg_match('~^/export$~', $this->input['callback'], $m):
-                if (!$this->pinBackup()) $this->send($this->input['chat'], $this->i18n('backup create failed'));
+                if (!$this->pinBackup()) $this->send($this->input['chat'], $this->i18n('backup create failed') . $this->backupRefusal);
                 break;
             case preg_match('~^/import$~', $this->input['callback'], $m):
                 $this->import();
@@ -8760,6 +8760,10 @@ NFT;
                         $this->pacConfUpdate(function (&$current) use ($c, $now) {
                             if (($current['backup'] ?? '') === $c['backup']) $current['last_backup_time'] = $now;
                         });
+                    } elseif ($now - $lastScheduledBackup >= 600 && ($c['backup_notice_time'] ?? 0) < $lastScheduledBackup
+                        // Попытка повторяется каждую минуту: короткий сбой проходит сам, о долгом пишем один раз за период.
+                        && $this->deliverAdminNotice($this->t('⚠️ Плановый бэкап не создан. Бот повторяет попытку каждую минуту.', '⚠️ The scheduled backup was not created. The bot retries every minute.') . $this->backupRefusal)) {
+                        $this->pacConfUpdate(function (&$current) use ($now) { $current['backup_notice_time'] = $now; });
                     }
                 }
             }
@@ -8856,9 +8860,11 @@ NFT;
 
     public function pinBackup($file = false)
     {
+        $this->backupRefusal = '';
         try { return $this->withBackupLock(fn() => $this->sendBackup($file)); }
         catch (Throwable $error) {
-            error_log('pinBackup: ' . get_class($error));
+            error_log('pinBackup: ' . get_class($error) . ' at ' . basename($error->getFile()) . ':' . $error->getLine());
+            if ($error->getCode() === self::BACKUP_REFUSED) $this->backupRefusal = "\n" . self::esc($error->getMessage());
             return false;
         }
     }
@@ -8868,19 +8874,14 @@ NFT;
         require __DIR__ . '/config.php';
         $bot  = preg_replace('~[\W]~iu', '_', $this->request('getMyName', [])['result']['name'] ?? 'VPNBot');
         $started = time();
-        try { $json = $this->export(); }
-        catch (Throwable $error) {
-            error_log('pinBackup: ' . get_class($error) . ' at ' . basename($error->getFile()) . ':' . $error->getLine());
-            return false;
-        }
+        $json = $this->export();
         if (!is_string($json) || !is_array(json_decode($json, true))) {
             return false;
         }
         // Облачный Bot API отправляет файлы до 50 МБ, но getFile скачивает
         // только до 20 МБ. Такая копия должна оставаться восстанавливаемой.
         if (strlen($json) > 20 * 1024 * 1024) {
-            error_log('pinBackup: snapshot exceeds Telegram getFile limit');
-            return false;
+            throw new RuntimeException($this->t('Копия больше 20 МБ: Telegram не отдаст такой файл обратно.', 'The copy exceeds 20 MB: Telegram would not return such a file.'), self::BACKUP_REFUSED);
         }
         if (!empty($file)) {
             if (!$this->writePrivateKey($file, $json)) return false;
@@ -8891,7 +8892,9 @@ NFT;
         $sent = $this->sendFile($c['admin'][0], new CURLStringFile(
             $json, "{$bot}_export_" . date('d_m_Y_H_i') . '.json', 'application/json'
         ), self::backupCaption($sha, $this->backupPortsNote($this->managedNodeBackupCaption($started))));
-        if (empty($sent['ok']) || !is_int($sent['result']['message_id'] ?? null)) return false;
+        if (empty($sent['ok']) || !is_int($sent['result']['message_id'] ?? null)) {
+            throw new RuntimeException($this->t('Telegram не принял файл копии. Проверьте связь сервера с Telegram.', 'Telegram did not accept the backup file. Check the server’s connection to Telegram.'), self::BACKUP_REFUSED);
+        }
         $this->backupRememberSha($sha, $started);
         // Экспорт/Telegram могут занять секунды. Не возвращаем на диск старую
         // копию PAC поверх настроек, изменённых за это время.
@@ -9271,7 +9274,7 @@ NFT;
             $json = $this->exportBackupOnce();
             if ($this->managedNodeBackupMark() === $mark) return $json;
             if ($attempt >= 3) throw new RuntimeException($this->t('Нода изменилась во время резервного копирования. Повторите бэкап после завершения операции на ноде.',
-                'A node changed during the backup. Retry the backup after the node operation finishes.'));
+                'A node changed during the backup. Retry the backup after the node operation finishes.'), self::BACKUP_REFUSED);
         }
     }
 
@@ -9282,7 +9285,7 @@ NFT;
             // остаётся для отката и не должен блокировать актуальную копию.
             if ($path === $this->hwid && $this->store() !== null) continue;
             if (is_file($path) && !is_array(json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR))) {
-                throw new RuntimeException($this->t('Повреждён файл конфигурации: ', 'Damaged configuration file: ') . basename($path));
+                throw new RuntimeException($this->t('Повреждён файл конфигурации: ', 'Damaged configuration file: ') . basename($path), self::BACKUP_REFUSED);
             }
         }
         $wgModes = [];
@@ -9305,13 +9308,13 @@ NFT;
         }
         $ssl = false;
         if (is_file($this->protocolCertRoot . '/cert_private') !== is_file($this->protocolCertRoot . '/cert_public')) {
-            throw new RuntimeException($this->t('Неполная TLS-пара', 'Incomplete TLS pair'));
+            throw new RuntimeException($this->t('Неполная TLS-пара', 'Incomplete TLS pair'), self::BACKUP_REFUSED);
         }
         if (is_file($this->protocolCertRoot . '/cert_private')) {
             $private = file_get_contents($this->protocolCertRoot . '/cert_private');
             $public = @file_get_contents($this->protocolCertRoot . '/cert_public');
             if (!is_string($private) || !is_string($public) || !self::certificatePairValid($public, $private)) {
-                throw new RuntimeException($this->t('Не удалось сохранить полную TLS-пару', 'Could not save the full TLS pair'));
+                throw new RuntimeException($this->t('Не удалось сохранить полную TLS-пару', 'Could not save the full TLS pair'), self::BACKUP_REFUSED);
             }
             $ssl = ['private' => $private, 'public' => $public];
         }
@@ -9366,7 +9369,7 @@ NFT;
             'extra_files' => array_diff_key($this->backupExtraFiles(false), ['stlsserver.json' => true]) + $ssSnapshot[4],
         ];
         foreach (['ad', 'hy', 'oc', 'ocu', 'tt'] as $key) {
-            if ($conf[$key] === false) throw new RuntimeException($this->t('Не удалось прочитать раздел бэкапа: ', 'Could not read the backup section: ') . $key);
+            if ($conf[$key] === false) throw new RuntimeException($this->t('Не удалось прочитать раздел бэкапа: ', 'Could not read the backup section: ') . $key, self::BACKUP_REFUSED);
         }
         $conf += $xraySnapshot[2];
         $this->validateBackup($conf);
@@ -16924,6 +16927,7 @@ DNS-over-HTTPS with IP:
         // Маршруты узлов выхода пишутся теми же записями: geosite:/geoip: в них
         // тоже требуют встроенных .dat.
         foreach ($this->exitNodes($conf) as $node) $entries = array_merge($entries, array_keys(array_filter($node['routes'])));
+        $entries = array_merge($entries, array_keys($this->nodeListRoutes($conf)));
         foreach ($entries as $e) {
             $kind = $this->classifyRouteEntry((string) $e)['kind'];
             if (isset(self::CORE_DAT[$kind])) {
@@ -17432,11 +17436,12 @@ DNS-over-HTTPS with IP:
         return $this->t("в файле $file нет категории $tag", "there is no category $tag in the file $file");
     }
 
-    // Включённые ссылки ext:/extip: в основных списках и маршрутах узлов.
+    // Включённые ссылки ext:/extip: в основных списках, маршрутах узлов и списках нод.
     private function datReferences(array $conf): Generator
     {
         $lists = array_map(static fn($list) => $conf[$list] ?? [], self::ROUTE_ENTRY_LISTS);
         foreach ($this->exitNodes($conf) as $node) $lists[] = $node['routes'];
+        $lists[] = $this->nodeListRoutes($conf);
         foreach ($lists as $entries) {
             foreach (array_keys(array_filter($entries)) as $e) {
                 $c = $this->classifyRouteEntry((string) $e);
@@ -25106,6 +25111,7 @@ DNS-over-HTTPS with IP:
                 in_array('vless encryption check failed', $r['note'], true) => 'vless encryption check failed',
                 in_array('xr unreachable', $r['note'], true) => 'smux xr unreachable',
                 in_array('fork missing', $r['note'], true) => 'smux fork missing',
+                in_array('node smux core', $r['note'], true) => 'xray node smux core',
                 default => 'smux apply failed',
             };
             $this->answer(
@@ -32163,6 +32169,7 @@ DNS-over-HTTPS with IP:
             in_array('xr unreachable', $r['note'], true) => 'smux xr unreachable',
             in_array('core switch busy', $r['note'], true) => 'xray switch busy',
             in_array('noise exp core', $r['note'], true) => 'xray noise exp core',
+            in_array('node smux core', $r['note'], true) => 'xray node smux core',
             in_array('xray configuration check failed', $r['note'], true),
             in_array('vless encryption check failed', $r['note'], true) => 'xray version incompatible',
             default => 'smux apply failed',
@@ -32616,6 +32623,16 @@ DNS-over-HTTPS with IP:
         }
         if (!$this->finalmaskCoreCompatible($p, $core)) {
             return ['ok' => false, 'note' => ['xray configuration check failed']];
+        }
+        // SMUX и Mux.Cool ноды ведёт только форк: другое ядро не приняло бы её
+        // профиль, и трафик через неё закрылся бы молча.
+        if ($core !== 'fork' && $this->xrayCoreSelection($p) === 'fork') {
+            foreach ($this->exitNodes($p) as $node) {
+                $carrier = $node['managed_profile']['outbound'] ?? [];
+                if (!empty($node['enabled']) && (isset($carrier['smux']) || isset($carrier['mux']))) {
+                    return ['ok' => false, 'note' => ['node smux core']];
+                }
+            }
         }
         // Узлы выхода с noise exp в профиле: проверяем до переключения ссылки.
         // Инвентарь ядер (ssh) спрашиваем, только если exp действительно есть.
@@ -39714,7 +39731,7 @@ DNS-over-HTTPS with IP:
                 if (!$queued && $pending !== null) @unlink($pending);
             }
         }, 1, 'update worker busy');
-        if ($result !== true) $this->send($this->input['from'], $this->i18n($result));
+        if ($result !== true) $this->send($this->input['from'], $this->i18n($result) . ($result === 'update backup failed' ? $this->backupRefusal : ''));
         else $this->delete($this->input['from'], $this->input['message_id']);
     }
 

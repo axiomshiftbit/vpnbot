@@ -11,6 +11,13 @@ $check($bot->datSourcesPresent($bot->pacState), 'node-only DAT schedule is activ
 $check($bot->datRefCount($bot->pacState, 'services.dat') === 1, 'domain DAT node references counted');
 $check($bot->datRefCount($bot->pacState, 'networks.dat') === 1, 'IP DAT node references counted');
 $check($bot->datRefCount($bot->pacState, 'disabled.dat') === 0, 'disabled DAT route not counted');
+$bot = new ManagedFixtureBot();
+$bot->pacState['managed_nodes']['aabbccdd']['lists'] = ['block' => ['routes' => ['geosite:youtube' => 1, 'ext:services.dat:video' => 1, 'geoip:ru' => 0], 'rulesets' => []],
+    'warp' => ['routes' => ['extip:networks.dat:ru' => 1, 'ext:disabled.dat:video' => 0], 'rulesets' => []]];
+$check($bot->coreDatNeeded($bot->pacState) === ['geosite.dat'], 'built-in DAT of node Block/WARP lists is refreshed');
+$check($bot->datSourcesPresent($bot->pacState), 'DAT schedule is active for node lists alone');
+$check($bot->datRefCount($bot->pacState, 'services.dat') === 1 && $bot->datRefCount($bot->pacState, 'networks.dat') === 1
+    && $bot->datRefCount($bot->pacState, 'disabled.dat') === 0, 'DAT references of node lists counted');
 $check(method_exists($bot, 'exitDatMenu'), 'node DAT menu available');
 class DatNodeFixture extends ManagedFixtureBot
 {
@@ -19,6 +26,15 @@ class DatNodeFixture extends ManagedFixtureBot
     public function datCategories(string $file): ?array { return $this->categories[$file] ?? null; }
     public function datFileReady(string $value): bool { return isset($this->categories[explode(':', $value)[0]]); }
 }
+// The first geosite/geoip/ext entry of the bot may be in a node list: its .dat is downloaded when the list is applied.
+$bot = new class extends DatNodeFixture {
+    public array $categories = [];
+    public function datDownload(string $name, string $url, ?bool &$changed = null): string { $this->dats[] = $name; $this->categories[$name] = ['youtube']; return ''; }
+    protected function nodePolicyDat(array $entry): array { return isset($this->categories['geosite.dat']) ? ['full:www.youtube.com'] : throw new RuntimeException('no dat'); }
+};
+try { $parts = json_encode(Closure::bind(fn($list) => $this->nodeRoutesParts($list), $bot, Bot::class)(['routes' => ['geosite:youtube' => 1, 'geoip:ru' => 0], 'rulesets' => []])); }
+catch (Throwable $error) { $parts = $error->getMessage(); }
+$check($bot->dats === ['geosite.dat'] && str_contains($parts, 'full:www.youtube.com'), 'missing DAT of a node list is downloaded when the list is applied');
 if (method_exists($bot, 'exitDatMenu')) {
     foreach (['ru', 'en'] as $language) {
         $bot = new DatNodeFixture(); $bot->language = $language;

@@ -195,6 +195,13 @@ try {
     $check(str_contains(end($b->screens)[0], 'личный чат') && $b->sent === [], 'export asks for confirmation first');
     $b->managedNodeExport('aabbccdd', true);
     $check(count($b->sent) === 1 && $b->sent[0][0] === 1 && str_ends_with($b->sent[0][2], '.json') && str_contains($b->sent[0][3], 'храните как пароль'), 'file sent to the private chat with a warning');
+    $names = [];
+    foreach (['Нода', 'Нода 2', 'FR node'] as $name) {
+        $b->pacState['managed_nodes']['aabbccdd']['name'] = $name; $b->sent = [];
+        $b->managedNodeExport('aabbccdd', true);
+        $names[] = preg_replace('~-\d{8}-\d{4}\.json$~D', '', $b->sent[0][2] ?? '');
+    }
+    $check($names === ['node-aabbccdd', 'node-2', 'node-FR_node'], 'a file is named after the node or its ID, never an underscore');
     $check(in_array('snapshot', $b->events, true) && str_contains(end($b->screens)[0], 'Свежая копия'), 'reachable node gets a fresh snapshot');
     $file = json_decode($b->sent[0][1], true);
     $check($file['type'] === 'vpnbot-node-snapshot' && $file['controller_key'] === CARD_KEY && !isset($file['key']) && !str_contains($b->sent[0][1], 'PRIVATE KEY'), 'file holds the public binding only');

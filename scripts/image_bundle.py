@@ -107,8 +107,8 @@ def overlay(bundle):
 def command(*args):
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
-        # Docker/Git errors may include authentication or private URLs.
-        raise RuntimeError(args[0] + ' operation failed')
+        # Docker/Git errors may include authentication or private URLs: name only the step.
+        raise RuntimeError(args[0] + ' ' + args[3 if args[1] == '-C' else 1] + ' failed')
     return result.stdout.decode().strip()
 
 
@@ -417,6 +417,7 @@ if __name__ == '__main__':
     try:
         main()
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-        detail = str(error) if isinstance(error, ArchiveSourceError) else 'operation rejected'
+        # Our own refusals are fixed texts; library errors (subclasses, OSError) may quote paths or data.
+        detail = str(error) if type(error) in (ArchiveSourceError, RuntimeError, ValueError) else 'operation rejected'
         print('image bundle: ' + type(error).__name__ + ': ' + detail, file=sys.stderr)
         sys.exit(1)

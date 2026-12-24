@@ -329,6 +329,13 @@ class Store:
         atomic(self.root/'previous.json', encode(pending['before']))
         self.clear_pending()
 
+    def reject(self, nonce):
+        """The controller saw the trial fail: the next recovery pass takes it back without waiting."""
+        pending = self.pending()
+        if not pending or not isinstance(nonce, str) or not secrets.compare_digest(nonce, pending['nonce']):
+            raise ValueError('no such change awaits confirmation')
+        atomic(self.root/'pending.json', encode(pending | {'deadline': int(time.time())}))
+
     def clear_pending(self):
         (self.root/'pending.json').unlink(missing_ok=True)
         sync_directory(self.root)

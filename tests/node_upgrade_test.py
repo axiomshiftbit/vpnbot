@@ -231,7 +231,8 @@ class ManagerUpgrade(unittest.TestCase):
         def fetch(channel, path):
             state.atomic(path, state.encode(images_only))
 
-        with patch.object(runtime, 'pull'), patch.object(runtime, 'apply'), patch.object(runtime, 'validate'):
+        with patch.object(runtime, 'pull'), patch.object(runtime, 'apply'), patch.object(runtime, 'validate'), \
+                patch.object(runtime, 'mask_address'):
             apply('upgrade', 'dev')
             with patch('image_bundle.fetch', side_effect=fetch):
                 apply('update', 'latest')
@@ -278,7 +279,7 @@ class ManagerUpgrade(unittest.TestCase):
         runtime = Runtime(self.store, HOST | {'cover_uid': 997})
         service = manager.Manager(self.store, runtime)
         with patch.object(runtime, 'pull'), patch.object(runtime, 'apply'), patch.object(runtime, 'validate'), \
-                patch.object(runtime, 'certificate', return_value=current['tls']) as issue:
+                patch.object(runtime, 'mask_address'), patch.object(runtime, 'certificate', return_value=current['tls']) as issue:
             enable = service.execute({'operation': 'configure', 'value': current['options'] | {'cover': True}})
             issue.assert_called_once_with(current['options']['domain'])
             self.store.confirm(enable['pending']['nonce'])

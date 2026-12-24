@@ -61,6 +61,16 @@ class NodeCode(unittest.TestCase):
             code.install(self.lib, self.units, broken, SERVICES, LAUNCHER, self.command)
         self.assertEqual(code.active_id(self.lib), current)
 
+    def test_only_the_active_and_previous_generations_stay_on_disk(self):
+        (self.lib/'releases'/'notes').mkdir()
+        self.install('second'); second = code.active_id(self.lib)
+        with self.assertRaisesRegex(ValueError, 'import validation'):
+            code.install(self.lib, self.units, modules('broken') | {'node_manager.py': b'import absent_module\n'}, SERVICES, LAUNCHER, self.command)
+        # A refused update removes nothing: only a committed one ends the use of an older generation.
+        self.assertTrue((self.lib/'releases'/self.old).is_dir())
+        self.install('third')
+        self.assertEqual({path.name for path in (self.lib/'releases').iterdir()}, {code.active_id(self.lib), second, 'notes'})
+
     def test_enospc_at_every_stage_preserves_old_generation(self):
         real_atomic = code.atomic
         points = ['node_manager.py', 'component.py', 'launcher', 'old-unit', 'new-unit', code.JOURNAL, code.ACTIVE]

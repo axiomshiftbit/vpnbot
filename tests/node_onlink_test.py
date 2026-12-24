@@ -175,6 +175,8 @@ class Preflight(unittest.TestCase):
                 return SimpleNamespace(stdout=json.dumps([{'addr_info': [{'local': HOST['public4']}]}]).encode())
             if args[0] == 'sshd':
                 return SimpleNamespace(stdout=b'port 22\n')
+            if args[-1] == 'sport = :22':
+                return SimpleNamespace(stdout=b'LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n')
             return SimpleNamespace(stdout=b'')
         with patch.object(node_setup, 'command', command), patch.dict('os.environ', {'SSH_CONNECTION': ''}), \
                 patch.object(node_setup, 'docker_firewall_disabled'):

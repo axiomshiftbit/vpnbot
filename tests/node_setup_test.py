@@ -215,6 +215,16 @@ class NodeSetup(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(log.parent.stat().st_mode), 0o700)
 
+    def test_failure_names_the_requested_operation(self):
+        for argument, text in (('--access', 'Доступ к ноде не изменён.'), ('--upgrade-code', 'Обновление кода ноды не завершено.'),
+                               ('--controller-key=/nonexistent/key.pub', 'Ключ управления не заменён.'), ('--config=/nonexistent/node.json', 'Установка ноды не завершена.')):
+            with self.subTest(argument=argument), tempfile.TemporaryDirectory() as tmp, patch.object(setup, 'ROOT', Path(tmp)), \
+                    patch.object(setup.install, 'ETC', Path(tmp)), patch.object(setup, 'SetupLog'), patch.object(setup.os, 'geteuid', return_value=0), \
+                    patch.object(setup.os, 'umask'), patch.object(sys, 'argv', ['node_setup.py', argument]), patch.object(setup, 'terminal') as terminal, \
+                    patch.object(setup, 'SetupLog', side_effect=lambda path: SimpleNamespace(write=terminal, close=lambda: None)):
+                self.assertEqual(setup.run(), 1)
+                self.assertIn(text, terminal.call_args.args[0])
+
     def test_log_rejects_symlinks_hardlinks_and_writable_parents(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -230,7 +240,27 @@ class NodeSetup(unittest.TestCase):
             root.chmod(0o777)
             with self.assertRaises(ValueError): setup.SetupLog(link)
             root.chmod(0o700)
+            directory = root/'redirected'
+            directory.symlink_to(root)
+            with self.assertRaises(ValueError): setup.SetupLog(directory/'setup.log')
             self.assertEqual(target.read_text(), 'unchanged')
+
+    def test_log_works_under_group_writable_var_log(self):
+        # Ubuntu, tmpfiles.d/00rsyslog.conf: z /var/log 0775 root syslog
+        with tempfile.TemporaryDirectory() as tmp:
+            var_log = Path(tmp)/'log'
+            var_log.mkdir()
+            var_log.chmod(0o775)
+            path = var_log/'vpnbot-node/setup.log'
+            for message in ('Первый запуск.', 'Повторный запуск.'):
+                log = setup.SetupLog(path)
+                with contextlib.redirect_stderr(io.StringIO()): log.write(message)
+                log.close()
+            self.assertIn('Первый запуск.', path.read_text())
+            self.assertIn('Повторный запуск.', path.read_text())
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            path.parent.chmod(0o770)
+            with self.assertRaises(ValueError): setup.SetupLog(path)
 
     def test_log_write_failure_does_not_hide_original_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -259,6 +289,7 @@ class NodeSetup(unittest.TestCase):
             if args[0] == 'ip':
                 body = json.dumps([{'addr_info':[{'local':address} for address in (HOST['public4'],HOST['public6'])]}]).encode()
             elif args[0] == 'sshd': body = b'port 22\n'
+            elif args[-1] == 'sport = :22': body = b'LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n'
             else: body = b''
             return SimpleNamespace(stdout=body, returncode=0)
         with tempfile.TemporaryDirectory() as tmp, patch.object(setup, 'ROOT', Path(tmp)), \
@@ -366,6 +397,87 @@ class NodeSetup(unittest.TestCase):
                     setup.setup(self.value, root, bundle=root/'bundle.json')
                 docker.assert_not_called()
                 forwarding.assert_not_called()
+
+    def access_fixture(self, root):
+        host = setup.config.deployment(HOST | {'admins': HOST['sources']+['11.77.0.6']})
+        (root/'deployment.json').write_bytes(setup.state.encode(host, setup.state.MAX_DEPLOYMENT_BYTES))
+        (root/'controller.pub').write_text('restrict,from="'+','.join(host['sources'])+'" '+self.value['controller_key']+'\n')
+        for name in ('deployment.json', 'controller.pub'): (root/name).chmod(0o600)
+        class Store:
+            pending_value, job, installed = None, {}, 'a'*32
+            def __init__(self, path): pass
+            def current(self): return self.installed
+            def pending(self): return self.pending_value
+            def read(self, name): return self.job if name == 'job.json' else None
+        return host, Store
+
+    @contextlib.contextmanager
+    def access_run(self, root, store, answers, ports=(22,), session='', listening=None, **failure):
+        settings = ''.join(f'port {port}\n' for port in ports).encode()
+        bound = {f'sport = :{port}' for port in (ports if listening is None else listening)}
+        reply = lambda args, **kw: SimpleNamespace(stdout=settings if args[0] == 'sshd' else b'LISTEN\n' if args[-1] in bound else b'', returncode=0)
+        with patch.object(setup, 'ROOT', root), patch.object(setup.install, 'ETC', root), patch.object(setup.state, 'Store', store), \
+                patch.object(setup, 'command', side_effect=reply), \
+                patch.object(setup.node_host, 'ssh_ports', return_value=sorted(ports)), patch('builtins.input', side_effect=answers) as asked, \
+                patch.dict(setup.os.environ, {'SSH_CONNECTION': session}), patch.object(setup, 'Runtime') as runtime, \
+                patch.object(setup.nft_host_setup, 'configure', side_effect=failure.get('configure')) as profile, \
+                patch.object(setup.install, 'install_ssh', return_value={'before': 'ssh'}, side_effect=failure.get('ssh')) as ssh_access, \
+                patch.object(setup.install, 'restore_ssh') as restore, \
+                patch.object(setup, 'verify_firewall', side_effect=failure.get('verify')) as verify, contextlib.redirect_stdout(io.StringIO()):
+            yield SimpleNamespace(asked=asked, runtime=runtime, profile=profile, ssh=ssh_access, restore=restore, verify=verify)
+
+    def test_access_changes_only_who_may_reach_the_installed_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); before, store = self.access_fixture(root)
+            # The bot moved: its previous address leaves the VPN and the SSH lists together.
+            with self.access_run(root, store, ['11.77.0.5', '', ''], (22, 7384), '11.77.0.6 5000 11.77.0.4 22') as run:
+                host = setup.change_access()
+            saved = setup.state.decode((root/'deployment.json').read_bytes())
+            self.assertEqual(saved, before | {'sources': ['11.77.0.5'], 'admins': ['11.77.0.6'], 'ssh_ports': [22, 7384]})
+            self.assertEqual(host, saved)
+            self.assertIn('[11.77.0.6]', run.asked.call_args_list[1].args[0], 'the withdrawn bot address is not offered as an administrator')
+            self.assertEqual([c.args[1] for c in run.runtime.call_args_list], [saved, saved])
+            run.runtime.return_value.load_firewall.assert_called_once_with()
+            run.profile.assert_called_once_with(host=saved, mode='node')
+            run.ssh.assert_called_once_with(self.value['controller_key'], ['11.77.0.5'])
+            run.verify.assert_called_once_with(run.runtime.return_value)
+            run.restore.assert_not_called()
+            # Enter three times keeps everything.
+            with self.access_run(root, store, ['', '', ''], (22, 7384)) as run:
+                self.assertEqual(setup.change_access(), saved)
+
+    def test_access_is_refused_before_any_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); before, store = self.access_fixture(root); saved = (root/'deployment.json').read_bytes()
+            cases = [(['11.77.0.5', '11.77.0.7', ''], {'session': '11.77.0.6 5000 11.77.0.4 22'}, {}, 'Текущий адрес администратора'),
+                     (['192.168.0.5', '', ''], {}, {}, 'публичные IPv4/IPv6-адреса'), (['bot.example.org', '', ''], {}, {}, 'публичные IPv4/IPv6-адреса'),
+                     (['11.77.0.5/24', '', ''], {}, {}, 'публичные IPv4/IPv6-адреса'), (['', '', '11.77.0.7'], {}, {}, 'link-local'),
+                     # sshd_config already names the new port, the running sshd still serves the old one.
+                     (['', '', ''], {'ports': (2222,), 'listening': (22,)}, {}, 'ещё не слушает порт'),
+                     (['', '', ''], {'ports': (22, 2222), 'listening': (22,)}, {}, 'ещё не слушает порт'),
+                     (['', '', ''], {}, {'pending_value': {'before': 'b'}}, 'изменение ещё не завершено'),
+                     (['', '', ''], {}, {'job': {'state': 'running'}}, 'изменение ещё не завершено'),
+                     (['', '', ''], {}, {'installed': None}, 'Нода не установлена')]
+            for answers, options, state, message in cases:
+                with self.subTest(answers=answers, state=state), self.access_run(root, type('S', (store,), state), answers, **options) as run:
+                    with self.assertRaises(ValueError) as error:
+                        setup.change_access()
+                    self.assertIn(message, setup.failure_message(error.exception))
+                    self.assertNotIn('bot.example.org', setup.failure_message(error.exception))
+                    self.assertEqual((root/'deployment.json').read_bytes(), saved)
+                    for call in (run.runtime, run.profile, run.ssh): call.assert_not_called()
+
+    def test_failed_access_change_returns_the_previous_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); before, store = self.access_fixture(root); saved = (root/'deployment.json').read_bytes()
+            for failure, restored in (({'configure': ValueError('profile')}, 0), ({'ssh': ValueError('policy')}, 0), ({'verify': ValueError('nftables')}, 1)):
+                with self.subTest(failure=failure), self.access_run(root, store, ['11.77.0.5', '', ''], **failure) as run:
+                    with self.assertRaisesRegex(ValueError, str(next(iter(failure.values())))):
+                        setup.change_access()
+                    self.assertEqual((root/'deployment.json').read_bytes(), saved)
+                    self.assertEqual(run.runtime.call_args.args[1], before, 'the node guard is rebuilt from the previous lists')
+                    self.assertEqual(run.runtime.return_value.load_firewall.call_count, 2)
+                    self.assertEqual(run.restore.call_count, restored)
 
     def test_upgrade_code_only_on_settled_installed_node(self):
         class Store:

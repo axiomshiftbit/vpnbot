@@ -92,6 +92,7 @@ $bot->saveNodeRoutes("geosite:media\n198.51.100.7", $id, 'warp');
 $bot->sets['https://lists.example/block.srs'] = ['domain:set.example', '192.0.2.0/24'];
 $bot->dat['media'] = ['domain:media.example'];
 $bot->nodeRoutesApply($id, 'block');
+$check($bot->dats === ['geosite.dat'], 'the .dat file of a node list is downloaded when the bot has none');
 $routes = end($bot->submitted)['value']['policy']['routes'] ?? [];
 $check(end($bot->submitted)['operation'] === 'configure' && end($bot->submitted)['generation'] === $bot->remoteStatus['generation'], 'apply submits a configure job');
 sort($routes['block']['domain']);
@@ -427,6 +428,15 @@ $check(Bot::NODE_ROUTES_MAX_ENTRIES * 15 > 3 * 1024 * 1024, 'the early stop neve
 $budgetBot->dat['ru2'] = array_merge($budgetBot->dat['ru'], ['203.0.113.1/32']);
 $check(count($parts(['routes' => ['geoip:ru' => 1, 'geoip:ru2' => 1], 'rulesets' => []], 51)['ip']) === 51, 'overlapping categories are charged once');
 echo "PASS expansion budget\n";
+
+// Отказ называет запись, из-за которой списки не собрались: в длинном списке её иначе не найти.
+$explain = Closure::bind(fn(Throwable $error) => $this->nodeRoutesError($error), $budgetBot, Bot::class);
+foreach (['dat' => [['geosite:nosuch<b>' => 1], [], 'geosite:nosuch&lt;b&gt;'], 'set' => [[], ['https://sets.example/ru.srs' => ['on' => 1]], 'https://sets.example/ru.srs'],
+    'entry' => [['full:bad..' => 1], [], 'full:bad..']] as $reason => [$routes, $sets, $named]) {
+    try { $parts(['routes' => $routes + ['full:a.example' => 1], 'rulesets' => $sets], 1000); $text = ''; }
+    catch (NodeRoutesException $e) { $text = $e->getMessage() === $reason ? $explain($e) : $e->getMessage(); }
+    $check(str_ends_with($text, "<code>$named</code>"), "отказ $reason называет запись: $text");
+}
 
 // A refreshed .dat changes the expanded list of an applied source: the node gets it hourly.
 $syncBot = new RoutesFixtureBot();

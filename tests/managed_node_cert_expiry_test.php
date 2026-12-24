@@ -66,4 +66,11 @@ $b->remoteStatus['options']['cover'] = true;
 $poll($b);
 $check(count($b->alerts) === 1, 'cover reactivation alerts again');
 
+// A deleted, no longer needed certificate has no expiry to refresh; a used one without data does.
+foreach ([['reality', false, false], ['reality', true, true], ['ws', false, true]] as [$transport, $cover, $hint]) {
+    $summary = Closure::bind(fn() => implode("\n", $this->managedNodeDomainSummary(['status' => ['certificate' => null,
+        'options' => ['domain' => 'node.example.org', 'transport' => $transport, 'cover' => $cover]]])), $b, Bot::class)();
+    $check(str_contains($summary, 'node.example.org') && str_contains($summary, 'Срок сертификата') === $hint, "expiry hint only for a used certificate: $transport " . (int) $cover);
+}
+
 echo "PASS managed node certificate expiry alerts ($checks checks)\n";

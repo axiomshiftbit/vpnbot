@@ -22,6 +22,36 @@ class WarpTrace(unittest.TestCase):
         self.assertEqual(node_warp_probe.trace_fields(b'ip=1.2.3.4 <b>\ncolo=fra\nwarp=yes\n'), {})
 
 
+class WarpProbe(unittest.TestCase):
+    def test_both_checks_run_at_once_and_share_the_trace(self):
+        # Each check waits for the other one: run one after another, both would time out.
+        both = threading.Barrier(2, timeout=5)
+
+        def trace(port, password):
+            both.wait()
+            return {'warp': 'on', 'ip': '203.0.113.9'}
+
+        def udp(port, password):
+            both.wait()
+            raise TimeoutError
+
+        with patch.object(node_warp_probe, 'request_trace', trace), patch.object(node_warp_probe, 'check_udp', udp):
+            self.assertEqual(node_warp_probe.trace(1, b''), {'https': 'ok', 'udp': 'timeout', 'warp': 'on', 'ip': '203.0.113.9'})
+
+    def test_an_answer_outside_warp_is_not_a_success(self):
+        with patch.object(node_warp_probe, 'request_trace', lambda *_: {'warp': 'off'}), patch.object(node_warp_probe, 'check_udp', lambda *_: True):
+            self.assertEqual(node_warp_probe.trace(1, b'') | {'warp': ''}, {'https': 'invalid', 'udp': 'ok', 'warp': ''})
+
+    def test_output_formats(self):
+        with socket.create_server(('127.0.0.1', 0)) as free:
+            port = free.getsockname()[1]
+        script = str(Path(node_warp_probe.__file__))
+        for flags, expected in ((['--details'], 'https=failed udp=failed\n'), (['--trace'], 'https=failed udp=failed\n'), ([], '')):
+            with self.subTest(flags=flags):
+                result = subprocess.run([sys.executable, script, str(port), *flags], input='0' * 64 + '\n', capture_output=True, text=True)
+                self.assertEqual((0, expected, ''), (result.returncode, result.stdout, result.stderr))
+
+
 class WarpProbeTls(unittest.TestCase):
     def test_context(self):
         context = node_warp_probe.tls_context()

@@ -40,7 +40,14 @@ def check_xray(root):
         # Новые ядра используют sockopt: адаптер удаляет устаревшее поле freedom.
         # Явная небезопасная legacy-настройка не должна маскироваться sockopt.
         strategy = settings.get('domainStrategy', outbound.get('streamSettings', {}).get('sockopt', {}).get('domainStrategy'))
-        if strategy != 'ForceIPv4' or not rules or rules[0].get('action') != 'block' or '::/0' not in rules[0].get('ip', []):
+        # Запрет IPv6 действует, пока впереди только другие запреты: первым бот
+        # ставит запрет собственных адресов сервера.
+        blocked = []
+        for rule in rules:
+            if rule.get('action') != 'block':
+                break
+            blocked += rule.get('ip', [])
+        if strategy != 'ForceIPv4' or '::/0' not in blocked:
             raise ValueError('Сначала добавьте в боте «IPv6 этого сервера»: обычный выход ещё не защищён от смены семейства адресов')
         checked = True
     if not checked:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Restricted RPC, transactional host failures and controller key separation."""
+import base64
 import copy
 import json
 from pathlib import Path
@@ -49,6 +50,9 @@ class Backend:
     def certificate_summary(self, tls):
         return {}
 
+    def mask_address(self, options):
+        return True
+
     def ensure_keys(self, value, rotate=None):
         pass
 
@@ -65,6 +69,27 @@ class NodeManager(unittest.TestCase):
         self.store.activate(self.first)
         self.backend = Backend()
         self.manager = manager.Manager(self.store, self.backend)
+
+    def test_mask_site_without_an_address_of_the_egress_family_is_refused_before_the_change(self):
+        import socket
+        for family, expected in ((4, socket.AF_INET), (6, socket.AF_INET6)):
+            for error, accepted in ((None, True), (socket.EAI_NODATA, False), (socket.EAI_NONAME, False), (socket.EAI_AGAIN, True)):
+                with self.subTest(family=family, error=error), patch('socket.getaddrinfo', return_value=[()],
+                                                                    side_effect=error and socket.gaierror(error, 'fixture')) as lookup:
+                    self.assertIs(Runtime.mask_address({'mask': 'mask.example.test', 'family': family}), accepted)
+                    self.assertEqual(lookup.call_args.args[:3], ('mask.example.test', 443, expected))
+        reality = VALUE['options'] | {'transport': 'reality', 'domain': 'node.example.test'}
+        with patch.object(self.backend, 'mask_address', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'egress family') as refusal:
+                self.manager.execute({'operation': 'configure', 'value': reality})
+            self.assertEqual(manager.failure_reason(refusal.exception, self.backend.stage), 'mask_address')
+            self.assertEqual((self.store.current(), self.store.pending(), self.backend.applied), (self.first, None, []))
+            # The site carries nothing over plain WireGuard: its address does not matter there.
+            import node_wg
+            pair = lambda: {key: base64.urlsafe_b64encode(bytes([number])*32).decode().rstrip('=') for number, key in enumerate(('private', 'public'), 1)}
+            self.backend.ensure_keys = lambda value, rotate=None: value['identity'].update(wireguard=node_wg.generate(pair))
+            self.manager.execute({'operation': 'configure', 'value': reality | {'wireguard': {'enabled': True, 'active': True}}})
+        self.assertEqual(len(self.backend.applied), 1)
 
     def test_legacy_dns_filter_settings_are_dropped(self):
         # AdGuard Home was removed from nodes; an older controller may still send its switch.
@@ -225,6 +250,30 @@ class NodeManager(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.manager.rpc({'action': 'confirm', 'nonce': pending['nonce']})
         self.assertEqual(self.store.pending(), pending)
+
+    def test_rejected_trial_is_rolled_back_by_the_next_pass_not_after_two_minutes(self):
+        after = self.store.create(VALUE)
+        pending = self.store.begin(after)
+        self.store.activate(after)
+        self.backend.running = lambda value: True
+        self.backend.firewall_intact = lambda: True
+        with patch('node_manager.command') as run:
+            for wrong in ('0'*64, '', None, 5):
+                with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                    self.manager.rpc({'action': 'reject', 'nonce': wrong})
+            run.assert_not_called()
+            self.assertEqual(self.store.pending(), pending)
+            self.manager.watch()
+            self.assertEqual(self.store.current(), after, 'an undecided trial stays until its deadline')
+            self.assertEqual(self.manager.rpc({'action': 'reject', 'nonce': pending['nonce']}), {'rejected': True})
+        self.assertEqual(run.call_args.args[0], ['systemctl', 'start', '--no-block', 'vpnbot-node-watch.service'])
+        with self.assertRaises(ValueError):
+            self.manager.rpc({'action': 'confirm', 'nonce': pending['nonce']})
+        self.assertEqual(self.backend.applied, [], 'the bounded call itself restarts nothing')
+        self.manager.watch()
+        self.assertEqual((self.backend.applied, self.store.current(), self.store.pending()), ([self.first], self.first, None))
+        with self.assertRaises(ValueError):
+            self.manager.rpc({'action': 'reject', 'nonce': pending['nonce']})
 
     def test_recover_never_applies_invalid_predecessor(self):
         pending = self.store.begin(self.store.create(VALUE))

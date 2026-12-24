@@ -115,6 +115,17 @@ $off = $bot->exitProbe($id, true);
 $check(empty($off['gl']) && $off['gl_last']==='RO' && $off['yt_http']===429 && $off['gl_at']===$now-120, 'YouTube: отказ сохраняет отдельно прежний регион и его дату');
 $line=$bot->exitStatusLine($id,$bot->confPac['exits'][$id]);
 $check(str_contains($line,'не определён (HTTP 429)') && str_contains($line, 'ранее ') && str_contains($line,'RO'), 'YouTube: результат и предыдущий замер различимы');
+// TCP есть, прокси молчит: у управляемой ноды нет ссылки и списка my_server, которые мог бы проверить администратор.
+$kept = $bot->status[$id]; $bot->status[$id] = ['ok'=>false,'tcp'=>1,'time'=>$now,'error'=>'no reply'];
+foreach ([[], ['managed_profile'=>['link'=>'fixture']]] as $managed) {
+    $line = $bot->exitStatusLine($id, $managed + $bot->confPac['exits'][$id]);
+    $check(str_contains($line,'my_server') === !$managed && str_contains($line,'Обновить состояние') === (bool) $managed, 'подсказка при молчащем узле соответствует его виду');
+}
+$bot->status[$id] = ['ok'=>false,'tcp'=>0,'time'=>$now,'error'=>'tcp'];
+foreach ([[], ['managed_profile'=>['link'=>'fixture']]] as $managed)
+    $check(str_contains($bot->exitStatusLine($id, $managed + $bot->confPac['exits'][$id]), 'сменился IP этого бота') === (bool) $managed, 'закрытый TCP управляемой ноды напоминает о смене адреса основного бота');
+$check(str_contains($bot->exitStatusLine($id, ['managed_profile'=>['link'=>'fixture']] + $bot->confPac['exits'][$id]), 'scripts/node_setup.py --access</code>'), 'и называет команду, которая меняет разрешённые адреса');
+$bot->status[$id] = $kept;
 $bot->sshAnswer = "probe=204 0.02\nloc=FI\n";
 $short=$bot->exitProbe($id,false);
 $check(!isset($short['gl']) && $short['yt_reason']==='http' && $short['gl_at']===$off['gl_at'], 'короткая проба не обновляет дату и страну YouTube');
@@ -137,6 +148,33 @@ foreach ([['RU', $now - 600, 'полная проба не повторяетс�
 }
 $bot->confPac['exits'][$id2]['enabled'] = 1;
 $bot->status = [];
+
+// --- WARP управляемой ноды: об обрыве и восстановлении бот сообщает сам -------
+// Настоящие чтение и запись состояния, только файл временный.
+$statusFile = sys_get_temp_dir() . '/exit-status-warp-' . getmypid() . '.json';
+preg_match_all('~^    (?:public|protected) function (?:exitStatus|exitStatusWrite)\(.*?^    \}~ms', file_get_contents(__DIR__ . '/../app/BotExitNodes.php'), $m);
+eval('trait ExitStatusOnDisk {' . str_replace('self::EXIT_STATUS_FILE', var_export($statusFile, true), implode("\n", $m[0])) . '}');
+$warp = new class extends ExitToolsBot { use ExitStatusOnDisk; };
+$warp->confPac['exits'] = [$id => ['managed_profile' => ['warp_uuid' => '44444444-4444-4444-8444-444444444444']] + $bot->confPac['exits'][$id]];
+$round = static function (string $probe, bool $main = true) use ($warp, $cron, $statusFile): array {
+    $warp->sshHook = static fn($cmd) => str_contains($cmd, 'node_warp_probe') ? $probe : ($main ? "probe=204 0.050\nip=203.0.113.50\nloc=FI\n" : "probe=000 0\n");
+    // Прошло пять минут: предыдущий цикл стал старше.
+    $all = json_decode((string) @file_get_contents($statusFile), true) ?: [];
+    foreach ($all as &$node) foreach (['monitor', 'warp_monitor'] as $key) if (isset($node[$key]['first_miss'])) $node[$key]['first_miss'] -= Bot::EXIT_CRON_PERIOD;
+    unset($node); file_put_contents($statusFile, json_encode($all));
+    $cron->setValue($warp, 0); $warp->notified = []; $warp->checkExitNodes();
+    return $warp->notified;
+};
+$check($round('https=ok udp=ok') === [] && $round('https=timeout udp=ok') === [], 'WARP: одна неудачная проверка — без уведомления');
+$sent = $round('https=timeout udp=timeout');
+$check(count($sent) === 1 && str_contains($sent[0], '🔴') && str_contains($sent[0], 'WARP ноды') && str_contains($sent[0], 'тайм-аут') && str_contains($sent[0], 'успешно'), 'WARP: вторая подряд — уведомление с причиной и временем успеха');
+$check($round('https=timeout udp=timeout') === [] && $round('') === [], 'WARP: повторы и проверка без результата молчат');
+$check(($warp->exitStatus()[$id]['ok'] ?? false) === true && !empty($warp->exitStatus()[$id]['warp_monitor']['down']), 'WARP: основной канал остаётся исправным, обрыв запомнен');
+$sent = $round('https=ok udp=ok');
+$check(count($sent) === 1 && str_contains($sent[0], 'WARP ноды снова отвечает') && $round('https=ok udp=ok') === [], 'WARP: одно сообщение о восстановлении');
+$check($round('') === [] && $round('') === [] && empty($warp->exitStatus()[$id]['warp_monitor']['down']), 'WARP: проверки без результата не считаются обрывом');
+$check($round('https=failed udp=failed', false) === [] && count($sent = $round('https=failed udp=failed', false)) === 1 && !str_contains($sent[0], 'WARP'), 'обрыв основного канала не выдаётся за обрыв WARP');
+@unlink($statusFile);
 
 // --- Скорость ---------------------------------------------------------------
 $measure = static function (string $node, string $direct) use ($bot, $id): array {

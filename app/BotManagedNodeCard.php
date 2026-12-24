@@ -104,8 +104,9 @@ trait BotManagedNodeCard
         if ($since) {
             if ($since !== $t['since']) $line .= "\n" . $this->t('По каналам с ', 'Channels since ') . date('d.m.Y H:i', $since);
             $line .= "\n" . $this->t('Основной канал ', 'Main channel ') . $this->managedNodeBytes($t['modes']['node'])
-                . "\n" . $this->t('Канал WARP ', 'WARP channel ') . $this->managedNodeBytes($t['modes']['warp'])
-                . "\n" . $this->t('Нода может направить основной канал в WARP.', 'The node can route the main channel through WARP.');
+                . "\n" . $this->t('Канал WARP ', 'WARP channel ') . $this->managedNodeBytes($t['modes']['warp']);
+            if (($this->managedNodes()[$id]['status']['options']['warp_mode'] ?? 'off') !== 'off')
+                $line .= "\n" . $this->t('Нода может направить основной канал в WARP.', 'The node can route the main channel through WARP.');
         }
         return $line;
     }
@@ -331,7 +332,7 @@ trait BotManagedNodeCard
             $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR;
             $body = json_encode($file, JSON_PRETTY_PRINT | $flags);
             if (strlen($body) > self::NODE_FILE_MAX_BYTES) $body = json_encode($file, $flags);
-            $name = 'node-' . (preg_replace('~[^A-Za-z0-9_-]+~', '_', (string) $node['name']) ?: $id) . '-' . date('Ymd-Hi') . '.json';
+            $name = 'node-' . (trim(preg_replace('~[^A-Za-z0-9_-]+~', '_', (string) $node['name']), '_') ?: $id) . '-' . date('Ymd-Hi') . '.json';
             $sent = $this->sendFile($this->input['from'], new CURLStringFile($body, $name, 'application/json'), $this->t(
                 '🔐 Копия ноды «' . self::esc($node['name']) . '» от ' . ($time ? date('Y-m-d H:i', $time) : '—') . '. Внутри ключи подключений, REALITY и сертификат ноды — храните как пароль. Восстановление: Обслуживание → «Загрузить копию ноды».',
                 '🔐 Snapshot of node “' . self::esc($node['name']) . '” from ' . ($time ? date('Y-m-d H:i', $time) : '—') . '. It holds the node connection keys, REALITY keys and certificate — keep it like a password. Restore: Maintenance → Upload node snapshot.'));

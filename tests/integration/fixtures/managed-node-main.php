@@ -53,7 +53,7 @@ class NativeManagedBot extends Bot {
         } while (microtime(true) < $deadline);
         return false;
     }
-    public function exitProbe(string $id, bool $full = true): array {
+    public function exitProbe(string $id, bool $full = true, bool $history = true): array {
         $curl = curl_init('http://' . $this->testAddress . ':18089/probe');
         curl_setopt_array($curl, [CURLOPT_PROXY => 'socks5h://127.0.0.1:'.($this->testProbePort ?: $this->exitProbePort($id)),
             CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 4, CURLOPT_NOPROXY => '']);

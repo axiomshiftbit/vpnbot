@@ -168,10 +168,8 @@ try:
     tls.minimum_version=ssl.TLSVersion.TLSv1_3
     tls.set_alpn_protocols(['h2','http/1.1'])
     tls.load_cert_chain(root/'tls.pem',root/'tls.key')
-    mask=socket.socket(socket.AF_INET)
-    mask.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    mask.bind(('11.77.0.128',18443))
-    mask.listen(32)
+    # Both families: the node's core reaches the mask site only over its egress family.
+    mask=socket.create_server(('::',18443),family=socket.AF_INET6,backlog=32,dualstack_ipv6=True)
     def serve_mask(conn):
         try:
             conn.settimeout(3)
@@ -233,7 +231,7 @@ try:
                     value=config.core_config(options,host,keys)
                     stream=value['inbounds'][0]['streamSettings']
                     if transport=='reality':
-                        stream['realitySettings']['dest']='11.77.0.128:18443'
+                        stream['realitySettings']['dest']='11.77.0.128:18443' if family==4 else '[2620:fe::fe]:18443'
                     else:
                         stream['tlsSettings']['certificates']=[{'certificateFile':str(root/'tls.pem'),'keyFile':str(root/'tls.key')}]
                     xrserver=start(cores/binary,name+'-server',value)

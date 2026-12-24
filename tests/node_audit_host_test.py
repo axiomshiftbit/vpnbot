@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -235,6 +236,20 @@ class Setup(unittest.TestCase):
             with patch.object(node_install, 'ETC', root), patch.object(node_install.pwd, 'getpwnam', side_effect=getpwnam), \
                     self.assertRaisesRegex(ValueError, 'already in use'):
                 node_install.accounts(None)
+
+    def test_service_homes_are_open_for_their_accounts_despite_the_root_umask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'empty'
+            mask = os.umask(0o077); self.addCleanup(os.umask, mask)
+            # An earlier installer left both directories closed; a distribution's own mode is not touched.
+            (root/node_install.CONTROL).mkdir(parents=True)
+            node_install.homes(root)
+            self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in (root, *root.iterdir())}, {0o755})
+            self.assertEqual(len(list(root.iterdir())), 4)
+            root.chmod(0o555)
+            node_install.homes(root)
+            self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o555)
+            root.chmod(0o755)
 
     def test_c12_control_account_uses_only_the_controller_key_file(self):
         text = node_install.ssh_configuration('')

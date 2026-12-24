@@ -11,17 +11,19 @@ trait BotManagedNodeWarp
     /** Cloudflare's published ingress ports (scripts/node_config.py WARP_PORTS). */
     public const NODE_WARP_PORTS = ['wireguard' => [2408, 500, 1701, 4500], 'masque' => [443, 500, 1701, 4500, 4443, 8443, 8095]];
 
-    /** Fields of Cloudflare's trace through the node's WARP, or [] when it does not answer. */
+    /** Fields of Cloudflare's trace through the node's WARP, or [] when it does not answer. The check result is recorded too. */
     protected function managedNodeWarpTrace(string $id): array
     {
         $port = $this->exitProbePort($id);
         $uuid = $this->exitNodes()[$id]['managed_profile']['warp_uuid'] ?? '';
         if ($port === null || !$uuid) return [];
-        $answer = $this->sshInputCommand('python3 /node_warp_probe.py ' . ($port + self::EXIT_MAX) . ' --trace',
-            self::exitWarpProbePassword($id, $uuid) . "\n", 'xr');
+        $started = time();
+        $answer = explode(' ', trim((string) $this->sshInputCommand('python3 /node_warp_probe.py ' . ($port + self::EXIT_MAX) . ' --trace',
+            self::exitWarpProbePassword($id, $uuid) . "\n", 'xr')));
         if ($this->sshFailed) return [];
+        $this->recordWarpProbe($id, $uuid, $started, implode(' ', array_slice($answer, 0, 2)));
         $fields = [];
-        foreach (explode(' ', trim((string) $answer)) as $pair) {
+        foreach ($answer as $pair) {
             [$key, $value] = array_pad(explode('=', $pair, 2), 2, '');
             if (in_array($key, ['warp', 'ip', 'colo', 'loc'], true) && preg_match('~^[0-9A-Za-z:.]{1,45}$~D', $value)) $fields[$key] = $value;
         }
@@ -99,14 +101,17 @@ trait BotManagedNodeWarp
         $data = [];
         $busy = (bool) $node['job'];
         if (!$busy) {
-            $modes = [];
+            $modes = $ways = [];
             $masque = self::managedNodeCoreSupports($node, $options, '26.10.10');
             if (!$masque) $text[] = $this->managedNodeMasqueWarning();
             foreach (['off', 'wireguard', 'masque'] as $choice) {
                 if ($choice === $mode || ($choice === 'masque' && !$masque)) continue;
                 $modes[] = ['text' => $this->managedNodeWarpModeName($choice, 'h3'), 'callback_data' => "/nwMode $id $choice"];
+                // The default port may be blocked: another one must be available before the first start.
+                if ($choice !== 'off' && $accounts) $ways[] = ['text' => '🔌 ' . ($choice === 'masque' ? 'MASQUE' : 'WireGuard') . $this->t(': другой порт', ': another port'), 'callback_data' => "/nwPorts $id $choice"];
             }
             $data[] = $modes;
+            if ($ways) $data[] = $ways;
             // Ports, the MASQUE transport and accounts need node code that knows them.
             if ($mode !== 'off' && $accounts) {
                 $row = [['text' => $this->t('🔌 Порт', '🔌 Port'), 'callback_data' => "/nwPorts $id"]];
@@ -125,22 +130,28 @@ trait BotManagedNodeWarp
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
     }
 
-    public function managedNodeWarpPorts(string $id): void
+    /** $next: ports of a mode that is not running yet; choosing one starts the mode on it. */
+    public function managedNodeWarpPorts(string $id, string $next = ''): void
     {
         $node = $this->managedNodes()[$id] ?? null;
         if (!$node || empty($node['connected']) || empty($node['status']['warp_egress'])) { $this->managedNodesMenu(); return; }
         $options = $node['draft'] ?? $node['status']['options'] ?? [];
         $mode = (string) ($options['warp_mode'] ?? 'off');
+        if ($next === $mode) $next = '';
+        if ($next !== '') $mode = $next;
         if (!isset(self::NODE_WARP_PORTS[$mode]) || empty($node['status']['warp_account'])) { $this->managedNodeWarp($id); return; }
-        $h2 = ($options['warp_http'] ?? 'h3') === 'h2';
-        $current = $options['warp_port'] ?? null;
-        $text = [$this->t('Ноды → ', 'Nodes → ') . self::esc($node['name']) . ' → WARP → ' . $this->t('Порт', 'Port'),
+        $h2 = $next === '' && ($options['warp_http'] ?? 'h3') === 'h2';
+        $current = $next === '' ? $options['warp_port'] ?? null : false;
+        $text = [$this->t('Ноды → ', 'Nodes → ') . self::esc($node['name']) . ' → WARP → ' . $this->t('Порт', 'Port') . ($next === '' ? '' : ' ' . ($next === 'masque' ? 'MASQUE' : 'WireGuard')),
             $this->t('Официальные порты Cloudflare WARP. Если хостер режет порт по умолчанию, выберите другой: при отказе пробы нода вернёт прежний.',
                 'Official Cloudflare WARP ports. If the host blocks the default port, choose another: the node restores the previous one if the probe fails.')];
+        if ($next !== '') $text[] = $this->t('Режим включится сразу на выбранном порту.', 'The mode starts on the chosen port at once.');
+        if ($next === 'masque') $text[] = $this->t('Порты ниже — UDP. HTTP/2 работает через TCP 443: выберите его, если UDP закрыт.', 'The ports below are UDP. HTTP/2 uses TCP 443: choose it if UDP is blocked.');
         if ($h2) $text[] = $this->t('MASQUE по HTTP/2 работает только через TCP 443.', 'MASQUE over HTTP/2 uses TCP 443 only.');
-        $buttons = [['text' => ($current === null ? '✓ ' : '') . $this->t('По умолчанию', 'Default') . ' (' . self::NODE_WARP_PORTS[$mode][0] . ')', 'callback_data' => "/nwPort $id default"]];
-        if (!$h2) foreach (self::NODE_WARP_PORTS[$mode] as $port) $buttons[] = ['text' => ($current === $port ? '✓ ' : '') . $port, 'callback_data' => "/nwPort $id $port"];
+        $buttons = $next !== '' ? [] : [['text' => ($current === null ? '✓ ' : '') . $this->t('По умолчанию', 'Default') . ' (' . self::NODE_WARP_PORTS[$mode][0] . ')', 'callback_data' => "/nwPort $id default"]];
+        if (!$h2) foreach (self::NODE_WARP_PORTS[$mode] as $port) $buttons[] = ['text' => ($current === $port ? '✓ ' : '') . $port, 'callback_data' => $next !== '' ? "/nwMode $id $next $port" : "/nwPort $id $port"];
         $data = array_chunk($buttons, 3);
+        if ($next === 'masque') $data[] = [['text' => $this->managedNodeWarpModeName('masque', 'h2') . ' · TCP 443', 'callback_data' => "/nwMode $id masque h2"]];
         $data[] = [['text' => $this->i18n('back'), 'callback_data' => "/nodeWarp $id"]];
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
     }
@@ -177,14 +188,19 @@ trait BotManagedNodeWarp
         }
     }
 
-    public function managedNodeWarpMode(string $id, string $mode): void
+    /** $way: an official port of the mode or 'h2' (MASQUE); empty starts the mode on its default port. */
+    public function managedNodeWarpMode(string $id, string $mode, string $way = ''): void
     {
         if (!in_array($mode, ['off', 'wireguard', 'masque'], true)) return;
-        $this->managedNodeWarpConfigure($id, static function (array &$options) use ($mode) {
+        if ($way !== '' && (empty($this->managedNodes()[$id]['status']['warp_account'])
+            || !($way === 'h2' ? $mode === 'masque' : in_array($way, array_map('strval', self::NODE_WARP_PORTS[$mode] ?? []), true)))) return;
+        $this->managedNodeWarpConfigure($id, static function (array &$options) use ($mode, $way) {
             // A port belongs to its mode: the other mode starts from its default.
             if (($options['warp_mode'] ?? 'off') === $mode) return;
             unset($options['warp_port'], $options['warp_http']);
             $options['warp_mode'] = $mode;
+            if ($way === 'h2') $options['warp_http'] = 'h2';
+            elseif ($way !== '') $options['warp_port'] = (int) $way;
         });
     }
 

@@ -204,6 +204,27 @@ final class ManagedNodeProfile
         $outbound['settings']['port'] = $port;
     }
 
+    /** Границы чисел и диапазонов AmneziaWG, как в scripts/node_awg.py fields(). */
+    public static function amneziaLimits(string $version): array
+    {
+        $ints = ['Jc' => [0,10], 'Jmin' => [64,1024], 'Jmax' => [64,1024],
+            'S1' => [12,64], 'S2' => [12,64], 'S3' => [12,64], 'S4' => [12,32]];
+        $ranges = ['ContentPaddingAddition' => [10,40], 'RekeyAfterTime' => [110,130], 'RekeyTimeout' => [5,10],
+            'RejectAfterTime' => [170,190], 'KeepaliveTimeout' => [10,15], 'MaxHandshakeAttempts' => [15,25],
+            'H1' => [1,2147483647], 'H2' => [1,2147483647], 'H3' => [1,2147483647], 'H4' => [1,2147483647]];
+        if (!str_starts_with($version,'3.')) {
+            foreach ($ints as $name=>&$bounds) if (str_starts_with($name,'S')) $bounds[0]=0;
+            unset($bounds);
+            $ranges=array_intersect_key($ranges,array_flip(['H1','H2','H3','H4']));
+        }
+        if ($version==='1.5') {
+            unset($ints['S3'],$ints['S4']);
+            foreach ($ranges as &$bounds) $bounds[1]=4294967295;
+            unset($bounds);
+        }
+        return [$ints, $ranges];
+    }
+
     private static function amnezia($value, string $address): array
     {
         if (!is_array($value)) throw new InvalidArgumentException('Invalid Amnezia profile');
@@ -221,21 +242,7 @@ final class ManagedNodeProfile
         foreach (['private', 'public', 'psk'] as $field) self::key($value[$field]);
         $params = $value['parameters'];
         if (!is_array($params)) throw new InvalidArgumentException('Invalid Amnezia parameters');
-        $ints = ['Jc' => [0,10], 'Jmin' => [64,1024], 'Jmax' => [64,1024],
-            'S1' => [12,64], 'S2' => [12,64], 'S3' => [12,64], 'S4' => [12,32]];
-        $ranges = ['ContentPaddingAddition' => [10,40], 'RekeyAfterTime' => [110,130], 'RekeyTimeout' => [5,10],
-            'RejectAfterTime' => [170,190], 'KeepaliveTimeout' => [10,15], 'MaxHandshakeAttempts' => [15,25],
-            'H1' => [1,2147483647], 'H2' => [1,2147483647], 'H3' => [1,2147483647], 'H4' => [1,2147483647]];
-        if (!str_starts_with($version,'3.')) {
-            foreach ($ints as $name=>&$bounds) if (str_starts_with($name,'S')) $bounds[0]=0;
-            unset($bounds);
-            $ranges=array_intersect_key($ranges,array_flip(['H1','H2','H3','H4']));
-        }
-        if ($version==='1.5') {
-            unset($ints['S3'],$ints['S4']);
-            foreach ($ranges as &$bounds) $bounds[1]=4294967295;
-            unset($bounds);
-        }
+        [$ints, $ranges] = self::amneziaLimits($version);
         $fields = [...array_keys($ints), ...array_keys($ranges), ...(str_starts_with($version,'3.')?['HeaderProtectionKey']:[])];
         self::fields($params, [...$fields,'I1','I2','I3','I4','I5'], $fields);
         foreach (['I1','I2','I3','I4','I5'] as $name) if (isset($params[$name]) && $params[$name] !== '') {

@@ -73,6 +73,29 @@ foreach (['origin', 'origin2', 'origin3', 'fork'] as $core) {
     versionAssert(str_contains($b->commands[0], Bot::XRAY_BINARIES[$core]), 'выбран правильный бинарник');
 }
 
+// Нода с мультиплексором: без форка бот не примет её профиль, и трафик через неё закроется.
+class VersionNodeSmuxBot extends VersionSwitchBot
+{
+    public array $said = [];
+    public $input = ['callback_id' => 'c', 'chat' => 1, 'message_id' => 1];
+    public function __construct() { require __DIR__ . '/../app/i18n.php'; $this->i18n = $i; $this->language = 'ru'; }
+    public function answer($id, $text = null, $alert = false, $url = null) { $this->said[] = $text; }
+    public function xrayCoreMenu(): void {}
+    public function smuxMenu() {}
+    public function xrayCorePqWarnings(): array { return []; }
+}
+foreach ([['smux', 1, 'fork', false], ['mux', 1, 'fork', false], ['smux', 0, 'fork', true], ['streamSettings', 1, 'fork', true], ['smux', 1, 'origin3', true]] as [$field, $enabled, $from, $allowed]) {
+    $b = new VersionNodeSmuxBot();
+    $b->settings = ['xray_core' => $from, 'exits' => ['aabbccdd' => ['kind' => 'remote', 'enabled' => $enabled, 'managed_profile' => ['outbound' => [$field => ['enabled' => true]]]]]] + $b->settings;
+    $b->marker = $from; $old = $b->settings;
+    $b->selectXrayCore('origin2');
+    versionAssert(($b->settings['xray_core'] === 'origin2') === $allowed && ($allowed || ($b->settings === $old && $b->marker === $from && !$b->restarts)), "уход с форка при $field на ноде");
+    versionAssert(str_contains($b->said[0], 'SMUX или Mux.Cool') !== $allowed && mb_strlen($b->said[0]) <= 200, 'причина отказа названа: ' . $b->said[0]);
+    if ($allowed) continue;
+    $b->switchXrayCore();
+    versionAssert(str_contains($b->said[1], 'SMUX или Mux.Cool') && $b->settings === $old, 'та же причина в меню SMUX');
+}
+
 foreach (['unknown', 'origin2; touch /tmp/unsafe', '../fork'] as $core) {
     $b = new VersionSwitchBot(); $old = $b->settings;
     versionAssert(!$b->applyXrayCore($core)['ok'] && $old === $b->settings && !$b->commands, 'неизвестный выбор отклонён');

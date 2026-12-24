@@ -47,6 +47,24 @@ foreach (["/nwMode $id off", "/nwMode $id masque", "/nwPorts $id", "/nwKey $id",
     $check(in_array($button, $cb($bot), true), "button $button");
 foreach ($cb($bot) as $data) $check(strlen($data) <= 64, 'callback fits Telegram');
 
+// One request gives the live fields and refreshes the stored check: the screen never shows an old failure next to a working WARP.
+$live = new class extends ManagedFixtureBot {
+    public array $stored = []; public string $answer = '';
+    public function exitStatus(): array { return ['aabbccdd' => $this->stored]; }
+    protected function exitStatusWrite(string $id, array $status): void { $this->stored = $status + $this->stored; }
+    protected function sshInputCommand(string $cmd, string $input, string $service): string { $this->sshFailed = $this->answer === ''; return $this->answer; }
+    public function trace(string $id): array { return parent::managedNodeWarpTrace($id); }
+};
+$live->pacState['exits'] = [$id => ['enabled' => 1, 'managed_profile' => ['warp_uuid' => '44444444-4444-4444-8444-444444444444']] + ($live->pacState['exits'][$id] ?? [])];
+$old = ['time' => 1, 'https' => 'timeout', 'udp' => 'timeout'];
+$live->stored = ['warp_health' => $old]; $live->answer = "https=ok udp=ok warp=on ip=203.0.113.9 colo=FRA loc=FI\n";
+$check($live->trace($id) === ['warp' => 'on', 'ip' => '203.0.113.9', 'colo' => 'FRA', 'loc' => 'FI'], 'live fields');
+$check([$live->stored['warp_health']['https'], $live->stored['warp_health']['udp']] === ['ok', 'ok'] && $live->stored['warp_health']['time'] > 1, 'the stored check is refreshed');
+$live->answer = "https=timeout udp=ok\n";
+$check($live->trace($id) === [] && $live->stored['warp_health']['https'] === 'timeout', 'a failure is stored too');
+$live->stored = ['warp_health' => $old]; $live->answer = '';
+$check($live->trace($id) === [] && $live->stored['warp_health'] === $old, 'no result keeps the stored check');
+
 // Official ports only; the port belongs to its mode.
 $bot->managedNodeWarpPorts($id);
 $check(in_array("/nwPort $id 500", $cb($bot), true) && !in_array("/nwPort $id 443", $cb($bot), true), 'WireGuard ports');
@@ -69,6 +87,24 @@ $bot = $fresh();
 $bot->managedNodeWarpMode($id, 'off');
 $sent = $bot->submitted[0]['value'] ?? [];
 $check(($sent['warp_mode'] ?? '') === 'off' && !isset($sent['warp_port']) && !isset($sent['warp_http']), 'off keeps no WARP choices');
+
+// The host may block the default port of a mode, so another port or HTTP/2 starts the mode at once.
+$bot = $fresh();
+$bot->pacState['managed_nodes'][$id]['status']['options']['warp_mode'] = 'off';
+$bot->managedNodeWarp($id);
+$check(in_array("/nwPorts $id wireguard", $cb($bot), true) && in_array("/nwPorts $id masque", $cb($bot), true), 'ports before the first start');
+$bot->managedNodeWarpPorts($id, 'masque');
+$check(in_array("/nwMode $id masque 4500", $cb($bot), true) && in_array("/nwMode $id masque h2", $cb($bot), true) && !in_array("/nwPort $id default", $cb($bot), true), 'MASQUE ports and HTTP/2 before start');
+$bot->managedNodeWarpPorts($id, 'wireguard');
+$check(in_array("/nwMode $id wireguard 500", $cb($bot), true) && !in_array("/nwMode $id wireguard h2", $cb($bot), true), 'WireGuard ports before start');
+foreach ([['masque', '4500', ['warp_mode' => 'masque', 'warp_port' => 4500]], ['masque', 'h2', ['warp_mode' => 'masque', 'warp_http' => 'h2']],
+          ['wireguard', '500', ['warp_mode' => 'wireguard', 'warp_port' => 500]], ['wireguard', '443', null], ['wireguard', 'h2', null], ['off', '500', null]] as [$mode, $way, $want]) {
+    $bot = $fresh();
+    $bot->pacState['managed_nodes'][$id]['status']['options']['warp_mode'] = 'off';
+    $bot->managedNodeWarpMode($id, $mode, $way);
+    $sent = $bot->submitted[0]['value'] ?? null;
+    $check($want === null ? $sent === null : array_intersect_key($sent ?? [], array_flip(['warp_mode', 'warp_port', 'warp_http'])) == $want, "start $mode on $way");
+}
 
 // A pending settings draft never rides along with a WARP change.
 $bot = $fresh();
@@ -101,6 +137,7 @@ $bot->managedNodeWarp($id);
 $check(!in_array("/nwKey $id", $cb($bot), true) && !in_array("/nwPorts $id", $cb($bot), true) && !in_array('warp_info', $bot->events, true), 'older nodes keep the basic screen');
 $bot->managedNodeWarpPort($id, '500');
 $bot->managedNodeWarpHttp($id, 'h2');
+$bot->managedNodeWarpMode($id, 'masque', 'h2');
 $check(!$bot->submitted, 'stale account controls refused');
 foreach (['h2','off','same','current','old','old-draft'] as $case) {
     $bot=$fresh();

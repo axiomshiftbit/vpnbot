@@ -7,6 +7,7 @@ import socket
 import ssl
 import struct
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 
 TRACE_HOST = 'www.cloudflare.com'
@@ -37,7 +38,7 @@ def tls_context():
 TRACE_FIELDS = {'warp': rb'(on|plus|off)', 'ip': rb'[0-9a-fA-F:.]{2,45}', 'colo': rb'[A-Z]{3}', 'loc': rb'[A-Z]{2}'}
 
 
-def trace(port, password):
+def request_trace(port, password):
     """Fields of Cloudflare's trace through the node's WARP; only well-formed values are kept."""
     host = TRACE_HOST.encode('ascii')
     destination = b'\x03' + bytes([len(host)]) + host + struct.pack('!H', 443)
@@ -57,18 +58,6 @@ def trace_fields(body):
         if pattern and re.fullmatch(pattern, value):
             result[name.decode()] = value.decode()
     return result
-
-
-def check_trace(port, password):
-    host = TRACE_HOST.encode('ascii')
-    destination = b'\x03' + bytes([len(host)]) + host + struct.pack('!H', 443)
-    with connect(port, password, b'\x01', destination) as raw:
-        with tls_context().wrap_socket(raw, server_hostname=TRACE_HOST) as sock:
-            sock.sendall(b'GET /cdn-cgi/trace HTTP/1.1\r\nHost: ' + host + b'\r\nConnection: close\r\n\r\n')
-            with http.client.HTTPResponse(sock) as response:
-                response.begin()
-                return response.status == 200 and any(line in (b'warp=on', b'warp=plus')
-                                                       for line in response.read(8192).splitlines())
 
 
 def check_udp(port, password):
@@ -100,6 +89,19 @@ def measure(check, port, password):
         return 'failed'
 
 
+def trace(port, password):
+    """Both checks at once, so that a dead WARP costs one timeout; the other fields come from the HTTPS answer."""
+    fields = {}
+
+    def check_https(port, password):
+        fields.update(request_trace(port, password))
+        return fields.get('warp') in ('on', 'plus')
+
+    with ThreadPoolExecutor(2) as pool:
+        https, udp = pool.map(lambda check: measure(check, port, password), (check_https, check_udp))
+    return {'https': https, 'udp': udp} | fields
+
+
 if __name__ == '__main__':
     try:
         port = int(sys.argv[1])
@@ -109,13 +111,12 @@ if __name__ == '__main__':
                 fields = trace(port, password)
             except (OSError, ValueError, ssl.SSLError, http.client.HTTPException, struct.error):
                 fields = {}
-            print(' '.join(f'{key}={fields[key]}' for key in TRACE_FIELDS if key in fields))
+            print(' '.join(f'{key}={value}' for key, value in fields.items()))
         elif re.fullmatch(rb'[0-9a-f]{64}', password):
-            https = measure(check_trace, port, password)
-            udp = measure(check_udp, port, password)
+            fields = trace(port, password)
             if '--details' in sys.argv[2:]:
-                print(f'https={https} udp={udp}')
-            elif https == udp == 'ok':
+                print(f"https={fields['https']} udp={fields['udp']}")
+            elif fields['https'] == fields['udp'] == 'ok':
                 print('warp=ok')
     except (OSError, ValueError, http.client.HTTPException, struct.error):
         pass

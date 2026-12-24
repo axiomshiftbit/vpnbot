@@ -61,6 +61,7 @@ STAGES = {
 }
 CURRENT_STAGE = 'input'
 REPORT = None
+OPERATION = 'Установка ноды не завершена.'
 
 
 def terminal(message):
@@ -74,10 +75,21 @@ def terminal(message):
 class SetupLog:
     """Private append-only diagnostics: callers pass only reviewed safe text."""
     def __init__(self, path):
-        state.trusted(path)
+        # Ubuntu's rsyslog package keeps /var/log writable by its own group.
+        # Trust the log directory itself and stay inside its descriptor, so
+        # that nobody with access to the parent can redirect the log.
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError('symlink in state path')
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(folder)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise ValueError('untrusted state path')
+            os.fchmod(folder, 0o700)
+            fd = os.open(path.name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=folder)
+        finally:
+            os.close(folder)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
@@ -290,6 +302,17 @@ def verify_firewall(backend, path=Path('/etc/nftables.conf')):
         os.close(fd)
 
 
+def take_lock(descriptor, attempts):
+    """The bot keeps polling and the watch timer runs every 15 s; each holds the lock briefly."""
+    for attempt in range(attempts):
+        try:
+            return fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if attempt == attempts-1:
+                raise
+            time.sleep(.5)
+
+
 def replace_controller(public_key):
     """Local root handover: replace SSH authorization, retain all node state."""
     key = install.public_key(public_key)
@@ -306,6 +329,49 @@ def replace_controller(public_key):
         os.close(descriptor)
 
 
+def change_access():
+    """Local root: who may reach an installed node. Its keys, settings, lists and own addresses stay."""
+    progress('state')
+    path = install.ETC/'deployment.json'
+    store = state.Store(ROOT) if path.exists() else None
+    if not store or not store.current():
+        raise ValueError('Нода не установлена или изменение ещё не завершено')
+    saved = path.read_bytes()
+    before = config.deployment(state.decode(saved, state.MAX_DEPLOYMENT_BYTES))
+    progress('input')
+    host = config.deployment(prompt_access(before))
+    progress('preflight')
+    check_ssh_access(host)
+    descriptor = os.open(ROOT/'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        progress('state')
+        take_lock(descriptor, 120)
+        job = store.read('job.json') or {}
+        if store.pending() or job.get('state') in ('queued', 'running') or path.read_bytes() != saved:
+            raise ValueError('Нода не установлена или изменение ещё не завершено')
+        key = install.public_key(' '.join((install.ETC/'controller.pub').read_text().split()[-2:]))
+        previous_ssh = None
+        try:
+            progress('firewall')
+            state.atomic(path, state.encode(host, state.MAX_DEPLOYMENT_BYTES))
+            Runtime(store, host).load_firewall()
+            # The base profile only gains addresses: the node guard above is the exact list.
+            nft_host_setup.configure(host=host, mode='node')
+            progress('ssh')
+            previous_ssh = install.install_ssh(key, host['sources'])
+            progress('verify')
+            verify_firewall(Runtime(store, host))
+        except BaseException:
+            state.atomic(path, saved)
+            Runtime(store, before).load_firewall()
+            if previous_ssh is not None:
+                install.restore_ssh(previous_ssh)
+            raise
+    finally:
+        os.close(descriptor)
+    return host
+
+
 def upgrade_code(source, job_id=None):
     """Refresh node code and units in place, then rebuild the node guard with that code.
 
@@ -316,18 +382,9 @@ def upgrade_code(source, job_id=None):
     store = state.Store(ROOT)
     descriptor = os.open(ROOT/'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        # The bot keeps polling and the watch timer runs every 15 s; each holds
-        # the lock briefly. The button's code phase waits for them, a manual
-        # run still reports a busy node at once.
-        attempts = 120 if job_id is not None else 1
-        for attempt in range(attempts):
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if attempt == attempts-1:
-                    raise
-                time.sleep(.5)
+        # The button's code phase waits for the short holders, a manual run
+        # still reports a busy node at once.
+        take_lock(descriptor, 120 if job_id is not None else 1)
         job = store.read('job.json') or {}
         owned = job_id is not None and job.get('id') == job_id and job.get('state') == 'running' and job.get('phase') == 'code'
         if not store.current() or store.pending() or (job.get('state') in ('queued', 'running') and not owned) \
@@ -374,6 +431,25 @@ def enrollment(value):
     return dict(schema=1, controller_key=install.public_key(value['controller_key']), deployment=host, options=options)
 
 
+def check_ssh_access(host):
+    """The rules must keep the real sshd ports and the administrator's current session."""
+    actual_ports = {int(line.split()[1]) for line in command(['sshd', '-T']).stdout.decode().splitlines()
+                    if line.startswith('port ')}
+    if actual_ports != set(host['ssh_ports']):
+        raise ValueError('Порты SSH должны совпадать с действующей конфигурацией sshd')
+    # An edited sshd_config takes effect only after a restart. Until then the
+    # rules would close the port in use and open one nobody listens on.
+    if any(not command(['ss', '-H', '-ltn', 'sport = :'+str(port)]).stdout.strip() for port in sorted(actual_ports)):
+        raise ValueError('Служба SSH ещё не слушает порт из своей настройки. Не закрывая этот сеанс, выполните systemctl daemon-reload, затем systemctl restart ssh.socket (Ubuntu) или systemctl restart ssh (Debian) и повторите команду')
+    connection = os.environ.get('SSH_CONNECTION', '').split()
+    if connection:
+        source = ipaddress.ip_address(connection[0])
+        allowed = source in {ipaddress.ip_address(ip) for ip in host['admins']+host['sources']}
+        allowed = allowed or any(source in ipaddress.ip_network(net) for net in host['ssh_networks'])
+        if not allowed:
+            raise ValueError('Текущий адрес администратора отсутствует в разрешённом списке SSH')
+
+
 def preflight(value, docker=True):
     host = value['deployment']
     if docker:
@@ -391,17 +467,7 @@ def preflight(value, docker=True):
              if 'tentative' not in entry.get('flags', []) and 'dadfailed' not in entry.get('flags', [])}
     if any(address not in local for address in (host['public4'], host['public6']) if address):
         raise ValueError('Публичные адреса должны быть назначены указанному интерфейсу')
-    actual_ports = {int(line.split()[1]) for line in command(['sshd', '-T']).stdout.decode().splitlines()
-                    if line.startswith('port ')}
-    if actual_ports != set(host['ssh_ports']):
-        raise ValueError('Порты SSH должны совпадать с действующей конфигурацией sshd')
-    connection = os.environ.get('SSH_CONNECTION', '').split()
-    if connection:
-        source = ipaddress.ip_address(connection[0])
-        allowed = source in {ipaddress.ip_address(ip) for ip in host['admins']+host['sources']}
-        allowed = allowed or any(source in ipaddress.ip_network(net) for net in host['ssh_networks'])
-        if not allowed:
-            raise ValueError('Текущий адрес администратора отсутствует в разрешённом списке SSH')
+    check_ssh_access(host)
     if not (ROOT/'current.json').exists():
         for port in (443, 8443, 9443, 9444, 8080):
             if command(['ss', '-H', '-ltn', 'sport = :'+str(port)]).stdout.strip():
@@ -566,11 +632,28 @@ def setup_locked(value, source, channel, bundle, store):
         os.close(descriptor)
 
 
-def prompt():
-    def ask(label, default='', optional=False):
-        answer = input(label+(' ['+default+']' if default else '')+': ').strip()
-        return '' if optional and answer == '-' else answer or default
+ASK_SOURCES = 'Публичные IPv4/IPv6 основного бота через пробел (доступ к VPN и SSH)'
+ASK_ADMINS = 'Публичные IPv4/IPv6 администратора только для SSH через пробел'
+ASK_ROUTERS = 'Link-local IPv6 доверенных маршрутизаторов'
 
+
+def ask(label, default='', optional=False):
+    answer = input(label+(' ['+default+']' if default else '')+': ').strip()
+    return '' if optional and answer == '-' else answer or default
+
+
+def prompt_access(host):
+    print('Доступ к установленной ноде. В скобках — действующие значения: Enter сохраняет их, новое значение заменяет.')
+    print('Порты SSH берутся из действующей настройки sshd. Для удаления маршрутизаторов введите «-».')
+    sources = ask(ASK_SOURCES, ' '.join(host['sources'])).split()
+    # An address withdrawn from the bot must not silently stay an administrator.
+    admins = [ip for ip in host['admins'] if ip in sources or ip not in host['sources']]
+    return host | dict(sources=sources, admins=ask(ASK_ADMINS, ' '.join(admins or sources)).split(),
+                       routers=ask(ASK_ROUTERS, ' '.join(host['routers']), optional=True).split(),
+                       ssh_ports=node_host.ssh_ports())
+
+
+def prompt():
     print('Минимальная нода: Xray и, при выборе своего сайта, NGINX. Токен Telegram не требуется.')
     defaults = node_host.defaults()
     if not defaults.get('network_detected', True):
@@ -579,14 +662,14 @@ def prompt():
     print('Для отсутствующего семейства IP или удаления необязательного списка введите «-».')
     print('Введите публичный SSH-ключ, созданный в разделе «Ноды» основного бота.')
     key = ask('Публичный ключ ssh-ed25519')
-    sources = ask('Публичные IPv4/IPv6 основного бота через пробел (доступ к VPN и SSH)', ' '.join(defaults['sources'])).split()
+    sources = ask(ASK_SOURCES, ' '.join(defaults['sources'])).split()
     print('Другие серверы без доступа к SSH добавляйте в карточке ноды основного бота: «Серверы для VPN (без SSH)».')
-    admins = ask('Публичные IPv4/IPv6 администратора только для SSH через пробел', ' '.join(defaults['admins'] or sources)).split()
+    admins = ask(ASK_ADMINS, ' '.join(defaults['admins'] or sources)).split()
     host = dict(public4=ask('Публичный IPv4 ноды («-» при отсутствии)', defaults['public4'], optional=True),
                 public6=ask('Публичный IPv6 ноды («-» при отсутствии)', defaults['public6'], optional=True), sources=sources, admins=admins,
                 interface=ask('Внешний интерфейс', defaults['interface']),
                 ssh_ports=[int(x) for x in ask('Действующие порты SSH через пробел', ' '.join(map(str, defaults['ssh_ports']))).split()],
-                routers=ask('Link-local IPv6 доверенных маршрутизаторов', ' '.join(defaults['routers']), optional=True).split())
+                routers=ask(ASK_ROUTERS, ' '.join(defaults['routers']), optional=True).split())
     if defaults['ssh_networks']:
         host['ssh_networks'] = ask('Разрешённые подсети SSH из профиля', ' '.join(defaults['ssh_networks']), optional=True).split()
     transport = ask('Транспорт reality / ws / grpc / xhttp / trojan-grpc', 'reality')
@@ -612,6 +695,10 @@ def failure_message(error):
         'an ED25519 public key is required': 'Нужен полный публичный ключ ssh-ed25519 из карточки ноды основного бота.',
         'invalid public key': 'Публичный SSH-ключ повреждён или обрезан. Скопируйте его полностью из карточки ноды.',
         'invalid hostname': 'Некорректное доменное имя. Введите имя без https://, пути и порта.',
+        'invalid public address': 'Нужны публичные IPv4/IPv6-адреса через пробел, без подсетей.',
+        'a public unicast address is required': 'Нужны публичные IPv4/IPv6-адреса через пробел, без подсетей.',
+        'trusted address lists must be nonempty and bounded': 'В списках основного бота и администратора должно быть от 1 до 32 адресов.',
+        'trusted routers must be link-local IPv6 addresses': 'Маршрутизаторы задаются адресами link-local IPv6 (fe80::…).',
         'account name is already in use': 'Служебный пользователь ноды уже существует, но её настройки отсутствуют. Требуется проверка незавершённой установки.',
         'incompatible service account': 'Существующий служебный пользователь несовместим с установкой ноды. Проверьте UID и оболочку пользователя.',
         'node core failed to start': 'Контейнер Xray не запустился. Проверьте выбранное ядро и конфигурацию ноды.',
@@ -635,12 +722,15 @@ def failure_message(error):
         'Incomplete node firewall declaration': 'В /etc/nftables.conf не закрыто объявление набора адресов ноды.',
         'Unsafe node firewall profile path': 'Проверьте владельца, права и отсутствие симлинков у /etc/nftables.conf.',
         'Unsafe node firewall profile file': 'Для /etc/nftables.conf нужен обычный файл допустимого размера.',
+        'Нода уже установлена. Изменяйте настройки через основной бот':
+            'Нода уже установлена. Изменяйте настройки через основной бот, а разрешённые адреса и порты SSH — командой '
+            'python3 -I /root/vpnbot/scripts/node_setup.py --access.',
     }
     for message in ('Для выбранного семейства отсутствует публичный адрес',
                     'Публичные адреса должны быть назначены указанному интерфейсу',
                     'Порты SSH должны совпадать с действующей конфигурацией sshd',
+                    'Служба SSH ещё не слушает порт из своей настройки. Не закрывая этот сеанс, выполните systemctl daemon-reload, затем systemctl restart ssh.socket (Ubuntu) или systemctl restart ssh (Debian) и повторите команду',
                     'Текущий адрес администратора отсутствует в разрешённом списке SSH',
-                    'Нода уже установлена. Изменяйте настройки через основной бот',
                     'Нода не установлена или изменение ещё не завершено',
                     'Некорректный файл подключения ноды', 'Некорректные параметры сети',
                     'На сервере работают другие контейнеры. Сначала подготовьте перенос существующей установки',
@@ -651,6 +741,11 @@ def failure_message(error):
     for port in (443, 8443, 9443, 9444, 8080):
         public_errors['Необходимый порт уже занят: '+str(port)] = 'Необходимый порт уже занят: '+str(port)+'.'
     detail = public_errors.get(str(error)) if isinstance(error, (ValueError, RuntimeError)) else None
+    # The library's own messages repeat the entered text.
+    if isinstance(error, ipaddress.AddressValueError):
+        detail = public_errors['trusted routers must be link-local IPv6 addresses']
+    elif isinstance(error, ValueError) and str(error).endswith(' does not appear to be an IPv4 or IPv6 address'):
+        detail = public_errors['invalid public address']
     if isinstance(error, HostOperationError):
         reasons = {
             'command_failed': 'команда завершилась с ошибкой; проверьте компонент, указанный в текущем этапе',
@@ -683,15 +778,17 @@ def failure_message(error):
         detail = 'Недостаточно прав для указанного этапа. Проверьте владельца файлов и ограничения системы.'
     elif isinstance(error, OSError) and error.errno == 28:
         detail = 'Недостаточно места на диске для продолжения установки.'
-    return 'Установка ноды не завершена. '+(detail or 'Неожиданный сбой. Для диагностики сохраните номер этапа и безопасный журнал установки; повторная установка может потребовать восстановления.')
+    return OPERATION+' '+(detail or 'Неожиданный сбой. Для диагностики сохраните номер этапа и безопасный журнал установки; повторная установка может потребовать восстановления.')
 
 
 def main():
+    global OPERATION
     parser = argparse.ArgumentParser(description='Установка минимальной управляемой ноды VPNBot')
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--config', type=Path, help='JSON с публичными параметрами подключения')
     inputs.add_argument('--controller-key', type=Path, help='Заменить ключ основного бота публичным ключом из файла; прежний доступ SSH отзывается')
     inputs.add_argument('--upgrade-code', action='store_true', help='Обновить код установленной ноды из этой копии репозитория; настройки и ключи сохраняются')
+    inputs.add_argument('--access', action='store_true', help='Изменить разрешённые адреса основного бота и администратора и порты SSH установленной ноды; ключи и настройки сохраняются')
     parser.add_argument('--job', help=argparse.SUPPRESS)
     parser.add_argument('--bundle', type=Path, help='Проверенный опубликованный комплект образов')
     parser.add_argument('--channel', choices=('latest', 'dev'), default='latest')
@@ -701,7 +798,16 @@ def main():
     if os.geteuid() != 0:
         raise ValueError('Запустите установку от root')
     os.umask(0o077)
+    if args.access:
+        OPERATION = 'Доступ к ноде не изменён.'
+        if args.bundle:
+            raise ValueError('Некорректные параметры сети')
+        host = change_access()
+        print('Доступ обновлён. Основной бот: '+', '.join(host['sources'])+'; администратор: '+', '.join(host['admins'])+
+              '; порты SSH: '+', '.join(map(str, host['ssh_ports']))+'. Ключи и настройки ноды сохранены.')
+        return
     if args.controller_key:
+        OPERATION = 'Ключ управления не заменён.'
         progress('ssh')
         if args.bundle or args.controller_key.is_symlink() or not args.controller_key.is_file():
             raise ValueError('Для передачи управления нужен обычный файл публичного ключа')
@@ -713,6 +819,7 @@ def main():
         print('Ключ управления заменён; прежний SSH-доступ отозван. Настройки ноды и её подключения сохранены.')
         return
     if args.upgrade_code:
+        OPERATION = 'Обновление кода ноды не завершено.'
         if args.bundle:
             raise ValueError('Обновление кода не меняет комплект образов')
         if args.job is not None and not re.fullmatch('[a-f0-9]{32}', args.job):
@@ -733,8 +840,8 @@ def main():
 
 
 def run():
-    global REPORT, CURRENT_STAGE
-    CURRENT_STAGE = 'input'
+    global REPORT, CURRENT_STAGE, OPERATION
+    CURRENT_STAGE, OPERATION = 'input', 'Установка ноды не завершена.'
     try:
         if os.geteuid() == 0:
             REPORT = SetupLog(LOG_PATH)

@@ -501,6 +501,10 @@ $i = [
         'en' => 'A node exit uses UDP noise exp, which needs Xray 26.9.30+. The previous core is preserved. Remove exp from the node profile or pick a newer core.',
         'ru' => 'Узел выхода использует UDP noise exp, ему нужен Xray 26.9.30+. Прежнее ядро сохранено. Уберите exp из профиля узла или выберите более новое ядро.',
     ],
+    'xray node smux core' => [
+        'en' => 'A managed node uses SMUX or Mux.Cool, which need the fork core. The previous core is preserved. Turn them off in the node settings or disable the exit, then switch the core.',
+        'ru' => 'На управляемой ноде включён SMUX или Mux.Cool, им нужно ядро fork. Прежнее ядро сохранено. Выключите их в настройках ноды или отключите узел, затем смените ядро.',
+    ],
     'xray version incompatible' => [
         'en' => 'The selected core rejected the config. The previous core is preserved. Check transport and encryption compatibility.',
         'ru' => 'Выбранное ядро не приняло конфиг. Прежнее ядро сохранено. Проверьте совместимость транспорта и шифрования.',

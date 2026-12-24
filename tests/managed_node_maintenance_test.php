@@ -35,6 +35,23 @@ $b->managedNodeMenu('aabbccdd');
 $check(str_contains(end($b->screens)[0], 'Включите выход'), 'disabled route has a specific notice');
 $b->saveExitName('Renamed','aabbccdd');
 $check($b->pacState['managed_nodes']['aabbccdd']['name'] === 'Renamed' && $b->pacState['exits']['aabbccdd']['name'] === 'Renamed', 'exit and card names committed together');
+foreach ([['reality', false], ['reality', true], ['ws', false]] as [$transport, $cover]) foreach (['renew', 'renew_force', 'certificate_delete'] as $action) {
+    $b = new ManagedFixtureBot();
+    $b->pacState['managed_nodes']['aabbccdd']['job'] = null;
+    $b->pacState['managed_nodes']['aabbccdd']['status']['options'] = ['transport' => $transport, 'cover' => $cover] + $b->pacState['managed_nodes']['aabbccdd']['status']['options'];
+    $needed = $transport !== 'reality' || $cover;
+    foreach ([false, true] as $confirmed) {
+        $b->managedNodeRun('aabbccdd', $action, $confirmed);
+        $refused = str_contains(end($b->screens)[0], $action === 'certificate_delete' ? 'Сертификат используется, удалить его нельзя' : 'Сертификат сейчас не нужен');
+        $check($refused === ($action === 'certificate_delete' ? $needed : !$needed), "$transport/" . (int) $cover . " $action explains whether the certificate is in use");
+        if ($refused) $check(!in_array('submit', $b->events, true), 'the node is not asked for an operation it refuses');
+    }
+}
+$b = new ManagedFixtureBot();
+$b->remoteJob = ['state' => 'failed', 'error' => 'operation_failed', 'reason' => 'unexpected'];
+$b->managedNodePoll('aabbccdd');
+$b->managedNodeMenu('aabbccdd');
+$check(str_contains(end($b->screens)[0], 'нода не выполнила операцию. Нода работает на прежних настройках'), 'a refused operation is not reported as a connection problem');
 echo "PASS node maintenance feedback\n";
 
 foreach (['renewed','issued','mismatch','expired','failed'] as $case) {

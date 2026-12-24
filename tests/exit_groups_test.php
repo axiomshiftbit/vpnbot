@@ -81,7 +81,7 @@ class FailedGroupBot extends GroupBot {
     public array $stored = [];
     public function exitStatus(): array { return $this->stored; }
     protected function exitStatusWrite(string $id, array $status): void { $this->stored[$id] = $status + ($this->stored[$id] ?? []); }
-    public function exitProbe(string $id, bool $full = true): array { return ['ok' => false, 'time' => time()]; }
+    public function exitProbe(string $id, bool $full = true, bool $history = true): array { return ['ok' => false, 'time' => time()]; }
     public function exitRefreshRulesets(string $id, bool $force = false): bool { return false; }
 }
 $failed = new FailedGroupBot();

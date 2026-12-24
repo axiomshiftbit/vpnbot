@@ -71,6 +71,9 @@ class NodeCover(unittest.TestCase):
         server = config.core_config(options, self.host, KEYS)['inbounds'][0]
         client = config.client_outbound(options, self.host, KEYS)
         self.assertEqual(server['streamSettings']['realitySettings']['dest'], '127.0.0.1:9443')
+        for family in (4, 6):
+            local = config.core_config(options | {'family': family}, self.host, KEYS)['inbounds'][0]['streamSettings']['realitySettings']
+            self.assertEqual((local['type'], local['dest']), ('tcp4', '127.0.0.1:9443'))
         self.assertEqual(server['streamSettings']['realitySettings']['serverNames'], ['node.example.test'])
         self.assertEqual(client['streamSettings']['realitySettings']['serverName'], 'node.example.test')
 

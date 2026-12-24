@@ -12,6 +12,13 @@ trait BotManagedNodePeers
             && is_string($p['name'] ?? null) && preg_match('~^[A-Za-z0-9_.-]{1,40}$~D', $p['name']) && is_bool($p['enabled'] ?? null)));
     }
 
+    /** Внешние серверы на AmneziaWG: после каждой смены его параметров или ключей им нужен новый JSON. */
+    private function managedNodeAmneziaPeers(string $id): string
+    {
+        return implode(', ', array_column(array_filter($this->managedNodePeers($id),
+            static fn($peer) => $peer['enabled'] && ($peer['channel'] ?? '') === 'amnezia'), 'name'));
+    }
+
     private function managedNodePeer(string $id, string $key): ?array
     {
         foreach ($this->managedNodePeers($id) as $peer) if (self::exitEntryKey($peer['id']) === $key) return $peer;
@@ -23,8 +30,8 @@ trait BotManagedNodePeers
         $node = $this->managedNodes()[$id] ?? null;
         if (!$node || !$node['connected']) { $this->managedNodesMenu(); return; }
         $text = [$this->t('Ноды → Внешние подключения', 'Nodes → External connections'),
-            $this->t('Отдельный ключ для каждой панели или сервера. Сервер панели должен быть в my_server ноды; правила и пользователей панели настраивайте в самой панели.',
-                'A separate identity for each panel or server. The panel server must be in the node’s my_server; configure its routing and users in that panel.')];
+            $this->t('Отдельный ключ для каждой панели или сервера. Адрес сервера панели добавьте в «🛡 Серверы для VPN (без SSH)» ноды; правила и пользователей панели настраивайте в самой панели.',
+                'A separate identity for each panel or server. Add the panel server address to the node’s “🛡 VPN servers (no SSH)”; configure its routing and users in that panel.')];
         $data = [];
         foreach ($this->managedNodePeers($id) as $peer) $data[] = [['text' => ($peer['enabled'] ? '✅ ' : '⏸ ') . $peer['name'],
             'callback_data' => "/nodePeer $id " . self::exitEntryKey($peer['id'])]];
@@ -45,8 +52,8 @@ trait BotManagedNodePeers
         $channel=$peer['channel'] ?? 'vless';
         $direct=self::managedNodeDirectLabel($this->managedNodes()[$id]['status']['options'] ?? []);
         $text[]=$this->t('Протокол подключения: ','Connection protocol: ').strtoupper($channel==='vless' ? $direct : $channel);
-        if ($channel==='amnezia') $text[]=str_replace('VLESS',$direct,$this->t('Для 3x-ui 3.11.0 импортируйте оба outbound из JSON. Маршруты панели направляйте в первый, VLESS: он использует защищённый канал Amnezia. Обычная VLESS-ссылка этот канал не включает.',
-            'For 3x-ui 3.11.0 import both JSON outbounds. Route panel traffic to the first, VLESS, which uses the Amnezia carrier. A plain VLESS link does not include this carrier.'));
+        if ($channel==='amnezia') $text[]=str_replace('VLESS',$direct,$this->t('Для 3x-ui 3.11.0 и новее импортируйте оба outbound из JSON. Маршруты панели направляйте в первый, VLESS: он использует защищённый канал Amnezia. Обычная VLESS-ссылка этот канал не включает.',
+            'For 3x-ui 3.11.0 or later import both JSON outbounds. Route panel traffic to the first, VLESS, which uses the Amnezia carrier. A plain VLESS link does not include this carrier.'));
         $data = [];
         if ($channel !== 'wireguard') {
             $node = $this->managedNodes()[$id];
@@ -220,7 +227,7 @@ trait BotManagedNodePeers
             }
             $body = $format === 'sub' ? base64_encode($profile['link'] . "\n") : json_encode(ManagedNodeProfile::panel($profile,$core,$peer['name']), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
             $sent = $this->sendFile($this->input['from'], new CURLStringFile($body, 'node-' . $key . ($format === 'sub' ? '.txt' : '.json'), $format === 'sub' ? 'text/plain' : 'application/json'),
-                $this->t('Личный профиль подключения. Требуются совместимое ядро и разрешённый IP сервера панели в my_server ноды.', 'Private connection profile. A compatible core and the panel server IP in the node’s my_server are required.'));
+                $this->t('Личный профиль подключения. Требуются совместимое ядро и адрес сервера панели в «🛡 Серверы для VPN (без SSH)» ноды.', 'Private connection profile. A compatible core and the panel server address in the node’s “🛡 VPN servers (no SSH)” are required.'));
             if (empty($sent['ok'])) throw new RuntimeException('Private delivery failed');
             $this->managedNodePeerMenu($id, $key, $this->t('Файл отправлен в личный чат.', 'File sent to your private chat.'));
         } catch (Throwable $e) { $this->managedNodePeerMenu($id, $key, $this->t('Профиль не отправлен. Для HTTPS-подписки настройте домен и SSL основного бота. Проверьте состояние ноды и откройте личный чат с ботом командой /start.', 'Profile was not sent. An HTTPS subscription needs the main bot’s domain and SSL. Check the node status and start a private chat with the bot using /start.')); }

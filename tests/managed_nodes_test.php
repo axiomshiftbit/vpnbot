@@ -32,6 +32,10 @@ class ManagedFixtureBot extends Bot
             'job' => ['id' => str_repeat('c', 32), 'before' => ['link' => $old], 'phase' => 'waiting', 'started' => time()]];
     }
     public function xrayCoreProbe(bool $fresh = false): array { return ['ok'=>false]; }
+    public array $mask = ['status' => 'ok', 'cert' => 0]; public array $maskTargets = [];
+    public function realityMaskProbe(string $target, string $sni): array { $this->maskTargets[] = [$target, $sni]; return $this->mask; }
+    public array $dats = [];
+    public function datDownload(string $name, string $url, ?bool &$changed = null): string { $this->dats[] = $name; return 'download'; }
     public function getPacConf() { return $this->pacState; }
     public function setPacConf(array $conf) { $this->pacState = $conf; return true; }
     public function getXray() { return $this->xrayState; }
@@ -42,7 +46,8 @@ class ManagedFixtureBot extends Bot
     }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) { return $fn(); }
     public function exitAddressProblem(string $address): string { return ''; }
-    public function exitProbe(string $id, bool $full = true): array { $this->events[] = 'probe'; return ['ok' => $this->probePass]; }
+    public array $measured = []; public bool $knowsReject = true;
+    public function exitProbe(string $id, bool $full = true, bool $history = true): array { $this->events[] = 'probe'; $this->measured[] = $history; return ['ok' => $this->probePass]; }
     protected function managedNodeTransport(string $id, string $action, $value = null): array {
         $this->events[] = $action;
         if ($action === 'snapshot') { if (!$this->snapshotPass) throw new RuntimeException('fixture'); return ['saved' => true, 'sha256' => hash('sha256', 'fixture')]; }
@@ -54,6 +59,7 @@ class ManagedFixtureBot extends Bot
         return match ($request['action']) {
             'job' => $this->remoteJob, 'status' => $this->remoteStatus, 'profile' => $this->profile,
             'confirm' => $this->confirmFixture(), 'submit' => ['job' => str_repeat('d', 32)],
+            'reject' => $this->knowsReject && $request === ['action' => 'reject', 'nonce' => str_repeat('a', 64)] ? ['rejected' => true] : throw new RuntimeException('Node request failed'),
             default => throw new RuntimeException('Unexpected RPC'),
         };
     }
@@ -75,13 +81,30 @@ $check(array_search('probe', $bot->events) < array_search('confirm', $bot->event
 $check($bot->pacState['exits']['aabbccdd']['link'] === $bot->profile['link'], 'new profile saved');
 $check(isset($bot->pacState['managed_nodes']['aabbccdd']['backup_time']), 'confirmed state backed up');
 
-$bot = new ManagedFixtureBot(); $bot->probePass = false;
+$bot = new class extends ManagedFixtureBot {
+    protected function exitCardProbes(string $id): bool { $this->events[] = 'card'; return true; }
+}; $bot->probePass = false;
 $old = $bot->pacState['exits']['aabbccdd']['link'];
 $bot->managedNodePoll('aabbccdd');
 $check(!in_array('confirm', $bot->events) && $bot->pacState['exits']['aabbccdd']['link'] === $old, 'failed traffic restores old client without confirming');
 $check($bot->pacState['managed_nodes']['aabbccdd']['job']['phase'] === 'wait_rollback', 'wait for durable node rollback');
+// The node need not keep the failed settings for two minutes: the controller has already returned to the old client.
+$check(end($bot->events) === 'reject' && count(array_keys($bot->events, 'reject')) === 1 && array_search('core', $bot->events) < array_search('reject', $bot->events), 'failed trial is rejected once, after the old client is back');
+$check($bot->measured === [false, false], 'a trial of new settings is not an availability sample');
+$bot->events = []; $bot->managedNodePoll('aabbccdd');
+$check($bot->events === ['job', 'status'], 'waiting for the rollback repeats neither the probe nor the rejection');
+// «Применить» из старого сообщения или второе нажатие: черновика уже нет — бот отвечает карточкой, а не молчит.
+foreach ([true, false] as $busy) {
+    $late = new ManagedFixtureBot(); if (!$busy) $late->pacState['managed_nodes']['aabbccdd']['job'] = null;
+    $late->managedNodeApply('aabbccdd');
+    $check(count($late->screens) === 1 && str_contains($late->screens[0][0], 'Черновика настроек нет') === !$busy && !in_array('submit', $late->events, true), 'apply without a draft answers '.(int) $busy);
+}
+$old = new ManagedFixtureBot(); $old->probePass = $old->knowsReject = false; $old->managedNodePoll('aabbccdd');
+$check($old->pacState['managed_nodes']['aabbccdd']['job']['phase'] === 'wait_rollback' && in_array('reject', $old->events, true), 'node code without the early rollback still waits for its own deadline');
 $bot->remoteStatus['generation'] = str_repeat('a', 32); $bot->remoteStatus['pending'] = null;
 $bot->managedNodePoll('aabbccdd');
+// The failed probe belonged to the rejected settings: the restored channel is measured before the result screen.
+$check(count(array_keys($bot->events, 'card')) === 1 && end($bot->events) === 'card', 'restored channel is probed after the rollback');
 // The rollback followed a failed traffic check: the card keeps that reason.
 $check($bot->pacState['managed_nodes']['aabbccdd']['job'] === null && $bot->pacState['managed_nodes']['aabbccdd']['error'] === 'probe_failed', 'rollback recovered after controller restart');
 
@@ -127,6 +150,15 @@ foreach (['ru', 'en'] as $language) {
     $check($bot->pacState['managed_nodes']['aabbccdd']['draft']['transport'] === 'xhttp' && !in_array('submit', $bot->events), 'editing is local until Apply');
     $bot->managedNodeApply('aabbccdd');
     $check(in_array('submit', $bot->events) && !isset($bot->pacState['managed_nodes']['aabbccdd']['draft']), 'Apply submits one typed job');
+}
+// A TLS transport or the cover without a node domain names the missing domain instead of blaming SSH.
+foreach (['ws' => ['transport', 'ws'], 'cover' => ['cover', true]] as [$path, $value]) {
+    $noDomain = new ManagedFixtureBot();
+    $noDomain->pacState['managed_nodes']['aabbccdd']['job'] = null;
+    $noDomain->pacState['managed_nodes']['aabbccdd']['draft'] = [$path => $value, 'domain' => ''] + $noDomain->pacState['managed_nodes']['aabbccdd']['status']['options'];
+    $noDomain->managedNodeApply('aabbccdd');
+    $check(str_contains(end($noDomain->screens)[0], 'Нужен домен ноды') && !in_array('submit', $noDomain->events, true)
+        && isset($noDomain->pacState['managed_nodes']['aabbccdd']['draft']), "missing domain is named and the draft kept: $path");
 }
 // A failed job keeps the node's reason (no error text).
 $failed = new ManagedFixtureBot();

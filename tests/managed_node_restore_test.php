@@ -57,6 +57,14 @@ foreach (['ru', 'en'] as $lang) {
         $check(!in_array('submit', $bot->events), 'unsafe restore refused: '.$case);
     }
 }
+// Копия со SMUX или Mux.Cool при основном боте не на форке: отказ сразу, а не две минуты без связи и откат.
+foreach ([['fork', ['smux' => ['enabled' => true]], 'reality', 'origin', false], ['fork', ['xhttp' => ['mux' => true]], 'xhttp', 'origin3', false],
+    ['fork', ['smux' => ['enabled' => true]], 'reality', 'fork', true], ['fork', ['smux' => ['enabled' => false]], 'reality', 'origin', true]] as [$core, $xray, $transport, $main, $sent]) {
+    $bot = new RestoreMenuFixture(); $bot->pacState['xray_core'] = $main;
+    $bot->saved['snapshot'] = ['options' => ['core' => $core, 'transport' => $transport, 'xray' => $xray]];
+    $bot->managedNodeRestore('aabbccdd', '0123456789abcdef');
+    $check(in_array('submit', $bot->events, true) === $sent && str_contains(end($bot->screens)[0], 'ядро fork и на основном боте') !== $sent, "restore with a multiplexer, main core $main");
+}
 $node = 'aabbccdd';
 $bot = new RestoreMenuFixture();
 $candidateHash = 'aaaaaaaaaaaaaaaa';

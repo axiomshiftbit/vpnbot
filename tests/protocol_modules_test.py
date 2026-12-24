@@ -469,7 +469,7 @@ class ProtocolModulesTests(unittest.TestCase):
         self.assertEqual(0o700, outside.stat().st_mode & 0o777)
 
     def test_addresses_for_encrypted_exits(self):
-        links = [{'addr_info': [{'local': addr} for addr in ('10.0.0.1', '2001:4860:4860::8888', '1.1.1.1')]}]
+        links = [{'addr_info': [{'local': addr} for addr in ('10.0.0.1', '2001:4860:4860::8888', '1.1.1.1')] + [{}]}]
         with patch.object(modules.subprocess, 'check_output', return_value=json.dumps(links)):
             self.assertEqual('1.1.1.1 192.0.2.5 2001:4860:4860::8888', modules.host_addresses('192.0.2.5'))
 

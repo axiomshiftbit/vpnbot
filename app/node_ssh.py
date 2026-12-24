@@ -41,6 +41,16 @@ class ListsMissing(ValueError):
     """The node refused lists named by a digest it does not run; nothing was queued."""
 
 
+class Unreachable(ValueError):
+    """ssh gave up before any command; the only argument is one of the reviewed reasons below."""
+
+
+# ssh's own closing lines (LogLevel=ERROR). The hop to xr has a pinned key of its own.
+SSH_REASONS = (('host_key_changed', rb'^Host key for (?!xr )\S+ has changed '),
+               ('key_rejected', rb'^vpnbot-ctl@\S+: Permission denied \('),
+               ('unreachable', rb'^ssh: connect to host \S+ port \d+: '))
+
+
 def policy_request(request):
     if not isinstance(request, dict) or request.get('action') != 'submit':
         return False
@@ -203,13 +213,13 @@ def run(args, data=b'', timeout=15, *, rpc=False, limit=LIMIT):
     # Anonymous regular files avoid pipe deadlocks and unbounded communicate()
     # buffering. RLIMIT_FSIZE bounds a hostile peer's response on disk as well.
     import resource
-    with tempfile.TemporaryFile() as incoming, tempfile.TemporaryFile() as outgoing:
+    with tempfile.TemporaryFile() as incoming, tempfile.TemporaryFile() as outgoing, tempfile.TemporaryFile() as messages:
         incoming.write(data)
         incoming.seek(0)
         def limits():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             resource.setrlimit(resource.RLIMIT_FSIZE, (limit+1, limit+1))
-        process = subprocess.Popen(list(map(str, args)), stdin=incoming, stdout=outgoing, stderr=subprocess.DEVNULL,
+        process = subprocess.Popen(list(map(str, args)), stdin=incoming, stdout=outgoing, stderr=messages,
                                    start_new_session=True, preexec_fn=limits,
                                    env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'C.UTF-8'})
         try:
@@ -234,6 +244,12 @@ def run(args, data=b'', timeout=15, *, rpc=False, limit=LIMIT):
                 if isinstance(reply, dict) and set(reply) == {'ok', 'error'} \
                         and reply['ok'] is False and reply['error'] == 'lists_missing':
                     raise ListsMissing('lists_missing')
+            if rpc and status == 255:
+                messages.seek(0)
+                text = messages.read(limit)
+                for reason, pattern in SSH_REASONS:
+                    if re.search(pattern, text, re.M):
+                        raise Unreachable(reason)
             raise ValueError('ssh_failed')
         return body
 
@@ -321,7 +337,7 @@ class Client:
             path = self.directory/'endpoint.json'
             trusted(path)
             target = endpoint(decode(path.read_bytes()))
-        if not isinstance(request, dict) or request.get('action') not in ('ping', 'status', 'tls_probe', 'backup', 'profile', 'confirm', 'submit', 'job', 'warp_info', 'routes', 'reset_peer_counter'):
+        if not isinstance(request, dict) or request.get('action') not in ('ping', 'status', 'tls_probe', 'backup', 'profile', 'confirm', 'reject', 'submit', 'job', 'warp_info', 'routes', 'reset_peer_counter'):
             raise ValueError('request')
         args = self.ssh(target)
         if policy_request(request):
@@ -333,7 +349,7 @@ class Client:
         deadline = self.deadline
         # submit too: "busy" means the node refused before queueing anything, and
         # its one-second status/watch passes would otherwise fail a user's Apply.
-        attempts = 4 if request['action'] in ('ping', 'status', 'tls_probe', 'backup', 'profile', 'job', 'submit', 'warp_info', 'routes', 'reset_peer_counter') else 1
+        attempts = 4 if request['action'] in ('ping', 'status', 'tls_probe', 'backup', 'profile', 'reject', 'job', 'submit', 'warp_info', 'routes', 'reset_peer_counter') else 1
         for attempt in range(attempts):
             remaining = deadline-time.monotonic()
             if remaining <= 0:
@@ -717,6 +733,12 @@ if __name__ == '__main__':
         main()
     except ListsMissing:
         print('{"ok":false,"error":"lists_missing"}')
+        sys.exit(1)
+    except Unreachable as error:
+        print(json.dumps({'ok': False, 'error': str(error)}))
+        sys.exit(1)
+    except NodeBusy:
+        print('{"ok":false,"error":"node_busy"}')
         sys.exit(1)
     except Exception:
         print('{"ok":false,"error":"node_connection_failed"}')

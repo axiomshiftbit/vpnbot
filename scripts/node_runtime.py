@@ -548,6 +548,10 @@ class Runtime:
         if smux.get('enabled') and smux.get('brutal', {}).get('enabled') and brutal_available() is False:
             self.stage = 'brutal'
             raise ValueError('TCP Brutal unavailable')
+        if (value['options']['transport'] == 'reality' and value['options'].get('cover')
+                and value['options'].get('xray', {}).get('reality', {}).get('mldsa') and not self.mldsa_fits(value['tls'])):
+            self.stage = 'mldsa_cover'
+            raise ValueError('cover certificate chain is too short for ML-DSA')
         # Every account uses a fixed-width UUID and the same link parameters.
         names = ['node'] + [peer['name'] for peer in value['peers'] if peer['enabled']]
         config.client_link(value['options'], self.host, value['identity'], remark=max(names, key=len))
@@ -1046,6 +1050,24 @@ exit 1"""
             except (OSError, ValueError):
                 pass
         return versions
+
+    @staticmethod
+    def mask_address(options):
+        """The core reaches the REALITY site only over the egress family. A silent resolver is not a refusal."""
+        try:
+            socket.getaddrinfo(options['mask'], 443, socket.AF_INET6 if options['family'] == 6 else socket.AF_INET, socket.SOCK_STREAM)
+        except socket.gaierror as error:
+            return error.errno not in (socket.EAI_NONAME, socket.EAI_NODATA)
+        return True
+
+    @staticmethod
+    def mldsa_fits(tls):
+        """REALITY puts a 3309-byte ML-DSA signature into its certificate record and copies the record
+        length from the target. The cover's Nginx sends its whole chain in one record; a shorter one
+        breaks the handshake for every client (same limit as the main bot's REALITY_MLDSA_MIN_CERT)."""
+        chain = base64.b64decode(tls['fullchain.pem'], validate=True).decode('ascii')
+        blocks = re.findall('-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----', chain, re.S)
+        return 25+sum(5+len(base64.b64decode(block)) for block in blocks) >= 3539
 
     def certificate_summary(self, tls):
         if 'fullchain.pem' not in tls:

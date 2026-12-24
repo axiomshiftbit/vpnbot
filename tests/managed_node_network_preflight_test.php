@@ -15,4 +15,13 @@ foreach(['missing','disabled','not-allowed','ready'] as $case) {
     $check($rejected===($case!=='ready'),'IPv6 preflight '.$case);
     $check(in_array('submit',$b->events)===($case==='ready'),'no remote operation without prepared IPv6 '.$case);
 }
+// У установленной ноды источники SSH из меню не меняются: адрес бота разрешает и список «Серверы для VPN (без SSH)».
+foreach([[],['2620:fe::9']] as $listed) {
+    $b=new NodeFamilyFixture();$b->ipv6=['enabled'=>true,'public'=>'2620:fe::9'];
+    $n=&$b->pacState['managed_nodes']['aabbccdd'];$n['job']=null;$n['status']['public6']='2620:fe::fe';$n['status']['sources']=[];
+    $n['status']['options']['vpn_sources']=$listed;unset($n);
+    $b->managedNodeNetwork('aabbccdd','64');$b->managedNodeApply('aabbccdd');$text=end($b->screens)[0];
+    $check(in_array('submit',$b->events)===($listed!==[]),'IPv6 source from the VPN list '.count($listed));
+    $check($listed!==[]||(str_contains($text,'2620:fe::9')&&str_contains($text,'Серверы для VPN (без SSH)')),'IPv6 refusal names the address and the list');
+}
 echo "PASS node network preflight\n";

@@ -56,6 +56,10 @@ class NodeConfig(unittest.TestCase):
             self.assertEqual(out['settings']['domainStrategy'], 'ForceIPv'+str(family))
             self.assertIn('::/0' if family == 4 else '0.0.0.0/0', out['settings']['finalRules'][0]['ip'])
             self.assertIn(HOST['public6'], out['settings']['finalRules'][0]['ip'])
+            # The mask is dialled only over the family the firewall lets the core use: otherwise Go
+            # waits 300 ms for a dropped IPv6 packet on every new REALITY connection.
+            reality = node.core_config(OPTIONS | {'family': family}, HOST, KEYS)['inbounds'][0]['streamSettings']['realitySettings']
+            self.assertEqual((reality['type'], reality['dest']), ('tcp'+str(family), OPTIONS['mask']+':443'))
         with self.assertRaises(ValueError):
             node.core_config(OPTIONS, HOST | {'public6': ''}, KEYS)
 

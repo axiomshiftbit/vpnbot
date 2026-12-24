@@ -23,11 +23,31 @@ trait BotManagedNodeMenus
             'Enter an external site in REALITY domain. This will turn off the cover.');
     }
 
+    // С непригодным сайтом REALITY отвергнет основной бот, и нода вернёт прежние
+    // настройки только через две минуты. Правила те же, что у маски основного бота.
+    private function managedNodeMaskRefusal(array $node): string
+    {
+        $options = $node['draft'];
+        if (($options['transport'] ?? '') !== 'reality' || !empty($options['cover'])) return '';
+        $mask = (string) $options['mask'];
+        $refusal = self::realityMaskRefusal($this->realityMaskProbe("$mask:443", $mask),
+            self::managedNodeCoreSupports($node, $options, '26.10.17'), !empty($options['xray']['reality']['mldsa']));
+        return $refusal === '' ? '' : sprintf($this->i18n($refusal), $mask);
+    }
+
     private function managedNodeBrutalBlocked(array $node, bool $fresh = false): bool
     {
         if (($node['status']['brutal_available'] ?? null) === false) return true;
         $probe = $this->xrayCoreProbe($fresh);
         return !empty($probe['ok']) && ($probe['brutal'] ?? null) === false;
+    }
+
+    // Раздел настроек с включённым мультиплексором; на чистом WireGuard он не используется.
+    private static function managedNodeMux(array $options): string
+    {
+        if (!empty($options['wireguard']['active'])) return '';
+        if (!empty($options['xray']['smux']['enabled'])) return 'smux';
+        return ($options['transport'] ?? '') === 'xhttp' && !empty($options['xray']['xhttp']['mux']) ? 'xhttp' : '';
     }
 
     private function managedNodeBrutalWarning(): string
@@ -41,7 +61,7 @@ trait BotManagedNodeMenus
         $node = $this->managedNodes()[$id] ?? null;
         if (!$node || !$node['connected']) { $this->managedNodesMenu(); return; }
         if ($group !== 'root' && !isset(ManagedNodeFields::GROUPS[$group])) { $this->managedNodeMenu($id); return; }
-        // WARP and AdGuard Home exist only on node code that reports them.
+        // WARP exists only on node code that reports it.
         $supported = static fn(string $name) => match ($name) {
             'warp' => !empty($node['status']['warp_egress']), default => true,
         };
@@ -116,6 +136,9 @@ trait BotManagedNodeMenus
             array_push($data, ...array_chunk($row, 3));
             $text[] = $this->t('Шаблон: ', 'Template: ') . self::esc($options['amnezia']['template'] ?? 'standard_3');
             if (!empty($options['amnezia']['generated_at'])) $text[]=$this->t('Генерация: ', 'Generated: ').date('Y-m-d H:i', $options['amnezia']['generated_at']);
+            if (($peers = $this->managedNodeAmneziaPeers($id)) !== '') $text[] = $this->t('⚠️ Через AmneziaWG подключены внешние серверы: ', '⚠️ External servers use AmneziaWG: ') . self::esc($peers)
+                . $this->t('. После смены параметров или ключей канала им нужен новый «📄 JSON для панели». Автогенерация, пока они включены, не работает.',
+                    '. After the channel parameters or keys change they need a new 📄 Panel JSON. Scheduled generation is paused while they are enabled.');
         }
         if (in_array($group,['dpi','finalmask'],true)) $data[] = [
             ['text'=>$this->t('📋 Шаблоны Fragment','📋 Fragment templates'), 'callback_data'=>"/nodePreset $id {$group}_fragment"],
@@ -151,6 +174,8 @@ trait BotManagedNodeMenus
             'ML-DSA needs a suitable camouflage site certificate. The fingerprint belongs to the client: the main bot.');
         if ($group === 'reserve') $text[] = $this->t('WireGuard работает внутри Xray; AmneziaWG использует отдельный минимальный контейнер и передаёт VLESS или Trojan с выбранным транспортом и шифрованием. Сначала разрешите канал, затем выберите его для связи основного бота. Одновременно активен один канал. UDP/51820 и UDP/51821 доступны только из MyServer. Переключение подтверждается проверкой трафика. Протокол каждого внешнего подключения выбирается отдельно.',
             'WireGuard runs inside Xray; AmneziaWG uses a separate minimal container and carries VLESS or Trojan with the selected transport and encryption. Enable a channel, then select it for the main bot link. One channel can be active. UDP/51820 and UDP/51821 are restricted to MyServer. A traffic test confirms the switch. Each external peer selects its own protocol.');
+        if ($group === 'reserve') $text[] = $this->t('MyServer — это основной бот и адреса из раздела «Серверы для VPN (без SSH)».',
+            'MyServer means the main bot and the addresses in “VPN servers (no SSH)”.');
         if ($group === 'smux') {
             $probe = $this->xrayCoreProbe();
             $label = fn($state) => match ($state) {
@@ -212,7 +237,8 @@ trait BotManagedNodeMenus
                     'The list is too long for a message. Download the complete JSON file.');
             } else $body = '<code>' . self::esc($json) . '</code>';
         } else {
-            $display = is_array($value) ? implode("\n", $value) : (string) ($value ?? '—');
+            $display = is_array($value) ? implode("\n", $value) : (string) $value;
+            if ($display === '') $display = '—';
             if ($download && $signature) {
                 $sent = $this->sendFile($this->input['from'], new CURLStringFile($display, 'signature.txt', 'text/plain'));
                 if (empty($sent['ok'])) $this->managedNodeSettingsMenu($id, $field[0], $this->t('Не удалось отправить файл.', 'Could not send the file.'));
@@ -244,7 +270,14 @@ trait BotManagedNodeMenus
             'json' => $this->t('JSON-массив пакетов: поля type, packet, delay. <code>[]</code> — список по умолчанию', 'a JSON array of packets with type, packet, delay. <code>[]</code> uses the default list'),
             default => $this->t('значение; <code>-</code> означает пустое поле', 'a value; <code>-</code> means an empty field'),
         };
+        if ($limits = self::managedNodeAmneziaLimits($node['draft'] ?? $node['status']['options'] ?? [], $path)) $hint .= " ({$limits[0]}–{$limits[1]})";
         $this->exitPrompt($this->t($field[1], $field[2]) . ': ' . $hint, 'saveManagedNodeField', [$id, $path]);
+    }
+
+    private static function managedNodeAmneziaLimits(array $options, string $path): ?array
+    {
+        if (!str_starts_with($path, 'amnezia.parameters.')) return null;
+        return array_merge(...ManagedNodeProfile::amneziaLimits($options['amnezia']['version'] ?? '3.1'))[substr($path, strlen('amnezia.parameters.'))] ?? null;
     }
 
     /** Same rule as the node's validator and the main bot's fingerprintRejected(). */
@@ -306,7 +339,7 @@ trait BotManagedNodeMenus
         }
         if (in_array($path, ['family', 'connect_family'], true)) return 'IPv' . $value;
         if ($path === 'transport') return ['reality'=>'REALITY', 'ws'=>'WebSocket + TLS', 'grpc'=>'gRPC + TLS', 'xhttp'=>'XHTTP + TLS', 'trojan-grpc'=>'Trojan + gRPC + TLS'][$value] ?? '—';
-        return is_bool($value) ? ($value ? '✅' : '❌') : (is_array($value) ? (string) count($value) : (string) ($value ?? '—'));
+        return is_bool($value) ? ($value ? '✅' : '❌') : (is_array($value) ? (string) count($value) : ((string) $value !== '' ? (string) $value : '—'));
     }
 
     private function managedNodeDomainSummary(array $node): array
@@ -321,7 +354,7 @@ trait BotManagedNodeMenus
         $expiry = $node['status']['certificate']['expires'] ?? null;
         if (is_int($expiry) && $expiry > 0) $result[] = $this->t('Сертификат до: ', 'Certificate expires: ')
             . date('Y-m-d H:i', $expiry) . ' · ' . max(0, (int) floor(($expiry-time())/86400)) . $this->t(' дн.', ' days');
-        elseif ($options['domain'] ?? '') $result[] = $this->t('Срок сертификата: обновите состояние ноды.', 'Certificate expiry: refresh node status.');
+        elseif (($options['domain'] ?? '') && self::managedNodeUsesCertificate($options)) $result[] = $this->t('Срок сертификата: обновите состояние ноды.', 'Certificate expiry: refresh node status.');
         return $result;
     }
 
@@ -367,11 +400,11 @@ trait BotManagedNodeMenus
                 'IPv6 for the node link is not prepared on the main server. A public IPv6, route and Xray container network are required. Use IPv4 → IPv4 or IPv4 → IPv6; node IPv6 egress is independent.');
         }
         $source=inet_pton($network['public']);
-        foreach ($node['status']['sources'] ?? [] as $allowed) {
+        foreach (array_merge($node['status']['sources'] ?? [], $options['vpn_sources'] ?? []) as $allowed) {
             if (filter_var($allowed,FILTER_VALIDATE_IP,FILTER_FLAG_IPV6) && inet_pton($allowed)===$source) return '';
         }
-        return $this->t('Публичный IPv6 основного сервера отсутствует в разрешённых источниках ноды (MyServer). Добавьте его в настройки установки ноды и обновите состояние. Firewall автоматически не открывается.',
-            'The main server’s public IPv6 is absent from the node’s allowed sources (MyServer). Add it to node enrollment settings and refresh status. The firewall is not opened automatically.');
+        return sprintf($this->t('Публичный IPv6 основного сервера (%s) не разрешён на ноде. Добавьте его в «🛡 Серверы для VPN (без SSH)» и примените вместе с этим изменением. Firewall автоматически не открывается.',
+            'The main server’s public IPv6 (%s) is not allowed on the node. Add it to “🛡 VPN servers (no SSH)” and apply it together with this change. The firewall is not opened automatically.'), $network['public']);
     }
 
     public function managedNodeNetwork(string $id, string $pair): void
@@ -492,6 +525,14 @@ trait BotManagedNodeMenus
                 || substr_count($value, '<t>') > 1) throw new InvalidArgumentException('Invalid AmneziaWG signature');
             XrayNoise::expression($value);
         }
+        if ($limits = self::managedNodeAmneziaLimits($options, $path)) {
+            // В 1.5 заголовки H1–H4 — одно число. Поля J и S целые: у них диапазона не бывает.
+            $range = ($options['amnezia']['version'] ?? '3.1') === '1.5' ? '' : '(?:-([0-9]{1,10}))?';
+            if (!preg_match('~^([0-9]{1,10})' . $range . '$~D', (string) $value, $m) || (int) $m[1] < $limits[0]
+                || (int) ($m[2] ?? $m[1]) < (int) $m[1] || (int) ($m[2] ?? $m[1]) > $limits[1]) {
+                throw new InvalidArgumentException('Invalid AmneziaWG setting');
+            }
+        }
         if ($path === 'amnezia.keepalive') {
             XrayNoise::range($value, 0, 65535);
             if (!str_starts_with($options['amnezia']['version'] ?? '3.1', '3.') && str_contains($value, '-')) {
@@ -607,11 +648,22 @@ trait BotManagedNodeMenus
     {
         try {
             $node = $this->managedNodes()[$id] ?? null;
-            if (!$node || !isset($node['draft'])) return;
+            if (!$node || !isset($node['draft'])) {
+                // Повторное нажатие или старое сообщение: черновик уже отправлен либо отменён.
+                $this->managedNodeMenu($id, $node && !$node['job'] ? $this->t('Черновика настроек нет, применять нечего.', 'There is no settings draft to apply.') : '');
+                return;
+            }
             $problem = $this->managedNodeMaskProblem($node['draft']);
             if ($problem !== '') { $this->managedNodeSettingsMenu($id, 'reality', $problem); return; }
+            if (($node['draft']['domain'] ?? '') === '' && self::managedNodeUsesCertificate($node['draft'])) {
+                $this->managedNodeSettingsMenu($id, 'domains', $this->t('Нужен домен ноды: для WebSocket, gRPC, XHTTP, Trojan и заглушки на него выпускается сертификат. Откройте «Свой домен», введите имя или выберите nip.io.',
+                    'A node domain is required: WebSocket, gRPC, XHTTP, Trojan and the cover use its certificate. Open Own domain, then enter a name or choose nip.io.'));
+                return;
+            }
             $problem=$this->managedNodeNetworkProblem($node['draft'],$node);
             if ($problem !== '') { $this->managedNodeSettingsMenu($id,'network',$problem); return; }
+            $problem = $this->managedNodeMaskRefusal($node);
+            if ($problem !== '') { $this->managedNodeSettingsMenu($id, 'reality', $problem); return; }
             $this->managedNodeSubmitDraft($id);
             $this->managedNodeMenu($id);
         } catch (Throwable $error) {
@@ -626,6 +678,13 @@ trait BotManagedNodeMenus
             }
             if ($error instanceof DomainException && $error->getMessage() === 'torrent_sniffing') {
                 $this->managedNodeSettingsMenu($id, 'sniffing');
+                return;
+            }
+            if ($error instanceof DomainException && in_array($error->getMessage(), ['smux_fork', 'xhttp_fork'], true)) {
+                $this->managedNodeSettingsMenu($id, substr($error->getMessage(), 0, -5), sprintf($this->t(
+                    'SMUX и Mux.Cool работают, только когда ядро fork выбрано и на ноде, и на основном боте. Сейчас на ноде — %s, на основном боте — %s. Выберите fork на обоих серверах или выключите мультиплексор.',
+                    'SMUX and Mux.Cool work only with the fork core on both the node and the main bot. Now the node uses %s and the main bot uses %s. Select fork on both servers or disable multiplexing.'),
+                    $this->managedNodes()[$id]['draft']['core'] ?? 'origin', $this->xrayCoreSelection()));
                 return;
             }
             if ($error instanceof DomainException && $error->getMessage() === 'brutal_unavailable') {

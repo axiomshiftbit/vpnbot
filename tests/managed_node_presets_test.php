@@ -105,7 +105,7 @@ $b=$ready();$b->managedNodeBackup('aabbccdd',true);
 $check(isset($b->pacState['managed_nodes']['aabbccdd']['backup_time']),'explicit snapshot saved and read back');
 $b=$ready();$b->snapshotPass=false;$b->managedNodeBackup('aabbccdd',true);
 $check(!isset($b->pacState['managed_nodes']['aabbccdd']['backup_time']) && !str_contains(end($b->screens)[0],'✅'),'failed snapshot cannot claim success');
-foreach (['due','future','disabled','draft','busy','recovery','retry'] as $case) {
+foreach (['due','future','disabled','draft','busy','recovery','retry','external','external_off','external_vless'] as $case) {
     $b=$ready();$n=&$b->pacState['managed_nodes']['aabbccdd'];
     $n['status']['options']['amnezia']=$profiles[0]+['rotation_days'=>1];
     $n['status']['options']['amnezia']['generated_at']=time()-90000;
@@ -115,9 +115,13 @@ foreach (['due','future','disabled','draft','busy','recovery','retry'] as $case)
     if($case==='busy'){$n['job']=['id'=>str_repeat('a',32)];$b->remoteJob=['state'=>'running'];}
     if($case==='recovery')$n['recovery_required']=true;
     if($case==='retry')$n['awg_rotation_attempt']=time();
+    // Внешний сервер на AmneziaWG потерял бы связь; отключённому и подключённому иначе она не нужна.
+    if(str_starts_with($case,'external'))$n['status']['peers']=$b->remoteStatus['peers']=[['id'=>'11111111-1111-4111-8111-111111111111','name'=>'panel-1','enabled'=>$case!=='external_off','channel'=>$case==='external_vless'?'vless':'amnezia']];
     unset($n);$b->checkManagedNodes();
     $submitted=array_values(array_filter($b->requests,fn($r)=>$r['action']==='submit'));
-    $check((bool)$submitted===($case==='due'),'safe automatic generation '.$case);
+    $check((bool)$submitted===in_array($case,['due','external_off','external_vless'],true),'safe automatic generation '.$case);
+    $b->pacState['managed_nodes']['aabbccdd']['job']=null;$b->managedNodeSettingsMenu('aabbccdd','amnezia');
+    $check(str_contains(end($b->screens)[0],'panel-1')===($case==='external'),'settings name external AmneziaWG servers '.$case);
 }
 if (($argv[1]??'')==='profiles') file_put_contents($argv[2],json_encode($profiles,JSON_THROW_ON_ERROR));
 echo "PASS node presets, backup and rotation\n";

@@ -265,7 +265,9 @@ def core_config(options, host, keys, external=None, warp_outbound=None):
               'security': 'reality' if transport == 'reality' else 'tls', 'sockopt': {'tcpMptcp': False}}
     if transport == 'reality':
         client['flow'] = 'xtls-rprx-vision'
-        stream['realitySettings'] = {'show': False, 'dest': options['mask'] + ':443',
+        # The firewall gives the core only the egress family. Without an explicit family Go tries
+        # the site's IPv6 first and waits 300 ms for the dropped packet on every connection.
+        stream['realitySettings'] = {'show': False, 'type': f'tcp{family}', 'dest': options['mask'] + ':443',
                                     'serverNames': [options['mask']], 'privateKey': keys['private'],
                                     'shortIds': [keys['short_id']]}
     else:
@@ -309,7 +311,7 @@ def core_config(options, host, keys, external=None, warp_outbound=None):
         if 'cover_uid' not in host:
             raise ValueError('cover site account is not installed')
         if transport == 'reality':
-            stream['realitySettings']['dest'] = '127.0.0.1:9443'
+            stream['realitySettings'].update(type='tcp4', dest='127.0.0.1:9443')
             stream['realitySettings']['serverNames'] = [options['domain'], *options.get('domain_aliases', [])]
         else:
             result['inbounds'][0].update(listen='127.0.0.1', port=9444)

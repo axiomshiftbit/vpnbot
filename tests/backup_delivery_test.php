@@ -37,6 +37,18 @@ try {
     }
     $b = new BackupDeliveryBot; $b->snapshot = 'broken';
     deliveryCheck($b->pinBackup() === false && !$b->calls, 'Повреждённый экспорт не отправляется');
+    // Что именно мешает копии, видит администратор; внутренние ошибки остаются только в журнале.
+    foreach ([[Bot::BACKUP_REFUSED, "\nНода «a&amp;b» занята"], [0, '']] as [$code, $shown]) {
+        $b = new class($code) extends BackupDeliveryBot {
+            public array $said = [];
+            public function __construct(public int $code) { parent::__construct(); $this->language = 'ru'; $this->i18n = ['backup create failed' => ['ru' => 'Нет копии.']]; $this->input = ['chat' => 1, 'from' => 1, 'message' => '', 'callback' => '/export', 'callback_id' => '1', 'message_id' => 1]; }
+            public function export() { throw new RuntimeException('Нода «a&b» занята', $this->code); }
+            public function send($chat, $text, ...$rest) { $this->said[] = $text; return ['ok' => true]; }
+        };
+        deliveryCheck($b->pinBackup() === false && !$b->calls, 'Отказ до отправки');
+        $b->action();
+        deliveryCheck($b->said === ['Нет копии.' . $shown], 'Причина в ответе на «Сохранить»: ' . json_encode($b->said, JSON_UNESCAPED_UNICODE));
+    }
     $b = new BackupDeliveryBot; $b->saveOk = false;
     deliveryCheck($b->pinBackup() === false && $b->calls === ['send','save'], 'Отказ записи не открепляет прежнюю копию');
     $b = new BackupDeliveryBot; $b->pinOk = false;
@@ -61,6 +73,30 @@ try {
     deliveryCheck($b->conf['last_backup_time'] >= $before && $b->conf['pinbackup'] === 20, 'Повтор расписания сохраняет время успеха и новый pin');
     $calls = $b->calls; $b->checkBackup();
     deliveryCheck($b->calls === $calls, 'Успешная плановая копия не отправляется повторно в тот же период');
+    // Плановая копия не создаётся: о коротком сбое бот молчит, о долгом пишет один раз за период и называет причину.
+    $late = new class extends BackupDeliveryBot {
+        public array $said = []; public bool $reachable = true;
+        public function __construct() { parent::__construct(); $this->language = 'ru'; }
+        public function export() { if ($this->snapshot === '') throw new RuntimeException('Нода «a&b» занята', Bot::BACKUP_REFUSED); return $this->snapshot; }
+        protected function deliverAdminNotice(string $text): bool { if ($this->reachable) $this->said[] = $text; return $this->reachable; }
+    };
+    $late->snapshot = ''; $late->conf += ['last_backup_time' => 1, 'backup' => date('Y-m-d H:i:s', time() - 300) . '/1 day'];
+    $late->checkBackup();
+    deliveryCheck($late->said === [], 'Короткий сбой плановой копии не беспокоит администратора');
+    $late->conf['backup'] = date('Y-m-d H:i:s', time() - 3600) . '/1 day';
+    $late->reachable = false; $late->checkBackup();
+    $late->reachable = true; $late->checkBackup(); $late->checkBackup();
+    deliveryCheck(count($late->said) === 1 && str_contains($late->said[0], 'Плановый бэкап не создан') && str_ends_with($late->said[0], "\nНода «a&amp;b» занята"),
+        'Долгий сбой: одно доставленное сообщение с причиной');
+    deliveryCheck($late->conf['last_backup_time'] === 1, 'Сообщение не отмечает копию выполненной');
+    $late->conf['backup_notice_time'] -= 86400; $late->checkBackup();
+    deliveryCheck(count($late->said) === 2, 'В следующем периоде бот сообщает снова');
+    $late->snapshot = json_encode(['large' => str_repeat('x', 20 * 1024 * 1024)]); $late->conf['backup_notice_time'] = 0; $late->checkBackup();
+    deliveryCheck(str_contains($late->said[2] ?? '', '20 МБ'), 'Причина — слишком большая копия');
+    $late->snapshot = '{"pac":{}}'; $late->response = ['ok' => false]; $late->conf['backup_notice_time'] = 0; $late->checkBackup();
+    deliveryCheck(str_contains($late->said[3] ?? '', 'Telegram не принял файл'), 'Причина — Telegram не принял файл');
+    $late->response = ['ok' => true, 'result' => ['message_id' => 20]]; $late->conf['backup_notice_time'] = 0; $late->checkBackup();
+    deliveryCheck(count($late->said) === 4 && $late->conf['last_backup_time'] > 1, 'Созданная копия отмечается без сообщения');
     $b = new BackupDeliveryBot; $b->concurrentEdit=true;
     deliveryCheck($b->pinBackup() && $b->conf['domain']==='changed-during-send.example', 'Отправка не затирает параллельные изменения настроек');
     echo "backup_delivery_test OK\n";

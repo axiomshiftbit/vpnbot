@@ -1159,8 +1159,8 @@ trait BotExitNodes
         $this->withLock('exit-status', function () use ($id, $status) {
             $all = $this->exitStatus();
             $prior = $all[$id] ?? [];
-            if (isset($status['monitor'])) {
-                $all[$id] = ['monitor' => $status['monitor']] + $prior;
+            if (isset($status['monitor']) || isset($status['warp_monitor'])) {
+                $all[$id] = $status + $prior;
             } elseif (isset($status['warp_health'])) {
                 $health = $status['warp_health'];
                 $old = $prior['warp_health'] ?? [];
@@ -1180,8 +1180,7 @@ trait BotExitNodes
                     $status['hist'] = $prior['hist'] ?? [];
                     unset($status['manual']);
                 }
-                if (isset($prior['monitor'])) $status['monitor'] = $prior['monitor'];
-                if (isset($prior['warp_health'])) $status['warp_health'] = $prior['warp_health'];
+                $status += array_intersect_key($prior, ['monitor' => 1, 'warp_monitor' => 1, 'warp_health' => 1]);
                 $status['ok_at'] = !empty($status['ok']) ? $status['time'] : ($prior['ok_at'] ?? 0);
                 $all[$id] = $status;
             }
@@ -1196,14 +1195,15 @@ trait BotExitNodes
      * Одна HTTPS-проба через служебный вход xr даёт адрес, страну и задержку.
      * При её отказе доступность проверяет другой сайт. Полная проба добавляет YouTube.
      */
-    public function exitProbe(string $id, bool $full = true): array
+    /** $history=false: проба во время применения настроек, а не замер доступности. */
+    public function exitProbe(string $id, bool $full = true, bool $history = true): array
     {
         $port = $this->exitProbePort($id);
         $node = $this->exitNodes()[$id] ?? null;
         if ($port === null || $node === null) return ['time' => time(), 'ok' => false, 'error' => 'not found'];
         if (empty($node['enabled'])) return ['time' => time(), 'ok' => false, 'error' => 'disabled'];
         $out = (string) $this->ssh($this->exitProbeCommand($node, $port, $full, $id), 'xr');
-        return $this->exitProbeResult($id, $node, $full, $out, $this->sshFailed);
+        return $this->exitProbeResult($id, $node, $full, $out, $this->sshFailed, $history);
     }
 
     /** Вход проверки узла принимает только учётную запись своего узла. */
@@ -1555,7 +1555,13 @@ AWK;
         // TCP до узла открывается, а прокси не отвечает — почти всегда ссылка
         // устарела (новые ключи, другой транспорт) или узел ограничивает адрес
         // этого сервера своим межсетевым экраном.
-        if (empty($s['ok']) && ($s['tcp'] ?? null) === 1) $line .= $this->t(' (TCP до узла есть: проверьте ссылку, список my_server и режим выхода профиля на узле)', ' (TCP to the node works: check the link, the my_server list and the profile egress mode on the node)');
+        // Ссылки и списка my_server у управляемой ноды администратор не видит.
+        if (empty($s['ok']) && ($s['tcp'] ?? null) === 1) $line .= isset($node['managed_profile'])
+            ? $this->t(' (TCP до ноды есть, VPN-канал не отвечает: нажмите «🔄 Обновить состояние» в карточке ноды; если не поможет — «Обслуживание» → «Перезапустить»)', ' (TCP to the node works, the VPN channel does not answer: press 🔄 Refresh on the node card; if that does not help, Maintenance → Restart)')
+            : $this->t(' (TCP до узла есть: проверьте ссылку, список my_server и режим выхода профиля на узле)', ' (TCP to the node works: check the link, the my_server list and the profile egress mode on the node)');
+        elseif (empty($s['ok']) && ($s['error'] ?? '') === 'tcp' && isset($node['managed_profile']))
+            $line .= $this->t(' (если сменился IP этого бота, нода его не пускает; разрешённые адреса меняет команда на ноде: <code>python3 -I /root/vpnbot/scripts/node_setup.py --access</code>)',
+                    ' (if this bot has changed its IP, the node rejects it; the allowed addresses are changed on the node: <code>python3 -I /root/vpnbot/scripts/node_setup.py --access</code>)');
         $time = (int) ($s['time'] ?? 0);
         if ($card && $time) $line .= ' · ' . date('d.m H:i:s', $time);
         $details = [];
@@ -1826,12 +1832,12 @@ AWK;
 
     // ── Cron: здоровье узлов и обновление наборов ───────────────────────────
     /** Только плановые проверки меняют состояние уведомлений. Маршруты и история используют каждую пробу. */
-    private function exitAlertTransition(string $id, array $now, int $cycle): ?bool
+    private function exitAlertTransition(string $id, array $now, int $cycle, string $key = 'monitor'): ?bool
     {
-        return $this->withLock('exit-alert-' . $id, function () use ($id, $now, $cycle) {
+        return $this->withLock('exit-alert-' . $id, function () use ($id, $now, $cycle, $key) {
             $current = $this->exitStatus()[$id] ?? [];
             if (($current['time'] ?? 0) > $now['time']) return null;
-            $prior = $current['monitor'] ?? [];
+            $prior = $current[$key] ?? [];
             $down = !empty($prior['down']);
             $next = $prior;
             $alert = null;
@@ -1849,8 +1855,8 @@ AWK;
                 }
             }
             if ($next !== $prior) {
-                $this->exitStatusWrite($id, ['monitor' => $next]);
-                if (($this->exitStatus()[$id]['monitor'] ?? null) !== $next) return null;
+                $this->exitStatusWrite($id, [$key => $next]);
+                if (($this->exitStatus()[$id][$key] ?? null) !== $next) return null;
             }
             return $alert;
         }, 5, null);
@@ -1873,8 +1879,18 @@ AWK;
             // Раз в сутки — полная проверка со страной YouTube.
             $full = $requests[$id];
             $now = $probes[$id];
-            if (isset($node['managed_profile']['warp_uuid'])) $this->exitWarpProbe($id);
             $name = self::esc($node['name'] !== '' ? $node['name'] : $id);
+            if (isset($node['managed_profile']['warp_uuid'])) {
+                $working = $this->exitWarpProbe($id);
+                $warp = $this->exitStatus()[$id]['warp_health'] ?? [];
+                // Без основного канала или без результата проверки судить о WARP нельзя.
+                $unknown = empty($now['ok']) || in_array('unavailable', [$warp['https'] ?? '', $warp['udp'] ?? ''], true);
+                $alert = $this->exitAlertTransition($id, ['time' => time(), 'ok' => $working, 'error' => $unknown ? 'xray' : ''], $this->exitCronAt, 'warp_monitor');
+                if ($alert !== null) $this->notifyAdmins($name . "\n" . ($alert ? $this->t('🟢 WARP ноды снова отвечает.', '🟢 The node WARP answers again.')
+                    : $this->t('🔴 Две плановые проверки подряд не подтвердили WARP ноды. Назначения, которые идут через него, недоступны, остальные работают. Выбрать другой порт, HTTP/2 или новый аккаунт: карточка ноды → «🌐 WARP».',
+                        '🔴 Two scheduled checks in a row could not verify the node WARP. Destinations routed through it are unavailable; the rest work. To choose another port, HTTP/2 or a new account: node card → 🌐 WARP.')
+                        . "\n" . $this->exitWarpHealthLine($id)));
+            }
             // Подписка узла: по расписанию и сразу после отказа — вдруг на узле
             // сменили ключи. Новая ссылка применяется сразу и проверяется.
             $firstFailure = empty($now['ok']) && !self::exitProbeInconclusive($now) && empty($before['monitor']);
@@ -3803,7 +3819,7 @@ AWK;
         if (!empty($client['exit_ipv6']) && empty($this->exitIpv6Network()['enabled'])) {
             $text[] = $this->exitIpv6Attached()
                 ? $this->t('⚠️ Файл настройки IPv6 (config/ipv6-egress.json) повреждён: повторите подготовку на хосте.', '⚠️ The IPv6 settings file (config/ipv6-egress.json) is damaged: repeat the host preparation.')
-                : $this->t('⚠️ Сеть IPv6 на этом сервере не подготовлена: сейчас весь трафик этого профиля блокируется. Подготовьте сеть по README или верните «Выход: обычный».', '⚠️ The IPv6 network is not prepared on this server: all traffic of this profile is blocked now. Prepare the network as described in the README or switch back to “Egress: normal”.');
+                : $this->t('⚠️ Сеть IPv6 на этом сервере не подготовлена: сейчас весь трафик этого профиля блокируется. Подготовьте сеть по docs/IPV6_NODE_RU.md в репозитории или верните «Выход: обычный».', '⚠️ The IPv6 network is not prepared on this server: all traffic of this profile is blocked now. Prepare the network as described in docs/IPV6_NODE_RU.md of the repository or switch back to “Egress: normal”.');
         }
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
     }

@@ -527,7 +527,8 @@ def host_addresses(primary):
         # Без ip допустим только явный отказ от служб в override.env.
         # Обязательная проверка prepare ниже иначе остановит запуск.
         links = []
-    values = {ipaddress.ip_address(a['local']) for link in links for a in link['addr_info']}
+    # Отфильтрованный адрес (link-local IPv6 того же интерфейса) ip -j выводит пустым объектом.
+    values = {ipaddress.ip_address(a['local']) for link in links for a in link['addr_info'] if 'local' in a}
     if primary:
         values.add(ipaddress.ip_address(primary))
     return ' '.join(sorted(str(a) for a in values if a.is_global or str(a) == primary))

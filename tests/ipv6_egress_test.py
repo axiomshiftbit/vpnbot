@@ -101,7 +101,11 @@ class Ipv6EgressTests(unittest.TestCase):
             del direct['settings']['domainStrategy']
             path.write_text(json.dumps({'outbounds': [direct]}))
             ipv6.check_xray(root)
-            for settings in ({'domainStrategy': 'AsIs'}, {'finalRules': []}):
+            deny6, allow = direct['settings']['finalRules'][0], {'action': 'allow', 'ip': ['0.0.0.0/0', '::/0']}
+            host = {'action': 'block', 'network': 'tcp,udp', 'ip': ['1.1.1.1', '2606:4700:4700::1111'], 'blockDelay': 0}
+            path.write_text(json.dumps({'outbounds': [{**direct, 'settings': {'finalRules': [host, deny6, allow]}}]}))
+            ipv6.check_xray(root)
+            for settings in ({'domainStrategy': 'AsIs'}, {'finalRules': []}, {'finalRules': [host, allow, deny6]}, {'finalRules': [host]}):
                 unsafe = {**direct, 'settings': {**direct['settings'], **settings}}
                 path.write_text(json.dumps({'outbounds': [unsafe]}))
                 with self.subTest(settings=settings), self.assertRaises(ValueError):

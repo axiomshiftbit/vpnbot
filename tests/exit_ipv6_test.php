@@ -50,6 +50,15 @@ $check($out['streamSettings']['sockopt']['domainStrategy'] === 'ForceIPv6', 'С�
 $check($out['settings']['finalRules'][0]['ip'][0] === '0.0.0.0/0', 'IPv4 literal запрещён на конечном выходе');
 $check(end($out['settings']['finalRules'])['ip'] === ['::/0'], 'Всё кроме разрешённого GUA закрыто');
 $check(!isset($c['routing']['balancers']), 'Локальный IPv6 без запасного балансировщика');
+// Подготовка хоста читает готовый конфиг: запрет собственных адресов сервера стоит в нём первым.
+$prepared = $c; $bot->ip = '8.8.8.8'; $bot->ensureFreedomCompat($prepared); $bot->ip = null;
+$check($prepared['outbounds'][0]['settings']['finalRules'][0]['ip'] === ['8.8.8.8'], 'Запрет собственного адреса стоит первым');
+$root = sys_get_temp_dir() . '/vpnbot-ipv6-' . getmypid(); mkdir("$root/config", 0700, true);
+file_put_contents("$root/config/xray.json", json_encode($prepared));
+exec('python3 -B -c ' . escapeshellarg('import sys; sys.path.insert(0, sys.argv[1]); import ipv6_egress; ipv6_egress.check_xray(sys.argv[2])')
+    . ' ' . escapeshellarg(__DIR__ . '/../scripts') . ' ' . escapeshellarg($root) . ' 2>&1', $said, $code);
+unlink("$root/config/xray.json"); rmdir("$root/config"); rmdir($root);
+$check($code === 0, 'scripts/ipv6_egress.py принимает конфиг бота: ' . implode(' ', $said));
 $check($c['outbounds'][0]['settings']['domainStrategy'] === 'ForceIPv4', 'Обычный доменный выход остаётся IPv4');
 $rules = array_values(array_filter($c['routing']['rules'], static fn($r) => isset($r['user'])));
 $check(count($rules) === 2 && $rules[0]['user'] === ['alice'], 'Локальный маршрут только выбранному обычному пользователю');

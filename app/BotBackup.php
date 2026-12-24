@@ -8,6 +8,9 @@ trait BotBackup
     protected const BACKUP_APPLY_TIMEOUT = 60;
     // Код исключения: снимок лёг частично, прежние файлы вернуть не удалось.
     public const BACKUP_PARTIAL = 2;
+    // Код исключения: копию создать нельзя, текст показывается администратору.
+    public const BACKUP_REFUSED = 3;
+    private string $backupRefusal = '';
     // Разделы, по которым файл узнаётся как резервная копия бота.
     public const BACKUP_SECTIONS = ['pac', 'wg', 'wg1', 'ad', 'hwid', 'ssl', 'dnstt', 'xray', 'hy', 'hy_users',
         'oc', 'ocu', 'tt', 'ss', 'sl', 'cloak', 'ckusers', 'ovpn', 'ipsec', 'xraystats', 'managed_protocols', 'extra_files'];
@@ -22,11 +25,11 @@ trait BotBackup
         $mask = umask(0077);
         $lock = @fopen(dirname($this->pac) . '/.backup.lock', 'c');
         umask($mask);
-        if (!$lock) throw new RuntimeException($this->t('Не удалось открыть блокировку бэкапа', 'Could not open the backup lock'));
+        if (!$lock) throw new RuntimeException($this->t('Не удалось открыть блокировку бэкапа', 'Could not open the backup lock'), self::BACKUP_REFUSED);
         try {
             $deadline = microtime(true) + $wait;
             while (!flock($lock, LOCK_EX | LOCK_NB)) {
-                if (microtime(true) >= $deadline) throw new RuntimeException($this->t('Другая операция бэкапа ещё выполняется', 'Another backup operation is still running'));
+                if (microtime(true) >= $deadline) throw new RuntimeException($this->t('Другая операция бэкапа ещё выполняется', 'Another backup operation is still running'), self::BACKUP_REFUSED);
                 usleep(500000);
             }
             $this->backupLocked = true;
