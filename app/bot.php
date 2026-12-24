@@ -5254,20 +5254,20 @@ PYTHON;
     // Прежний вид остаётся у того, что бот не собирает сам: у выходов,
     // добавленных вручную, и в восстановленных копиях xray.json. Ядро 26.12.22
     // с vnext и servers не запускается, а с блоком dns без servers не разрешает
-    // ни одного имени (Xray-core #7739); localhost — то же, что ядро подставляло само.
+    // ни одного имени. Версию у контейнера xr не спрашиваем: во время обновления
+    // он ещё не поднят или работает прежний, а записанный конфиг достанется новому.
     public function ensureCoreFormat(array &$c, array $pac): void
     {
         $core = $this->xrayCoreSelection($pac);
-        $strict = $core === 'fork' ? null : false;
-        foreach (is_array($c['outbounds'] ?? null) ? $c['outbounds'] : [] as $k => $outbound) {
+        // Слот 3 (26.7.28) читает прежний вид сам, а VLESS и Trojan без TLS на
+        // внешний адрес принимает только в нём.
+        foreach ($core !== 'origin3' && is_array($c['outbounds'] ?? null) ? $c['outbounds'] : [] as $k => $outbound) {
             if (!is_array($outbound)) continue;
-            // Мультиплексор держим в обоих видах: каждое ядро читает свой. Форк
-            // 26.12.23 с прежним блоком не запускается: на нём (и когда xr не
-            // ответил) остаётся только новый.
-            if (isset($outbound['mux'])) $strict ??= version_compare($this->xrayCoreInventory()[$core] ?? XrayOutbound::MULTIPLEX_CORE, XrayOutbound::MULTIPLEX_CORE, '>=');
-            $c['outbounds'][$k] = $strict ? XrayOutbound::client($outbound) : XrayOutbound::multiplex(XrayOutbound::flat($outbound));
+            // Оригинальному ядру мультиплексор остаётся в обоих видах: каждая версия
+            // читает свой. Форк 26.12.23 с прежним блоком не запускается.
+            $c['outbounds'][$k] = $core === 'fork' ? XrayOutbound::client($outbound) : XrayOutbound::multiplex(XrayOutbound::flat($outbound));
         }
-        if (isset($c['dns']) && is_array($c['dns']) && empty($c['dns']['servers'])) $c['dns']['servers'] = ['localhost'];
+        $c = XrayOutbound::dns($c);
     }
 
     // Свернуть session в global — общий и по каждому клиенту. Вынесено из
@@ -37113,6 +37113,7 @@ DNS-over-HTTPS with IP:
         // Последними: собственные выходы шаблона в прежнем формате и mux главного.
         if ($_GET['t'] === 's') {
             $c['outbounds'] = array_map(static fn($o) => is_array($o) ? XrayOutbound::client($o) : $o, $c['outbounds']);
+            $c = XrayOutbound::dns($c);
         }
         if ($connectionOnly) {
             $c = self::connectionNodes($c, (string) $_GET['t'], (int) $index);

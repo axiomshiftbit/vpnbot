@@ -85,6 +85,17 @@ class ProtocolTests(unittest.TestCase):
                     text = path.read_text(); stamp = path.stat().st_mtime_ns
                     modules.prepare_xray(root)
                     self.assertEqual((path.read_text(), path.stat().st_mtime_ns), (text, stamp))
+            # Слот 3 (26.7.28) читает прежний вид сам, а VLESS и Trojan без TLS на внешний
+            # адрес принимает только в нём: после переноса ядро не поднималось.
+            text = json.dumps(config, ensure_ascii=False)
+            for core, kept in (('origin', False), ('', False), ('origin2', False), ('fork', False), ('origin3', True)):
+                with self.subTest(core=core, kept=kept):
+                    (root/'logs/core/xray_core').write_text(core + '\n'); path.write_text(text)
+                    modules.prepare_xray(root)
+                    self.assertEqual(path.read_text() == text, kept)
+            # Ядро 26.12.22 и новее в слоте 3: уберите исключение здесь, в prepare_xray и в Bot::ensureCoreFormat.
+            pin = re.search(r'^XRAY_VERSION_3=v(\d+)\.(\d+)\.(\d+)', (ROOT/'.env').read_text(), re.M)
+            self.assertLess(tuple(map(int, pin.groups())), (26, 12, 22))
             # Пустой файл новой установки и повреждённый файл не трогаем: их разбирает бот.
             for broken in ('', '[]', '{"outbounds": null}', '{"outbounds": ["x", {"protocol": "vless", "settings": []}]}',
                            '{"outbounds": [{"protocol": "vless", "settings": {}, "mux": {"enabled": true, "concurrency": "x"}}]}'):

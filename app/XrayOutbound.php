@@ -3,9 +3,6 @@
 /** Выход Xray в виде ядра 26.12.22: плоский settings и settings.multiplex вместо mux. */
 final class XrayOutbound
 {
-    // С этой версии (у форка — с 26.12.23) mux заменён на settings.multiplex:
-    // оригинальное ядро прежний блок пропускает, форк с ним не запускается.
-    public const MULTIPLEX_CORE = '26.12.22';
     private const LISTS = ['vless' => 'vnext', 'vmess' => 'vnext', 'trojan' => 'servers', 'shadowsocks' => 'servers', 'socks' => 'servers', 'http' => 'servers'];
 
     public static function client(array $outbound): array
@@ -42,5 +39,13 @@ final class XrayOutbound
         if (array_sum($limits) === 0) return $outbound;
         $outbound['settings']['multiplex'] = $limits + (isset($mux['xudpProxyUDP443']) ? ['xudpProxyUDP443' => $mux['xudpProxyUDP443']] : []);
         return $outbound;
+    }
+
+    // Ядро 26.12.22 с блоком dns без servers не разрешает ни одного имени
+    // (Xray-core #7739); localhost — то же, что прежние ядра подставляли сами.
+    public static function dns(array $config): array
+    {
+        if (is_array($config['dns'] ?? null) && empty($config['dns']['servers'])) $config['dns']['servers'] = ['localhost'];
+        return $config;
     }
 }

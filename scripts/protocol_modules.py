@@ -249,14 +249,17 @@ def migrate_xray(config, fork=False):
 def prepare_xray(root):
     path, core = root / 'config/xray.json', root / 'logs/core/xray_core'
     if not path.is_file(): return
-    fork = core.is_file() and core.read_text(errors='replace').strip() == 'fork'
+    selected = core.read_text(errors='replace').strip() if core.is_file() else ''
+    # Слот 3 (26.7.28) читает прежний вид сам, а VLESS и Trojan без TLS на внешний
+    # адрес принимает только в нём: после переноса ядро не запустилось бы.
+    if selected == 'origin3': return
     # Тот же inode и та же блокировка, что у бота: файл смонтирован отдельно.
     with open(path, 'r+') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         before = stream.read()
         try:
             config = json.loads(before)
-            if not isinstance(config, dict) or not migrate_xray(config, fork): return
+            if not isinstance(config, dict) or not migrate_xray(config, selected == 'fork'): return
         except (ValueError, TypeError): return  # Испорченный файл запуск остальных служб не держит.
         def write(text):
             stream.seek(0); stream.write(text); stream.truncate(); stream.flush(); os.fsync(stream.fileno())

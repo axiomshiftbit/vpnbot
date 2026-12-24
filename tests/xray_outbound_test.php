@@ -121,20 +121,33 @@ $check(!isset($main['mux']) && $main['settings']['multiplex'] === ['maxInnerConn
 $main = array_column($build('xhttp', $bundled, $fork + ['smux' => ['enabled' => 1]])['outbounds'], null, 'tag')['proxy'];
 $check(isset($main['smux']) && !isset($main['mux']) && !isset($main['settings']['multiplex']), 'SMUX старше: Mux.Cool не выдаётся ни в одном виде');
 
+// --- Свой шаблон с блоком dns без servers: 26.12.22 в нём не разрешает имена и
+// правила по IP не срабатывают; прежние ядра localhost подставляли сами -------
+foreach ([[['queryStrategy' => 'UseIPv4'], ['queryStrategy' => 'UseIPv4', 'servers' => ['localhost']]], [['servers' => ['1.1.1.1']], ['servers' => ['1.1.1.1']]],
+    [[], ['servers' => ['localhost']]], [null, null]] as [$dns, $expected]) { // пустой блок уходил списком [], и ядро не запускалось
+    $profile = $build('Websocket', ($dns === null ? [] : ['dns' => $dns]) + $bundled);
+    $check(($profile['dns'] ?? null) === $expected, 'dns своего шаблона: ' . json_encode($dns));
+}
+
 // --- Сервер: сохранённый xray.json приводится к виду выбранного ядра ----------
 $own = [['tag' => 'direct', 'protocol' => 'freedom'],
     ['tag' => 'warp', 'protocol' => 'socks', 'settings' => ['servers' => [['address' => '10.10.0.13', 'port' => 1080]]]],
     ['tag' => 'chain', 'protocol' => 'vless', 'settings' => ['vnext' => [$server + ['users' => [$user]]]], 'mux' => ['enabled' => true, 'concurrency' => 4]]];
-foreach ([['origin', '26.12.22', true], ['origin2', '26.11.9', true], ['fork', '26.12.23-1733', false], ['fork', '26.11.10-1249', true], ['fork', '', false]] as [$core, $version, $mux]) {
-    $bot = new XrayOutboundBot(); $bot->versions = $version === '' ? [] : [$core => $version];
+// null — выходы не меняются: VLESS и Trojan без TLS на внешний адрес 26.7.28 (слот 3) принимает
+// только в прежнем виде, после преобразования ядро не запускалось. Ответ контейнера xr не важен:
+// во время обновления он ещё не поднят или работает прошлый выпуск, а форк 26.12.23 с mux не запускается.
+$released = ['origin' => '26.11.9', 'origin2' => '26.10.31', 'origin3' => '26.7.28', 'fork' => '26.11.10-1249'];
+foreach ([['origin', true], ['origin2', true], ['origin3', null], ['fork', false]] as [$core, $mux]) foreach ([[], $released] as $versions) {
+    $bot = new XrayOutboundBot(); $bot->versions = $versions;
     $c = ['outbounds' => $own, 'dns' => ['queryStrategy' => 'UseIPv4']];
     $bot->ensureCoreFormat($c, ['xray_core' => $core]);
     [$direct, $warp, $chainOut] = $c['outbounds'];
-    $check($direct === $own[0] && $warp['settings'] === ['address' => '10.10.0.13', 'port' => 1080], "$version: WARP и прямой выход");
-    $check($chainOut['settings']['address'] === $server['address'] && !isset($chainOut['settings']['vnext']) && isset($chainOut['mux']) === $mux && isset($chainOut['settings']['multiplex']), "$version: свой выход администратора и его mux");
-    $check($c['dns'] === ['queryStrategy' => 'UseIPv4', 'servers' => ['localhost']], "$version: блок dns без servers получает localhost");
+    if ($mux === null) $check($c['outbounds'] === $own, "$core: слот 3 получает выходы без изменений");
+    else $check($direct === $own[0] && $warp['settings'] === ['address' => '10.10.0.13', 'port' => 1080], "$core: WARP и прямой выход");
+    if ($mux !== null) $check($chainOut['settings']['address'] === $server['address'] && !isset($chainOut['settings']['vnext']) && isset($chainOut['mux']) === $mux && isset($chainOut['settings']['multiplex']), "$core: свой выход администратора и его mux");
+    $check($c['dns'] === ['queryStrategy' => 'UseIPv4', 'servers' => ['localhost']], "$core: блок dns без servers получает localhost");
     $again = $c; $bot->ensureCoreFormat($again, ['xray_core' => $core]);
-    $check($again === $c, "$version: повтор ничего не меняет");
+    $check($again === $c, "$core: повтор ничего не меняет");
 }
 $bot = new XrayOutboundBot();
 foreach ([['outbounds' => [$own[0]]], ['outbounds' => [$own[0]], 'dns' => ['servers' => ['1.1.1.1']]], ['outbounds' => ['не выход']], ['outbounds' => 'не список'], []] as $same) {

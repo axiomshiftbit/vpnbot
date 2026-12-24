@@ -269,10 +269,11 @@ try{
  file_put_contents("$root/config/adguard/AdGuardHome.yaml","dns: {port: 5353}\n");
  // Чистый сервер: ни протоколов, ни пользователей VLESS, а фоновая синхронизация уже работает.
  rtRemove($linked->directory());
- $b->cron=new RoundTripBot($root,$i);
+ $b->cron=new RoundTripBot($root,$i);$syncStatus="$root/config/protocols/xray-sync.status.json";if(is_file($syncStatus))unlink($syncStatus);
  rtCheck($b->importFile($b->update)===true,'Полное восстановление возвращает успех');
  rtCheck($b->cronRuns>0 && $linked->read()['users']===$linkedUsers,'Синхронизация во время восстановления не пересоздаёт связанных с VLESS пользователей');
  rtCheck(($linked->snapshot()['usage']['users'][$linkedId]??null)===['upload'=>4096,'download'=>8192,'reset'=>$linkedUsers[$linkedId]['reset']],'Расход связанных пользователей сохранён');
+ rtCheck(is_file($syncStatus),'После восстановления отложенная синхронизация выполнена');
  $restoredXray=file_get_contents("$root/config/xray.json");
  file_put_contents("$root/config/xray.json",'{"inbounds":[{"settings":{"clients":[]}}],"outbounds":[],"routing":{"rules":[]}}');
  $b->cron->syncXrayProtocolUsers();
