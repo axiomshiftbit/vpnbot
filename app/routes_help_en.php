@@ -552,6 +552,7 @@ If block has <code>domain:example.com</code>, adding <code>full:login.example.co
 <b>When changes take effect</b>
 • block/WARP are rebuilt on the Xray server when the list changes; applying may briefly interrupt connections.
 • Client lists need an up-to-date profile: refresh the subscription, select/apply the updated profile and reconnect if needed.
+• Without a subscription refresh, Mihomo and sing-box download the changed list themselves when the interval set by the "list updates" button in the routes menu has passed.
 • A single <code>vless://</code> link carries the connection parameters but not these routing lists.
 
 Mihomo must be in rule mode. Global/Direct modes change how client rules normally apply. A custom template may also change priorities, the default outbound, or not use some list at all.

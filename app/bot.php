@@ -9911,6 +9911,8 @@ NFT;
         if ($scope) $incoming['operator_restored_scope'] = $scope;
         $incoming['adg_panel_epoch'] = bin2hex(random_bytes(16));
         if (!empty($current['adg_panel_closed'])) $incoming['adg_panel_closed'] = true;
+        // У клиентов копии прежних списков: см. routeListInterval().
+        $incoming['ruleset_changed'] = time();
         foreach ([self::OC_USERS, 'ocserv', 'amnezia', 'wg1_amnezia'] as $key) {
             if (array_key_exists($key, $current)) $incoming[$key] = $current[$key];
             else unset($incoming[$key]);
@@ -16433,6 +16435,8 @@ DNS-over-HTTPS with IP:
                     return false;
                 }
                 $conf = $before; $conf[$type] = $list;
+                // Списки, которые клиент скачивает с бота: см. routeListInterval().
+                if ($this->isRouteEntryList($type) || in_array($type, ['processlist', 'packagelist'], true)) $conf['ruleset_changed'] = time();
                 if (!$this->setPacConf($conf)) {
                     $this->send($this->input['from'], $this->t('Не удалось сохранить правила.', 'Could not save the rules.'));
                     return false;
@@ -19873,8 +19877,9 @@ DNS-over-HTTPS with IP:
             return;
         }
         $this->pacConfUpdate(function (&$pac) use ($body) {
+            $before = $pac['includelist'] ?? [];
             $seen = [];
-            foreach (array_keys($pac['includelist'] ?? []) as $entry) {
+            foreach (array_keys($before) as $entry) {
                 $seen[$this->routeEntryCanonKey((string) $entry)] = true;
             }
             foreach (preg_split('~\r\n|\r|\n~', $body) as $line) {
@@ -19894,6 +19899,7 @@ DNS-over-HTTPS with IP:
             }
             ['list' => $pac['includelist']] = $this->dedupeRouteList($pac['includelist'] ?? []);
             ksort($pac['includelist']);
+            if ($pac['includelist'] !== $before) $pac['ruleset_changed'] = time();
         });
         $this->pacUpdate();
     }
@@ -33268,8 +33274,8 @@ DNS-over-HTTPS with IP:
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> routes';
         $text[] = '';
-        $text[] = $this->t('<b>обновление списков</b> — как часто mihomo и sing-box скачивают эти списки с бота. По умолчанию — 60 секунд или значение из вашего шаблона. Большой интервал экономит трафик и батарею, но правки в списках доходят до устройств позже. У rulesset интервал свой, он указан в самой записи. Настройка действует после обновления подписки.',
-            '<b>list updates</b>: how often mihomo and sing-box download these lists from the bot. The default is 60 seconds or the value from your template. A longer interval saves traffic and battery, but list changes reach devices later. A rulesset entry has its own interval. The setting applies after the subscription is updated.');
+        $text[] = $this->t('<b>обновление списков</b> — как часто mihomo и sing-box скачивают эти списки с бота. По умолчанию — 60 секунд или значение из вашего шаблона. Большой интервал экономит трафик и батарею. Правка списка доходит до устройства за это время, а после обновления подписки — сразу. У rulesset интервал свой, он указан в самой записи. Настройка действует после обновления подписки.',
+            '<b>list updates</b>: how often mihomo and sing-box download these lists from the bot. The default is 60 seconds or the value from your template. A longer interval saves traffic and battery. A list change reaches a device within this time, or right away after the subscription is updated. A rulesset entry has its own interval. The setting applies after the subscription is updated.');
 
         $c = $this->getPacConf();
         $data = [
@@ -33421,8 +33427,28 @@ DNS-over-HTTPS with IP:
         return $count ? " · $count" : '';
     }
 
-    // Интервал, с которым клиенты скачивают с бота списки routes. Без настройки
-    // действует interval из шаблона, а если его нет — 60 секунд.
+    // Общая настройка интервала списков в секундах, 0 — не задана. Границы нужны и
+    // здесь: в копии исходного проекта бывает 1 секунда.
+    private static function rulesetIntervalSetting(array $pac): int
+    {
+        $seconds = (int) ($pac['ruleset_interval'] ?? 0);
+        return $seconds > 0 ? max(30, min(2592000, $seconds)) : 0;
+    }
+
+    // Интервал списка в профиле: общая настройка, иначе interval шаблона, иначе 60 с.
+    // Mihomo и sing-box при загрузке профиля берут сохранённую копию списка и
+    // скачивают его заново, только если копия старше интервала. Поэтому интервал не
+    // больше времени, прошедшего с правки: обновление подписки сразу приносит
+    // изменения. Новый адрес списка вместо этого не годится: sing-box не запустится,
+    // если бот в этот момент недоступен.
+    private function routeListInterval(array $pac, string $template): int
+    {
+        $interval = self::rulesetIntervalSetting($pac) ?: (self::ruleSetInterval($template) ?? 60);
+        $age = time() - (int) ($pac['ruleset_changed'] ?? 0);
+        foreach ([$interval, 86400, 3600, 600] as $step) if ($age >= $step) return min($interval, $step);
+        return min($interval, 60);
+    }
+
     public function rulesetIntervalAsk(): void
     {
         $r = $this->send(
@@ -33457,7 +33483,7 @@ DNS-over-HTTPS with IP:
 
     private function rulesetIntervalLabel(array $pac): string
     {
-        $seconds = (int) ($pac['ruleset_interval'] ?? 0);
+        $seconds = self::rulesetIntervalSetting($pac);
         foreach (['d' => 86400, 'h' => 3600, 'm' => 60] as $unit => $size) {
             if ($seconds && $seconds % $size === 0) return intdiv($seconds, $size) . $unit;
         }
@@ -38102,7 +38128,7 @@ DNS-over-HTTPS with IP:
     {
         $scheme = 'https';
         $hash   = $this->getHashBot();
-        $interval = (int) ($this->getPacConf()['ruleset_interval'] ?? 0);
+        $pac    = $this->getPacConf();
         $tmp = [];
         foreach ($c['rules'] as $v) {
             if (is_string($v)) {
@@ -38166,7 +38192,7 @@ DNS-over-HTTPS with IP:
                             's' => $uid,
                             'r' => $v['name'],
                         ] + (!empty($_GET['relay']) ? ['relay' => $_GET['relay']] : []))),
-                        'interval' => $interval ?: (self::ruleSetInterval((string) ($v['interval'] ?? '')) ?? 60),
+                        'interval' => $this->routeListInterval($pac, (string) ($v['interval'] ?? '')),
                         // Загрузка правил не должна зависеть от правил,
                         // которые ещё не загружены, и выбранного VPN-узла.
                         'proxy'    => 'DIRECT',
@@ -38536,7 +38562,7 @@ DNS-over-HTTPS with IP:
         $hash   = $this->getHashBot();
         $ruleset = [];
 
-        $interval = (int) ($this->getPacConf()['ruleset_interval'] ?? 0);
+        $pac = $this->getPacConf();
 
         foreach ($route['rules'] ?? [] as $k => $v) {
             if (!empty($v['createruleset'])) {
@@ -38552,7 +38578,7 @@ DNS-over-HTTPS with IP:
                             's' => $uid,
                             'r' => $r['name'],
                         ] + (!empty($_GET['relay']) ? ['relay' => $_GET['relay']] : []))),
-                        "update_interval" => ($interval ?: (self::ruleSetInterval((string) ($r['interval'] ?? '')) ?? 60)) . 's',
+                        "update_interval" => $this->routeListInterval($pac, (string) ($r['interval'] ?? '')) . 's',
                         "type"            => "remote",
                         "format"          => "binary",
                         // см. addRuleSet(): download_detour снят в пользу

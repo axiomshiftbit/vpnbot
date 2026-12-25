@@ -360,11 +360,12 @@ http_response_code(200);
 $_GET = $previousQuery;
 
 // Интервал списков, которые клиенты скачивают с бота: общая настройка → шаблон → 60 с.
-$own = new RoutesBehaviorBot();
+$own = new class extends RoutesBehaviorBot { public array $listUrls = []; };
 $intervals = static function (?string $template) use ($own): array {
     $extra = $template === null ? [] : ['interval' => $template];
     $sing  = $own->createRuleSet(['rules' => [['outbound' => 'proxy', 'createruleset' => [['name' => 'pac', 'rules' => []] + $extra]]]], 'fixture', 'vpn.example.test');
     $clash = $own->clashRules(['rules' => [['type' => 'RULE-SET', 'list' => ['a.test'], 'action' => 'PROXY', 'behavior' => 'classical', 'name' => 'pac'] + $extra]], 'fixture', 'vpn.example.test');
+    $own->listUrls[] = $sing['rule_set'][0]['url'] . ' ' . $clash['rule-providers']['pac']['url'];
     return [$sing['rule_set'][0]['update_interval'], $clash['rule-providers']['pac']['interval']];
 };
 $check($intervals(null) === ['60s', 60], 'Интервал списков: без настройки и без значения в шаблоне — 60 с');
@@ -385,6 +386,60 @@ $check(!isset($own->conf['ruleset_interval']) && $intervals('1d') === ['86400s',
 foreach (['sing', 'clash'] as $template) {
     $check(!str_contains(file_get_contents(__DIR__ . "/../config/$template.json"), '"interval"'), "$template: в шаблоне бота нет своего интервала списков");
 }
+// Значение из копии исходного проекта или правки файла не обходит границы ввода.
+foreach ([[1, 30, '30s'], [5, 30, '30s'], [99999999999, 2592000, '30d'], ['43200', 43200, '12h'], [-5, 60, 'по умолчанию'], [0, 60, 'по умолчанию'], [[], 60, 'по умолчанию'], ['x', 60, 'по умолчанию']] as [$value, $seconds, $label]) {
+    $own->conf['ruleset_interval'] = $value;
+    $own->routes();
+    $check($intervals(null) === [$seconds . 's', $seconds] && str_ends_with($button(), ": $label"), 'Интервал списков: значение ' . json_encode($value) . ' из файла даёт ' . $seconds . ' с');
+}
+// Ядро скачивает список заново, только если его копия старше интервала: после правки
+// интервал в профиле не больше времени, прошедшего с неё.
+foreach ([
+    [43200, null, [0 => 60, 59 => 60, 590 => 60, 605 => 600, 3605 => 3600, 43100 => 3600, 43205 => 43200, 900000 => 43200]],
+    [2592000, null, [30 => 60, 4000 => 3600, 90000 => 86400, 2592005 => 2592000]],
+    [1800, null, [30 => 60, 700 => 600, 1805 => 1800]], [90, null, [30 => 60, 95 => 90]], [30, null, [0 => 30, 100 => 30]],
+    [null, null, [0 => 60, 700 => 60, 900000 => 60]], [null, '1d', [0 => 60, 4000 => 3600, 86405 => 86400]], [null, '45s', [0 => 45, 700 => 45]],
+] as [$setting, $template, $ages]) {
+    $own->conf['ruleset_interval'] = $setting;
+    foreach ($ages as $age => $seconds) {
+        $own->conf['ruleset_changed'] = time() - $age;
+        $got = $intervals($template);
+        $check($got === [$seconds . 's', $seconds], 'Интервал списков: ' . ($setting ?? $template ?? 'по умолчанию') . ", с правки $age с → $seconds с, а не " . json_encode($got));
+    }
+}
+$own->conf['ruleset_changed'] = time() + 900;
+$own->conf['ruleset_interval'] = 43200;
+$check($intervals(null) === ['60s', 60], 'Интервал списков: время правки впереди часов не ломает профиль');
+// Время правки ставят только списки, которые скачивает клиент, и только при изменении.
+foreach (['blocklist', 'warplist', 'includelist', 'subnetlist', 'processlist', 'packagelist'] as $type) {
+    unset($own->conf['ruleset_changed']);
+    $entry = ['subnetlist' => '203.0.113.0/24', 'processlist' => 'app.exe', 'packagelist' => 'org.example.app'][$type] ?? 'domain:example.org';
+    $own->changeRouteList($type, static function (&$list) use ($entry) { $list[$entry] = true; });
+    $check(abs(time() - ($own->conf['ruleset_changed'] ?? 0)) < 5, "Интервал списков: правка $type запоминается");
+    $own->conf['ruleset_changed'] = 1000;
+    $own->changeRouteList($type, static function (&$list) {});
+    $check($own->conf['ruleset_changed'] === 1000, "Интервал списков: $type без изменений не считается правкой");
+}
+foreach (['deny', 'white', 'tunprocess', 'rulessetlist'] as $type) {
+    $own->conf['ruleset_changed'] = 1000;
+    $own->changeRouteList($type, static function (&$list) use ($type) { $list = $type === 'rulessetlist' ? ['block:1d:https://lists.example.test/a.srs' => true] : ['198.51.100.7']; });
+    $check($own->conf['ruleset_changed'] === 1000, "Интервал списков: $type клиент не скачивает с бота — не правка");
+}
+$tmp = tempnam(sys_get_temp_dir(), 'filter-');
+file_put_contents($tmp, "example.net\n");
+$own->conf['ruleset_changed'] = 1000;
+$own->addExternalFilter($tmp);
+$first = $own->conf['ruleset_changed'];
+$own->conf['ruleset_changed'] = 1000;
+$own->addExternalFilter($tmp);
+unlink($tmp);
+$check(isset($own->conf['includelist']['example.net']) && abs(time() - $first) < 5 && $own->conf['ruleset_changed'] === 1000, 'Интервал списков: внешний список считается правкой, только если добавил домены');
+$own->coreAccepts = false;
+$own->changeRouteList('blocklist', static function (&$list) { $list['domain:rejected.test'] = true; });
+$own->coreAccepts = true;
+$check(!isset($own->conf['blocklist']['domain:rejected.test']) && $own->conf['ruleset_changed'] === 1000, 'Интервал списков: отвергнутая ядром правка не запоминается');
+$check(count(array_unique($own->listUrls)) === 1, 'Интервал списков: адрес списка постоянный — sing-box с новым адресом не запустится без связи с ботом');
+$check(abs(time() - ($own->preserveBackupSettings(['blocklist' => []], $own->conf)['ruleset_changed'] ?? 0)) < 5, 'Интервал списков: восстановление из копии считается правкой');
 $check(json_decode(file_get_contents(__DIR__ . '/../config/clash.json'), true)['tun']['dns-hijack'] === ['any:53', 'tcp://any:53'], 'Mihomo: перехватывается DNS по UDP и TCP');
 
 $routeSources->listPacChange('rulessetlist', 'change', $key);
