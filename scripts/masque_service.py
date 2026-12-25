@@ -11,7 +11,6 @@ import socket
 import subprocess
 import sys
 import time
-import uuid
 
 from protocol_service import Supervisor, atomic_json, read_json
 
@@ -77,8 +76,7 @@ class MasqueSupervisor(Supervisor):
                                      + state["settings"]["sni"].encode() + b"".join(material) + self.binary_hash).hexdigest()
         if fingerprint == self.fingerprint and self.alive(): return None, fingerprint
         self.check_ports(config)
-        directory = self.root / ("generation-" + uuid.uuid4().hex)
-        directory.mkdir(mode=0o700)
+        directory = self.new_generation()
         try:
             for filename, data in zip(("certificate.pem", "private.pem"), material):
                 (directory / filename).write_bytes(data)
@@ -157,6 +155,7 @@ class MasqueSupervisor(Supervisor):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
+        Supervisor.generations = Path("/dev/shm")
         MasqueSupervisor(sys.argv[1] if len(sys.argv) > 1 else "/state").run()
     except Exception:
         print("MASQUE supervisor: startup failed; check private state and dependencies", file=sys.stderr)

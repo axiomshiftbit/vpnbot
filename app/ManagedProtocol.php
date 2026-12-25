@@ -349,7 +349,7 @@ final class ManagedProtocol
                 $id = $found[$source] ?? null;
                 if ($id === null) {
                     do { $id = 'a' . bin2hex(random_bytes(8)); $id = substr($id, 0, 16); } while (isset($state['users'][$id]));
-                    $state['users'][$id] = ['token' => bin2hex(random_bytes(32)), 'reset' => bin2hex(random_bytes(8)), 'xray_source' => $source];
+                    $state['users'][$id] = ['token' => bin2hex(random_bytes(32)), 'reset' => bin2hex(random_bytes(8)), 'reset_at' => time(), 'xray_source' => $source];
                 }
                 if (($state['users'][$id]['xray_credential'] ?? '') !== $fields['xray_credential']) {
                     $state['users'][$id]['password'] = self::secret();
@@ -397,13 +397,34 @@ final class ManagedProtocol
         });
     }
 
+    private static function lostUsage(): string
+    {
+        return Lang::t('Счётчики расхода утрачены, служба без них не запускается. Восстановите резервную копию или начните учёт заново: VLESS → «сбросить статистику» обнулит расход всех пользователей.',
+            'The usage counters are lost and the service does not start without them. Restore a backup or start the accounting again: VLESS → “reset stats” clears the usage of all users.');
+    }
+
+    /**
+     * Общий сброс расхода — явное решение начать учёт с нуля. Служба без файла
+     * счётчиков не запускается, поэтому нули передаются ей как восстановленные.
+     */
+    public function restartLostUsage(): void
+    {
+        try { $this->usage(); return; }
+        catch (RuntimeException $error) {}
+        $this->change(static function (&$state) {
+            $state['restore_usage'] = ['id' => bin2hex(random_bytes(16)), 'users' => (object) array_map(
+                static fn($user) => ['reset' => $user['reset'], 'upload' => 0, 'download' => 0], $state['users'])];
+        });
+        @unlink($this->directory() . '/runtime/usage.json');
+    }
+
     public static function checkPendingRestore(string $root, array $pending): void
     {
         $path = $root . '/restore-applied.json';
         if (!file_exists($path) && !is_link($path)) return;
         $id = is_file($path) && !is_link($path) ? (self::readJson($path)['id'] ?? null) : null;
         if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id) || $id === $pending['id']) {
-            throw new RuntimeException(Lang::t('Восстановленные счётчики утрачены', 'Restored counters are missing'));
+            throw new RuntimeException(self::lostUsage());
         }
     }
 
@@ -416,6 +437,20 @@ final class ManagedProtocol
         return $this->archived && ($host['ok'] ?? null) === true && is_array($host['settings'] ?? null)
             && !array_key_exists($this->protocol, $host['settings'])
             && !array_diff_key(ProtocolModules::DEFAULTS, $host['settings']);
+    }
+
+    /**
+     * Показания связанного с VLESS пользователя; null — расход неизвестен.
+     * Новый счётчик (создание, сброс расхода) служба подтверждает через несколько
+     * секунд, и расход по нему ещё не начат: это ноль, а не потеря учёта. Без
+     * подтверждения за минуту расход считается неизвестным. У снятой с выпуска
+     * службы подтвердить новый счётчик некому.
+     */
+    public function usageRow(array $rows, string|int $id, array $user): ?array
+    {
+        $row = $rows[$id] ?? [];
+        if (($row['reset'] ?? '') === $user['reset']) return $row;
+        return !$this->archived && abs(time() - (int) ($user['reset_at'] ?? 0)) < 60 ? ['upload' => 0, 'download' => 0] : null;
     }
 
     public function usage(): array
@@ -440,6 +475,10 @@ final class ManagedProtocol
                 }
                 $usage = ['users' => $pending['users']];
             }
+        } elseif (!$this->archived && isset($state['restore_usage']) && ($usage['restored'] ?? null) !== $state['restore_usage']['id']) {
+            // Служба ещё не приняла счётчики копии: действуют они, а не прежние.
+            self::checkPendingRestore(dirname($file), $state['restore_usage']);
+            return ['users' => $state['restore_usage']['users']];
         }
         if ($usage !== null) {
             // Only a confirmed stop can turn a matching reset into a current zero.
@@ -457,8 +496,7 @@ final class ManagedProtocol
         }
         if (!empty($state['restore_usage'])) self::checkPendingRestore(dirname($file), $state['restore_usage']);
         if ($this->protocol !== 'snolc' && $state['users'] && empty($state['restore_usage'])) {
-            throw new RuntimeException(Lang::t('Отсутствуют счётчики протокола; восстановите их из резервной копии',
-                'Protocol counters are missing; restore them from a backup'));
+            throw new RuntimeException(self::lostUsage());
         }
         return [];
     }

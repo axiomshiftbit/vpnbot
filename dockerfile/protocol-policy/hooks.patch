@@ -16,6 +16,14 @@
  		TLSConfig: tlsConfig,
  		QUICOptions: qtls.QUICOptions{
  			IdleTimeout:             options.IdleTimeout.Build(),
+@@ -177,6 +177,7 @@
+ 		return err
+ 	}
+ 	scope.Add(h.listener.Close)
++	scope.Add(vpnBotNotifyClients)
+ 	err = h.server.Start(packetConn)
+ 	if err != nil {
+ 		return err
 --- a/option/anytls.go
 +++ b/option/anytls.go
 @@ -8,2 +8,4 @@

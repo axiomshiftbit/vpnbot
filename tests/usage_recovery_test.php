@@ -136,6 +136,51 @@ try {
     $b->extend($group, $source);
     usageCheck(empty($b->client()['off']) && $b->client()['time'] > time(), 'renewal restores an automatically expired client');
 
+    // Дата, введённая в карточке, продлевает доступ так же, как групповое продление.
+    $renew = static function (UsageRecoveryBot $b, string $date): void {
+        $b->previewXrayEdit($date, 0, 'expires');
+        $b->accessEditFinish($_SESSION['access_review'][7]['token'], true);
+    };
+    $expired = static function () use ($root): UsageRecoveryBot {
+        $b = new UsageRecoveryBot($root);
+        $b->conf['inbounds'][0]['settings']['clients'][0]['time'] = time() - 60;
+        $b->shutdownClientXr();
+        usageCheck($b->client()['off'] === 'sample' && !empty($b->client()['expired_off']), 'expired client is disabled');
+        return $b;
+    };
+    $next = strtotime('+30 days');
+    foreach (['@' . $next => $next, '0' => null] as $date => $time) {
+        $b = $expired();
+        $renew($b, (string) $date);
+        usageCheck($b->client()['id'] === 'sample' && !isset($b->client()['off'], $b->client()['expired_off']) && ($b->client()['time'] ?? null) === $time
+            && $b->live['inbounds'][0]['settings']['clients'][0]['id'] === 'sample' && $b->dnsUpdates === 2, 'a new date restores the expired client at once');
+    }
+    $renew($b, '@' . $next);
+    foreach (['pause', 'resume'] as $step) {
+        $b->switchXr(0, 1);
+        usageCheck(!empty($b->client()['off']) === ($step === 'pause') && $b->client()['time'] === $next, "manual $step keeps the date");
+    }
+    $b->switchXr(0, 1); $renew($b, '@' . ($next + 60));
+    usageCheck(!empty($b->client()['off']) && $b->client()['time'] === $next + 60, 'a new date does not clear a manual pause');
+    $b = $expired();
+    (new ReflectionMethod(Bot::class, 'operatorXrayEdit'))->invoke($b, ['index' => 0, 'id' => ManagedProtocol::xraySource($b->client())], 'extend', $next);
+    usageCheck($b->client()['id'] === 'sample' && $b->client()['time'] === $next, 'an operator extension restores the expired client');
+    // Квота, увеличенная оператором, открывает доступ, закрытый квотой, и не снимает ручную паузу.
+    foreach ([[900, true, true], [600, true, false], [900, false, false]] as [$quota, $byQuota, $open]) {
+        $b = new UsageRecoveryBot($root);
+        $b->conf['inbounds'][0]['settings']['clients'][0]['traffic'] = 500;
+        $b->stats = ['global' => ['upload' => 0, 'download' => 700], 'users' => [['global' => ['upload' => 0, 'download' => 700]]]];
+        if ($byQuota) $b->checkTrafficLimits(); else $b->switchXr(0, 1);
+        usageCheck(!empty($b->client()['off']) && !empty($b->client()['traffic_off']) === $byQuota, 'client is closed before the operator edit');
+        (new ReflectionMethod(Bot::class, 'operatorXrayEdit'))->invoke($b, ['index' => 0, 'id' => ManagedProtocol::xraySource($b->client())], 'quota', $quota);
+        usageCheck($b->client()['traffic'] === $quota && ($b->client()['id'] === 'sample') === $open && empty($b->client()['off']) === $open, 'operator quota ' . $quota . ($open ? ' opens' : ' keeps') . ' the client');
+    }
+    $b = $expired();
+    $b->unknown = true; $renew($b, '@' . $next); $b->unknown = false;
+    usageCheck(!empty($b->client()['off']) && !empty($b->client()['traffic_off']) && !isset($b->client()['expired_off']), 'a renewed client without quota stays closed by the quota only');
+    $b->conf = $b->reenableTrafficClients($b->conf);
+    usageCheck($b->client()['id'] === 'sample' && $b->client()['time'] === $next, 'the next usage reset opens a renewed client');
+
     $b = new UsageRecoveryBot($root);
     $store = $b->hysteriaUsersStore();
     $id = $store->add('u');
@@ -152,6 +197,12 @@ try {
     $b->checkAccessPolicies($now);
     usageCheck($b->sent === 1 && $store->read()['users'][$id]['quota_schedule']['next'] > $now,
         'broken alert history and missing usage do not block expiry notice or scheduled reset');
+    unlink("$root/access-alerts.json"); mkdir("$root/access-alerts.json");
+    $b->checkAccessPolicies($now); $b->checkAccessPolicies($now);
+    usageCheck($b->sent === 1, 'no repeated notices while the delivery mark cannot be saved');
+    rmdir("$root/access-alerts.json");
+    $b->checkAccessPolicies($now); $b->checkAccessPolicies($now);
+    usageCheck($b->sent === 2, 'the notice is delivered once when the mark can be saved again');
 
     foreach ([true, false] as $offline) {
         $b = new class($root) extends UsageRecoveryBot {
@@ -179,7 +230,14 @@ try {
         $b->syncXrayProtocolUsers();
         usageCheck(array_sum($b->xrayProtocolUsage($b->client())) === 30, 'known usage before reset');
         $b->resetXrStats(1);
+        // Службы подтверждают новый счётчик через несколько секунд: сброс расхода
+        // не отключает пользователей с квотой ни в VLESS, ни в остальных протоколах.
+        $b->checkTrafficLimits();
+        $b->syncXrayProtocolUsers();
+        usageCheck(empty($b->client()['off']) && array_values($stores['mieru']->read()['users'])[0]['enabled']
+            && array_sum($b->xrayProtocolUsage($b->client())) === 0, 'reset does not cut quota users before the services confirm it');
         $ack('mieru', 0);
+        $stores['tuic']->change(static function (&$state) { foreach ($state['users'] as &$user) $user['reset_at'] -= 60; });
         $b->checkTrafficLimits();
         usageCheck(!empty($b->client()['traffic_usage_unavailable']), 'unconfirmed counter epoch does not grant access');
         if ($offline) ManagedProtocol::writeJson("$root/protocol-services.status.json", ['settings' => ['tuic' => false], 'checked_at' => time()]);

@@ -141,6 +141,20 @@ trait BotXrayStats
         catch (Throwable $error) { return true; }
     }
 
+    /** Вернуть доступ, отключённый по сроку или квоте, если причины больше нет; ручная пауза остаётся. true — нужен живой перезапуск. */
+    private function resumeXrayClient(array &$x, int|string $i): bool
+    {
+        $client = $x['inbounds'][0]['settings']['clients'][$i];
+        if (empty($client['off']) || (empty($client['expired_off']) && empty($client['traffic_off']))
+            || (!empty($client['time']) && $client['time'] <= time())) return false;
+        // Срок в порядке: дальше доступ держит только квота, её сброс или увеличение включат пользователя.
+        unset($x['inbounds'][0]['settings']['clients'][$i]['expired_off']);
+        $x['inbounds'][0]['settings']['clients'][$i]['traffic_off'] = 1;
+        if ($this->xrayQuotaUnavailableOrExhausted($client, $i)) return false;
+        $x = $this->reenableTrafficClients($x, $i);
+        return true;
+    }
+
     private function restoreBackupXraySnapshot(array $config, ?array $stats, ?callable $afterApply = null): bool
     {
         return $this->withLock('xray', fn() => $this->withXrayApplyLock(function () use ($config, $stats, $afterApply) {

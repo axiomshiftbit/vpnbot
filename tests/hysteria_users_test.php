@@ -47,6 +47,20 @@ try {
     unlink("$root/runtime/usage.json");
     try { $store->snapshot(); throw new LogicException('Утрата счётчиков вернула старый расход'); }
     catch (RuntimeException) {}
+    $check($store->usageLost(), 'Утрата счётчиков распознана');
+    $store->restartLostUsage();
+    $row = ['reset' => $user['reset'], 'upload' => 0, 'download' => 0];
+    $check(!$store->usageLost() && $store->snapshot()['usage']['users'] === [$id => $row], 'Владелец начинает учёт заново');
+    $pending = $store->read()['restore_usage'];
+    file_put_contents("$root/runtime/usage.json", '');
+    $check($store->usageLost(), 'Повреждённый файл счётчиков распознан');
+    $store->restartLostUsage();
+    $check(!is_file("$root/runtime/usage.json") && $store->read()['restore_usage']['id'] !== $pending['id'], 'Повреждённый файл заменён');
+    ManagedProtocol::writeJson("$root/runtime/usage.json", ['users' => [$id => $row], 'restored' => $store->read()['restore_usage']['id']]);
+    $before = $store->read();
+    $store->restartLostUsage();
+    $check($store->read() === $before, 'Целые счётчики не заменяются');
+    unlink("$root/runtime/usage.json");
     $store->restore($snapshot);
     $check($store->snapshot()['usage']['users'][$id]['download'] === 456, 'Разрешено новое явное восстановление');
     $store->edit($id, 'reset');

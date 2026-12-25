@@ -125,6 +125,8 @@ final class HysteriaUsers
     public function usage(): array
     {
         $path = $this->root . '/runtime/usage.json';
+        if ($this->usageLost()) throw new RuntimeException(Lang::t('Счётчики расхода утрачены, Hysteria без них не запускается. Восстановите резервную копию или начните учёт заново: Hysteria → Персональные доступы.',
+            'The usage counters are lost and Hysteria does not start without them. Restore a backup or start the accounting again: Hysteria → Personal access.'));
         if (!is_file($path)) {
             if ($this->read()['users']) throw new RuntimeException(Lang::t('Статистика Hysteria пока недоступна', 'Hysteria statistics are not available yet'));
             return ['users' => []];
@@ -132,6 +134,30 @@ final class HysteriaUsers
         $usage = ManagedProtocol::readJson($path);
         self::validateUsage($usage);
         return $usage;
+    }
+
+    /** Как в hysteria_service.py: без файла счётчиков и новой копии служба не запускается. */
+    public function usageLost(): bool
+    {
+        $path = $this->root . '/runtime/usage.json';
+        $state = $this->read();
+        try {
+            if (is_file($path)) self::validateUsage(ManagedProtocol::readJson($path));
+            elseif ($state['users'] && !isset($state['restore_usage'])) return true;
+            elseif ($state['users']) ManagedProtocol::checkPendingRestore(dirname($path), $state['restore_usage']);
+        } catch (RuntimeException | InvalidArgumentException $error) { return true; }
+        return false;
+    }
+
+    /** Явное решение владельца: расход всех пользователей считается с нуля. */
+    public function restartLostUsage(): void
+    {
+        if (!$this->usageLost()) return;
+        $this->change(static function (&$state) {
+            $state['restore_usage'] = ['id' => bin2hex(random_bytes(16)), 'users' => array_map(
+                static fn($user) => ['reset' => $user['reset'], 'upload' => 0, 'download' => 0], $state['users'])];
+        });
+        @unlink($this->root . '/runtime/usage.json');
     }
 
     public function status(): array
@@ -145,7 +171,7 @@ final class HysteriaUsers
         return $this->locked(function () {
             $state = $this->read();
             $pending = $state['restore_usage'] ?? null;
-            $usage = $pending && !is_file($this->root . '/runtime/usage.json') ? [] : $this->usage();
+            $usage = $pending && !$this->usageLost() && !is_file($this->root . '/runtime/usage.json') ? [] : $this->usage();
             if ($pending && ($usage['restored'] ?? '') !== $pending['id']) {
                 ManagedProtocol::checkPendingRestore($this->root . '/runtime', $pending);
                 $usage = ['users' => $pending['users']];

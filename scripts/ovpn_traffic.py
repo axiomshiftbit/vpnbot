@@ -126,12 +126,19 @@ def event(path, lock, env, now=None):
                 row['tx'] = int(row.get('tx', 0))+max(0, max(tx, int(live[1]))-int(live[3]))
             session.update(closed=True, closed_at=now)
         data.update(hook_version=1, saved=now)
-        save(path, data)
+        try:
+            save(path, data)
+        except OSError:
+            # A full disk is no reason to lock out a user without a traffic limit:
+            # only the statistics of this session are lost. A limit stays closed.
+            if kind != 'client-connect' or int(row.get('limit', 0)) > 0: raise
 
 
 def prepare():
     with locked(LOCK):
         data = load(TRAFFIC)
+        # Nothing to add: the server must be able to restart on a full disk.
+        if data.get('hook_version') == 1 and 'sessions' in data: return
         data.update(hook_version=1)
         data.setdefault('sessions', {})
         save(TRAFFIC, data)

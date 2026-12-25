@@ -127,9 +127,19 @@ class Supervisor:
         self.auth_path = "/" + secrets.token_hex(24)
         self.auth_server = None
         self.auth_port, self.stats_port = 18081, 18080
+        # The core's own files; the service sets /dev/shm, so that starting it
+        # does not need free disk space.
+        self.scratch = self.root
 
     def alive(self):
         return self.process is not None and self.process.poll() is None
+
+    def admit(self, uid, password):
+        # The core sees one id per credential, so /kick after a password change
+        # closes the old connections and leaves the new ones alone.
+        session = uid + "." + hashlib.sha256(password.encode()).hexdigest()[:8]
+        self.authorized[session] = (uid, password)
+        return {"ok": True, "id": session}
 
     def eligible(self, uid, state=None):
         user = (state or self.state)["users"].get(uid)
@@ -154,12 +164,10 @@ class Supervisor:
             uid, _, password = credential.partition(":")
             user = state["users"].get(uid)
             if user and self.eligible(uid, state) and hmac.compare_digest(password.encode(), user["password"].encode()):
-                self.authorized.setdefault(uid, set()).add(user["password"])
-                return {"ok": True, "id": uid}
+                return self.admit(uid, user["password"])
             legacy = str((self.config or {}).get("auth", {}).get("password") or "")
             if legacy and hmac.compare_digest(credential.encode(), legacy.encode()):
-                self.authorized.setdefault("legacy", set()).add(legacy)
-                return {"ok": True, "id": "legacy"}
+                return self.admit("legacy", legacy)
             return {"ok": False}
 
     def serve_auth(self):
@@ -192,16 +200,32 @@ class Supervisor:
         self.auth_server = HTTPServer(("127.0.0.1", self.auth_port), Handler)
         threading.Thread(target=self.auth_server.serve_forever, daemon=True).start()
 
-    def counters(self):
-        request = Request(f"http://127.0.0.1:{self.stats_port}/traffic", headers={"Authorization": self.api_secret})
+    def api(self, path, body=None):
+        request = Request(f"http://127.0.0.1:{self.stats_port}{path}", headers={"Authorization": self.api_secret},
+                          data=None if body is None else json.dumps(body).encode())
         with build_opener(ProxyHandler({})).open(request, timeout=2) as response:
-            value = json.loads(response.read(2 * 1024 * 1024))
+            return response.read(2 * 1024 * 1024)
+
+    def counters(self):
+        value = json.loads(self.api("/traffic"))
         if not isinstance(value, dict):
             raise ValueError("invalid_counters")
-        for row in value.values():
+        totals = {}
+        for session, row in value.items():
             if not isinstance(row, dict) or any(type(row.get(key)) is not int or row[key] < 0 for key in ("tx", "rx")):
                 raise ValueError("invalid_counters")
-        return value
+            total = totals.setdefault(session.partition(".")[0], {"tx": 0, "rx": 0})
+            for key in total:
+                total[key] += row[key]
+        return totals
+
+    def kick(self, revoked):
+        # A restart stopped every client for its 30-second QUIC idle timeout. The core
+        # forgets an id after closing one connection: repeat each tick while any is online.
+        online = json.loads(self.api("/online"))
+        live = [session for session in revoked if online.get(session)]
+        if live:
+            self.api("/kick", live)
 
     def collect(self):
         counters = self.counters()
@@ -217,9 +241,23 @@ class Supervisor:
                 row[target] += value - before if value >= before else value
             row["last"] = counters.get(uid, {"tx": 0, "rx": 0})
         updated["time"] = int(time.time())
-        atomic_json(self.root / "usage.json", updated)
         self.usage = updated
         self.stats_time = time.monotonic()
+        self.save_usage()
+
+    def save_usage(self):
+        # A full disk is no reason to cut everyone off: the totals in memory stay
+        # exact and keep enforcing quotas, and the next tick writes them again.
+        try:
+            atomic_json(self.root / "usage.json", self.usage)
+        except OSError:
+            pass
+
+    def write_status(self, status):
+        try:
+            atomic_json(self.root / "status.json", status)
+        except OSError:
+            pass  # The bot sees an outdated status; the core keeps working.
 
     def stop(self):
         self.ready = False
@@ -261,9 +299,9 @@ class Supervisor:
         candidate = self.native_config(config)
         candidate["listen"] = "127.0.0.1:0"
         candidate["trafficStats"]["listen"] = "127.0.0.1:0"
-        path = self.root / "check.json"
+        path = self.scratch / "check.json"
         atomic_json(path, candidate)
-        log_path = self.root / "check.log"
+        log_path = self.scratch / "check.log"
         with log_path.open("w+b") as log:
             process = subprocess.Popen([str(self.binary), "server", "-c", str(path)], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
             try:
@@ -292,10 +330,10 @@ class Supervisor:
             row["last"] = {}
         # Persist the new generation before starting; counters cannot inherit
         # the previous process's raw baseline after an unclean worker shutdown.
-        atomic_json(self.root / "usage.json", self.usage)
-        atomic_json(self.root / "server.json", self.native_config(config))
+        self.save_usage()
+        atomic_json(self.scratch / "server.json", self.native_config(config))
         self.log = (self.root / "core.log").open("ab", buffering=0)
-        self.process = subprocess.Popen([str(self.binary), "server", "-c", str(self.root / "server.json")],
+        self.process = subprocess.Popen([str(self.binary), "server", "-c", str(self.scratch / "server.json")],
                                         stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
         deadline = time.monotonic() + 5
         while self.alive() and time.monotonic() < deadline:
@@ -355,10 +393,16 @@ class Supervisor:
                 self.error = ""
             if config is None:
                 raise ValueError("invalid_config")
-            revoked = any((uid == "legacy" and password != config["auth"].get("password"))
-                          or (uid != "legacy" and (not self.eligible(uid) or password != state["users"].get(uid, {}).get("password")))
-                          for uid, passwords in self.authorized.items() for password in passwords)
-            if fingerprint != self.fingerprint or revoked or not self.alive():
+            revoked = [session for session, (uid, password) in self.authorized.items()
+                       if (uid == "legacy" and password != config["auth"].get("password"))
+                       or (uid != "legacy" and (not self.eligible(uid) or password != state["users"].get(uid, {}).get("password")))]
+            kicked = True
+            if revoked and fingerprint == self.fingerprint and self.alive():
+                try:
+                    self.kick(revoked)
+                except (OSError, ValueError, AttributeError):
+                    kicked = False
+            if fingerprint != self.fingerprint or not kicked or not self.alive():
                 previous = self.config
                 self.config = config
                 try:
@@ -384,7 +428,7 @@ class Supervisor:
                     stream.seek(0)
                     stream.write(tail)
                     stream.truncate()
-            atomic_json(self.root / "status.json", {"schema": 1, "time": int(time.time()), "running": self.alive(),
+            self.write_status({"schema": 1, "time": int(time.time()), "running": self.alive(),
                         "stats_time": int(time.time() - (time.monotonic() - self.stats_time)) if self.stats_time else 0,
                         "last_success": self.last_success, "last_validation": self.last_validation,
                         "revision": state["revision"], "error": self.error, "users": len(state["users"]),
@@ -401,15 +445,12 @@ class Supervisor:
                     with self.lock:
                         self.stop()
                     # No exception strings: parsers may include credentials.
-                    try:
-                        # Keep the digest fields: without them the bot would take
-                        # this for an old image and accept an unapplied change.
-                        atomic_json(self.root / "status.json", {"schema": 1, "time": int(time.time()), "running": False,
-                                    "last_success": self.last_success, "last_validation": self.last_validation,
-                                    "error": self.error or (str(exc) if isinstance(exc, RuntimeError) else "state_or_io_error"),
-                                    "config_sha256": self.applied_sha, "checked_sha256": ""})
-                    except OSError:
-                        pass
+                    # Keep the digest fields: without them the bot would take
+                    # this for an old image and accept an unapplied change.
+                    self.write_status({"schema": 1, "time": int(time.time()), "running": False,
+                                "last_success": self.last_success, "last_validation": self.last_validation,
+                                "error": self.error or (str(exc) if isinstance(exc, RuntimeError) else "state_or_io_error"),
+                                "config_sha256": self.applied_sha, "checked_sha256": ""})
                 while not self.stopping and time.monotonic() - started < 1:
                     time.sleep(0.05)
         finally:
@@ -426,6 +467,7 @@ def main():
     with (root / "supervisor.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         supervisor = Supervisor(root=root)
+        supervisor.scratch = Path("/dev/shm")
         def stop(*_):
             supervisor.stopping = True
         signal.signal(signal.SIGTERM, stop)

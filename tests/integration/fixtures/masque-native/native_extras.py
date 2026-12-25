@@ -75,7 +75,7 @@ try:
   for _ in range(4):ok.append(tcp())
   check('xmux_reuse_expiry_opens_new_tunnel',created()>first and all(ok[-4:]))
  check('xmux_server_alive',supervisor.poll() is None and status().get('running'));stop(c)
- check('generation_count_bounded',len(list(STATE.glob('generation-*')))<=2)
+ check('generation_count_bounded',1<=len([*STATE.glob('generation-*'),*pathlib.Path('/dev/shm').glob('generation-*')])<=2)
  check('core_log_bounded',(STATE/'core.log').stat().st_size<1100000)
  print('EXTRAS COMPLETED',len(RESULTS),flush=True)
 finally:

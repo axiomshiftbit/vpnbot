@@ -55,8 +55,11 @@ RUN git init -q . \
     && sha256sum Cargo.lock > /tmp/cargo-lock.sha256
 # Внутренний HTTP/1 обработчик метрик паникует, если публичный HTTP/1
 # выключен. Оставляем публичную политику прежней; исправляем только default.
-COPY trusttunnel-metrics.patch /trusttunnel-metrics.patch
-RUN git apply --check /trusttunnel-metrics.patch && git apply /trusttunnel-metrics.patch \
+# Второй патч: endpoint завершался, не закрыв подключения QUIC, и клиенты по
+# HTTP/3 после каждого перезапуска ждали свой тайм-аут, 25–50 секунд.
+COPY trusttunnel-metrics.patch trusttunnel-shutdown.patch /
+RUN git apply --check /trusttunnel-metrics.patch /trusttunnel-shutdown.patch \
+    && git apply /trusttunnel-metrics.patch /trusttunnel-shutdown.patch \
     && cargo test --locked --release -p trusttunnel --lib metrics_without_public_http1 \
     && cargo auditable build --locked --release --bin trusttunnel_endpoint \
     && strip target/release/trusttunnel_endpoint \

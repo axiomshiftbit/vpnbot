@@ -1,0 +1,46 @@
+diff --git a/endpoint/src/main.rs b/endpoint/src/main.rs
+index cfff99c..2c33694 100644
+--- a/endpoint/src/main.rs
++++ b/endpoint/src/main.rs
+@@ -758,7 +758,12 @@ fn main() {
+ 
+     #[allow(clippy::await_holding_lock)]
+     let interrupt_task = async move {
+-        tokio::signal::ctrl_c().await.unwrap();
++        let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
++            .expect("Couldn't start SIGTERM listener");
++        tokio::select! {
++            x = tokio::signal::ctrl_c() => x.unwrap(),
++            _ = terminate.recv() => (),
++        }
+         shutdown.lock().unwrap().submit();
+         shutdown.lock().unwrap().completion().await
+     };
+@@ -766,7 +771,13 @@ fn main() {
+     let exit_code = rt.block_on(async move {
+         tokio::select! {
+             listen_result = listen_task => match listen_result {
+-                Ok(()) => 0,
++                Ok(()) => {
++                    // The listeners stop first. Without this pause the process exits before
++                    // QUIC clients are told about it, and they keep sending into the dead
++                    // connection until their idle timeout.
++                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
++                    0
++                }
+                 Err(e) => {
+                     error!("Error while listening IO events: {}", e);
+                     1
+diff --git a/lib/src/tunnel.rs b/lib/src/tunnel.rs
+index a6c2aaa..c8659b7 100644
+--- a/lib/src/tunnel.rs
++++ b/lib/src/tunnel.rs
+@@ -96,6 +96,8 @@ impl Tunnel {
+             (shutdown.notification_handler(), shutdown.completion_guard())
+         };
+         tokio::select! {
++            // The QUIC listener is dropped on shutdown too: say goodbye first.
++            biased;
+             x = shutdown_notification.wait() => {
+                 match x {
+                     Ok(_) => self.downstream.graceful_shutdown().await,

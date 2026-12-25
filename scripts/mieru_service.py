@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import time
-import uuid
 
 from protocol_service import Supervisor, atomic_json, read_json
 
@@ -53,8 +52,7 @@ class MieruSupervisor(Supervisor):
         except subprocess.CalledProcessError as exc:
             raise RuntimeError("configuration_rejected") from exc
         self.last_validation = int(time.time())
-        directory = self.root / ("generation-" + uuid.uuid4().hex)
-        directory.mkdir(mode=0o700)
+        directory = self.new_generation()
         atomic_json(directory / "config.json", config)
         return directory, fingerprint
 
@@ -106,6 +104,7 @@ class MieruSupervisor(Supervisor):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
+        Supervisor.generations = Path("/dev/shm")
         MieruSupervisor(sys.argv[1] if len(sys.argv) > 1 else "/state").run()
     except Exception:
         print("Mieru supervisor: startup failed; check private state and dependencies", file=sys.stderr)

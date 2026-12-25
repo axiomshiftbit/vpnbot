@@ -45,6 +45,9 @@ def atomic_json(path, data):
 
 class Supervisor:
     protocol = "anytls"
+    # Where the running core's own copy lives; the service sets /dev/shm, so that
+    # starting it and revoking a user do not need free disk space.
+    generations = None
     def __init__(self, root, binary="/usr/local/bin/sing-box", stats="/usr/local/bin/protocol-stats", protocol=None):
         if protocol is not None:
             if protocol not in ("anytls", "tuic", "shadowtls"): raise ValueError("invalid_protocol")
@@ -123,10 +126,16 @@ class Supervisor:
                 before = record.get("last", {}).get(direction, 0)
                 record[direction] += value - before if value >= before else value
                 record.setdefault("last", {})[direction] = value
-        collected = int(time.time())
-        self.usage["time"] = collected
-        atomic_json(self.root / "usage.json", self.usage)
-        self.stats_time = collected
+        self.stats_time = self.usage["time"] = int(time.time())
+        self.save_usage()
+
+    def save_usage(self):
+        # A full disk is no reason to cut everyone off: the totals in memory stay
+        # exact and keep enforcing quotas, and the next poll writes them again.
+        try:
+            atomic_json(self.root / "usage.json", self.usage)
+        except OSError:
+            pass
 
     def stop(self):
         if self.alive():
@@ -269,8 +278,7 @@ class Supervisor:
         if fingerprint == self.fingerprint and self.alive():
             return None, fingerprint
         self.check_ports(config)
-        directory = self.root / ("generation-" + uuid.uuid4().hex)
-        directory.mkdir(mode=0o700)
+        directory = self.new_generation()
         try:
             if tls:
                 for filename, data in zip(("certificate.pem", "private.pem"), material):
@@ -307,6 +315,11 @@ class Supervisor:
         except Exception:
             shutil.rmtree(directory)
             raise
+
+    def new_generation(self):
+        directory = (self.generations or self.root) / ("generation-" + uuid.uuid4().hex)
+        directory.mkdir(mode=0o700)
+        return directory
 
     def check_ports(self, config):
         def listeners(value):
@@ -406,11 +419,16 @@ class Supervisor:
                 if any(u.get("quota") or u.get("rolling_quota") for u in state.get("users", {}).values()) and time.time() - self.stats_time > 15:
                     self.stop()
                     raise RuntimeError("quota_stats_unavailable")
+        epochs = {uid: row.get("reset") for uid, row in self.usage["users"].items()}
         try:
             config, users = self.prepare(state)
         except (OSError, ValueError, KeyError, TypeError):
             self.stop()
             raise RuntimeError("desired_unavailable") from None
+        # Confirm new counters at once. Until then the bot cannot tell a reset
+        # from a lost ledger, and a core that fails to start never reaches collect().
+        if any(row.get("reset") != epochs.get(uid) for uid, row in self.usage["users"].items()):
+            self.save_usage()
         self.last_valid_state = state
         cover_only = self.protocol == "anytls" and bool(config["inbounds"][0].get("fallback_server_name"))
         if not state["enabled"] or (not users and not cover_only):
@@ -418,7 +436,7 @@ class Supervisor:
             self.applied_revision = state["revision"]
             self.fingerprint = ""
             self.error = ""
-            atomic_json(self.root / "usage.json", self.usage)
+            self.save_usage()
             self.write_status(state, "disabled" if not state["enabled"] else "idle")
             return
         # Revocation wins over an unrelated invalid new TLS/configuration change.
@@ -458,9 +476,10 @@ class Supervisor:
                 raise
             self.current, self.fingerprint = directory, fingerprint
             self.last_success = int(time.time())
-            for previous in self.root.glob("generation-*"):
-                if previous not in (directory, old_directory):
-                    shutil.rmtree(previous)
+            for base in {self.root, self.generations or self.root}:
+                for previous in base.glob("generation-*"):
+                    if previous not in (directory, old_directory):
+                        shutil.rmtree(previous)
         self.applied_revision = state["revision"]
         self.error = ""
         self.write_status(state, "cover_only" if not users else "running")
@@ -480,12 +499,15 @@ class Supervisor:
         return self.core_version
 
     def write_status(self, state, phase):
-        atomic_json(self.root / "status.json", {"time": int(time.time()), "phase": phase,
-                    "running": self.alive(), "pid": self.process.pid if self.alive() else None,
-                    "revision": self.applied_revision, "desired_revision": state.get("revision") if state else None,
-                    "stats_time": self.stats_time, "active": self.active, "error": self.error,
-                    "last_success": self.last_success, "last_validation": self.last_validation,
-                    "core_version": self.binary_version()})
+        try:
+            atomic_json(self.root / "status.json", {"time": int(time.time()), "phase": phase,
+                        "running": self.alive(), "pid": self.process.pid if self.alive() else None,
+                        "revision": self.applied_revision, "desired_revision": state.get("revision") if state else None,
+                        "stats_time": self.stats_time, "active": self.active, "error": self.error,
+                        "last_success": self.last_success, "last_validation": self.last_validation,
+                        "core_version": self.binary_version()})
+        except OSError:
+            pass  # The bot sees an outdated status; the core keeps working.
 
     def run(self):
         lock = open(self.root / "service.lock", "a")
@@ -510,10 +532,7 @@ class Supervisor:
                             if any(uid not in allowed for uid in self.active): self.stop()
                         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
                             self.stop()
-                    try:
-                        self.write_status(None, "error")
-                    except OSError:
-                        pass
+                    self.write_status(None, "error")
                 time.sleep(1)
         finally:
             self.stop()
@@ -524,6 +543,7 @@ class Supervisor:
 if __name__ == "__main__":
     os.umask(0o077)
     try:
+        Supervisor.generations = Path("/dev/shm")
         Supervisor(sys.argv[1] if len(sys.argv) > 1 else "/state",
                    os.environ.get("PROTOCOL_BINARY", "/usr/local/bin/sing-box"),
                    os.environ.get("PROTOCOL_STATS", "/usr/local/bin/protocol-stats"),

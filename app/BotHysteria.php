@@ -61,9 +61,13 @@ trait BotHysteria
             $page = max(0, min($page, $pages - 1));
             $text = [$this->t('Hysteria → Персональные доступы', 'Hysteria → Personal access'),
                 $this->t('У каждого пользователя свои реквизиты, срок и квота. Общий пароль остаётся отдельным доступом без этих ограничений; отключите его после перехода клиентов.', 'Each user has their own credentials, expiry and quota. The shared password remains a separate access without these limits; disable it after clients have moved.'),
-                $this->t('Отзыв и смена пароля, истечение срока или квоты разрывают активные соединения Hysteria. Остальные пользователи переподключаются. Проверка ограничений выполняется примерно раз в секунду; возможен перерасход между проверками.', 'Revoking or changing a password, or reaching the expiry or quota, drops active Hysteria connections. Other users reconnect. Limits are checked about once a second; usage may overshoot between checks.')];
+                $this->t('Отзыв и смена пароля, истечение срока или квоты разрывают активные соединения этого пользователя, остальные продолжают работать. Проверка ограничений выполняется примерно раз в секунду; возможен перерасход между проверками.', 'Revoking or changing a password, or reaching the expiry or quota, drops the active connections of that user; the others keep working. Limits are checked about once a second; usage may overshoot between checks.')];
             if (!$this->hyPersonalReady()) $text[] = $this->t('Контроль доступа пока недоступен. Обновите образ Hysteria и проверьте состояние сервиса.', 'Access control is not available yet. Update the Hysteria image and check the service state.');
             $buttons = [];
+            if ($this->hysteriaUsersStore()->usageLost()) {
+                $text[] = $this->t('⚠️ Счётчики расхода утрачены, Hysteria без них не запускается. Восстановите резервную копию или начните учёт заново: расход всех пользователей станет нулевым.', '⚠️ The usage counters are lost and Hysteria does not start without them. Restore a backup or start the accounting again: the usage of all users becomes zero.');
+                $buttons[] = [['text' => $this->t('Начать учёт заново', 'Start the accounting again'), 'callback_data' => '/hyUser usage-restart']];
+            }
             foreach (array_slice($state['users'], $page * 8, 8, true) as $id => $user) {
                 $buttons[] = [['text' => ($user['enabled'] ? '🟢 ' : '🔴 ') . $user['name'], 'callback_data' => "/hyUser $id"]];
             }
@@ -104,6 +108,7 @@ trait BotHysteria
                 return;
             }
             $store = $this->hysteriaUsersStore();
+            if ($id === 'usage-restart') $store->restartLostUsage();
             if (!isset($store->read()['users'][$id])) { $this->hyUsers(); return; }
             if (in_array($action, ['name', 'expires', 'quota'], true)) { $this->hyUserPrompt($id, $action); return; }
             if ($action === 'delete') {

@@ -60,10 +60,15 @@ class TrafficHook(unittest.TestCase):
         row = self.saved()['users']['alice']
         self.assertEqual((row['rx'], row['tx']), (480, 90)); self.assertEqual(len(row['live']), 1)
 
-    def test_storage_fault_cannot_admit_connect_or_destroy_old_checkpoint(self):
+    def test_storage_fault_admits_only_users_without_limit_and_keeps_old_checkpoint(self):
         self.call(); before = self.path.read_bytes()
-        with patch.object(traffic.os, 'replace', side_effect=OSError(errno.ENOSPC, 'synthetic')):
-            with self.assertRaises(OSError): self.call(time_unix='101')
+        full = patch.object(traffic.os, 'replace', side_effect=OSError(errno.ENOSPC, 'synthetic'))
+        with full: self.call(time_unix='101')
+        self.assertEqual(self.path.read_bytes(), before)
+        self.finish(time_unix='101')
+        self.assertEqual(self.saved()['users']['alice']['rx'], 0)
+        data = self.saved(); data['users']['alice']['limit'] = 950; traffic.save(self.path, data); before = self.path.read_bytes()
+        with full, self.assertRaises(OSError): self.call(time_unix='102')
         self.assertEqual(self.path.read_bytes(), before)
         self.path.write_bytes(b'{invalid')
         with self.assertRaises(ValueError): self.call(time_unix='101')
@@ -74,6 +79,11 @@ class TrafficHook(unittest.TestCase):
         self.finish(); self.assertEqual(self.saved()['users'], {})
         data = self.saved(); data['sessions'] = {}; traffic.save(self.path, data)
         self.finish(); self.assertEqual(self.saved()['sessions'], {})
+
+    def test_prepared_counters_need_no_write_before_a_restart(self):
+        with patch.object(traffic, 'TRAFFIC', self.path), patch.object(traffic, 'LOCK', self.lock):
+            traffic.prepare(); self.assertEqual((self.saved()['hook_version'], self.saved()['sessions']), (1, {}))
+            with patch.object(traffic, 'save', side_effect=OSError(errno.ENOSPC, 'synthetic')): traffic.prepare()
 
     def test_ipv6_identity_and_php_empty_arrays(self):
         self.path.write_text('{"users":[],"sessions":[]}')

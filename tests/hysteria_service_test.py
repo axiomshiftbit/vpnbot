@@ -60,7 +60,8 @@ class HysteriaServiceTest(unittest.TestCase):
     def test_credentials_and_legacy(self):
         self.assertTrue(self.auth())
         self.assertFalse(self.auth("invalid"))
-        self.assertEqual(self.s.authenticate("старый:общий-пароль"), {"ok": True, "id": "legacy"})
+        shared = self.s.authenticate("старый:общий-пароль")
+        self.assertTrue(shared["ok"] and shared["id"].startswith("legacy."))
         self.assertFalse(self.s.authenticate("wrong")["ok"])
 
     def test_revocation_and_expiry_read_current_file(self):
@@ -80,8 +81,7 @@ class HysteriaServiceTest(unittest.TestCase):
         self.assertFalse(self.auth(old))
         self.assertTrue(self.auth())
         # A reconnect must not erase the older connection waiting to be revoked.
-        self.assertIn(old, self.s.authorized[self.uid])
-        self.assertIn(self.user["password"], self.s.authorized[self.uid])
+        self.assertEqual({old, self.user["password"]}, {password for uid, password in self.s.authorized.values() if uid == self.uid})
 
     def test_quota_and_stale_statistics(self):
         self.user["quota"] = 31
@@ -110,15 +110,62 @@ class HysteriaServiceTest(unittest.TestCase):
             self.assertEqual(self.s.usage["users"][self.uid]["upload"], 40)
             self.assertEqual(self.s.usage["users"][self.uid]["download"], 60)
 
-    def test_failed_write_does_not_acknowledge_collection(self):
-        old_time = self.s.stats_time
-        before = copy.deepcopy(self.s.usage)
-        with patch.object(self.s, "counters", return_value={self.uid: {"tx": 20, "rx": 30}}), \
-                patch.object(hy, "atomic_json", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                self.s.collect()
-        self.assertEqual(self.s.stats_time, old_time)
-        self.assertEqual(self.s.usage, before)
+    def test_revocation_closes_only_that_credential_without_restart(self):
+        other = "cd12345678901234"
+        self.state["users"][other] = self.user | dict(name="Сосед", password="".ljust(43, "S"))
+        self.save()
+        old = self.s.authenticate(self.uid + ":" + self.user["password"])["id"]
+        neighbour = self.s.authenticate(other + ":" + "S" * 43)["id"]
+        self.user["password"] = "N" * 43
+        self.save()
+        new = self.s.authenticate(self.uid + ":" + self.user["password"])["id"]
+        self.assertEqual(3, len({old, neighbour, new}))
+        cert = self.root / "tls"
+        cert.write_text("synthetic")
+        config = {"auth": {"type": "password", "password": "password"}, "tls": {"cert": str(cert), "key": str(cert)}}
+        self.s.config_path.write_text(json.dumps(config))
+        self.s.config = config
+        self.s.fingerprint = hy.hashlib.sha256(json.dumps(config, sort_keys=True).encode() + b"synthetic" * 2).hexdigest()
+        online, kicked, broken = {old: 2, neighbour: 1, new: 1}, [], []
+
+        def api(path, body=None):
+            if path == "/online" and broken:
+                raise OSError("core API is unavailable")
+            if path == "/kick":
+                kicked.append(body)
+                online[old] -= 1  # the core closes one connection per kick
+                return b""
+            return json.dumps(online if path == "/online" else {old: {"tx": 5, "rx": 0}, new: {"tx": 7, "rx": 1}}).encode()
+
+        with patch.object(self.s, "api", side_effect=api), patch.object(self.s, "start") as start:
+            for _ in range(4):
+                self.s.tick()
+            self.assertEqual([[old], [old]], kicked)
+            start.assert_not_called()
+            row = self.s.usage["users"][self.uid]
+            self.assertEqual((row["upload"], row["download"]), (11, 32))
+            broken.append(True)
+            self.s.tick()
+            start.assert_called_once()  # no kick API: revocation still has to happen
+
+    def test_full_disk_keeps_the_core_and_exact_totals(self):
+        cert = self.root / "tls"
+        cert.write_text("synthetic")
+        config = {"auth": {"type": "password", "password": "password"}, "tls": {"cert": str(cert), "key": str(cert)}}
+        self.s.config_path.write_text(json.dumps(config))
+        self.s.config = config
+        self.s.fingerprint = hy.hashlib.sha256(json.dumps(config, sort_keys=True).encode() + b"synthetic" * 2).hexdigest()
+        with patch.object(self.s, "counters", return_value={self.uid: {"tx": 20, "rx": 30}}), patch.object(self.s, "start") as start:
+            with patch.object(hy, "atomic_json", side_effect=OSError("disk full")):
+                for _ in range(3):
+                    self.s.tick()
+                self.assertFalse((self.runtime / "usage.json").exists())
+            row = self.s.usage["users"][self.uid]
+            self.assertEqual((40, 40), (row["upload"], row["download"]))
+            self.assertTrue(self.s.ready and self.auth())
+            start.assert_not_called()
+            self.s.tick()
+        self.assertEqual(40, hy.read_json(self.runtime / "usage.json")["users"][self.uid]["download"])
 
     def test_unicode_wrong_password_is_rejected_without_crashing_auth(self):
         self.assertFalse(self.s.authenticate(self.uid + ":неверный-пароль")["ok"])

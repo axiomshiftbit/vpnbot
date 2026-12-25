@@ -293,6 +293,28 @@ class ProtocolTests(unittest.TestCase):
             (Path(directory) / 'usage.json').write_text('{broken')
             with self.assertRaises(ValueError): service.Supervisor(directory)
 
+    def test_new_counter_is_confirmed_before_the_core_starts(self):
+        # Бот считает новый счётчик подтверждённым по usage.json. Ядро, которое не
+        # запускается (занят порт, нет сертификата), не должно задерживать запись.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); uid = '0123456789abcdef'
+            def desired(revision, reset):
+                service.atomic_json(root / 'desired.json', {'schema': 1, 'protocol': 'anytls', 'revision': revision, 'enabled': True, 'settings': {'sni': 'x'},
+                    'users': {uid: {'enabled': True, 'password': ''.ljust(43, 'p'), 'reset': reset, 'expires': None, 'quota': 100}},
+                    'config': {'inbounds': [{'type': 'anytls', 'users': []}], 'experimental': {'v2ray_api': {}}}})
+            service.atomic_json(root / 'usage.json', {'users': {}})
+            desired(1, 'a' * 16)
+            supervisor = service.Supervisor(root)
+            with patch.object(supervisor, 'candidate', side_effect=RuntimeError('port_in_use')):
+                for revision, reset in ((1, 'a' * 16), (2, 'b' * 16)):
+                    desired(revision, reset)
+                    with self.assertRaisesRegex(RuntimeError, 'port_in_use'): supervisor.tick()
+                    row = json.loads((root / 'usage.json').read_text())['users'][uid]
+                    self.assertEqual((reset, 0, 0), (row['reset'], row['upload'], row['download']))
+                    supervisor.usage['users'][uid]['upload'] = 60
+                with patch.object(service, 'atomic_json') as write, self.assertRaisesRegex(RuntimeError, 'port_in_use'): supervisor.tick()
+                write.assert_not_called()
+
     def test_migration_validates_before_writing_and_keeps_concurrent_edit(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); (root / 'config').mkdir(); (root / 'update').mkdir()
@@ -310,7 +332,7 @@ class ProtocolTests(unittest.TestCase):
             self.assertIn('custom.test other;', path.read_text())
             self.assertIn('custom.test other;', (root / 'update/upstream.before-protocols.conf').read_text())
 
-    def test_failed_usage_write_does_not_refresh_quota_clock_or_double_count(self):
+    def test_failed_usage_write_keeps_exact_totals_in_memory(self):
         with tempfile.TemporaryDirectory() as directory:
             supervisor = service.Supervisor(directory)
             uid = '0123456789abcdef'
@@ -319,11 +341,45 @@ class ProtocolTests(unittest.TestCase):
             supervisor.stats_time = 123
             with patch.object(supervisor, 'alive', return_value=True), patch.object(supervisor, 'counters', return_value={uid: {'upload': 10, 'download': 20}}):
                 with patch.object(service, 'atomic_json', side_effect=OSError('disk full')):
-                    with self.assertRaises(OSError): supervisor.collect()
-                self.assertEqual(123, supervisor.stats_time)
+                    supervisor.collect()
+                self.assertGreater(supervisor.stats_time, 123)
+                self.assertEqual(20, supervisor.usage['users'][uid]['download'])
+                self.assertFalse((Path(directory) / 'usage.json').exists())
                 supervisor.collect()
-            self.assertGreater(supervisor.stats_time, 123)
             self.assertEqual(20, service.Supervisor(directory).usage['users'][uid]['download'])
+
+    def test_full_disk_keeps_the_core_and_still_closes_an_expired_user(self):
+        with tempfile.TemporaryDirectory() as disk, tempfile.TemporaryDirectory() as memory:
+            root = Path(disk)
+            users = {c * 16: {'enabled': True, 'password': ''.ljust(43, c), 'reset': 'b' * 16, 'quota': None, 'expires': None} for c in 'ac'}
+            users['a' * 16]['expires'] = int(service.time.time()) + 3600
+            state = {'schema': 1, 'protocol': 'anytls', 'revision': 1, 'enabled': True, 'users': users, 'settings': {'sni': ''},
+                     'config': {'inbounds': [{'type': 'anytls', 'users': []}], 'experimental': {'v2ray_api': {}}}}
+            service.atomic_json(root / 'desired.json', state); service.atomic_json(root / 'usage.json', {'users': {}})
+            supervisor = service.Supervisor(root, '/bin/true')
+            supervisor.generations = Path(memory)
+            write, starts = service.atomic_json, []
+            def full(path, data):
+                if root in Path(path).parents: raise OSError('disk full')
+                write(path, data)
+            def start(directory, active):
+                starts.append((directory.parent, sorted(active)))
+                supervisor.process, supervisor.active = subprocess.Popen(['sleep', '30']), list(active)
+            with patch.object(supervisor, 'start', side_effect=start), patch.object(supervisor, 'counters', return_value={}):
+                supervisor.tick()
+                running = supervisor.process
+                with patch.object(service, 'atomic_json', side_effect=full):
+                    for _ in range(3):
+                        supervisor.last_poll = -10
+                        supervisor.tick()
+                    self.assertIs(running, supervisor.process)
+                    self.assertTrue(supervisor.alive())
+                    now = service.time.time()
+                    with patch.object(service.time, 'time', return_value=now + 7200): supervisor.tick()
+                self.assertEqual([(Path(memory), ['a' * 16, 'c' * 16]), (Path(memory), ['c' * 16])], starts)
+                self.assertIsNotNone(running.poll())
+                supervisor.stop()
+            self.assertEqual([], list(root.glob('generation-*')))
 
     def test_control_state_is_separate_from_writable_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
