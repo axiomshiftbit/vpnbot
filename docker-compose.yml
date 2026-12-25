@@ -673,6 +673,7 @@ services:
             - ./certs:/certs:ro
             - ./logs/ocserv.log:/logs/ocserv.log
             - ./scripts/start_oc.sh:/start_oc.sh:ro
+            - ./scripts/oc_exchange.sh:/oc_exchange.sh:ro
         hostname: ocserv
         container_name: openconnect-${VER}
         # Перезапуск демона Docker (обновление пакета) без перезагрузки иначе оставлял службу выключенной.

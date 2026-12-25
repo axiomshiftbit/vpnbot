@@ -143,8 +143,10 @@ if [ "$(pac blocktorrent)" -eq 1 ]
 then
     sh /block_torrent.sh
 fi
-if [ "$(pac exchange)" -eq 1 ]
+if [ "$(pac exchange_open)" -eq 1 ]
 then
+    sh /block_exchange.sh off
+else
     sh /block_exchange.sh
 fi
 

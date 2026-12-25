@@ -53,6 +53,7 @@ iptables -t nat -A POSTROUTING -o $INTERFACE -j MASQUERADE
 # через который уйдёт пакет. Без модуля TCPMSS служба работает, как раньше.
 iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu \
     || echo 'WARN: TCPMSS is unavailable; ocserv MSS clamp is not installed' >&2
+sh /oc_exchange.sh || { echo 'FATAL: ocserv client isolation was not installed' >&2; exit 1; }
 mkdir -p /logs
 [ -f /logs/ocserv.log ] || : > /logs/ocserv.log
 ocserv -f -c /etc/ocserv/ocserv.conf >>/logs/ocserv.log 2>&1 &

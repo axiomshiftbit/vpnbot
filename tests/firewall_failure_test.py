@@ -15,7 +15,7 @@ def function(source, name):
 
 class ClientFirewallFailureTest(unittest.TestCase):
     def test_each_required_rule_stops_before_daemon_start(self):
-        for service, guard, count in [('oc', 'oc_guard', 4), ('ovpn', 'ovpn_guard', 4), ('ipsec', 'ipsec_guard', 12)]:
+        for service, guard, count in [('oc', 'oc_guard', 4), ('ovpn', 'ovpn_guard', 4), ('ipsec', 'ipsec_guard', 16)]:
             source = (ROOT / ('scripts/start_' + service + '.sh')).read_text()
             block = source[source.index(guard + '() {'):]
             block = block[:block.index('\niptables -t nat')]
@@ -38,6 +38,45 @@ log() { printf '%s\\n' "$*" >&2; }
                     self.assertEqual(result.returncode, 0 if fail == 0 else 1, result.stderr)
                     self.assertEqual('DAEMON_START_REACHED' in result.stdout, fail == 0)
 
+
+    def test_clients_of_one_service_do_not_reach_each_other(self):
+        ipsec = (ROOT / 'scripts/start_ipsec.sh').read_text()
+        loop = ipsec[ipsec.index('for CLIENT_SUBNET in "$L2TP_SUBNET" "$IKEV2_SUBNET"'):]
+        loop = loop[:loop.index('\ndone')]
+        for peer in ('L2TP_SUBNET', 'IKEV2_SUBNET'):
+            self.assertIn('ipsec_guard -A FORWARD -s "$CLIENT_SUBNET" -d "$' + peer + '" -j REJECT', loop)
+
+    def test_openconnect_exchange_follows_the_setting(self):
+        # Настоящий скрипт; iptables заменён списком правил в файле.
+        fake = '''#!/bin/sh
+op=$1; shift; rule="$*"
+case "$rule" in *REJECT) [ -z "$NO_REJECT" ] || exit 1;; esac
+case "$op" in
+    -A) echo "$rule" >> "$RULES";;
+    -C) grep -Fxq -- "$rule" "$RULES";;
+    -D) grep -Fxq -- "$rule" "$RULES" || exit 1; grep -Fxv -- "$rule" "$RULES" > "$RULES.new"; mv "$RULES.new" "$RULES";;
+esac
+'''
+        for no_reject, target in (('', 'REJECT'), ('1', 'DROP')):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); (root / 'iptables').write_text(fake); (root / 'iptables').chmod(0o755)
+                rules = root / 'rules'; rules.touch()
+                def run(pac, device='device = vpns'):
+                    # Прежний expose-iroutes обмен не открывает.
+                    (root / 'ocserv.conf').write_text(f'{device}\nexpose-iroutes = true\n')
+                    (root / 'pac.json').write_text(pac)
+                    code = subprocess.run(['sh', str(ROOT / 'scripts/oc_exchange.sh'), str(root)], env=os.environ | {
+                        'PATH': f'{root}:' + os.environ['PATH'], 'RULES': str(rules), 'NO_REJECT': no_reject}).returncode
+                    return code, rules.read_text().splitlines()
+                closed = [f'FORWARD -i vpns+ -o vpns+ -j {target}']
+                self.assertEqual((0, closed), run('{}'))
+                self.assertEqual((0, closed), run('{\n    "oc_exchange_open": 0\n}'), 'повтор не добавляет второе правило')
+                self.assertEqual((0, []), run('{\n    "oc_exchange_open": 1\n}'))
+                self.assertEqual((0, []), run('{\n    "oc_exchange_open": 1\n}'))
+                self.assertEqual((0, closed), run('{}'))
+                self.assertEqual(1, run('{}', '')[0], 'без device правило не ставится')
+        start = (ROOT / 'scripts/start_oc.sh').read_text()
+        self.assertLess(start.index('sh /oc_exchange.sh || {'), start.index('\nocserv -f'))
 
     def test_missing_reject_support_falls_back_to_drop(self):
         # Без модулей REJECT (так на раннерах GitHub) клиенты изолируются DROP.

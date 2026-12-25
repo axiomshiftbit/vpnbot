@@ -397,6 +397,9 @@ for CLIENT_SUBNET in "$L2TP_SUBNET" "$IKEV2_SUBNET"; do
     ipsec_guard -A FORWARD -s "$CLIENT_SUBNET" -d "$DNS" -p udp --dport 53 -j ACCEPT
     ipsec_guard -A FORWARD -s "$CLIENT_SUBNET" -d "$DNS" -p tcp --dport 53 -j ACCEPT
     ipsec_guard -A FORWARD -s "$CLIENT_SUBNET" -d 10.10.0.0/16 -j REJECT
+    # Устройства клиентов не видят друг друга, как в WireGuard и OpenVPN по умолчанию.
+    ipsec_guard -A FORWARD -s "$CLIENT_SUBNET" -d "$L2TP_SUBNET" -j REJECT
+    ipsec_guard -A FORWARD -s "$CLIENT_SUBNET" -d "$IKEV2_SUBNET" -j REJECT
 done
 
 # ─── NAT + MSS clamp ─────────────────────────────────────────────────────
