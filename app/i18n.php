@@ -1269,10 +1269,6 @@ $i = [
         'en' => 'duplicates merged',
         'ru' => 'дубли объединены',
     ],
-    'donate'               => [
-        'en' => 'donate',
-        'ru' => 'донат',
-    ],
     'admin'                => [
         'en' => 'admin',
         'ru' => 'админа',

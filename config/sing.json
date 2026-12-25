@@ -109,7 +109,6 @@
                 "createruleset": [
                     {
                         "name": "block",
-                        "interval": "60s",
                         "rules": [
                             {
                                 "domain_suffix": "~block~"
@@ -128,7 +127,6 @@
                 "createruleset": [
                     {
                         "name": "pac",
-                        "interval": "60s",
                         "rules": [
                             {
                                 "domain_suffix": "~pac~"
@@ -143,7 +141,6 @@
                 "createruleset": [
                     {
                         "name": "subnet",
-                        "interval": "60s",
                         "rules": [
                             {
                                 "ip_cidr": "~subnet~"
@@ -158,7 +155,6 @@
                 "createruleset": [
                     {
                         "name": "package",
-                        "interval": "60s",
                         "rules": [
                             {
                                 "package_name": "~package~"
@@ -173,7 +169,6 @@
                 "createruleset": [
                     {
                         "name": "process",
-                        "interval": "60s",
                         "rules": [
                             {
                                 "process_name": "~process~"
@@ -188,7 +183,6 @@
                 "createruleset": [
                     {
                         "name": "warp",
-                        "interval": "60s",
                         "rules": [
                             {
                                 "domain_suffix": "~warp~"

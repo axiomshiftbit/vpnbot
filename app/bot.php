@@ -2844,6 +2844,9 @@ class Bot
             case preg_match('~^/datschedulehour (\d{1,2}|off)$~', $this->input['callback'], $m):
                 $this->datScheduleHour($m[1] === 'off' ? null : (int) $m[1]);
                 break;
+            case preg_match('~^/rulesetInterval$~', $this->input['callback'], $m):
+                $this->rulesetIntervalAsk();
+                break;
             case preg_match('~^/datfiles$~', $this->input['callback'], $m):
                 $this->datFiles();
                 break;
@@ -18851,7 +18854,7 @@ DNS-over-HTTPS with IP:
                     'callback_data' => $this->cbWG("/switchExchange $page"),
                 ],
                 [
-                    'text'          =>  $this->i18n('listSubnet'),
+                    'text'          =>  $this->i18n('listSubnet') . $this->subnetCounter(),
                     'callback_data' => $this->cbWG("/subnet $page"),
                 ],
             ],
@@ -19437,7 +19440,7 @@ DNS-over-HTTPS with IP:
         if ($this->getPacConf()['subnets']) {
             $data[] = [
                 [
-                    'text'          =>  $this->i18n('listSubnet'),
+                    'text'          =>  $this->i18n('listSubnet') . $this->subnetCounter(),
                     'callback_data' => $this->wgClientButton($clients[$k], "/changeIps list_{$k}_$page"),
                 ]
             ];
@@ -19736,7 +19739,7 @@ DNS-over-HTTPS with IP:
         ];
 
         $clients = array_filter($c['inbounds'][0]['settings']['clients'], fn($e) => empty($e['off']));
-        uasort($clients, fn($a, $b) => ($a['time'] ?: PHP_INT_MAX) <=> ($b['time'] ?: PHP_INT_MAX));
+        uasort($clients, fn($a, $b) => (($a['time'] ?? 0) ?: PHP_INT_MAX) <=> (($b['time'] ?? 0) ?: PHP_INT_MAX));
 
         $all     = (int) ceil(count($clients) / $this->limit);
         $page_vl = min($page_vl, $all - 1);
@@ -23207,7 +23210,6 @@ DNS-over-HTTPS with IP:
             }
 
             if (!empty($conf['domain'])) {
-                $main[] = '';
                 $oc     = $this->getHashSubdomain('oc');
                 $np     = $this->getHashSubdomain('np');
                 if (!empty($conf['domain'])) {
@@ -23244,8 +23246,6 @@ DNS-over-HTTPS with IP:
 
 
             $ports  = $this->getPorts();
-            $main[] = '';
-
             $ipsecPorts = $this->ipsecPorts();
 
             $main[] = '<code>';
@@ -23375,7 +23375,7 @@ DNS-over-HTTPS with IP:
                                 'callback_data' => "/menu ss",
                             ],
                             [
-                                'text'          => $this->i18n('pac'),
+                                'text'          => $this->i18n('pac') . self::listCounter($conf, 'includelist'),
                                 'callback_data' => "/pacMenu 0",
                             ],
                         ],
@@ -30456,7 +30456,7 @@ DNS-over-HTTPS with IP:
         ];
         $data[] = [
             [
-                'text'          =>  $this->i18n('listSubnet'),
+                'text'          =>  $this->i18n('listSubnet') . $this->subnetCounter(),
                 'callback_data' => "/subnet 0_0_1",
             ],
         ];
@@ -33146,11 +33146,11 @@ DNS-over-HTTPS with IP:
         }
         $data[] = [
             [
-                'text'          => $this->i18n('routes'),
+                'text'          => $this->i18n('routes') . self::listCounter($p, 'blocklist', 'warplist', 'includelist', 'subnetlist', 'processlist', 'packagelist', 'rulessetlist', 'datlist'),
                 'callback_data' => "/routes",
             ],
             [
-                'text'          => $this->i18n('tun lists'),
+                'text'          => $this->i18n('tun lists') . self::listCounter($p, 'tunpackage', 'tunprocess'),
                 'callback_data' => "/tun",
             ],
         ];
@@ -33267,6 +33267,9 @@ DNS-over-HTTPS with IP:
     public function routes()
     {
         $text[] = "Menu -> " . $this->i18n('xray') . ' -> routes';
+        $text[] = '';
+        $text[] = $this->t('<b>обновление списков</b> — как часто mihomo и sing-box скачивают эти списки с бота. По умолчанию — 60 секунд или значение из вашего шаблона. Большой интервал экономит трафик и батарею, но правки в списках доходят до устройств позже. У rulesset интервал свой, он указан в самой записи. Настройка действует после обновления подписки.',
+            '<b>list updates</b>: how often mihomo and sing-box download these lists from the bot. The default is 60 seconds or the value from your template. A longer interval saves traffic and battery, but list changes reach devices later. A rulesset entry has its own interval. The setting applies after the subscription is updated.');
 
         $c = $this->getPacConf();
         $data = [
@@ -33302,6 +33305,10 @@ DNS-over-HTTPS with IP:
             [[
                 'text'          => 'dat' . self::listCounter($c, 'datlist'),
                 'callback_data' => "/xtlsdat",
+            ]],
+            [[
+                'text'          => $this->t('обновление списков: ', 'list updates: ') . $this->rulesetIntervalLabel($c),
+                'callback_data' => '/rulesetInterval',
             ]],
         ];
         $data[] = [
@@ -33397,10 +33404,64 @@ DNS-over-HTTPS with IP:
     }
 
     // « · активно/всего» для кнопки списка; пустой список — без счётчика.
-    private static function listCounter(array $pac, string $type): string
+    private static function listCounter(array $pac, string ...$types): string
     {
-        $list = is_array($pac[$type] ?? null) ? $pac[$type] : [];
-        return $list ? ' · ' . count(array_filter($list)) . '/' . count($list) : '';
+        $active = $total = 0;
+        foreach ($types as $type) {
+            $list = is_array($pac[$type] ?? null) ? $pac[$type] : [];
+            $active += count(array_filter($list));
+            $total  += count($list);
+        }
+        return $total ? " · $active/$total" : '';
+    }
+
+    private function subnetCounter(): string
+    {
+        $count = count((array) ($this->getPacConf()['subnets'] ?? []));
+        return $count ? " · $count" : '';
+    }
+
+    // Интервал, с которым клиенты скачивают с бота списки routes. Без настройки
+    // действует interval из шаблона, а если его нет — 60 секунд.
+    public function rulesetIntervalAsk(): void
+    {
+        $r = $this->send(
+            $this->input['chat'],
+            "@{$this->input['username']} " . $this->t('как часто клиенты скачивают списки с бота: 60s, 30m, 12h, 1d (от 30s до 30d); 0 — по умолчанию',
+                'how often clients download the lists from the bot: 60s, 30m, 12h, 1d (from 30s to 30d); 0 for the default'),
+            $this->input['message_id'],
+            reply: '60s / 30m / 12h / 1d',
+        );
+        $this->stashReply($r, [
+            'start_message' => $this->input['message_id'],
+            'callback'      => 'rulesetIntervalSet',
+            'args'          => [],
+        ]);
+    }
+
+    public function rulesetIntervalSet(string $text): void
+    {
+        $text    = strtr(mb_strtolower(trim($text)), [' ' => '', 'с' => 's', 'м' => 'm', 'ч' => 'h', 'д' => 'd']);
+        $seconds = $text === '0' ? 0 : self::ruleSetInterval($text);
+        if ($seconds === null || ($seconds && ($seconds < 30 || $seconds > 2592000))) {
+            $this->send($this->input['from'], $this->t('Интервал не принят. Введите число с s, m, h или d, от 30s до 30d, либо 0.',
+                'Interval not accepted. Enter a number with s, m, h or d, from 30s to 30d, or 0.'));
+        } else {
+            $this->pacConfUpdate(function (&$conf) use ($seconds) {
+                if ($seconds) $conf['ruleset_interval'] = $seconds;
+                else unset($conf['ruleset_interval']);
+            });
+        }
+        $this->routes();
+    }
+
+    private function rulesetIntervalLabel(array $pac): string
+    {
+        $seconds = (int) ($pac['ruleset_interval'] ?? 0);
+        foreach (['d' => 86400, 'h' => 3600, 'm' => 60] as $unit => $size) {
+            if ($seconds && $seconds % $size === 0) return intdiv($seconds, $size) . $unit;
+        }
+        return $seconds ? $seconds . 's' : $this->t('по умолчанию', 'default');
     }
 
     // Российские приложения мимо VPN: список сообщества загружается по нажатию.
@@ -38041,6 +38102,7 @@ DNS-over-HTTPS with IP:
     {
         $scheme = 'https';
         $hash   = $this->getHashBot();
+        $interval = (int) ($this->getPacConf()['ruleset_interval'] ?? 0);
         $tmp = [];
         foreach ($c['rules'] as $v) {
             if (is_string($v)) {
@@ -38104,7 +38166,7 @@ DNS-over-HTTPS with IP:
                             's' => $uid,
                             'r' => $v['name'],
                         ] + (!empty($_GET['relay']) ? ['relay' => $_GET['relay']] : []))),
-                        'interval' => $v['interval'],
+                        'interval' => $interval ?: (self::ruleSetInterval((string) ($v['interval'] ?? '')) ?? 60),
                         // Загрузка правил не должна зависеть от правил,
                         // которые ещё не загружены, и выбранного VPN-узла.
                         'proxy'    => 'DIRECT',
@@ -38474,6 +38536,8 @@ DNS-over-HTTPS with IP:
         $hash   = $this->getHashBot();
         $ruleset = [];
 
+        $interval = (int) ($this->getPacConf()['ruleset_interval'] ?? 0);
+
         foreach ($route['rules'] ?? [] as $k => $v) {
             if (!empty($v['createruleset'])) {
                 foreach ($v['createruleset'] as $r) {
@@ -38488,7 +38552,7 @@ DNS-over-HTTPS with IP:
                             's' => $uid,
                             'r' => $r['name'],
                         ] + (!empty($_GET['relay']) ? ['relay' => $_GET['relay']] : []))),
-                        "update_interval" => $r['interval'],
+                        "update_interval" => ($interval ?: (self::ruleSetInterval((string) ($r['interval'] ?? '')) ?? 60)) . 's',
                         "type"            => "remote",
                         "format"          => "binary",
                         // см. addRuleSet(): download_detour снят в пользу
@@ -39125,7 +39189,7 @@ DNS-over-HTTPS with IP:
         if ($this->getPacConf()['subnets']) {
             $data[] = [
                 [
-                    'text'          =>  $this->i18n('listSubnet'),
+                    'text'          =>  $this->i18n('listSubnet') . $this->subnetCounter(),
                     'callback_data' => $this->cbWG("/addSubnets $page"),
                 ]
             ];

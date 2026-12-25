@@ -359,6 +359,34 @@ foreach (['si' => 'sing', 'cl' => 'clash'] as $format => $template) {
 http_response_code(200);
 $_GET = $previousQuery;
 
+// Интервал списков, которые клиенты скачивают с бота: общая настройка → шаблон → 60 с.
+$own = new RoutesBehaviorBot();
+$intervals = static function (?string $template) use ($own): array {
+    $extra = $template === null ? [] : ['interval' => $template];
+    $sing  = $own->createRuleSet(['rules' => [['outbound' => 'proxy', 'createruleset' => [['name' => 'pac', 'rules' => []] + $extra]]]], 'fixture', 'vpn.example.test');
+    $clash = $own->clashRules(['rules' => [['type' => 'RULE-SET', 'list' => ['a.test'], 'action' => 'PROXY', 'behavior' => 'classical', 'name' => 'pac'] + $extra]], 'fixture', 'vpn.example.test');
+    return [$sing['rule_set'][0]['update_interval'], $clash['rule-providers']['pac']['interval']];
+};
+$check($intervals(null) === ['60s', 60], 'Интервал списков: без настройки и без значения в шаблоне — 60 с');
+$check($intervals('1d') === ['86400s', 86400] && $intervals('90') === ['90s', 90], 'Интервал списков: значение своего шаблона сохраняется');
+foreach (['30m' => 1800, ' 12 Ч ' => 43200, '1д' => 86400, '90' => 90, '30s' => 30, '30d' => 2592000] as $text => $seconds) {
+    $own->rulesetIntervalSet((string) $text);
+    $check($own->conf['ruleset_interval'] === $seconds && $intervals('1d') === [$seconds . 's', $seconds], "Интервал списков: «{$text}» действует на оба формата");
+}
+$own->conf['ruleset_interval'] = 5400;
+foreach (['29s', '1s', '31d', '-5', 'abc', '', '1x', '10m;ls'] as $text) {
+    $own->rulesetIntervalSet($text);
+    $check($own->conf['ruleset_interval'] === 5400, "Интервал списков: «{$text}» отклонён, прежнее значение сохранено");
+}
+$button = static fn(): string => array_values(array_filter(array_merge(...end($own->updates)[1]), static fn($b) => $b['callback_data'] === '/rulesetInterval'))[0]['text'] ?? '';
+$check(str_ends_with($button(), ': 90m'), 'Интервал списков: кнопка показывает действующее значение');
+$own->rulesetIntervalSet('0');
+$check(!isset($own->conf['ruleset_interval']) && $intervals('1d') === ['86400s', 86400] && str_ends_with($button(), ': по умолчанию'), 'Интервал списков: 0 возвращает значение по умолчанию');
+foreach (['sing', 'clash'] as $template) {
+    $check(!str_contains(file_get_contents(__DIR__ . "/../config/$template.json"), '"interval"'), "$template: в шаблоне бота нет своего интервала списков");
+}
+$check(json_decode(file_get_contents(__DIR__ . '/../config/clash.json'), true)['tun']['dns-hijack'] === ['any:53', 'tcp://any:53'], 'Mihomo: перехватывается DNS по UDP и TCP');
+
 $routeSources->listPacChange('rulessetlist', 'change', $key);
 $check($routeSources->conf['rulessetlist'] === [$legacyUrl => false], 'HTTPS rule-set: старый HTTP-источник нельзя снова включить');
 $routeSources->listPacChange('rulessetlist', 'delete', $key);
