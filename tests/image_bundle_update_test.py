@@ -75,6 +75,8 @@ elif a[0]=='compose':
  if 'config' in a:print(json.dumps({'name':'bot','services':{'php':{'image':'ghcr.io/axiomshiftbit/vpnbot-php:dev'}}}))
  elif 'pull' in a:raise SystemExit(1 if mode=='image-failure' else 0)
  elif 'up' in a and mode=='start-failure':raise SystemExit(7)
+ elif 'up' in a and mode=='start-once' and not (b/'refused').exists():(b/'refused').touch();raise SystemExit(7)
+ elif 'down' in a and mode=='stop-failure':raise SystemExit(1)
  elif 'up' in a or 'down' in a:pass
  else:raise SystemExit(2)
 else:raise SystemExit(2)
@@ -112,8 +114,11 @@ else:raise SystemExit(2)
                 if not command.startswith('auto:'):
                     self.wait_for(lambda: self.events.stat().st_size > 0)
                 self.wait_for(lambda: not (self.root / 'update/pipe').read_text().strip())
+                if self.mode.read_text() == 'start-once':
+                    self.assertEqual(process.wait(timeout=15), 0)
+                    self.assertEqual((self.root / 'update/start-result').read_text().strip(), '0')
                 if self.mode.read_text() == 'start-failure':
-                    self.assertNotEqual(process.wait(timeout=10), 0)
+                    self.assertNotEqual(process.wait(timeout=15), 0)
                     self.assertEqual(int((self.root / 'update/start-result').read_text()), process.returncode)
                 time.sleep(.1)
             finally:
@@ -170,6 +175,20 @@ else:raise SystemExit(2)
         self.mode.write_text('start-failure')
         events = self.run_update()
         self.assertTrue(any('up' in args for args in events))
+
+    def test_temporary_start_failure_is_retried_once(self):
+        self.mode.write_text('start-once')
+        events = self.run_update()
+        self.assertEqual(sum('up' in args for args in events), 2)
+
+    def test_failed_stop_starts_the_same_services_again(self):
+        self.mode.write_text('stop-failure')
+        bundle.atomic(self.root / 'update/image-bundle.json', bundle.canonical(self.value | {'source': self.before}))
+        events = self.run_update()
+        down = next(i for i, args in enumerate(events) if 'down' in args)
+        self.assertTrue(any('up' in args for args in events[down:]))
+        self.assertEqual(self.before, self.git('rev-parse', 'HEAD'))
+        self.assertEqual(self.runtime, (self.root / 'config/custom.json').read_text())
 
     def test_cancelled_manual_snapshot_cannot_be_reused(self):
         self.mode.write_text('registry-failure')

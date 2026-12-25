@@ -166,7 +166,9 @@ do
 
         tg_draft "stopping the bot"
         if ! docker compose --profile '*' down --remove-orphans; then
-            tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled: could not stop services safely.\"}"
+            # Часть служб, в том числе сам бот, уже могла остановиться.
+            if make start; then started='Services were started again.'; else started='Services did not start again: check docker ps on the server.'; fi
+            tg_api sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Update cancelled: could not stop services safely. $started\"}"
             [[ -z "$pending_snapshot" ]] || rm -f -- "$pending_snapshot"
             : > "$pwd/update/pipe"
             continue
@@ -300,6 +302,14 @@ do
         # единственный след оставался в stdout systemd.
         start_out=$(make start 2>&1)
         start_rc=$?
+        # Все службы сейчас остановлены, и сами они не поднимутся. Временный отказ
+        # Docker (порт ещё не освобождён) не должен оставлять сервер без бота и VPN.
+        if [[ $start_rc -ne 0 ]]; then
+            echo "$start_out"
+            sleep 5
+            start_out=$(make start 2>&1)
+            start_rc=$?
+        fi
         echo "$start_out"
 
         : > "$pwd/update/key"
