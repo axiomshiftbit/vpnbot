@@ -251,14 +251,16 @@ try {
     $trim = new ReflectionMethod(Bot::class, 'trimLog');
     $file = "$b->dir/xray";
     @unlink($file);
-    $day = static fn(int $ago, string $format) => date($format, time() - $ago * 86400);
+    // Время одно на запись и сверку: иначе смена секунды между ними даёт ложный отказ.
+    $now = time();
+    $day = static fn(int $ago, string $format) => date($format, $now - $ago * 86400);
     $formats = [
         'xray'    => static fn($n) => $day($n, 'Y/m/d H:i:s') . ".123456 from 198.51.100.1:4000$n accepted tcp:example.com:443 email: alice",
         'nginx'   => static fn($n) => '2001:db8:1111:2222:3333:4444:5555:6666 [' . $day($n, 'd/M/Y:H:i:s O') . '] "GET /x HTTP/1.1" 200 1',
         'php'     => static fn($n) => '[' . $day($n, 'd-M-Y H:i:s') . ' Europe/Moscow] PHP Warning: test',
         'telemt'  => static fn($n) => "\e[2m" . $day($n, 'Y-m-d\TH:i:s') . ".123456Z\e[0m  INFO telemt: test",
         'openvpn' => static fn($n) => $day($n, 'Y-m-d H:i:s') . ' TLS test',
-        'caddy'   => static fn($n) => '{"level":"info","ts":' . (time() - $n * 86400) . '.123,"msg":"test"}',
+        'caddy'   => static fn($n) => '{"level":"info","ts":' . ($now - $n * 86400) . '.123,"msg":"test"}',
         'json'    => static fn($n) => '{"time":"' . $day($n, DATE_ATOM) . '","path":"/"}',
     ];
     foreach ($formats as $label => $line) {
