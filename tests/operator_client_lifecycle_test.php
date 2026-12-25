@@ -54,8 +54,9 @@ scopeCheck(!str_contains(json_encode(end($b->messages)), $target) && !str_contai
     'Other operators cannot see either assignment');
 rename($file.'.saved',$file);
 $b->press(202,'/op');
-scopeCheck(in_array('/op view '.$moduleTarget,array_column(array_merge(...end($b->messages)['button']),'callback_data'),true),
-    'Recovered service reappears on the next request');
+$labels=array_column(array_merge(...end($b->messages)['button']),'text','callback_data');
+scopeCheck(($labels['/op view '.$moduleTarget]??null)==='Secondary client · AnyTLS' && ($labels['/op view '.$target]??null)==='Alpha · Hysteria',
+    'Recovered service reappears on the next request; clients are listed by name');
 AdminAccess::setPolicy($root.'/config.php','101','202',$policy);
 $b->press(202,'/op view '.$target); scopeCheck(str_contains(end($b->messages)['text'],'Alpha'),'Assigned client visible');
 $b->press(303,'/op view '.$target); scopeCheck(!str_contains(end($b->messages)['text'],'Alpha'),'Separate operator does not see client summary');

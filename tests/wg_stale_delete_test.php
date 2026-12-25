@@ -175,6 +175,16 @@ try {
         $after = $b->readClients()[0];
         $check(empty($after['# off']) && strtotime($after['interface']['## time'] ?? '') > time()
             && (int) file_get_contents("$root/calls-$service") === $calls + 2, "wg$inst новый срок и активация в одном применении");
+        $time = $after['interface']['## time'];
+        foreach ([true, false] as $off) {
+            $b->switchClient(0);
+            $client = $b->readClients()[0]; $peer = $b->readConfig()['peers'][0];
+            $check(!empty($client['# off']) === $off && isset($peer['# PublicKey']) === $off && ($client['interface']['## time'] ?? '') === $time
+                && ($peer['## time'] ?? '') === $time, "wg$inst пауза и включение сохраняют срок");
+        }
+        $stale = $b->readClients(); $stale[0]['interface']['## time'] = '2000-01-01 00:00:00'; $b->saveClients($stale);
+        $b->shutdownClient();
+        $check(!empty($b->readClients()[0]['# off']) && !isset($b->readClients()[0]['interface']['## time'], $b->readConfig()['peers'][0]['## time']), "wg$inst истёкший клиент отключён");
     }
     // Маршрут кнопки требует метку: старые кнопки без неё не удаляют никого.
     $bot = file_get_contents($source . '/app/bot.php');

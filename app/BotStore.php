@@ -77,7 +77,8 @@ trait BotStore
             $pdo->exec('COMMIT');
             return $result;
         } catch (Throwable $e) {
-            $pdo->exec('ROLLBACK');
+            // При нехватке места SQLite уже откатил сам: сообщаем исходную причину.
+            try { $pdo->exec('ROLLBACK'); } catch (PDOException) {}
             throw $e;
         }
     }

@@ -58,7 +58,7 @@ trait BotAccessPreview
             $record = $this->getXray()['inbounds'][0]['settings']['clients'][$id] ?? null;
             if (!$record) { $this->staleXrayAction(); return; }
             $user = ['expires' => $record['time'] ?? null, 'quota' => $record['traffic'] ?? null,
-                'enabled' => empty($record['off']) || !empty($record['traffic_off']), 'name' => $record['email'] ?? $id];
+                'enabled' => empty($record['off']) || !empty($record['traffic_off']) || !empty($record['expired_off']), 'name' => $record['email'] ?? $id];
             try { $used = $this->xrUserTraffic($this->getXrayStats(), $id) + array_sum($this->xrayProtocolUsage($record)); }
             catch (RuntimeException $e) { $used = null; }
         } else {
@@ -89,7 +89,7 @@ trait BotAccessPreview
                 $next = AccessPolicy::next($s['period'], $s['anchor'], max($next, time()));
             }
         }
-        if ($scope === 'xr' && $field === 'expires' && !empty($record['off']) && !empty($record['traffic_off'])) {
+        if ($scope === 'xr' && $field === 'expires' && !empty($record['off']) && !empty($record['traffic_off']) && $this->xrayQuotaUnavailableOrExhausted($record, $id)) {
             $lines[4] = $this->t('Доступ останется отключённым по квоте.', 'Access will remain disabled by the quota switch.');
         }
         $lines[] = $this->t('Сбросы расхода (UTC): ', 'Usage resets (UTC): ') . ($dates ? implode(', ', $dates) : $this->t('выключены', 'off'));
@@ -121,7 +121,9 @@ trait BotAccessPreview
                         if ($apply) {
                             if ($value === null) unset($x['inbounds'][0]['settings']['clients'][$id]['time']);
                             else $x['inbounds'][0]['settings']['clients'][$id]['time'] = $value;
-                            if ($this->restartXray($x, 1) === false) throw new RuntimeException($this->t('Не удалось сохранить срок', 'Could not save expiry'));
+                            $resume = $this->resumeXrayClient($x, $id);
+                            if ($this->restartXray($x, !$resume) === false) throw new RuntimeException($this->t('Не удалось сохранить срок', 'Could not save expiry'));
+                            if ($resume) $this->adguardXrayClients();
                         }
                         $this->userXrLocked($id);
                     }

@@ -959,6 +959,9 @@ class Bot
         $this->chatNavigationStart();
         $this->managedNodeNavigationStart();
         try { $this->managedNodeTrackScreen(); } catch (Throwable $e) { /* Navigation must never fail on node state. */ }
+        // Сообщения живут дольше нод: кнопки удалённой ноды открывают список, а не молчат.
+        if (preg_match('~^/(?:node[A-Z]\w*|nw[A-Z]\w*|menuhelp nodeconfig \d+) ([a-f0-9]{8})(?:[ _]|$)~', (string) ($this->input['callback'] ?? ''), $m)
+            && !isset($this->managedNodes()[$m[1]])) return $this->managedNodesMenu();
         $telemtRoute = (string) (($this->input['callback'] ?? '') ?: ($this->input['message'] ?? ''));
         if (preg_match('~^(?:/telemt(?:[A-Z]|$)|/setTelemt|/tuc? )~', $telemtRoute) && !$this->protocolModuleEnabled('telemt')) {
             if ($this->admin) $this->protocolModulesMenu();
@@ -1034,7 +1037,7 @@ class Bot
             case preg_match('~^/hyUsers(?: ([0-9]{1,6}))?$~D', $this->input['callback'], $m):
                 $this->hyUsers((int) ($m[1] ?? 0));
                 break;
-            case preg_match('~^/hyUser (add|legacy-off|legacy-confirm|[a-f0-9]{16})(?: (show|toggle|rotate|reset|delete|delete-confirm|name|expires|quota|file|qr))?$~D', $this->input['callback'], $m):
+            case preg_match('~^/hyUser (add|legacy-off|legacy-confirm|usage-restart|[a-f0-9]{16})(?: (show|toggle|rotate|reset|delete|delete-confirm|name|expires|quota|file|qr))?$~D', $this->input['callback'], $m):
                 $this->hyUserCommand($m[1], $m[2] ?? 'show');
                 break;
             case preg_match('~^/protocolPort (anytls|mieru|tuic|shadowtls|masque)$~D', $this->input['callback'], $m):
@@ -3007,7 +3010,11 @@ class Bot
         // его в data-path (/telemt/data ⇄ host ./config/telemt/data ⇄ php
         // /config/telemt/data), чтобы бот читал журнал напрямую, без API.
         $t .= "beobachten_file = " . $q('/telemt/data/beobachten.txt') . "\n";
-        $t .= "use_middle_proxy = false\n\n";
+        $t .= "use_middle_proxy = false\n";
+        // Свой внешний адрес ядро спрашивает у публичных STUN-серверов только
+        // для режима middle proxy. Порт до ответа закрыт: каждое изменение
+        // одного пользователя оставляло всех без прокси на 6-12 секунд.
+        $t .= "middle_proxy_nat_probe = false\n\n";
         // Ссылки с секретами в журнал не печатаем: прежний show_link отдавал
         // их в /logs/telemt (общий каталог, выгрузка журналов). Пустой
         // show_link ядро считает «не задан» и подставляет «все», поэтому
@@ -3360,7 +3367,14 @@ class Bot
     // Старый перезапуск не должен снова разрешать отключённого пользователя.
     public function telemtConfUpdate(callable $fn)
     {
-        return $this->withLock('telemt', fn() => $this->telemtSave($fn));
+        $entered = false;
+        $result = $this->withLock('telemt', function () use ($fn, &$entered) {
+            $entered = true;
+            return $this->telemtSave($fn);
+        });
+        // Без замка кнопка молча оставляла всё как было.
+        if (!$entered) throw new RuntimeException($this->t('Не удалось заблокировать настройки', 'Could not lock the settings'));
+        return $result;
     }
 
     private function telemtSave(callable $fn)
@@ -6045,6 +6059,14 @@ PYTHON;
             $this->send($this->input['chat'], $this->t('OpenConnect: не удалось сохранить пароль', 'OpenConnect: could not save the password'));
             return false;
         }
+        // Файл паролей ocserv читает при каждом входе. Перезапуск ради одного пользователя
+        // обрывал VPN всем остальным, и их сессии становились недействительными.
+        $this->ssh('occtl show status >/dev/null 2>&1; exit $?', 'oc');
+        if (!$this->sshFailed) {
+            if (!$existing) return true;
+            $this->ssh('occtl disconnect user ' . escapeshellarg($user) . ' >/dev/null 2>&1; true', 'oc');
+            if (!$this->sshFailed && empty($this->getOcOnlineUsers([$user])[$user])) return true;
+        }
         $config = @file_get_contents('/config/ocserv.conf');
         if ($config === false || !$this->restartOcserv($config)) {
             $this->send($this->input['chat'], $this->t('OpenConnect: пароль сохранён, служба не подтвердила готовность. Повторите перезапуск.', 'OpenConnect saved the password. The service did not become ready. Retry the restart.'));
@@ -6084,7 +6106,7 @@ PYTHON;
         if (!$this->protocolModuleEnabled('oc')) return;
         $conf   = file_get_contents('/config/ocserv.conf');
         $secret = $this->ocCamouflageSecretForConf($conf, true);
-        $next   = $this->applyOcCamouflage($conf, $secret);
+        $next   = self::ocservDnsRoute($this->applyOcCamouflage($conf, $secret));
 
         if ($next !== $conf) {
             $this->restartOcserv($next, false);
@@ -6113,6 +6135,7 @@ PYTHON;
 
             return false;
         }
+        $conf = self::ocservDnsRoute($conf);
         if (!$this->writePrivateKey('/config/ocserv.conf', $conf)) return false;
         if (!$this->protocolModuleEnabled('oc')) return true;
         $this->ssh('pkill -x ocserv; rc=$?; [ "$rc" -le 1 ] || exit "$rc"; '
@@ -6123,7 +6146,7 @@ PYTHON;
             ? array_filter($pac[self::OC_USERS], fn ($pass) => (string) $pass !== '')
             : [];
         if ((!empty($pac['ocserv']) || !empty($ocUsers)) && !empty($this->getHashSubdomain('oc'))) {
-            $this->ssh('mkdir -p /logs && touch /logs/ocserv.log', 'oc');
+            $this->ssh('sh /oc_exchange.sh && mkdir -p /logs && touch /logs/ocserv.log', 'oc');
             if ($this->sshFailed) return false;
             $this->ssh('ocserv -f -c /etc/ocserv/ocserv.conf', 'oc', false, '/logs/ocserv.log');
             if ($this->sshFailed) return false;
@@ -6150,10 +6173,16 @@ PYTHON;
             && (bool) preg_match('#^[A-Za-z0-9._~!$&\'()*+,;=:@%-]+$#D', $v);
     }
 
+    // Логин до первого «:» отделяется от пароля (RFC 7617): Caddy такой логин не принимает.
+    public static function naiveUserOk($v): bool
+    {
+        return self::naiveCredOk($v) && !str_contains($v, ':');
+    }
+
     // Обе заглушки блокируют запуск в service_daemon.sh.
     private static function naiveAuthOk($user, $pass): bool
     {
-        return self::naiveCredOk($user) && self::naiveCredOk($pass)
+        return self::naiveUserOk($user) && self::naiveCredOk($pass)
             && !($user === 'CHANGEME' && $pass === 'CHANGEME')
             && !($user === '_' && $pass === '__');
     }
@@ -6451,7 +6480,7 @@ PYTHON;
     {
         $dns = trim((string) $dns);
         if (filter_var($dns, FILTER_VALIDATE_IP) === false) {
-            $this->send($this->input['chat'], $this->t("$dns: неверный адрес DNS", "$dns - wrong dns address"), $this->input['message_id']);
+            $this->send($this->input['chat'], self::esc($dns) . $this->t(': неверный адрес DNS', ' - wrong dns address'), $this->input['message_id']);
             return $this->menu('oc');
         }
         $c = file_get_contents('/config/ocserv.conf');
@@ -6466,13 +6495,14 @@ PYTHON;
     // *.<domain>, то есть только на один уровень.
     public static function isSubdomainLabel($v): bool
     {
-        return (bool) preg_match('~^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$~', (string) $v);
+        // «0» для PHP — пустое значение: службы с таким поддоменом не запускались.
+        return (string) $v !== '0' && preg_match('~^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$~', (string) $v);
     }
 
     public function chOcSubdomain($domain)
     {
         if ($domain != -1 && !self::isSubdomainLabel($domain)) {
-            $this->send($this->input['chat'], $this->t("$domain: неверный формат поддомена", "$domain - wrong subdomain format"), $this->input['message_id']);
+            $this->send($this->input['chat'], self::esc($domain) . $this->t(': неверный формат поддомена', ' - wrong subdomain format'), $this->input['message_id']);
             return $this->menu('oc');
         }
         $pac = $this->pacConfUpdate(function (&$pac) use ($domain) {
@@ -6490,7 +6520,7 @@ PYTHON;
     public function chNpSubdomain($domain)
     {
         if ($domain != -1 && !self::isSubdomainLabel($domain)) {
-            $this->send($this->input['chat'], $this->t("$domain: неверный формат поддомена", "$domain - wrong subdomain format"), $this->input['message_id']);
+            $this->send($this->input['chat'], self::esc($domain) . $this->t(': неверный формат поддомена', ' - wrong subdomain format'), $this->input['message_id']);
             return $this->menu('naive');
         }
         $pac = $this->pacConfUpdate(function (&$pac) use ($domain) {
@@ -6513,7 +6543,7 @@ PYTHON;
         $this->update(
             $this->input['chat'],
             $this->input['message_id'],
-            $this->t('значение не принято: допустимы латиница, цифры и . _ ~ - ! $ & \' ( ) * + , ; = : @ % (до 128 символов), без пробелов', 'value rejected: allowed are Latin letters, digits and . _ ~ - ! $ & \' ( ) * + , ; = : @ % (up to 128 characters), no spaces')
+            $this->t('значение не принято: допустимы латиница, цифры и . _ ~ - ! $ & \' ( ) * + , ; = : @ % (до 128 символов), без пробелов; в логине нельзя «:»', 'value rejected: allowed are Latin letters, digits and . _ ~ - ! $ & \' ( ) * + , ; = : @ % (up to 128 characters), no spaces; no ":" in the login')
         );
         sleep(3);
         $this->menu('naive');
@@ -6522,7 +6552,7 @@ PYTHON;
     public function chnplogin($user)
     {
         $user = trim((string) $user);
-        if (!self::naiveCredOk($user)) {
+        if (!self::naiveUserOk($user)) {
             return $this->naiveCredReject();
         }
         $this->pacConfUpdate(function (&$pac) use ($user) { $pac['naive']['user'] = $user; });
@@ -7281,7 +7311,8 @@ NFT;
     private function chStlsSNILocked($name)
     {
         $name = trim($name);
-        if (!preg_match('~^[A-Za-z0-9.-]+$~', $name)) {
+        if (!$this->isHostOrIp($name)) {
+            $this->send($this->input['chat'], self::esc($name) . $this->t(': неверный формат домена', ' - wrong domain format'));
             $this->menu('ss');
             return;
         }
@@ -7800,7 +7831,8 @@ NFT;
     private function chCloakDomainLocked($domain)
     {
         $domain = trim($domain);
-        if (!preg_match('~^[A-Za-z0-9.-]+$~', $domain)) {
+        if (!$this->isHostOrIp($domain)) {
+            $this->send($this->input['chat'], self::esc($domain) . $this->t(': неверный формат домена', ' - wrong domain format'));
             $this->menu('ss');
             return;
         }
@@ -7927,7 +7959,7 @@ NFT;
         $name = preg_replace('~[^a-zA-Z0-9_.\- ]~', '', (string) $name);
         $name = trim($name);
         if ($name === '') {
-            $this->send($this->input['chat'], 'wrong name');
+            $this->send($this->input['chat'], $this->t('Имя: латинские буквы, цифры, пробел, точка, дефис и подчёркивание', 'Name: Latin letters, digits, space, dot, hyphen and underscore'));
             return $this->menuCkUsers();
         }
         $list = $this->getCloakUsers();
@@ -8220,7 +8252,7 @@ NFT;
         $time = trim($time);
         $ts = $time === '0' ? null : strtotime($time);
         if ($ts !== null && ($ts === false || $ts <= time() || !empty(date_parse($time)['warning_count']))) {
-            $this->send($this->input['chat'] ?? '', 'wrong format', $this->input['message_id'] ?? null);
+            $this->send($this->input['chat'] ?? '', $this->t('Дата не распознана или уже прошла. Пример: 2027-01-31 18:00', 'The date is not recognised or already past. Example: 2027-01-31 18:00'), $this->input['message_id'] ?? null);
             return $this->menu('client', "{$client}_$page");
         }
         // Снятие срока не включает вручную остановленного клиента.
@@ -8992,7 +9024,7 @@ NFT;
                 $cert = $this->expireCert();
                 if (!empty($cert) && $cert - 60 * 60 * 24 * 14 < time()) {
                     foreach (AdminAccess::owners($c) as $k => $v) {
-                        $this->send($v, "certificate expire: " . date('Y-m-d H:i:s', $cert));
+                        $this->send($v, $this->t('Срок действия SSL-сертификата заканчивается: ', 'The SSL certificate expires: ') . date('Y-m-d H:i:s', $cert));
                     }
                 }
             }
@@ -9002,6 +9034,7 @@ NFT;
 
     public function getTime(int $seconds)
     {
+        if ($seconds > 0 && $seconds <= time()) return $this->i18n('expired');
         $seconds = ($seconds - time()) > 0 ? $seconds - time() : 0;
         $items   = [
             'Y' => [
@@ -9351,7 +9384,7 @@ NFT;
             ] : false,
             'xray'          => $xraySnapshot[0],
             'hy'            => yaml_parse_file('/config/hysteria.yaml'),
-            'hy_users'      => $this->hysteriaUsersStore()->snapshot(),
+            'hy_users'      => $this->backupCounters('Hysteria', fn() => $this->hysteriaUsersStore()->snapshot()),
             'oc'            => $ocBackup['oc'],
             'ocu'           => $ocBackup['ocu'],
             'tt'            => file_exists('/config/trusttunnel/credentials.toml') ? file_get_contents('/config/trusttunnel/credentials.toml') : '',
@@ -9360,7 +9393,7 @@ NFT;
             'cloak'         => $ssSnapshot[2],
             'ckusers'       => $ssSnapshot[3],
             'ovpn'          => $this->exportOvpnPki(),
-            ...$this->ovpnBackupSections(),
+            ...$this->backupCounters('OpenVPN', fn() => $this->ovpnBackupSections()),
             'ipsec'         => $this->exportIpsecPki(),
             'xraystats'     => $xraySnapshot[1],
             'managed_protocols' => $this->exportManagedProtocols(),
@@ -10026,8 +10059,13 @@ NFT;
     {
         $undoPorts = null;
         $resumeSync = null;
-        try { return $this->applyBackup($file, $undoPorts, $resumeSync); }
+        $undoXray = null;
+        try { return $this->applyBackup($file, $undoPorts, $resumeSync, $undoXray); }
         finally {
+            if ($undoXray) {
+                try { $undoXray(); }
+                catch (Throwable $error) { error_log('restoreBackup: Xray settings rollback ' . get_class($error) . ' at ' . basename($error->getFile()) . ':' . $error->getLine()); }
+            }
             if ($resumeSync) $resumeSync();
             // Сбой отката портов не подменяет итог восстановления и его
             // сообщение: о нём отдельное предупреждение.
@@ -10042,7 +10080,12 @@ NFT;
         }
     }
 
-    private function applyBackup($file, ?callable &$undoPorts, ?callable &$resumeSync): bool
+    // По этим настройкам собираются ссылки клиентов. Они обязаны описывать
+    // работающий Xray, поэтому из копии принимаются только вместе с ним.
+    private const PAC_XRAY = ['transport', 'reality', 'xray', 'xray_core', 'vless_encryption', 'dpi', 'sniffing',
+        'finalmask', 'smux', 'xhttp_mux', 'xdrive', 'xdrive_wire', 'xray_blocktorrent'];
+
+    private function applyBackup($file, ?callable &$undoPorts, ?callable &$resumeSync, ?callable &$undoXray): bool
     {
         if (!empty($file)) {
             $raw = $this->backupReadFile($file);
@@ -10159,6 +10202,8 @@ NFT;
                 if (!$this->backupHasTelemt($json['pac']) && !empty($this->getPacConf()['telemt_users'])) {
                     $json['pac']['telemt_users'] = [];
                 }
+                $before = $this->getPacConf();
+                $undoXray = fn() => $this->patchPacFields($before, self::PAC_XRAY);
                 if ($this->backupHasTelemt($json['pac'])) {
                     $this->telemtQuotaRestore($json['telemt_quota'] ?? null, $json['pac']);
                 } else {
@@ -10212,8 +10257,13 @@ NFT;
                             . '[ "$i" -lt 50 ] || exit 1; sleep 0.2; i=$((i+1)); done; printf VPNBOT_AD_STOPPED', 'ad');
                         if (trim($stopped) !== 'VPNBOT_AD_STOPPED') throw new RuntimeException($this->t('Не удалось остановить AdGuard перед восстановлением', 'Could not stop AdGuard before the restore'));
                     }
+                    if ($resume) $this->adguardPrevious = (string) @file_get_contents($this->adguard) ?: null;
                     if (!$this->backupWriteInPlace($this->adguard, yaml_emit($json['ad']))) throw new RuntimeException($this->t('Не удалось восстановить AdGuard', 'Could not restore AdGuard'));
-                } finally { if ($resume) $this->startAd(); }
+                } finally {
+                    // С непринятым файлом startAd() вернул прежние настройки DNS;
+                    // остальные разделы копии всё равно восстанавливаются.
+                    if ($resume) try { $this->startAd(); } catch (RuntimeException) { $failed('AdGuard'); }
+                }
             }
             // SS sections may be absent in legacy backups. If both exist,
             // their snapshot and apply share the same Shadowsocks transaction.
@@ -10248,15 +10298,20 @@ NFT;
                 })) {
                     $xrayApplied = false;
                     $ok = false;
-                    $out[] = '❌ xray: configuration rejected; previous configuration preserved';
+                    $out[] = '❌ xray: ' . $this->t('конфигурация отклонена, прежняя сохранена', 'configuration rejected; previous configuration preserved');
                     $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
                 } else {
+                    $undoXray = null;
                     if ($datNeeded) $this->xrayUpdateRules();
-                    $this->adguardXrayClients();
+                    // Доступ DNS cron сверит повторно; остальные разделы не ждут.
+                    try { $this->adguardXrayClients(); } catch (AdguardClientSyncException) { $failed('AdGuard'); }
                     $pac = $json['pac'] ?? $this->getPacConf();
                     if ($this->setUpstreamDomain(($pac['transport'] ?? '') !== 'Reality' ? 't' : ($pac['reality']['domain'] ?? $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '')) === false) $failed('NGINX Xray');
                 }
             }
+            // Раздела Xray нет или он отклонён: ядро прежнее, прежние и настройки ссылок.
+            if ($undoXray) $undoXray();
+            $undoXray = null;
             if (empty($json['xray'])) $this->shadowRestoreBackup($json,$out);
             // xraystats
             // Индексы счётчиков относятся к пользователям снимка. При отказе
@@ -10355,7 +10410,7 @@ NFT;
                     if ($this->restartIpsec() === false) $failed('IPsec');
                 } else {
                     $ok = false;
-                    $out[] = '❌ ipsec: invalid snapshot or write failed';
+                    $out[] = '❌ ipsec: ' . $this->t('снимок негоден или не записан', 'invalid snapshot or write failed');
                     $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
                 }
             }
@@ -10524,8 +10579,13 @@ NFT;
         $peer = $this->peerIndexByClient($server, $clients[$client]);
         $off = empty($clients[$client]['# off']);
         if ($off) $clients[$client]['# off'] = 1; else unset($clients[$client]['# off']);
-        unset($clients[$client]['interface']['## time']);
-        if ($peer !== null) $server['peers'][$peer] = self::wgPeerState($server['peers'][$peer], $off);
+        // Будущий срок сохраняется: иначе пауза и включение делали бы доступ бессрочным.
+        $time = $clients[$client]['interface']['## time'] ?? '';
+        if (strtotime($time) <= time()) unset($clients[$client]['interface']['## time']);
+        if ($peer !== null) {
+            $server['peers'][$peer] = self::wgPeerState($server['peers'][$peer], $off);
+            if (isset($clients[$client]['interface']['## time'])) $server['peers'][$peer]['## time'] = $time;
+        }
         $ok = $this->applyWgConfig($this->createConfig($server), $clients);
         if (!$ok && isset($this->input['chat'])) $this->wgConfUnavailable($this->t('применение не подтверждено; cron повторит операцию', 'application is unconfirmed; cron will retry the operation'));
         return $ok;
@@ -12316,6 +12376,7 @@ NFT;
             if (array_key_exists($prefix . $name, $current)) $settings[$name] = $current[$prefix . $name];
         }
         $wasAmnezia = !empty($current[$prefix . 'amnezia']);
+        [$previous, $previousSettings] = [$wg, ['amnezia' => (int) $wasAmnezia] + $settings];
         $amnezia = $reset || $reduce || $apply || !$wasAmnezia;
         if ($reset) $settings = [];
         if ($reduce) {
@@ -12344,7 +12405,7 @@ NFT;
         // забытый ключ остался бы в конфиге «хвостом» от прошлой версии.
         $strip   = self::awgKeyNames();
         $keepal  = $amnezia && !$reset ? $this->awgKeepalive() : 20;
-        $clients = $this->readClients();
+        $clients = $previousClients = $this->readClients();
         foreach ($clients as $k => $v) {
             unset($clients[$k]['peers'][0]['PresharedKey']);
             foreach ($strip as $j) {
@@ -12380,6 +12441,13 @@ NFT;
             }
         }
         if (!$this->stageWireguardConfig($this->createConfig($wg), $clients, $amnezia !== $wasAmnezia, [], $settings)) {
+            // Кнопка режима: без отката wg0 оставался выключенным, пока причина отказа не
+            // исчезнет сама. Правки параметров AmneziaWG откатывает awgApplyGuarded().
+            if (!$reset && !$reduce && !$apply && ($pending = $this->readWireguardPending())
+                && trim((string) $this->ssh('ip link show wg0 >/dev/null 2>&1 && printf up || printf down', $this->getInstanceWG())) === 'down' && !$this->sshFailed
+                && $this->stageWireguardConfig($this->createConfig($previous), $previousClients, true, [], $previousSettings, $pending['id'])) {
+                throw new RuntimeException($this->t('новый режим WireGuard не запустился, возвращён прежний.', 'the new WireGuard mode did not start; the previous one is restored.'));
+            }
             throw new RuntimeException($this->t('WireGuard: изменение режима не подтверждено; повторите применение.', 'WireGuard: mode change is unconfirmed; retry the operation.'));
         }
         if (!$silent) {
@@ -12940,7 +13008,7 @@ NFT;
         $this->wgRelayMenu($page);
     }
 
-    // Ключи exchange/blocktorrent — per-instance ('' / 'wg1_'), как их пишут
+    // Ключи exchange_open/blocktorrent — per-instance ('' / 'wg1_'), как их пишут
     // switchExchange/switchTorrent и как их читает start_wg.sh при старте
     // контейнера. Беспрефиксное чтение накатывало на wg1 правила wg: тумблеры
     // в меню wg1 не применялись вовсе, хотя ответ бота показывал новое
@@ -12962,7 +13030,7 @@ NFT;
         // ?? false — на свежей установке pac.json = {} и ключей нет: без
         // фолбэка каждый вызов сыпал «Undefined array key» (ср. getWGType).
         $this->ssh('bash /block_torrent.sh ' . (!empty($c[$prefix . 'blocktorrent']) ? 'on' : 'off'), $inst);
-        $this->ssh('sh /block_exchange.sh ' . (!empty($c[$prefix . 'exchange']) ? 'on' : 'off'), $inst);
+        $this->ssh('sh /block_exchange.sh ' . (!empty($c[$prefix . 'exchange_open']) ? 'off' : 'on'), $inst);
     }
     public function switchExchange($page)
     {
@@ -12971,12 +13039,16 @@ NFT;
 
     private function switchExchangeLocked($page)
     {
-        $c = $this->pacConfUpdate(function (&$c) {
-            $c[$this->getInstanceWG(1) . 'exchange'] = !empty($c[$this->getInstanceWG(1) . 'exchange']) ? 0 : 1;
+        // Прежний ключ exchange не читаем: при любом его значении соседи были закрыты.
+        $key = $this->getInstanceWG(1) . 'exchange_open';
+        $c   = $this->pacConfUpdate(function (&$c) use ($key) {
+            $c[$key] = !empty($c[$key]) ? 0 : 1;
             return $c;
         });
         $this->iptablesWG();
-        $this->answer($this->input['callback_id'], $this->t('обмен между пользователями ', 'traffic between users ') . ($c[$this->getInstanceWG(1) . 'exchange'] ? $this->t('заблокирован', 'blocked') : $this->t('разблокирован', 'unblocked')), true);
+        $this->answer($this->input['callback_id'], $this->sshFailed
+            ? $this->t('Не удалось применить правило WireGuard', 'Could not apply the WireGuard rule')
+            : $this->t('обмен между пользователями ', 'traffic between users ') . ($c[$key] ? $this->t('разблокирован', 'unblocked') : $this->t('заблокирован', 'blocked')), true);
         $this->menu('wg', $page);
     }
 
@@ -13285,7 +13357,7 @@ NFT;
             $ascii = $this->idnAscii($domain);
             $ascii = $ascii === false ? $domain : $ascii;
             if (!preg_match(self::DOMAIN_RE, $ascii)) {
-                $this->send($this->input['chat'] ?? '', $this->t("$domain: неверный формат домена", "$domain - wrong domain format"), $this->input['message_id'] ?? null);
+                $this->send($this->input['chat'] ?? '', self::esc($domain) . $this->t(': неверный формат домена', ' - wrong domain format'), $this->input['message_id'] ?? null);
                 return empty($nomenu) ? $this->menu('config') : null;
             }
             $before = $this->pacConfUpdate(function (&$conf) use ($ascii) {
@@ -13334,7 +13406,7 @@ NFT;
         // Домен уходит в exec (certbot) и в nginx.conf — принимаем только
         // безопасный синтаксис hostname, никаких shell-метасимволов.
         if (!preg_match(self::DOMAIN_RE, $domain)) {
-            $this->send($this->input['chat'], $this->t("$domain: неверный формат домена", "$domain - wrong domain format"), $this->input['message_id']);
+            $this->send($this->input['chat'], self::esc($domain) . $this->t(': неверный формат домена', ' - wrong domain format'), $this->input['message_id']);
             $this->menu('config');
             return;
         }
@@ -13629,6 +13701,7 @@ NFT;
         'limitpage'     => 0,
         'subnets'       => [],
         'telemt_relays' => [],
+        'transport'     => 'Websocket',
     ];
 
     private static function normalizeLegacyRouteLists(array $conf): array
@@ -13732,7 +13805,6 @@ NFT;
             $pac['adpswd'] = $pac['adpswd'] ?: bin2hex(random_bytes(16));
             return $pac;
         });
-        $ssl = $this->nginxGetTypeCert();
         $c ??= $this->adguardConf();
         if ($c === null) {
             throw new RuntimeException($this->t('Настройки AdGuard недоступны; применение не выполнено', 'AdGuard settings are unavailable; changes were not applied'));
@@ -13741,9 +13813,13 @@ NFT;
         if (!password_verify((string) $pac['adpswd'], (string) ($c['users'][0]['password'] ?? ''))) {
             $c['users'][0]['password'] = self::adguardPasswordHash((string) $pac['adpswd']);
         }
-        if (!empty($ssl) && !empty($pac['domain']) && empty($c['tls']['enabled'])) {
-            $c['tls']['enabled']     = true;
-            $c['tls']['server_name'] = $pac['domain'];
+        // Смотрим на сами файлы: nginx.conf бот обновляет позже. По нему при первом
+        // выпуске DoH и DoT не включались до перезапуска, а при удалении домена
+        // AdGuard оставался с TLS без сертификата, не запускался и отменял удаление.
+        if (($c['tls']['certificate_path'] ?? '/certs/cert_public') === '/certs/cert_public') {
+            $cert = is_file($this->protocolCertRoot . '/cert_public') && is_file($this->protocolCertRoot . '/cert_private');
+            if (!$cert) $c['tls']['enabled'] = false;
+            elseif (!empty($pac['domain'])) $c['tls'] = ['enabled' => true, 'server_name' => $pac['domain']] + ($c['tls'] ?? []);
         }
         $this->adguardSaveAndStart($c);
     }
@@ -13777,6 +13853,7 @@ NFT;
     // наполняется — ни он, ни итоговый файл не бывают читаемы посторонним.
     public function adguardWrite(array $c): bool
     {
+        $key = md5(serialize($c));
         // AdGuard Home с v1.0.3 не запускается, если у записи users нет имени,
         // а при пустом `users: []` пароль создаёт именно такую запись.
         if (isset($c['users'][0]) && trim((string) ($c['users'][0]['name'] ?? '')) === '') {
@@ -13786,6 +13863,7 @@ NFT;
         if (is_file($tmp)) {
             unlink($tmp);
         }
+        $old = is_file($this->adguard) ? (string) @file_get_contents($this->adguard) : '';
         $h = @fopen($tmp, 'x');
         if ($h === false || !fclose($h) || !@chmod($tmp, 0600)
             || !@yaml_emit_file($tmp, $c) || (int) @filesize($tmp) === 0 || !@rename($tmp, $this->adguard)
@@ -13794,8 +13872,15 @@ NFT;
             error_log('adguardWrite: AdGuardHome.yaml не записан');
             return false;
         }
+        if ($old !== '') $this->adguardPrevious ??= $old;
+        $this->adguardWritten = $key;
         return true;
     }
+
+    // Прежний файл AdGuard до подтверждённого запуска с новым: с одним
+    // неверным полем служба не поднимается, и DNS пропадает у всех.
+    private ?string $adguardPrevious = null;
+    private string $adguardWritten = '', $adguardRejected = '';
 
     // Хеш для users[].password. Именно bcrypt и явно: AdGuardHome понимает
     // только его, а PASSWORD_DEFAULT в будущей версии PHP может стать другим
@@ -15101,7 +15186,7 @@ NFT;
         if (!$this->isOwner()) return $this->denyAdminChange();
         $id = is_string($id) ? trim($id) : $id;
         if (AdminAccess::id($id) === null) {
-            $this->send($this->input['chat'], 'wrong id', $this->input['message_id']);
+            $this->send($this->input['chat'], $this->t('Нужен числовой ID пользователя Telegram', 'A numeric Telegram user ID is needed'), $this->input['message_id']);
             return $this->menu('config');
         }
         AdminAccess::add(__DIR__ . '/config.php', $this->input['from'], $id);
@@ -15525,6 +15610,8 @@ NFT;
             if (isset($state['pending'])) $this->startAd();
             return $managed;
         }
+        // Cron повторяет сверку: уже отвергнутый файл второй раз не ставим.
+        if ($this->adguardRejected === md5(serialize($ad))) throw new RuntimeException('AdGuard rejected these DNS clients');
         $this->stopAd();
         try {
             if (!$this->adguardWrite($ad)) {
@@ -15549,6 +15636,22 @@ NFT;
         return (bool) preg_match('~^doh-[0-9a-f]{16}$~D', $id);
     }
 
+    // uid записи AdGuard. VLESS принимает и короткую строку вместо UUID: для
+    // неё UUID выводится так же, как в самом Xray (версия 5, нулевой префикс).
+    private static function adguardUid(string $uid): string
+    {
+        if (self::isUuid($uid)) return strtolower($uid);
+        $hash = substr(sha1(str_repeat("\0", 16) . $uid), 0, 32);
+        $hash[12] = '5';
+        $hash[16] = dechex(hexdec($hash[16]) & 3 | 8);
+        return implode('-', [substr($hash, 0, 8), substr($hash, 8, 4), substr($hash, 12, 4), substr($hash, 16, 4), substr($hash, 20)]);
+    }
+
+    public static function isUuid(string $value): bool
+    {
+        return (bool) preg_match('~^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$~Di', $value);
+    }
+
     // Сводит записи клиентов AdGuard с пользователями Xray, сохраняя всё,
     // что администратор настроил в панели: личные фильтры, блокировку
     // сервисов, апстримы пользователя и клиентов, заведённых вручную.
@@ -15566,19 +15669,20 @@ NFT;
         $uids   = [];
         foreach ($xrayClients as $v) {
             $uid = self::hwidUid($v);
-            if ($uid === '' || isset($uids[$uid])) {
+            $key = self::adguardUid($uid);
+            if ($uid === '' || isset($uids[$key])) {
                 continue;
             }
-            $uids[$uid] = true;
+            $uids[$key] = true;
             // Старые версии записывали политику на временный id паузы.
             // Переносим только запись с выданным ему ботом идентификатором.
-            if (!isset($byUid[$uid]) && !empty($v['off']) && !empty($v['id'])) {
+            if (!isset($byUid[$key]) && !empty($v['off']) && !empty($v['id'])) {
                 $temporary = $byUid[$v['id']] ?? null;
                 if (in_array($dohId($v['id']), (array) ($temporary['ids'] ?? []), true)) {
-                    $byUid[$uid] = $temporary;
+                    $byUid[$key] = $temporary;
                 }
             }
-            $client = $byUid[$uid] ?? [
+            $client = $byUid[$key] ?? [
                 'safe_search' => [
                     'enabled'    => true,
                     'bing'       => true,
@@ -15604,7 +15708,8 @@ NFT;
                 'ignore_querylog'             => false,
                 'ignore_statistics'           => false,
             ];
-            $client['name'] = (string) ($v['email'] ?? $uid);
+            // Без имени AdGuard не запускается; UUID (это пароль VLESS) именем не служит.
+            $client['name'] = (string) ($v['email'] ?? '') ?: $dohId($uid);
             // Производный id, а не uuid: именно он приходит от клиента
             // последним сегментом DoH-пути, и по нему AdGuard сопоставляет
             // per-client политику (см. dohClientId и adgFillAllowedClients).
@@ -15617,7 +15722,7 @@ NFT;
             // («invalid UUID length: 16»), AdGuardHome не поднимается
             // вовсе и DNS всей установки ложится. Проверено на рабочем сервере
             // 2026-08-18.
-            $client['uid'] = $uid;
+            $client['uid'] = $key;
             $names[$client['name']] = true;
             $result[] = $client;
         }
@@ -15686,9 +15791,9 @@ DNS-over-HTTPS with IP:
         // $dns — до трёх токенов (домен [сервер [ip]]); экранируем каждый,
         // сохраняя разбиение на аргументы, иначе shell-инъекция через ответ.
         $safe = implode(' ', array_map('escapeshellarg', preg_split('~\s+~', trim($dns)) ?: []));
-        exec("JSON=1 dnslookup $safe", $out, $code);
+        exec("JSON=1 dnslookup $safe 2>&1", $out, $code);
         if ($code) {
-            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out), mode: false);
+            $this->update($this->input['chat'], $this->input['message_id'], trim(implode("\n", $out)) ?: "dnslookup: $code", mode: false);
         } else {
             $this->send($this->input['chat'], "JSON=1 dnslookup $dns\n" . implode("\n", $out), mode: false);
         }
@@ -15819,7 +15924,22 @@ DNS-over-HTTPS with IP:
 
     public function startAd()
     {
-        return $this->controlAd('start', 'VPNBOT_AD_STARTED');
+        $previous = $this->adguardPrevious;
+        $this->adguardPrevious = null;
+        try {
+            return $this->controlAd('start', 'VPNBOT_AD_STARTED');
+        } catch (RuntimeException $e) {
+            if ($previous === null) throw $e;
+            // Сначала остановка: иначе supervisor успеет запустить отвергнутый файл ещё раз.
+            $this->controlAd('stop', 'VPNBOT_AD_STOPPED');
+            $restored = $this->writePrivateKey($this->adguard, $previous);
+            // Запуск нужен и без записи: после «stop» сторож сам службу не поднимает.
+            $this->controlAd('start', 'VPNBOT_AD_STARTED');
+            if (!$restored) throw $e;
+            $this->adguardRejected = $this->adguardWritten;
+            throw new RuntimeException($this->t('AdGuard не запустился с новыми настройками. Возвращены прежние, DNS работает.',
+                'AdGuard did not start with the new settings. The previous settings are restored and DNS works.'), 0, $e);
+        }
     }
 
     public function stopAd()
@@ -18692,7 +18812,7 @@ DNS-over-HTTPS with IP:
         $page    = $page == -2 ? $pages - 1 : ($page < 0 ? -1 : min($page, $pages - 1));
         $clients = $this->getClients($page, $pages);
         $bt      = $c[$this->getInstanceWG(1) . 'blocktorrent'] ?? false;
-        $ex      = $c[$this->getInstanceWG(1) . 'exchange'] ?? false;
+        $ex      = $c[$this->getInstanceWG(1) . 'exchange_open'] ?? false;
         $dns     = $c[$this->getInstanceWG(1) . 'dns'] ?? false;
         $mtu     = $c[$this->getInstanceWG(1) . 'mtu'] ?? $this->mtu;
         $am      = $c[$this->getInstanceWG(1) . 'amnezia'] ?? false;
@@ -19102,6 +19222,11 @@ DNS-over-HTTPS with IP:
                 'Enter IPv4 networks with a /0–32 prefix. Routes have not changed.'));
             return $this->subnet($wgpage, $page, $openconnect);
         }
+        if (array_filter($subnets, fn($v) => !self::ipOrCidr($v))) {
+            $this->send($this->input['chat'], $this->t('Укажите адреса или сети через запятую, например 10.0.0.0/24. Список не изменён.',
+                'Enter addresses or networks separated by commas, e.g. 10.0.0.0/24. The list is unchanged.'));
+            return $this->subnet($wgpage, $page, $openconnect);
+        }
         if ($subnets) {
             $page = $this->pacConfUpdate(function (&$c) use ($subnets) {
                 $c['subnets'] = array_merge($c['subnets'] ?? [], $subnets);
@@ -19144,6 +19269,19 @@ DNS-over-HTTPS with IP:
         $routes = array_map('trim', $subnets);
         return rtrim((string) $t, "\n") . "\n"
             . implode("\n", array_map(fn($r) => "route = $r", $routes ?: ['default'])) . "\n" . $hosts;
+    }
+
+    // Со списком подсетей вместо default клиент спрашивал DNS 10.10.0.5 мимо
+    // туннеля: имена не открывались совсем. WireGuard — см. wgDnsAllowedIps().
+    public static function ocservDnsRoute(string $conf): string
+    {
+        [$global, $hosts] = array_pad(preg_split('~(?=^[ \t]*\[vhost:)~im', $conf, 2), 2, '');
+        if (!preg_match('~^[ \t]*dns[ \t]*=[ \t]*10\.10\.0\.5[ \t]*$~mi', $global)
+            || !preg_match_all('~^[ \t]*route[ \t]*=[ \t]*(\S+)~mi', $global, $m)
+            || in_array('default', $m[1], true)) return $conf;
+        $routes = implode(',', $m[1]);
+        if (self::wgDnsAllowedIps($routes, '10.10.0.5') === $routes) return $conf;
+        return rtrim($global, "\n") . "\nroute = " . self::INTERNAL_DNS . "\n" . $hosts;
     }
 
     private static function ocservSubnetsValid(array $subnets): bool
@@ -19194,42 +19332,24 @@ DNS-over-HTTPS with IP:
 
     public function calcSubnet($text)
     {
-        $text = explode(',', $text);
-        $text = array_map(fn ($e) => trim($e), $text);
-        if (!empty($text)) {
-            foreach ($text as $k => $v) {
-                // Якорь конца строки — как в ocservRouteConf(): без него
-                // «10.0.0.0/24 мусор» проходил целиком, и ip2long ниже отдавал
-                // false, то есть считал диапазон от нулевого адреса.
-                if (preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2}$~', $v)) {
-                    $include[] = $v;
-                }
-                if (preg_match('~^-(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2})$~', $v, $m)) {
-                    $exclude[] = $m[1];
-                }
+        $include = $exclude = [];
+        foreach (array_map('trim', explode(',', (string) $text)) as $v) {
+            $minus = str_starts_with($v, '-');
+            $cidr = $minus ? substr($v, 1) : $v;
+            if (!self::ocservSubnetsValid([$cidr])) {
+                return $this->send($this->input['chat'], $this->t('Неверная подсеть: ', 'Invalid subnet: ') . '<code>' . self::esc($v) . '</code>. '
+                    . $this->t('Пример: ', 'Example: ') . '<code>10.0.0.0/24, -10.0.0.5/32</code>');
             }
+            [$ip, $bits] = explode('/', $cidr);
+            $size = 1 << (32 - (int) $bits);
+            $from = intdiv(ip2long($ip), $size) * $size; // 10.0.0.5/24 — это сеть 10.0.0.0/24
+            if ($minus) $exclude[] = [$from, $from + $size - 1];
+            else $include[] = [$from, $from + $size - 1];
         }
-        if (!empty($include)) {
-            foreach ($include as $k => $v) {
-                $t = explode('/', $v);
-                $include[$k] = [ip2long($t[0]), ip2long($t[0]) + (1 << (32 - $t[1])) - 1];
-            }
-            if (!empty($exclude)) {
-                foreach ($exclude as $k => $v) {
-                    $t = explode('/', $v);
-                    $exclude[$k] = [ip2long($t[0]), ip2long($t[0]) + (1 << (32 - $t[1])) - 1];
-                }
-            }
-            $c = new Calc();
-            $r = $c->prepare($include, $exclude ?: []);
-            if (!empty($r)) {
-                $t = [];
-                foreach ($r as $k => $v) {
-                    $t = array_merge($t, $c->toCIDR($v[0], $v[1]));
-                }
-                $this->send($this->input['chat'], '<pre>' . implode(', ', $t) . '</pre>');
-            }
-        }
+        $c = new Calc();
+        $t = [];
+        foreach ($include ? $c->prepare($include, $exclude) : [] as $v) $t = array_merge($t, $c->toCIDR($v[0], $v[1]));
+        $this->send($this->input['chat'], $t ? '<pre>' . implode(', ', $t) . '</pre>' : $this->t('Подсетей не осталось.', 'No subnets left.'));
     }
 
     public function subnet($wgpage = 0, $page = 0, $openconnect = 0)
@@ -20052,6 +20172,8 @@ DNS-over-HTTPS with IP:
                 new CURLStringFile($text, "$type.csv", 'application/csv'),
                 to: $this->input['message_id'],
             );
+        } else {
+            $this->answer($this->input['callback_id'], $this->t('Список пуст', 'The list is empty'));
         }
     }
 
@@ -20573,11 +20695,14 @@ DNS-over-HTTPS with IP:
         // а значения на практике числовые), но соседние точки — sendQr,
         // cleanLogs, createSrs — экранированы, и эта не должна быть исключением.
         exec(
-            'php updatepac.php start '
+            // Полный путь: рабочий каталог веб-панели — app/panel, и файл не находился.
+            'php ' . escapeshellarg(__DIR__ . '/updatepac.php') . ' start '
             . escapeshellarg((string) $this->input['chat']) . ' '
             . escapeshellarg((string) $this->input['message_id']) . ' '
             . escapeshellarg((string) $this->input['callback_id']) . ' '
-            . escapeshellarg((string) $import) . ' > /dev/null &'
+            . escapeshellarg((string) $import) . ' '
+            // Веб-панель: ответ нужен в её ленте, а не в Telegram.
+            . escapeshellarg($this->transport instanceof PanelTransport ? $this->transport->store()->dir() : '') . ' > /dev/null &'
         );
     }
 
@@ -22512,7 +22637,7 @@ DNS-over-HTTPS with IP:
     {
         $domain = trim($domain);
         if ($domain !== '' && $domain !== '0' && !self::dnsttDomainOk($domain)) {
-            $this->update($this->input['chat'], $this->input['message_id'], 'wrong domain');
+            $this->update($this->input['chat'], $this->input['message_id'], $this->t('Неверный формат домена', 'Wrong domain format'));
             sleep(2);
             $this->telemtSettings();
             return;
@@ -23014,9 +23139,9 @@ DNS-over-HTTPS with IP:
             $backup = array_pad(array_values(array_filter(explode('/', $conf['backup'] ?? ''))), 2, '');
             if (!empty(array_filter($backup))) {
                 if (!empty(strtotime($backup[0])) && !empty(strtotime($backup[1]))) {
-                    $backup = "{$backup[0]} start / {$backup[1]} period";
+                    $backup = $this->t("начало {$backup[0]}, период {$backup[1]}", "{$backup[0]} start / {$backup[1]} period");
                 } else {
-                    $backup = "{$conf['backup']} - wrong format";
+                    $backup = $conf['backup'] . $this->t(': неверный формат', ' - wrong format');
                 }
             }
             // Статусы сервисов — из кэша (cron обновляет каждые ~30с):
@@ -23150,7 +23275,7 @@ DNS-over-HTTPS with IP:
                     $this->i18n('on') . ' 443',
                     $this->i18n($ports['hy']['enable'] ? 'on' : 'off') . ($ports['hy']['enable'] ? ' ' . $ports['hy']['port'] : ' port unavailable'),
                     $this->i18n($st['tt'] ? 'on' : 'off') . ' ' . (ComposePorts::forTarget($c['tt']['ports'] ?? [], 8443) ?? (getenv('TTPORT') ?: 2443)),
-                    $this->i18n($st['ovpn'] ? 'on' : 'off') . ' ' . (ComposePorts::forTarget($c['ovpn']['ports'] ?? [], 1194) ?? (getenv('OVPNPORT') ?: 1194)),
+                    $this->ovpnPortLabel((bool) $st['ovpn']),
                     $this->i18n($st['l2tp'] ? 'on' : 'off') . " {$ipsecPorts['ike']},{$ipsecPorts['natt']}",
                     $this->i18n($st['ikev2'] ? 'on' : 'off') . " {$ipsecPorts['ike']},{$ipsecPorts['natt']}",
                     $this->i18n($ports['ad']['enable'] ? 'on' : 'off') . ($ports['ad']['enable'] ? ' ' . $ports['ad']['port'] : ' port unavailable'),
@@ -23975,7 +24100,7 @@ DNS-over-HTTPS with IP:
     {
         $presets = $this->fragmentPresets();
         if (!isset($presets[$key])) {
-            $this->answer($this->input['callback_id'], 'unknown preset', true);
+            $this->answer($this->input['callback_id'], $this->t('Неизвестный набор настроек. Откройте меню заново.', 'Unknown preset. Open the menu again.'), true);
             return;
         }
         $ps = $presets[$key];
@@ -24110,7 +24235,7 @@ DNS-over-HTTPS with IP:
     {
         $presets = $this->noisePresets();
         if (!isset($presets[$key])) {
-            $this->answer($this->input['callback_id'], 'unknown preset', true);
+            $this->answer($this->input['callback_id'], $this->t('Неизвестный набор настроек. Откройте меню заново.', 'Unknown preset. Open the menu again.'), true);
             return;
         }
         $ps = $presets[$key];
@@ -24886,6 +25011,8 @@ DNS-over-HTTPS with IP:
             $field === 'r_spiderX' && !self::spiderXValid($this->normalizeSpiderXValue($val)) => $this->t('spiderX — путь из печатных символов ASCII, не длиннее 256 вместе с начальным /.', 'spiderX is a path of printable ASCII characters, at most 256 including the leading /.'),
             in_array($field, ['fragment_packets', 'fragment_length', 'fragment_interval', 'fragment_maxSplit'], true)
                 => $this->fragmentRefusal([substr($field, 9) => $field === 'fragment_interval' ? $this->fragmentDelayValue($val) : ($this->isDefaultValue($val) ? '' : $val)]),
+            $field === 'sniffing_ipsExcluded' && array_filter($this->parseListValue($val), fn($v) => !self::ipOrCidr(ltrim($v, '!')) && !preg_match('~^!?(geoip|ext):~', $v))
+                => $this->t('Нужны IP-адреса или подсети через запятую, например 10.0.0.0/8.', 'Enter IP addresses or subnets separated by commas, e.g. 10.0.0.0/8.'),
             default => '',
         };
         if ($refusal !== '') {
@@ -26879,7 +27006,14 @@ DNS-over-HTTPS with IP:
         }
         // persist the connection history (own bounded file) from the same single pass
         if (!empty($events)) {
-            $this->recordConnLog($events);
+            try {
+                $this->recordConnLog($events);
+            } catch (Throwable $error) {
+                // Без истории (например, диск заполнен) меню Xray и онлайн должны
+                // работать. Эти строки журнала прочитаются ещё раз.
+                error_log('connection history: ' . $error->getMessage());
+                $offset = $state['offset'] ?? null;
+            }
         }
         // Второй источник — карта живых соединений самого ядра (xrayOnlineIps).
         // Лог даёт МОМЕНТ подключения, ядро — факт, что соединение живо прямо
@@ -28015,6 +28149,11 @@ DNS-over-HTTPS with IP:
                 }
                 $this->send($this->input['from'], $text, button: $data);
             }
+        } else {
+            // Подсеть из списка игнорирования или опечатка в команде.
+            $text = $this->t('Поиск по журналам работает для отдельного адреса IPv4.', 'Log search works for a single IPv4 address.');
+            if (!empty($this->input['callback_id'])) $this->answer($this->input['callback_id'], $text, true);
+            else $this->send($this->input['chat'], $text);
         }
     }
 
@@ -28113,8 +28252,10 @@ DNS-over-HTTPS with IP:
                 }
                 break;
         }
-        if (!empty($domains = array_filter($domains ?: [], fn($e) => preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2}~', $e)))) {
+        if (!empty($domains = array_filter($domains ?? [], fn($e) => preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2}~', $e)))) {
             $this->addInclude(implode(',', $domains), 'white');
+        } else {
+            $this->answer($this->input['callback_id'], $this->t('Не удалось загрузить список. Повторите позже.', 'Could not download the list. Try again later.'), true);
         }
     }
 
@@ -28400,7 +28541,7 @@ DNS-over-HTTPS with IP:
             }
             return $text;
         });
-        file_put_contents($this->denyConf, $text ?: '');
+        self::replaceFile($this->denyConf, $text ?: '');
         // nginx -t перед reload: reload с невалидным конфигом молча оставляет
         // старый, а вот РЕСТАРТ контейнера после этого уже не поднимет 443.
         // Результат раньше не проверялся вовсе.
@@ -30265,8 +30406,6 @@ DNS-over-HTTPS with IP:
         $cs     = $this->ocCamouflageSecretForConf($ocserv);
         preg_match('~^dns = ([^\n]+)~sm', $ocserv, $m);
         $dns = $m[1] ?? '';
-        preg_match('~^expose-iroutes = (true)~sm', $ocserv, $m);
-        $expose = !empty($m[1]);
         $url    = htmlspecialchars($this->ocConnectionUrl($cs), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $clients = $this->getClientsOc();
         $online = $this->getOcOnlineUsers($clients);
@@ -30323,7 +30462,7 @@ DNS-over-HTTPS with IP:
         ];
         $data[] = [
             [
-                'text'          => $this->i18n('expose-iroutes') . ' ' . $this->i18n($expose ? 'on' : 'off'),
+                'text'          => $this->i18n('exchange') . ' ' . $this->i18n(empty($this->getPacConf()['oc_exchange_open']) ? 'on' : 'off'),
                 'callback_data' => "/changeOcExpose",
             ],
         ];
@@ -30413,10 +30552,12 @@ DNS-over-HTTPS with IP:
 
     public function changeOcExpose()
     {
-        $c = file_get_contents('/config/ocserv.conf');
-        preg_match('~^expose-iroutes = ([^\n]+)~sm', $c, $m);
-        $t = preg_replace('~^expose-iroutes[^\n]+~sm', "expose-iroutes = " . ($m[1] == 'true' ? 'false' : 'true'), $c);
-        $this->restartOcserv($t);
+        // Свой ключ: прежняя кнопка меняла expose-iroutes, который обменом не управляет.
+        $this->pacConfUpdate(function (&$pac) { $pac['oc_exchange_open'] = empty($pac['oc_exchange_open']) ? 1 : 0; });
+        if ($this->protocolModuleEnabled('oc')) {
+            $this->ssh('sh /oc_exchange.sh', 'oc');
+            if ($this->sshFailed) $this->answer($this->input['callback_id'], $this->t('Не удалось применить правило OpenConnect', 'Could not apply the OpenConnect rule'), true);
+        }
         $this->menu('oc');
     }
 
@@ -30585,7 +30726,13 @@ DNS-over-HTTPS with IP:
             // Формат ввода — «email» или «email:uuid»: без второй части ключа
             // $user[1] попросту нет, и на каждом обычном добавлении шло
             // «Undefined array key 1».
-            $uuid = ($user[1] ?? '') ?: self::xrayUuid();
+            $uuid = strtolower(trim($user[1] ?? '')) ?: self::xrayUuid();
+            // Имя нужно статистике и AdGuard, а AdGuard с uid не в виде UUID не
+            // запускается: DNS пропадает у всех пользователей.
+            if ($user[0] === '' || count($user) > 2 || !self::isUuid($uuid)) {
+                $this->send($this->input['chat'], self::esc(implode(':', $user)) . $this->t(': нужно «имя» или «имя:uuid», UUID вида 8-4-4-4-12 знаков 0-9 a-f.', ': expected "name" or "name:uuid"; the UUID is 8-4-4-4-12 characters 0-9 a-f.'));
+                return $this->xray();
+            }
             if (in_array($uuid, $uuids) || in_array(mb_strtolower($user[0]), $emails, true)) {
                 $this->send($this->input['chat'], 'user ' . self::esc($user[0]) . ' already exists');
                 return $this->xray();
@@ -30640,7 +30787,7 @@ DNS-over-HTTPS with IP:
         } else {
             $time = strtotime($time);
             if ($time === false) {
-                $this->send($this->input['chat'], 'wrong format');
+                $this->send($this->input['chat'], $this->t('Дата не распознана. Пример: 2027-01-31 18:00', 'The date is not recognised. Example: 2027-01-31 18:00'));
                 return;
             }
             $c['inbounds'][0]['settings']['clients'][$i]['time'] = $time;
@@ -30668,7 +30815,8 @@ DNS-over-HTTPS with IP:
     {
         if (!$this->xrayClientMatches((int) $i)) return $this->staleXrayAction();
         $c = $this->getXray();
-        if (empty($time)) unset($c['inbounds'][0]['settings']['clients'][$i]['time']);
+        // Будущий срок сохраняется: иначе пауза и включение делали бы доступ бессрочным.
+        if (empty($time) && ($c['inbounds'][0]['settings']['clients'][$i]['time'] ?? 0) <= time()) unset($c['inbounds'][0]['settings']['clients'][$i]['time']);
         unset($c['inbounds'][0]['settings']['clients'][$i]['expired_off']);
         if (empty($c['inbounds'][0]['settings']['clients'][$i]['off'])) {
             if ($nm && $time && !empty($c['inbounds'][0]['settings']['clients'][$i]['time'])
@@ -31294,7 +31442,7 @@ DNS-over-HTTPS with IP:
     {
         $t = empty($time) ? 0 : strtotime($time, 0);
         if ($t === false || (!empty($time) && !$t)) {
-            $this->send($this->input['from'], "$time - wrong format", $this->input['message_id']);
+            $this->send($this->input['from'], self::esc($time) . $this->t(': неверный формат', ' - wrong format'), $this->input['message_id']);
         } else {
             $this->pacConfUpdate(function (&$pac) use ($t) {
                 if (!$t) unset($pac['autoscan_timeout'], $pac['autoscan']);
@@ -31331,16 +31479,16 @@ DNS-over-HTTPS with IP:
         $json = json_decode($raw, true);
         // json_decode возвращает null (не false) на битом JSON.
         if (!is_array($json)) {
-            $this->send($this->input['chat'], 'wrong format');
+            $this->send($this->input['chat'], $this->t('Файл не в формате JSON', 'The file is not valid JSON'));
             return;
         }
         $v = $this->validateTemplate($type, $json);
         if (!$v['ok']) {
-            $this->send($this->input['chat'], "template rejected:\n" . implode("\n", array_slice($v['errors'], 0, 10)));
+            $this->send($this->input['chat'], $this->t('Шаблон отклонён:', 'template rejected:') . "\n" . implode("\n", array_slice($v['errors'], 0, 10)));
             return;
         }
         if ($v['warnings']) {
-            $this->send($this->input['chat'], "⚠ template warnings:\n" . implode("\n", array_slice($v['warnings'], 0, 10)));
+            $this->send($this->input['chat'], $this->t('⚠ Предупреждения шаблона:', '⚠ template warnings:') . "\n" . implode("\n", array_slice($v['warnings'], 0, 10)));
         }
         $this->pacConfUpdate(function (&$pac) use ($type, $json, $raw) {
             self::storeTemplate($pac, $type, $this->input['caption'], $json, $raw);
@@ -31368,7 +31516,7 @@ DNS-over-HTTPS with IP:
         if (!is_string($type) || !preg_match('~^\w+$~', $type)) {
             return [
                 'status'  => false,
-                'message' => 'wrong type',
+                'message' => $this->t('неверный тип шаблона', 'wrong type'),
             ];
         }
         // $name и $json приходят из POST как есть. Массив («name[]=x», «json[]=x»)
@@ -31378,7 +31526,7 @@ DNS-over-HTTPS with IP:
         if (!is_string($name) || '' === $name || !is_string($json)) {
             return [
                 'status'  => false,
-                'message' => 'wrong format',
+                'message' => $this->t('неверный формат', 'wrong format'),
             ];
         }
         $decoded = json_decode($json, true);
@@ -31387,7 +31535,7 @@ DNS-over-HTTPS with IP:
         if (!is_array($decoded)) {
             return [
                 'status'  => false,
-                'message' => 'wrong format',
+                'message' => $this->t('неверный формат', 'wrong format'),
             ];
         }
         $v = $this->validateTemplate($type, $decoded);
@@ -31401,7 +31549,7 @@ DNS-over-HTTPS with IP:
             if ($name === 'origin') {
                 if (!is_array($this->getPacConf())) throw new RuntimeException('pac.json unavailable');
                 $encoded = json_encode(json_decode($json), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                if ($encoded === false || file_put_contents("/config/$type.json", $encoded) !== strlen($encoded)) {
+                if ($encoded === false || !self::replaceFile("/config/$type.json", $encoded)) {
                     throw new RuntimeException('template write failed');
                 }
             } else {
@@ -33096,7 +33244,7 @@ DNS-over-HTTPS with IP:
             ],
             [
                 'text'          => $this->t('🔄 Обновить', '🔄 Refresh'),
-                'callback_data' => '/xrayRefresh ' . (int) $page,
+                'callback_data' => '/xrayRefresh ' . max(0, (int) $page),
             ],
         ];
         $data[] = $this->menuHelpButton('xray');
@@ -35994,7 +36142,7 @@ DNS-over-HTTPS with IP:
     {
         $presets = $this->fragmentPresets();
         if (!isset($presets[$key])) {
-            $this->answer($this->input['callback_id'], 'unknown preset', true);
+            $this->answer($this->input['callback_id'], $this->t('Неизвестный набор настроек. Откройте меню заново.', 'Unknown preset. Open the menu again.'), true);
 
             return;
         }
@@ -36056,7 +36204,7 @@ DNS-over-HTTPS with IP:
     {
         $presets = $this->finalmaskNoisePresets();
         if (!isset($presets[$key])) {
-            $this->answer($this->input['callback_id'], 'unknown preset', true);
+            $this->answer($this->input['callback_id'], $this->t('Неизвестный набор настроек. Откройте меню заново.', 'Unknown preset. Open the menu again.'), true);
 
             return;
         }
@@ -39943,9 +40091,9 @@ DNS-over-HTTPS with IP:
         $backup = array_filter(explode('/', $conf['backup'] ?? ''));
         if (!empty($backup)) {
             if (!empty(strtotime($backup[0] ?? '')) && !empty(strtotime($backup[1] ?? ''))) {
-                $backup = "{$backup[0]} start / {$backup[1]} period";
+                $backup = $this->t("начало {$backup[0]}, период {$backup[1]}", "{$backup[0]} start / {$backup[1]} period");
             } else {
-                $backup = $this->i18n('off') . " {$conf['backup']} - wrong format";
+                $backup = $this->i18n('off') . " {$conf['backup']}" . $this->t(': неверный формат', ' - wrong format');
             }
         }
         $data[] = [
@@ -40104,7 +40252,7 @@ DNS-over-HTTPS with IP:
                 'callback_data' => "/changePort tt",
             ]],
             [[
-                'text'          => $this->i18n($this->ssh('pgrep openvpn', 'ovpn') ? 'on' : 'off') . ' ' . (ComposePorts::forTarget($c['ovpn']['ports'] ?? [], 1194) ?? (getenv('OVPNPORT') ?: 1194)) . ' OpenVPN',
+                'text'          => $this->ovpnPortLabel((bool) $this->ssh('pgrep openvpn', 'ovpn')) . ' OpenVPN',
                 'callback_data' => "/changePort ovpn",
             ]],
         ];
@@ -40286,11 +40434,31 @@ DNS-over-HTTPS with IP:
      * services убирается, остальные верхние разделы (networks, volumes)
      * остаются. Файл смонтирован в контейнер отдельным bind mount — rename
      * поверх него невозможен, поэтому запись на месте под замком и с
-     * проверкой полного объёма.
+     * проверкой полного объёма. Файл не обнуляется заранее: на заполненном
+     * диске освободившееся место тут же занял бы журнал, и содержимое пропало
+     * бы. При отказе возвращается прежнее — его место остаётся за файлом.
      */
     private static function replaceLockedFile($handle, string $body): bool
     {
-        return rewind($handle) && ftruncate($handle, 0) && fwrite($handle, $body) === strlen($body) && fflush($handle);
+        if (!rewind($handle) || ($old = stream_get_contents($handle)) === false) return false;
+        foreach ([$body, $old] as $text) {
+            if (rewind($handle) && @fwrite($handle, $text) === strlen($text) && ftruncate($handle, strlen($text)) && fflush($handle)) {
+                return $text === $body;
+            }
+        }
+        return false;
+    }
+
+    /** То же для файла целиком, без замка. */
+    private static function replaceFile(string $path, string $body): bool
+    {
+        $handle = @fopen($path, 'c+');
+        if ($handle === false) return false;
+        try {
+            return self::replaceLockedFile($handle, $body);
+        } finally {
+            fclose($handle);
+        }
     }
 
     protected function composeOverrideWrite(string $file, array $c, array $overrides, array $snapshot): void
@@ -40546,10 +40714,10 @@ DNS-over-HTTPS with IP:
         return $mtime !== false && time() - $mtime < 60;
     }
 
-    /** Ждёт, пока цикл на хосте обработает последний запрос; false — не дождались. */
-    public function awaitPortApply(): bool
+    /** Ждёт, пока цикл на хосте обработает последний запрос; false — не дождались. Службы хост пересоздаёт по одной. */
+    public function awaitPortApply(int $services = 1): bool
     {
-        $deadline = microtime(true) + ($this->hostWorkerAlive() ? $this->portApplyWait : 0);
+        $deadline = microtime(true) + ($this->hostWorkerAlive() ? $this->portApplyWait * $services : 0);
         while (true) {
             $request = $this->portApplyRead('request');
             if (!isset($request['id']) || ($this->portApplyRead('status')['request'] ?? null) === $request['id']) return true;
@@ -40676,7 +40844,7 @@ DNS-over-HTTPS with IP:
         } else {
             $content = rtrim($content, "\n") . "\n$line\n";
         }
-        return file_put_contents($f, $content) === strlen($content);
+        return self::replaceFile($f, $content);
     }
 
     protected function releasedBranches(): array
@@ -41174,7 +41342,7 @@ DNS-over-HTTPS with IP:
                     if (!is_array($snapshot) || !is_array($snapshot['pac'] ?? null)) {
                         throw new \RuntimeException('invalid update backup');
                     }
-                    $r = $this->send($this->input['chat'], "import settings");
+                    $r = $this->send($this->input['chat'], $this->t('Импорт настроек', 'import settings'));
                     $this->input['message_id']  = $r['result']['message_id'] ?? $mid;
                     $this->input['callback_id'] = $r['result']['message_id'] ?? $mid;
                     if ($this->importFile($this->update) === false) {
@@ -41536,7 +41704,7 @@ DNS-over-HTTPS with IP:
         if ($text !== '') {
             [$start, $period] = array_pad(explode('/', $text, 2), 2, '');
             if (!strtotime($start) || !strtotime($period)) {
-                $this->send($this->input['from'], $this->input['message'] . ' - wrong format');
+                $this->send($this->input['from'], self::esc($text) . $this->t(': неверный формат', ' - wrong format'));
                 $this->menu('config');
                 return;
             }
@@ -42415,7 +42583,8 @@ DNS-over-HTTPS with IP:
         // Запись конфига — единственный шаг, который обязан пройти; на down
         // ошибку игнорируем (интерфейс мог быть не поднят — это норма).
         $local = dirname($this->clients) . '/' . ($this->getInstanceWG() === 'wg1' ? 'wg1' : 'wg0') . '.conf';
-        if (!is_file($local) || file_get_contents($local) !== $conf_str) {
+        $before = is_file($local) ? (string) file_get_contents($local) : '';
+        if ($before !== $conf_str) {
             $this->ssh("echo '$b64' | base64 -d > /etc/wireguard/wg0.conf", $this->getInstanceWG());
         } else {
             $this->sshFailed = false;
@@ -42424,6 +42593,7 @@ DNS-over-HTTPS with IP:
             return false;
         }
         $log = $this->getInstanceWG() === 'wg1' ? '/logs/wireguard1' : '/logs/wireguard';
+        if (!$switch && $this->wireguardTargetMode === null && $this->syncWireguardPeers($before, $conf_str, $log)) return true;
         $this->ssh("mkdir -p /logs; {$this->getWGType((int) $switch)}-quick down wg0 >>$log 2>&1; exit \$?", $this->getInstanceWG());
         if ($switch && $this->wireguardTargetMode !== null) {
             // A retry may follow a successful up whose reply or local client commit was lost.
@@ -42431,6 +42601,26 @@ DNS-over-HTTPS with IP:
         }
         $up = $this->ssh("{$this->getWGType()}-quick up wg0 >>$log 2>&1 && printf VPNBOT_WG_READY", $this->getInstanceWG());
         return !$this->sshFailed && trim($up) === 'VPNBOT_WG_READY';
+    }
+
+    // Изменились только клиенты — применяем на ходу. down/up пересоздаёт wg0, и
+    // связь пропадает у ВСЕХ клиентов, пока каждый не повторит рукопожатие (~15 с).
+    // Годится, когда [Interface] прежний и уже действует, а адреса клиентов лежат
+    // в его сети: адрес, MTU и маршруты вне сети ставит только wg-quick.
+    private function syncWireguardPeers(string $before, string $after, string $log): bool
+    {
+        [$old, $new] = [$this->parseWireGuardConfig($before), $this->parseWireGuardConfig($after)];
+        [$net, $mtu] = [$new['interface']['Address'] ?? '', $new['interface']['MTU'] ?? ''];
+        if (!preg_match('~^\d+(\.\d+){3}/\d{1,2}$~D', $net) || !preg_match('~^\d+$~D', $mtu) || ($old['interface'] ?? null) !== $new['interface']) return false;
+        foreach (array_merge($old['peers'] ?? [], $new['peers'] ?? []) as $peer) {
+            foreach (explode(',', (string) ($peer['AllowedIPs'] ?? '')) as $ip) {
+                if (trim($ip) !== '' && (!str_ends_with(trim($ip), '/32') || !$this->ipInRange(substr(trim($ip), 0, -3), $net))) return false;
+            }
+        }
+        $t = $this->getWGType();
+        $out = $this->ssh("umask 077; f=/tmp/wg0.sync; ip -o -4 addr show dev wg0 2>/dev/null | grep -qF ' $net ' && [ \"\$(cat /sys/class/net/wg0/mtu)\" = $mtu ]"
+            . " && $t show wg0 >/dev/null 2>&1 && $t-quick strip wg0 >\$f 2>>$log && [ -s \$f ] && $t syncconf wg0 \$f 2>>$log && printf VPNBOT_WG_READY; rm -f \$f", $this->getInstanceWG());
+        return !$this->sshFailed && trim((string) $out) === 'VPNBOT_WG_READY';
     }
 
     public function autoupdate()
@@ -43127,6 +43317,8 @@ DNS-over-HTTPS with IP:
     public function answer($callback_id, $textNotify = false, $notify = false)
     {
         $this->callback = true;
+        // Bot API: не больше 200 символов, иначе отказ и окна нет вовсе.
+        if (is_string($textNotify) && mb_strlen($textNotify) > 200) $textNotify = mb_substr($textNotify, 0, 199) . '…';
         return $this->request('answerCallbackQuery', [
             'callback_query_id' => $callback_id,
             'show_alert'        => $notify,
@@ -43406,7 +43598,7 @@ DNS-over-HTTPS with IP:
     {
         $user = preg_replace('~[^a-zA-Z0-9_.\-]~', '', (string) $user);
         if (empty($user)) {
-            $this->send($this->input['chat'], 'wrong username');
+            $this->send($this->input['chat'], $this->t('Имя: латинские буквы, цифры, точка, дефис и подчёркивание', 'Name: Latin letters, digits, dot, hyphen and underscore'));
             return $this->menu('tt');
         }
         // callback_data телеграма — 64 БАЙТА на всю строку, самая длинная у нас
@@ -44002,6 +44194,22 @@ DNS-over-HTTPS with IP:
         }
     }
 
+    // OpenVPN и IPsec в основном Compose портов не открывают: это делает кнопка порта,
+    // запись в override или DNAT хоста (профиль nftables). Меню показывало рабочий
+    // адрес и без них, а клиенты не подключались.
+    private function dockerPortClosed(string $service, int $target): bool
+    {
+        if (($this->portApplyRead('firewall')['state'] ?? '') === 'manual') return false;
+        $f = $this->composeOverridePath();
+        $entries = is_file($f) ? (yaml_parse_file($f)['services'][$service]['ports'] ?? []) : [];
+        return ComposePorts::forTarget((array) $entries, $target) === null;
+    }
+
+    private function ovpnPortLabel(bool $on): string
+    {
+        return $this->dockerPortClosed('ovpn', 1194) ? $this->i18n('off') . ' port unavailable' : $this->i18n($on ? 'on' : 'off') . ' ' . $this->getOvpnPort();
+    }
+
     public function getOvpnPort()
     {
         $f = '/docker/compose';
@@ -44258,11 +44466,14 @@ DNS-over-HTTPS with IP:
                     . self::OVPN_DROP_STALE_TUN . 'true', 'ovpn');
                 return false;
             }
-            // Гарантированная остановка: pkill -9 + ждём полного отсутствия
-            // процесса. Ранее, при быстрых двух toggleProto подряд, успевало
+            // Гарантированная остановка: ждём полного отсутствия процесса.
+            // Ранее, при быстрых двух toggleProto подряд, успевало
             // подняться два демона (один TCP, один UDP на одном порту — не
             // конфликтуют). Дополнительно убираем stale unix-socket.
+            // Сначала SIGTERM: по нему сервер велит клиентам переподключиться
+            // (explicit-exit-notify). После -9 они ждали ping-restart, 60 секунд.
             $guard = $this->ssh(
+                'pkill openvpn 2>/dev/null; for i in $(seq 25); do pgrep openvpn >/dev/null || break; sleep 0.2; done; ' .
                 'pkill -9 openvpn 2>/dev/null; ' .
                 'for i in 1 2 3 4 5 6 7 8 9 10; do pgrep openvpn >/dev/null || break; sleep 0.2; done; ' .
                 'if pgrep openvpn >/dev/null; then exit 1; fi; ' .
@@ -44273,8 +44484,8 @@ DNS-over-HTTPS with IP:
             );
             if ($this->sshFailed || trim((string) $guard) !== 'VPNBOT_OVPN_GUARD_OK') {
                 if (isset($this->input['chat'])) {
-                    $this->send($this->input['chat'], $this->t('OpenVPN не запущен: не удалось применить изоляцию клиентов. Повторите перезапуск.',
-                        'OpenVPN was not started: client isolation could not be applied. Retry the restart.'));
+                    $this->send($this->input['chat'], $this->t('OpenVPN не запущен: не удалось подготовить учёт трафика или изоляцию клиентов. Повторите перезапуск.',
+                        'OpenVPN was not started: traffic accounting or client isolation could not be prepared. Retry the restart.'));
                 }
                 return false;
             }
@@ -44453,7 +44664,7 @@ DNS-over-HTTPS with IP:
             return $this->menu('ovpn');
         }
         if ($revoked === 'failed') {
-            $this->send($this->input['chat'], '❌ ' . $this->i18n('error') . ": easyrsa revoke $user failed (check /logs/openvpn.log)");
+            $this->send($this->input['chat'], '❌ ' . $this->t("Отзыв сертификата $user не подтверждён, доступ может сохраняться. Повторите удаление; подробности — в журнале OpenVPN.", "Revocation of the certificate of $user is not confirmed, access may still work. Retry the deletion; details are in the OpenVPN log."));
             return $this->menu('ovpn');
         }
         $this->menu('ovpn');
@@ -44621,7 +44832,7 @@ DNS-over-HTTPS with IP:
         $on   = $this->isOvpnWinBlockDns();
         $body = $on ? '' : "push \"block-outside-dns\"\n";
         $cfg  = preg_replace($re, "#ovpn-winblockdns\n$body#ovpn-winblockdns", $cfg);
-        file_put_contents($p['srv'], $cfg);
+        $this->ovpnSaveConf($cfg);
         if (!$on) {
             $this->send(
                 $this->input['chat'],
@@ -44673,10 +44884,10 @@ DNS-over-HTTPS with IP:
             $cfg = rtrim($cfg, "\n") . "\nexplicit-exit-notify 1\n";
         }
         try {
-            if (@file_put_contents($p['srv'], $cfg) !== strlen($cfg)) throw new RuntimeException('OpenVPN config not written');
+            if (!self::replaceFile($p['srv'], $cfg)) throw new RuntimeException('OpenVPN config not written');
             $this->withPortEnvironment(['OVPNPROTO' => $new], fn() => $this->syncOvpnOverridePort());
         } catch (Throwable $error) {
-            $restored = @file_put_contents($p['srv'], $previous) === strlen($previous) && $error->getCode() !== self::BACKUP_PARTIAL;
+            $restored = self::replaceFile($p['srv'], $previous) && $error->getCode() !== self::BACKUP_PARTIAL;
             $this->send($this->input['chat'], $restored
                 ? $this->t('Не удалось сохранить протокол.', 'Could not save the protocol.')
                 : $this->t('Проверьте настройки OpenVPN. Откат не завершён.', 'Check OpenVPN settings. Rollback incomplete.'));
@@ -44729,9 +44940,7 @@ DNS-over-HTTPS with IP:
         // Remove legacy active directives outside the markers as well.
         $cfg = preg_replace('~^[ \t]*(?:--)?client-to-client[ \t]*(?:[#;][^\r\n]*)?\r?$~m', '', $cfg);
         $cfg = preg_replace($re, $block, $cfg);
-        if (file_put_contents($p['srv'], $cfg) === false) {
-            return $this->menu('ovpn');
-        }
+        $this->ovpnSaveConf($cfg);
         $this->restartOvpn();
         $this->menu('ovpn');
     }
@@ -44741,6 +44950,13 @@ DNS-over-HTTPS with IP:
     // конца, пока влезают; 3500 оставляет запас на заголовок и <pre>-теги.
     // $filterCn — оставить только события этого CN (журнал подключений).
     // Возвращает УЖЕ экранированный текст — второй htmlspecialchars не нужен.
+    // Журналы подключений пишут контейнеры в UTC (tzdata в их образах нет), а остальные
+    // даты бот показывает по времени сервера. Переводим отметки в начале строк.
+    private static function serverTime(string $text): string
+    {
+        return preg_replace_callback('~^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d~m', static fn($m) => date('Y-m-d H:i:s', strtotime("$m[0] UTC") ?: time()), $text);
+    }
+
     public function ovpnLogTail($path, $maxLines = 40, $budget = 3500, $filterCn = null, $protocol = null)
     {
         $stream = self::openLog($path);
@@ -44798,7 +45014,7 @@ DNS-over-HTTPS with IP:
     public function showOvpnConnLog()
     {
         $p    = $this->ovpnPaths();
-        $tail = $this->ovpnLogTail($p['conn']);
+        $tail = self::serverTime($this->ovpnLogTail($p['conn']));
         $text  = "Menu -> OpenVPN -> " . $this->i18n('connections') . "\n";
         $text .= "<pre>" . ($tail !== '' ? $tail : '(empty)') . "</pre>";
         $data  = [];
@@ -44864,6 +45080,16 @@ DNS-over-HTTPS with IP:
         $text[] = "Menu -> " . $this->i18n('OpenVPN');
         $text[] = $this->i18n('server') . ": <code>$host:$port/$pshort</code>";
         $text[] = $this->i18n($running ? 'on' : 'off') . " openvpn";
+        if ($this->dockerPortClosed('ovpn', 1194)) {
+            $text[] = '⚠️ ' . $this->t("Порт не опубликован: клиенты не подключатся, если вы не пробрасываете его сами. Нажмите «сменить порт» и введите $port.",
+                "The port is not published: clients cannot connect unless you forward it yourself. Tap \"change port\" and enter $port.");
+        }
+        try {
+            $this->ovpnTrafficLoad();
+        } catch (RuntimeException $error) {
+            $text[] = '⚠️ ' . $this->t('Счётчики трафика повреждены: новых подключений сервер не принимает. Верните config/openvpn/traffic.json из копии сервера или удалите файл — учёт начнётся с нуля, лимиты нужно будет задать заново.',
+                'The traffic counters are damaged: the server accepts no new connections. Put back config/openvpn/traffic.json from a server copy or delete the file: counting starts from zero, and limits must be set again.');
+        }
         $text[] = $this->i18n('ovpn proto') . ': ' . $pshort;
         $text[] = $this->i18n('ovpn gateway') . ': ' . $this->i18n($full ? 'on' : 'off')
             . ($routes ? ' · ' . $this->i18n('ovpn routes') . ': ' . count($routes) : '');
@@ -45039,7 +45265,7 @@ DNS-over-HTTPS with IP:
             . htmlspecialchars($user, ENT_QUOTES) . '</code>';
         $text[] = $this->i18n('status') . ': ' . $status;
         if ($s && !empty($s['since'])) {
-            $text[] = $this->i18n('since') . ': ' . htmlspecialchars($s['since'], ENT_QUOTES);
+            $text[] = $this->i18n('since') . ': ' . htmlspecialchars(self::serverTime($s['since']), ENT_QUOTES);
         }
         // Сроки сертификата: единственный способ увидеть приближающийся
         // expiry ДО того, как клиент внезапно перестанет подключаться.
@@ -45061,7 +45287,7 @@ DNS-over-HTTPS with IP:
         if (!$isDis && !$s) {
             $seen   = $this->ovpnLastSeen($user);
             $text[] = $this->i18n('last seen') . ': '
-                . ($seen ? "{$seen['ts']} ({$seen['dir']})" : $this->i18n('never'));
+                . ($seen ? self::serverTime($seen['ts']) . " ({$seen['dir']})" : $this->i18n('never'));
         }
         $this->ovpnTrafficSync();
         $text[] = $this->ovpnTrafficLine($user);
@@ -45127,7 +45353,7 @@ DNS-over-HTTPS with IP:
             return $this->menu('ovpn');
         }
         $p    = $this->ovpnPaths();
-        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user);
+        $tail = self::serverTime($this->ovpnLogTail($p['conn'], 15, 3500, $user));
         $text = 'Menu -> ' . $this->i18n('OpenVPN') . ' -> <code>'
             . htmlspecialchars($user, ENT_QUOTES) . '</code> -> ' . $this->i18n('history') . "\n"
             . '<pre>' . ($tail !== '' ? $tail : '(empty)') . '</pre>';
@@ -45195,6 +45421,12 @@ DNS-over-HTTPS with IP:
             'ike'  => $this->envPort('IPSECIKEPORT', 500),
             'natt' => $this->envPort('IPSECNATTPORT', 4500),
         ];
+    }
+
+    private function ipsecPortNote(array $ports): string
+    {
+        return '⚠️ ' . $this->t("Docker не публикует UDP {$ports['ike']} и {$ports['natt']}: клиенты подключатся, только если порты проброшены на сервере (DNAT) или заданы в docker-compose.override.yml, раздел ipsec → ports.",
+            "Docker does not publish UDP {$ports['ike']} and {$ports['natt']}: clients can connect only if the ports are forwarded on the server (DNAT) or set in docker-compose.override.yml under ipsec → ports.");
     }
 
     public function changeIpsecPort($which, $menu)
@@ -45323,9 +45555,13 @@ DNS-over-HTTPS with IP:
         // Гарантированная остановка обоих демонов, затем перезапуск через
         // /etc/run_ipsec_daemons.sh (его генерирует start_ipsec.sh — там
         // ожидание vici-сокета + swanctl --load-all).
+        // По SIGTERM charon сам закрывает туннели и сообщает об этом клиентам. После -9
+        // ключи оставались в ядре: меню показывало «0 online», а заблокированный
+        // пользователь сохранял доступ. Поэтому остаток снимаем через ip xfrm.
         $this->ssh(
+            'pkill charon 2>/dev/null; pkill xl2tpd 2>/dev/null; for i in $(seq 15); do pgrep charon >/dev/null || break; sleep 0.2; done; ' .
             'pkill -9 charon 2>/dev/null; pkill -9 xl2tpd 2>/dev/null; ' .
-            'for i in 1 2 3 4 5 6 7 8 9 10; do pgrep charon >/dev/null || break; sleep 0.2; done',
+            'for i in 1 2 3 4 5 6 7 8 9 10; do pgrep charon >/dev/null || break; sleep 0.2; done; ip xfrm state flush; ip xfrm policy flush',
             'ipsec'
         );
         $users = $this->getIkev2Users();
@@ -45475,6 +45711,7 @@ DNS-over-HTTPS with IP:
         $text[] = "server: <code>$host</code> · udp/{$ports['ike']},{$ports['natt']}";
         $text[] = $this->i18n($charon ? 'on' : 'off') . ' strongswan (IKE)';
         $text[] = $this->i18n($running ? 'on' : 'off') . ' xl2tpd (L2TP)';
+        if ($this->dockerPortClosed('ipsec', $ports['natt'])) $text[] = $this->ipsecPortNote($ports);
         if ($psk !== '') {
             $text[] = 'PSK: <code>' . htmlspecialchars($psk, ENT_QUOTES) . '</code>';
         } else {
@@ -45558,7 +45795,7 @@ DNS-over-HTTPS with IP:
     {
         $user = preg_replace('~[^a-zA-Z0-9_.\-]~', '', (string) $user);
         if (empty($user)) {
-            $this->send($this->input['chat'], 'wrong username');
+            $this->send($this->input['chat'], $this->t('Имя: латинские буквы, цифры, точка, дефис и подчёркивание', 'Name: Latin letters, digits, dot, hyphen and underscore'));
             return $this->menu('l2tp');
         }
         // Лимит как у ovpn: callback_data телеграма 64 байта на строку
@@ -45802,7 +46039,7 @@ XML;
         if (!$isDis && !$s) {
             $seen   = $this->ipsecLastSeen($user, 'l2tp');
             $text[] = $this->i18n('last seen') . ': '
-                . ($seen ? "{$seen['ts']} ({$seen['dir']})" : $this->i18n('never'));
+                . ($seen ? self::serverTime($seen['ts']) . " ({$seen['dir']})" : $this->i18n('never'));
         }
 
         $data   = [];
@@ -45867,7 +46104,7 @@ XML;
             return $this->menu('l2tp');
         }
         $p    = $this->ipsecPaths();
-        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user, 'l2tp');
+        $tail = self::serverTime($this->ovpnLogTail($p['conn'], 15, 3500, $user, 'l2tp'));
         $text = 'Menu -> L2TP/IPsec -> <code>'
             . htmlspecialchars($user, ENT_QUOTES) . '</code> -> ' . $this->i18n('history') . "\n"
             . '<pre>' . ($tail !== '' ? $tail : '(empty)') . '</pre>';
@@ -45895,7 +46132,7 @@ XML;
     {
         $ret  = $ret === 'ikev2' ? 'ikev2' : 'l2tp';
         $p    = $this->ipsecPaths();
-        $tail = $this->ovpnLogTail($p['conn']);
+        $tail = self::serverTime($this->ovpnLogTail($p['conn']));
         $text = 'Menu -> IPsec -> ' . $this->i18n('connections') . "\n"
             . '<pre>' . ($tail !== '' ? $tail : '(empty)') . '</pre>';
         $data = [[
@@ -46111,6 +46348,7 @@ XML;
         $text[] = 'Menu -> IKEv2';
         $text[] = "server: <code>$host</code> · udp/{$ports['ike']},{$ports['natt']}";
         $text[] = $this->i18n($running ? 'on' : 'off') . ' strongswan (IKEv2)';
+        if ($this->dockerPortClosed('ipsec', $ports['natt'])) $text[] = $this->ipsecPortNote($ports);
         if (!file_exists($p['ca']) || !file_exists($p['srv'])) {
             $text[] = '⚠ PKI missing — restart ipsec container';
         }
@@ -46203,7 +46441,7 @@ XML;
     {
         $user = preg_replace('~[^a-zA-Z0-9_.\-]~', '', (string) $user);
         if (empty($user)) {
-            $this->send($this->input['chat'], 'wrong username');
+            $this->send($this->input['chat'], $this->t('Имя: латинские буквы, цифры, точка, дефис и подчёркивание', 'Name: Latin letters, digits, dot, hyphen and underscore'));
             return $this->menu('ikev2');
         }
         if (strlen($user) > 40) {
@@ -46561,7 +46799,7 @@ XML;
         if (!$isDis && !$s) {
             $seen   = $this->ipsecLastSeen($user, 'ikev2');
             $text[] = $this->i18n('last seen') . ': '
-                . ($seen ? "{$seen['ts']} ({$seen['dir']})" : $this->i18n('never'));
+                . ($seen ? self::serverTime($seen['ts']) . " ({$seen['dir']})" : $this->i18n('never'));
         }
 
         $data   = [];
@@ -46621,7 +46859,7 @@ XML;
             return $this->menu('ikev2');
         }
         $p    = $this->ipsecPaths();
-        $tail = $this->ovpnLogTail($p['conn'], 15, 3500, $user, 'ikev2');
+        $tail = self::serverTime($this->ovpnLogTail($p['conn'], 15, 3500, $user, 'ikev2'));
         $text = 'Menu -> IKEv2 -> <code>'
             . htmlspecialchars($user, ENT_QUOTES) . '</code> -> ' . $this->i18n('history') . "\n"
             . '<pre>' . ($tail !== '' ? $tail : '(empty)') . '</pre>';

@@ -203,6 +203,9 @@ trait BotAccessGroups
                 $group = $state['groups'][$id] ?? null;
                 if (!$group) throw new InvalidArgumentException($this->t('Группа удалена', 'Group deleted'));
                 $members = array_filter($state['members'], static fn($m) => $m['group'] === $id);
+                // Удалённые доступы остаются в составе ради учтённого расхода, в списке им делать нечего.
+                $gone = array_filter($members, static fn($k) => !isset($rows[$k]) && !str_starts_with($k, 'snolc.'), ARRAY_FILTER_USE_KEY);
+                $members = array_diff_key($members, $gone);
                 $missing = 0; $scopes = [];
                 foreach ($members as $k => $m) {
                     if (!isset($rows[$k]) || in_array(null, $rows[$k]['meters'], true)) $missing++;
@@ -211,13 +214,14 @@ trait BotAccessGroups
                 $lines[] = self::esc($group['name']);
                 $lines[] = $this->t('Учтено с момента включения в группу: ', 'Counted since joining the group: ') . $this->getBytes($group['bytes']);
                 if (!empty($group['incomplete'])) $lines[] = $this->t('Итог частичный: при изменении состава часть показаний отсутствовала.', 'Partial total: some readings were unavailable when membership changed.');
-                $lines[] = $this->t('Участников: ', 'Members: ') . count($members) . $this->t(' · без полных показаний: ', ' · incomplete readings: ') . $missing;
+                $lines[] = $this->t('Участников: ', 'Members: ') . count($members) . $this->t(' · без полных показаний: ', ' · incomplete readings: ') . $missing
+                    . ($gone ? $this->t(' · удалены или недоступны: ', ' · deleted or unavailable: ') . count($gone) : '');
                 $list = $action === 'members' ? array_keys(array_filter($rows, static fn($row) => isset($row['back']))) : array_keys($members);
                 $page = min(max(0, $page), max(0, intdiv(max(0, count($list)-1), 8)));
                 foreach (array_slice($list, $page*8, 8) as $k) {
                     if (str_starts_with($k, 'snolc.')) {
                         $buttons[] = [['text' => $this->t('Архивная запись', 'Archived entry') . ' ' . substr($k, -8), 'callback_data' => "/agarchive $id " . substr($k, 6)]];
-                    } else $buttons[] = [['text' => (isset($members[$k]) ? '✓ ' : '') . strtoupper(explode('.', $k, 2)[0]) . ' · ' . ($rows[$k]['name'] ?? $this->t('Удалён или недоступен', 'Deleted or unavailable')), 'callback_data' => "/agpick $k"]];
+                    } else $buttons[] = [['text' => (isset($members[$k]) ? '✓ ' : '') . strtoupper(explode('.', $k, 2)[0]) . ' · ' . $rows[$k]['name'], 'callback_data' => "/agpick $k"]];
                 }
                 if (count($list) > 8) $buttons[] = [['text' => '←', 'callback_data' => "/ag $action $id " . max(0, $page-1)],
                     ['text' => ($page+1) . '/' . (int) ceil(count($list) / 8), 'callback_data' => "/ag $action $id $page"], ['text' => '→', 'callback_data' => "/ag $action $id " . ($page+1)]];

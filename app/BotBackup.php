@@ -15,6 +15,16 @@ trait BotBackup
     public const BACKUP_SECTIONS = ['pac', 'wg', 'wg1', 'ad', 'hwid', 'ssl', 'dnstt', 'xray', 'hy', 'hy_users',
         'oc', 'ocu', 'tt', 'ss', 'sl', 'cloak', 'ckusers', 'ovpn', 'ipsec', 'xraystats', 'managed_protocols', 'extra_files'];
 
+    // Без счётчиков расхода копия неполна. Причину и выход показывают сообщения
+    // о копии и об обновлении: обновление без копии не начинается.
+    private function backupCounters(string $name, callable $snapshot): array
+    {
+        try { return $snapshot(); }
+        catch (RuntimeException | InvalidArgumentException $error) {
+            throw new ($error::class)($name . ': ' . $error->getMessage(), self::BACKUP_REFUSED, $error);
+        }
+    }
+
     // php и service видят один каталог конфигурации. Две операции restore
     // либо export/restore не должны перемешивать разделы разных снимков.
     // $wait — сколько секунд ждать чужую операцию (установка сертификата
@@ -150,9 +160,11 @@ trait BotBackup
 
     private function backupTreePath(string $root, string $relative): string
     {
+        // «..» внутри имени — не выход из каталога: с пользователем OpenVPN или
+        // IKEv2 вида «ivan..phone» отвергалась вся копия, вместе с остальными разделами.
         if (!preg_match('~\A[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*\z~D', $relative)
             || preg_match('~(?:^|/)\.{1,2}(?:/|$)~', $relative)
-            || str_contains($relative, '..') || str_starts_with($relative, '.restore-')) {
+            || str_starts_with($relative, '.restore-')) {
             throw new InvalidArgumentException($this->t('Недопустимое имя файла в снимке', 'Invalid file name in the snapshot'));
         }
         $path = rtrim($root, '/') . '/' . $relative;
@@ -751,7 +763,7 @@ trait BotBackup
     private function backupPortsConfirmed(): bool
     {
         $request = $this->lastPortRequest;
-        if (!$request || !$this->awaitPortApply()) return false;
+        if (!$request || !$this->awaitPortApply(count($request['services']))) return false;
         $status = $this->portApplyRead('status');
         if (($status['request'] ?? null) !== $request['id']) return false;
         foreach ($request['services'] as $service) {

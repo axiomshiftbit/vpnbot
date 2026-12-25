@@ -994,7 +994,11 @@ trait BotDeviceSubscriptions
         if ($cmd === '/device') $cmd = '/devices';
         if (!preg_match('~^(?:/devices$|/deviceAdmin$|/devicegrant(?: |$)|/device(?:age|prizrak|hwid)(?: |$)|/agekey(?: |$)|dev:)~D', $cmd)) return false;
         $owner = $this->deviceOwner();
-        if ($owner === '') return true;
+        if ($owner === '') {
+            // The web panel would otherwise stay silent; a group chat must.
+            if ($this->transport) $this->privateAdminNotice();
+            return true;
+        }
         if ($this->admin) {
             // Buttons also dismiss an abandoned ForceReply, just like other admin menus.
             $this->session();

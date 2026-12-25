@@ -47,7 +47,7 @@ trait BotOperatorRequests
     }
 
     /** Scope is checked even for a proposal; a different protocol requires its own atomic request. */
-    private function operatorRequestSnapshot(array $cfg, array $request): array
+    private function operatorRequestSnapshot(array $cfg, array $request, array &$names = []): array
     {
         $rows = [];
         $kind = null;
@@ -68,6 +68,7 @@ trait BotOperatorRequests
             }
             if (!$user || isset($user['xray_source']) || isset($user['device_slot'])) throw new DomainException('Unavailable account');
             $rows[$id] = hash('sha256', serialize($user));
+            $names[$key] = (string) ($user['name'] ?? $user['email'] ?? '');
         }
         return $rows;
     }
@@ -90,12 +91,13 @@ trait BotOperatorRequests
                 AdminAccess::authorised($file, $request['actor'], $request['version'], function ($cfg) use ($ticket, $request, $review) {
                     if (AdminAccess::role($cfg, $request['actor']) !== 'operator') throw new DomainException('Operator changed');
                     $this->operatorResourcesLocked(function () use ($cfg, $ticket, $request, $review) {
-                        $rows = $this->operatorRequestSnapshot($cfg, $request);
+                        $names = [];
+                        $rows = $this->operatorRequestSnapshot($cfg, $request, $names);
                         if (!$review) {
                             $confirm = $this->rememberAdminReview('operator_request_owner', ['ticket'=>$ticket, 'rows'=>$rows]);
                             $text = $this->t('Запрос оператора ', 'Request by operator ') . self::esc($request['actor'])
                                 . ' · ' . self::esc($request['action']) . "\n" . self::esc($request['reason']);
-                            foreach ($request['targets'] as $target) $text .= "\n<code>" . self::esc($target) . '</code>';
+                            foreach ($request['targets'] as $target) $text .= "\n" . self::esc($names[$target]) . ' · <code>' . self::esc($target) . '</code>';
                             $label = $request['action'] === 'note' ? $this->t('Принять к рассмотрению', 'Acknowledge') : $this->t('Применить к этому списку', 'Apply to this list');
                             $this->operatorNotice($text, [$this->operatorButton($label, "/operatorRequest apply $confirm")]);
                             return;
@@ -108,6 +110,8 @@ trait BotOperatorRequests
                         if ($rows) $this->operatorApplyOwnerBatch($request, $rows);
                         foreach ($request['targets'] ?: ['note'] as $target) $this->operatorAudit('request', $target, $request['action']);
                         $this->operatorNotice($this->t('Запрос обработан.', 'Request processed.'));
+                        $this->operatorDirect($request['actor'], $this->t('Владелец принял ваш запрос: ', 'The owner has accepted your request: ')
+                            . self::esc($request['action']) . "\n" . self::esc($request['reason']));
                     });
                 });
             });

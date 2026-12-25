@@ -68,6 +68,22 @@ try {
     pcntl_waitpid($pid, $st);
     $took = microtime(true) - $start;
     $check(count($b->screens) === 2 && str_contains($b->screens[1][1][0][0] ?? '', '✅ WireGuard') && $took < 4, sprintf('host answered: result shown at once (%.1fs)', $took));
+
+    // Восстановление копии меняет порты нескольких служб; хост пересоздаёт их по одной.
+    $b->portApplyWait = 1;
+    foreach ([['wg'], ['wg', 'wg1', 'hy']] as $services) {
+        $status(['request' => $request()['id'], 'results' => []]);
+        $b->requestPortApply($services);
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            usleep(1800000);
+            $status(['request' => $request()['id'], 'results' => array_fill_keys($services, ['state' => 'applied']), 'at' => time()]);
+            exit(0);
+        }
+        $confirmed = (new ReflectionMethod(Bot::class, 'backupPortsConfirmed'))->invoke($b);
+        pcntl_waitpid($pid, $st);
+        $check($confirmed === (count($services) > 1), 'restore waits for the host as long as its services need: ' . implode(',', $services));
+    }
     $b->portApplyWait = 0;
 
     // Запасной путь: запрос не записан — кнопка «Перезапуск».

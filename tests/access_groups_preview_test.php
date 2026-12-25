@@ -106,7 +106,7 @@ try {
     $meter($hy,$id,250); $bot->captureAccessGroupUsage(); $hy->edit($id,'reset'); $meter($hy,$id,22); $bot->captureAccessGroupUsage();
     expectAccess($total($other)===72,'Changed counter epoch adds post-reset bytes once');
     $before=$hy->read()['users'][$id]; $hy->edit($id,'delete'); $bot->click("/ag show $other");
-    expectAccess($total($other)===72 && str_contains($bot->screen,'1'),'Removed member retains recorded bytes');
+    expectAccess($total($other)===72 && str_contains($bot->screen,'удалены или недоступны: 1') && !str_contains(json_encode($bot->keys),"hy.$id"),'Removed member retains recorded bytes and leaves the list');
     $hy->change(static function(&$s) use($id,$before){$s['users'][$id]=$before;}); $meter($hy,$id,12); $bot->captureAccessGroupUsage();
     expectAccess($total($other)===72,'Restoring an older reading does not re-credit it');
     $linked = $bot->protocolStore('anytls'); $linked->syncXrayUsers([$xid => ['name'=>'Member','enabled'=>true,'quota'=>null,'expires'=>null,'xray_credential'=>hash('sha256','synthetic')]]);

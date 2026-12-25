@@ -33,7 +33,7 @@ class OwnerRequestFixture extends Bot {
         return ['ok'=>true,'result'=>['message_id'=>$id]];
     }
     protected function operatorDirect(string $recipient, string $text, array $buttons=[]): bool {
-        $this->direct[] = [$recipient,$buttons]; return true;
+        $this->direct[] = [$recipient,$buttons,$text]; return true;
     }
     public function press(int $actor,string $cmd): void {
         $this->input(['callback_query'=>['id'=>'fixture','data'=>$cmd,'from'=>['id'=>$actor],
@@ -58,15 +58,21 @@ $bot->submit(202, "pause hy.$a hy.$b\nСогласованное обслужи�
 requestCheck($store->read()['users'][$a]['enabled'], 'Submitting a request has no effect on access');
 $notice = end($bot->direct);
 requestCheck(is_array($notice) && $notice[0] === '101', 'Owner review reaches the private owner');
+$bot->submit(202, "note\nЕщё один вопрос");
+requestCheck(str_contains(end($bot->messages)['text'], 'ещё рассматривается') && end($bot->direct) === $notice, 'A second request explains that the first one is pending');
+$bot->submit(202, "delete hy.$a\nпричина");
+requestCheck(str_contains(end($bot->messages)['text'], 'не распознан'), 'A malformed request explains the format');
 $review = $notice[1][0][0]['callback_data'];
 $bot->press(101, $review);
 $preview = end($bot->messages);
 requestCheck(str_contains($preview['text'], "hy.$a") && str_contains($preview['text'], "hy.$b")
     && !str_contains($preview['text'], "hy.$other"), 'Owner sees the exact requested list');
+requestCheck(str_contains($preview['text'], 'First') && str_contains($preview['text'], 'Second'), 'Owner sees client names next to the identifiers');
 $apply = $preview['button'][0][0]['callback_data'];
 $bot->press(101, $apply);
 $users = $store->read()['users'];
 requestCheck(!$users[$a]['enabled'] && !$users[$b]['enabled'] && $users[$other]['enabled'], 'Owner approved only the listed accounts');
+requestCheck(end($bot->direct)[0] === '202' && str_contains(end($bot->direct)[2], 'Согласованное обслуживание'), 'The operator learns that the request was accepted');
 $revision = $store->read()['revision'];
 $bot->press(101, $apply);
 requestCheck($store->read()['revision'] === $revision, 'Owner confirmation is single use');

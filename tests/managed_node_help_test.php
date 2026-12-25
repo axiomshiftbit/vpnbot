@@ -18,6 +18,6 @@ foreach (['ru', 'en'] as $lang) {
     }
     $before = count($bot->screens);
     $bot->menuHelp('managednodes', 0, '../invalid');
-    $check(count($bot->screens) === $before, 'invalid help context rejected');
+    $check(count($bot->screens) === $before && count($bot->answers) === 1, 'invalid help context rejected with an answer');
 }
 echo "PASS $checks managed node help checks\n";

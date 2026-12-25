@@ -145,7 +145,14 @@ trait BotOperators
                 default => $e instanceof DomainException ? 'policy' : 'service',
             };
             $this->operatorAudit($action,$target,$e instanceof DomainException?'denied':'unavailable', $reason);
-            $this->operatorNotice($this->t('Действие недоступно, истёк срок подтверждения или данные изменились. Откройте меню оператора.', 'Action unavailable, confirmation expired, or data changed. Reopen the support menu.'),[$this->operatorButton($this->t('Меню', 'Menu'),'/op')]);
+            $text = match (true) {
+                $e->getMessage() === 'Request already pending' => $this->t('Предыдущий запрос ещё рассматривается. Новый можно отправить после ответа владельца или через 10 минут.', 'The previous request is still under review. Send a new one after the owner answers or in 10 minutes.'),
+                $e->getMessage() === 'Invalid request' => $this->t('Запрос не распознан. Первая строка: note либо pause/resume и ID клиентов одного протокола. Вторая строка: причина.', 'The request was not recognised. First line: note, or pause/resume and client IDs of one protocol. Second line: the reason.'),
+                $reason === 'limit' => $this->t('Значение выходит за пределы, заданные владельцем.', 'The value is outside the limits set by the owner.'),
+                $reason === 'input' => $this->t('Значение не подходит. Повторите ввод.', 'The value is not valid. Enter it again.'),
+                default => $this->t('Действие недоступно, истёк срок подтверждения или данные изменились. Откройте меню оператора.', 'Action unavailable, confirmation expired, or data changed. Reopen the support menu.'),
+            };
+            $this->operatorNotice($text,[$this->operatorButton($this->t('Меню', 'Menu'),'/op')]);
         }
     }
 
@@ -185,7 +192,9 @@ trait BotOperators
                     }
                 }
                 if (isset($available[$kind][$id]) && !isset($available[$kind][$id]['xray_source'])) {
-                    $rows[]=$this->operatorButton($key,"/op view $key");
+                    $user = $kind==='xr' ? $available[$kind][$id][1] : $available[$kind][$id];
+                    $rows[]=$this->operatorButton(mb_substr((string) ($user['name'] ?? $user['email'] ?? $key), 0, 40).' · '
+                        .(ManagedProtocol::NAMES[$kind] ?? ['xr'=>'VLESS','hy'=>'Hysteria'][$kind] ?? $this->t('устройство', 'device')),"/op view $key");
                 }
             }
             foreach($p['nodes'] as $node) $rows[]=$this->operatorButton($this->t('Нода ', 'Node ').$node,"/op view node.$node");

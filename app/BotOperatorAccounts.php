@@ -145,8 +145,8 @@ trait BotOperatorAccounts
                 $u['email'] = $value;
                 if (isset($u['name'])) $u['name'] = $value;
                 break;
-            case 'extend': $u['time']=$value; break;
-            case 'quota': $u['traffic']=$value; break;
+            case 'extend': $u['time']=$value; $this->resumeXrayClient($x, $i); break;
+            case 'quota': $u['traffic']=$value; $this->resumeXrayClient($x, $i); break;
             case 'pause': case 'resume':
                 $this->operatorSwitchXray($u, $action === 'resume', $row['id'], $i);
                 break;
@@ -165,7 +165,7 @@ trait BotOperatorAccounts
         if ($action === 'replace') $this->applyHwidMoves([[$hwidFrom, self::hwidUid($u)]], $apply);
         else $apply();
         if ($action === 'replace') $this->syncAdguardIdentities([[$hwidFrom, self::hwidUid($u)]]);
-        elseif (in_array($action, ['rename', 'pause', 'resume'], true)) $this->adguardXrayClients();
+        else $this->adguardXrayClients();
     }
 
     private function operatorSwitchXray(array &$user, bool $enable, string $source, int $index): void
@@ -185,7 +185,7 @@ trait BotOperatorAccounts
             || (!empty($user['traffic']) && $this->xrayQuotaUnavailableOrExhausted($user, $index))) throw new DomainException('Blocked by access policy');
         $user['id'] = $user['off'];
         if (isset($user['password'])) $user['password'] = $user['off_pwd'] ?? $user['off'];
-        unset($user['off'], $user['off_pwd']);
+        unset($user['off'], $user['off_pwd'], $user['expired_off']);
     }
 
     private function operatorCreate(array $p,array $t,string $name,string $template): ?string

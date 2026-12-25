@@ -121,6 +121,17 @@ $t = Bot::ocservRouteConf("auth = plain\ntcp-port = 443", ['10.0.0.0/24']);
 ocAssert(str_contains($t, "tcp-port = 443\nroute = 10.0.0.0/24"),
     'маршрут начинается с новой строки: ' . json_encode($t));
 
+// DNS туннеля при списке подсетей обязан иметь маршрут (стенд 2026-12-25: клиент без него не открывал имена).
+$split = "dns = 10.10.0.5\nroute = 10.0.0.0/24\n[vhost:other.example.org]\nroute = 172.16.0.0/12\n";
+$t = Bot::ocservDnsRoute($split);
+ocAssert($t === "dns = 10.10.0.5\nroute = 10.0.0.0/24\nroute = 10.10.0.5/32\n[vhost:other.example.org]\nroute = 172.16.0.0/12\n",
+    'маршрут к DNS добавлен в общую секцию: ' . json_encode($t));
+ocAssert(Bot::ocservDnsRoute($t) === $t, 'повторно маршрут к DNS не добавляется');
+foreach (["dns = 10.10.0.5\nroute = default\n", "dns = 1.1.1.1\nroute = 10.0.0.0/24\n", "dns = 10.10.0.5\nroute = 10.10.0.0/16\n",
+    "#dns = 10.10.0.5\nroute = 10.0.0.0/24\n", "dns = 10.10.0.5\n"] as $same) {
+    ocAssert(Bot::ocservDnsRoute($same) === $same, 'лишний маршрут не добавляется: ' . json_encode($same));
+}
+
 // ── 2. isSubdomainLabel ─────────────────────────────────────────────────────
 ocAssert(Bot::isSubdomainLabel('oc') === true, 'обычная метка');
 ocAssert(Bot::isSubdomainLabel('a1b2c3d4') === true, 'хеш-метка по умолчанию');
@@ -129,6 +140,7 @@ ocAssert(Bot::isSubdomainLabel("x;}\nserver { listen 443; }") === false, 'инъ
 ocAssert(Bot::isSubdomainLabel('a.b') === false, 'точка — это уже не одна метка');
 ocAssert(Bot::isSubdomainLabel('-x') === false, 'дефис в начале');
 ocAssert(Bot::isSubdomainLabel('') === false, 'пустая метка');
+ocAssert(Bot::isSubdomainLabel('0') === false, '«0» для PHP — пустое значение, служба с ним не запускалась');
 ocAssert(Bot::isSubdomainLabel(str_repeat('a', 64)) === false, 'метка длиннее 63 символов');
 
 // Мусор в pac.json (от старых версий) не выдаётся наружу.

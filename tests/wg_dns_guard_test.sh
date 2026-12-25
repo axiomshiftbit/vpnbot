@@ -8,14 +8,20 @@ unshare -n sh -eu -c '
     trap '\''rm -rf "$tmp"'\'' EXIT
     sed "s|^LOG=/logs/block_torrent$|LOG=$tmp/torrent.log|" "$1/scripts/block_torrent.sh" > "$tmp/torrent.sh"
     subnet=10.245.0.0/24
+    printf "[Interface]\nAddress = %s\n" "$subnet" > "$tmp/wg0.conf"
     iptables -A FORWARD -s "$subnet" -d 10.10.0.5 -j ACCEPT
     iptables -A FORWARD -s "$subnet" -d 10.10.0.0/16 -j REJECT
     iptables -A FORWARD -i tun0 -j ACCEPT
     iptables -A OUTPUT -p tcp --dport 19999 -j DROP
     for attempt in 1 2; do
         sh "$guard" "$subnet"
-        sh "$1/scripts/block_exchange.sh" on
-        sh "$1/scripts/block_exchange.sh" off
+        # off — соседям открыт маршрут мимо tun0, on (и запуск без слова) — закрыт.
+        for state in off off on "" on off; do
+            sh "$1/scripts/block_exchange.sh" "$state" "$tmp/wg0.conf"
+            routes=$(ip rule | grep -c "from $subnet to $subnet lookup main" || true)
+            blocks=$(iptables -S FORWARD | grep -cE -- "-i wg0 -o wg0 -j (REJECT|DROP)" || true)
+            if [ "$state" = off ]; then [ "$routes $blocks" = "1 0" ]; else [ "$routes $blocks" = "0 1" ]; fi
+        done
         sh "$tmp/torrent.sh" on
         sh "$tmp/torrent.sh" off
         for fw in iptables ip6tables; do

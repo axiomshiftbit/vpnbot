@@ -229,4 +229,15 @@ try {
     stClean($root);
 }
 
+// При нехватке места SQLite откатывает транзакцию сам: видна должна быть эта причина, а не «cannot rollback».
+$root = stRoot();
+try {
+    (new StoreBot($root))->storeTransaction(function (PDO $pdo) { $pdo->exec('ROLLBACK'); throw new PDOException('database or disk is full'); });
+    stCheck(false, 'отказ виден вызывающему');
+} catch (PDOException $error) {
+    stCheck($error->getMessage() === 'database or disk is full', 'причина отказа не подменяется: ' . $error->getMessage());
+} finally {
+    stClean($root);
+}
+
 echo "store_test OK ($checks проверок)\n";

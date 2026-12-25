@@ -37,6 +37,7 @@ try {
     expectOvpnGuard(count($bot->commands) === 2, 'stop/guard precedes one start');
     expectOvpnGuard(strpos($bot->commands[0], 'pkill') < strpos($bot->commands[0], '/ovpn_firewall.sh'), 'stop precedes guard');
     expectOvpnGuard(str_starts_with($bot->commands[1], 'openvpn --config '), 'daemon starts only after guard marker');
+    expectOvpnGuard(preg_match('~pkill openvpn .*pgrep openvpn.*pkill -9 openvpn~s', $bot->commands[0]) === 1, 'clients are told about the restart (SIGTERM) before the forced stop');
     $bot->commands = []; $bot->pkiReady = false;
     expectOvpnGuard($bot->restartOvpn() === false && count($bot->commands) === 1, 'incomplete PKI remains stopped');
     $bot->pkiReady = true;

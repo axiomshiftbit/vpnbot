@@ -281,6 +281,9 @@ $restart = new class($restartRoot) extends Bot {
     }
 };
 ipsecAssert($restart->restartIpsec()===true,'Перезапуск подтверждает загрузку ключей и конфигурации');
+$stop=implode("\n",$restart->commands);
+ipsecAssert(preg_match('~pkill charon.*pkill -9 charon.*ip xfrm state flush.*ip xfrm policy flush~s',$stop)===1
+    && strpos($stop,'xfrm policy flush')<strpos($stop,'VPNBOT_IPSEC_READY'),'Остановка уведомляет клиентов и не оставляет ключи туннелей в ядре');
 $restart->commands=[];$restart->pkiReady=false;
 ipsecAssert($restart->restartIpsec()===false && count($restart->commands)===1,'Ошибка подготовки PKI не останавливает рабочий процесс');
 $restart->pkiReady=true;$restart->loadReady=false;

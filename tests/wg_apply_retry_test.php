@@ -9,12 +9,15 @@ class WgApplyFixture extends Bot {
     public bool $saveFails = false, $intentFails = false, $crashBeforeClientCommit = false;
     public int $notifications = 0;
     public bool $amnezia = false, $pauseRead = false;
+    public bool $hot = false; // применяет ли контейнер изменения на ходу (syncconf)
+    public array $ran = [];
+    public string $mtuNow = '1350';
     public function __construct(string $root) {
         $this->root = $root; $this->clients = "$root/clients.json"; $this->clients1 = "$root/clients1.json";
         $this->xrayConf = "$root/xray.json"; $this->pac = "$root/pac.json"; $this->language = 'ru'; $this->ip = '127.0.0.1';
         $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'synthetic'];
     }
-    public function getPacConf() { return array_replace(self::PAC_DEFAULTS, ['domain' => '', 'wg_instance' => 0, 'amnezia' => $this->amnezia, 'wg1_amnezia' => $this->amnezia]); }
+    public function getPacConf() { return array_replace(self::PAC_DEFAULTS, ['domain' => '', 'wg_instance' => 0, 'amnezia' => $this->amnezia, 'wg1_amnezia' => $this->amnezia, 'mtu' => $this->mtuNow]); }
     public function getPorts() { return ['wg' => ['port' => 51820], 'wg1' => ['port' => 51821]]; }
     public function withLock(string $name, callable $fn, int $timeout = 0, $busy = null) {
         $f = fopen("$this->root/lock-$name", 'c'); if (!$f || !flock($f, LOCK_EX)) return $busy;
@@ -55,10 +58,20 @@ class WgApplyFixture extends Bot {
             if (!preg_match("~echo '([A-Za-z0-9+/=]+)'~", $cmd, $m)) throw new RuntimeException('fixture command');
             file_put_contents($path, base64_decode($m[1], true)); return '';
         }
-        if (str_contains($cmd, '-quick down')) { file_put_contents($runtime, '[]'); return ''; }
+        if (str_contains($cmd, ' syncconf wg0 ')) {
+            $this->ran[] = 'sync';
+            if (!$this->hot) return '';
+            preg_match_all('~^PublicKey\s*=\s*(.+)$~m', (string) file_get_contents($path), $m);
+            file_put_contents($runtime, json_encode($m[1])); return 'VPNBOT_WG_READY';
+        }
+        if (str_contains($cmd, 'ip link show wg0')) return file_get_contents($runtime) === '[]' ? 'down' : 'up';
+        if (str_contains($cmd, 'genpsk')) return str_repeat('K', 43) . '=';
+        if (str_contains($cmd, 'awg --version')) return "wg:\nawg:\nawggo:\n";
+        if (str_contains($cmd, '-quick down')) { $this->ran[] = 'down'; file_put_contents($runtime, '[]'); return ''; }
         if (str_contains($cmd, '-quick up')) {
             $this->tick($service);
             if ($this->fault === 'up') return '';
+            if ($this->fault === 'up once') { $this->fault = ''; return ''; }
             preg_match_all('~^PublicKey\s*=\s*(.+)$~m', (string) file_get_contents($path), $m);
             file_put_contents($runtime, json_encode($m[1])); return 'VPNBOT_WG_READY';
         }
@@ -112,6 +125,27 @@ try {
         $b->fault = ''; $b->shutdownClient();
         $check(!$pending() && !in_array($keyA, $runtime(), true) && in_array($keyB, $runtime(), true) && !empty($b->readClients()[0]['# off']), "$fault: later cron completes revoke");
     }
+    // Правка одного клиента не пересоздаёт wg0: остальные не теряют связь.
+    foreach (['пауза' => static fn($b) => $b->switchClient(0), 'имя' => static fn($b) => $b->renameClient('new', 0, 0),
+        'удаление' => static fn($b) => $b->deletePeer(0, 0, false)] as $what => $act) {
+        $b = $seed(); $b->hot = true; $act($b);
+        $gone = in_array($what, ['пауза', 'удаление'], true);
+        $check($b->ran === ['sync'] && $runtime() === ($gone ? [$keyB] : [$keyA, $keyB]) && !$pending(), "$what: применено на ходу");
+        $b = $seed(); $act($b);
+        $check($b->ran === ['sync', 'down'] && $runtime() === ($gone ? [$keyB] : [$keyA, $keyB]) && !$pending(), "$what: без syncconf — прежний путь");
+    }
+    $b = $seed(); $b->hot = true;
+    file_put_contents("$root/wg0.conf", $b->createConfig(['interface' => $server['interface'] + ['ListenPort' => 51820], 'peers' => $server['peers']]));
+    $b->mtuNow = '1300'; $b->switchClient(0);
+    $check($b->ran === ['down'] && $runtime() === [$keyB], 'изменился MTU интерфейса — wg0 поднимается заново');
+    $b = $seed(); $b->hot = true;
+    file_put_contents("$root/wg0.conf", str_replace('10.8.0.3/32', '10.8.0.3/32, 192.168.50.0/24', (string) file_get_contents("$root/wg0.conf"))); $b->switchClient(0);
+    $check($b->ran === ['down'] && $runtime() === [$keyB], 'у клиента сеть вне wg0 — маршрут ставит wg-quick');
+    // Новый режим не запустился: возвращается прежний, а не выключенный WireGuard.
+    $b = $seed(); $b->hot = true; $b->fault = 'up once'; $error = '';
+    try { $b->switchAmnezia(); } catch (RuntimeException $e) { $error = $e->getMessage(); }
+    $check(str_contains($error, 'возвращён прежний') && !$pending() && $runtime() === [$keyA, $keyB] && !in_array('sync', $b->ran, true)
+        && !str_contains((string) file_get_contents("$root/wg0.conf"), 'PresharedKey') && !isset($b->readClients()[0]['peers'][0]['PresharedKey']), 'отказ нового режима возвращает прежний');
     $b = $seed(); $b->fault = 'write'; $b->deletePeer(0, 0, false);
     $check(count($b->readClients()) === 2 && $pending(), 'failed delete preserves identity and intent');
     $before = (string) file_get_contents("$root/clients.json"); $denied = false;

@@ -329,7 +329,7 @@ trait BotProtocols
         foreach (self::STORED_PROTOCOLS as $protocol => $_) {
             $store = $this->storedProtocol($protocol);
             if (!is_file($store->directory() . '/desired.json')) continue;
-            $out['protocols'][$protocol] = $snapshot = $store->snapshot();
+            $out['protocols'][$protocol] = $snapshot = $this->backupCounters(ManagedProtocol::NAMES[$protocol] ?? $protocol, fn() => $store->snapshot());
             if (in_array($protocol, ['anytls', 'tuic', 'masque'], true)) {
                 $settings = $snapshot['state']['settings'];
                 if (is_file($this->managedCertificatePath($settings['certificate'])) !== is_file($this->managedCertificatePath($settings['private_key']))) {

@@ -7,7 +7,7 @@ trait BotAccessPolicies
         try { $used = $this->xrUserTraffic($this->getXrayStats(), $index) + array_sum($this->xrayProtocolUsage($client)); }
         catch (Throwable $error) { $used = null; }
         $limit = (int) ($client['traffic'] ?? 0); $expires = (int) ($client['time'] ?? 0);
-        $status = !empty($client['traffic_usage_unavailable']) || ($used === null && $limit) ? $this->t('общий расход недоступен', 'shared usage unavailable') : (!empty($client['off']) ? (!empty($client['traffic_off']) ? $this->t('квота исчерпана', 'quota used up') : $this->t('выключен', 'disabled'))
+        $status = !empty($client['traffic_usage_unavailable']) || ($used === null && $limit) ? $this->t('общий расход недоступен', 'shared usage unavailable') : (!empty($client['off']) ? (!empty($client['traffic_off']) ? $this->t('квота исчерпана', 'quota used up') : (!empty($client['expired_off']) ? $this->t('срок истёк', 'expired') : $this->t('выключен', 'disabled')))
             : ($expires && $expires <= time() ? $this->t('срок истёк', 'expired') : ($limit && $used >= $limit ? $this->t('квота исчерпана', 'quota used up') : $this->t('доступен', 'available'))));
         return [$this->t('<b>Доступ: ', '<b>Access: ') . $status . '</b>',
             $this->t('Срок (UTC): ', 'Expiry (UTC): ') . ($expires ? gmdate('Y-m-d H:i', $expires) : $this->t('без ограничения', 'unlimited')),
@@ -102,7 +102,7 @@ trait BotAccessPolicies
                 error_log('access policies: alert history unavailable');
                 $seen = [];
             }
-            $keep = []; $admins = null;
+            $keep = []; $admins = null; $writable = false;
             foreach (['hy', ...array_keys(ManagedProtocol::NAMES)] as $scope) {
                 $store = $this->accessStore($scope);
                 $exists = $scope === 'hy' ? $store->root . '/users.json' : $store->directory() . '/desired.json';
@@ -138,6 +138,8 @@ trait BotAccessPolicies
                                     ? $this->t('Расход: ', 'Usage: ') . $this->getBytes(AccessPolicy::bytes($user, $row)) . $this->t(' из ', ' of ') . $this->getBytes($user['quota'])
                                     : $this->t('Срок (UTC): ', 'Expiry (UTC): ') . gmdate('Y-m-d H:i', $user['expires']);
                                 $message .= $this->t("\nДоступ: ", "\nAccess: ") . AccessPolicy::reason($user, AccessPolicy::bytes($user, $row), $now);
+                                // Без отметки о доставке (диск заполнен) сообщение повторялось бы каждые несколько секунд.
+                                if (!$writable) { ManagedProtocol::writeJson($file, $seen); $writable = true; }
                                 $sent = $this->send($admin, $message);
                                 if (!empty($sent['result']['message_id'])) {
                                     $keep[$key] = $signature;

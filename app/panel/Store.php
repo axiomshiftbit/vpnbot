@@ -300,6 +300,8 @@ class PanelStore
     {
         $safe = preg_replace('~[^\w.-]~u', '_', (string) $name) ?: 'file';
         $safe = trim(str_replace('..', '_', $safe), '.') ?: 'file';
+        // Имя файла на диске — до 255 байт вместе с id и .tmp; конец хранит расширение.
+        $safe = mb_strcut($safe, max(0, strlen($safe) - 200), null, 'UTF-8');
         $id   = bin2hex(random_bytes(8)) . '_' . $safe;
         $this->writeFile($this->filesDir . '/' . $id, (string) $contents);
 

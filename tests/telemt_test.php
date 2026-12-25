@@ -203,6 +203,7 @@ tmAssert(!$b->telemtMaskIsSelf(['domain' => ''], 'vpn.example'), 'без нас�
 
 $b->pacFake['telemt_domain'] = 'vpn.example';
 $toml = $b->telemtToml($b->pacFake);
+tmAssert(str_contains($toml, 'middle_proxy_nat_probe = false'), 'порт открывается сразу: ядро не ждёт публичные STUN-серверы');
 tmAssert(str_contains($toml, 'dns_overrides = ["vpn.example:443:10.10.0.10"]'),
     'свой fake-TLS домен уводится на upstream-nginx');
 // Порт в override обязан совпадать с mask_port, иначе telemt резолвит как обычно.

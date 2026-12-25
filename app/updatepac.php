@@ -327,6 +327,11 @@ switch ($_SERVER['argv'][1]) {
         $bot->input['chat']        = $_SERVER['argv'][2];
         $bot->input['message_id']  = $_SERVER['argv'][3];
         $bot->input['callback_id'] = $_SERVER['argv'][4];
+        $bot->input['from']        = $_SERVER['argv'][2];
+        if (!empty($_SERVER['argv'][6])) {
+            require __DIR__ . '/panel/PanelTransport.php';
+            $bot->transport = new PanelTransport(new PanelStore($_SERVER['argv'][6]), $_SERVER['argv'][2]);
+        }
         start();
         break;
     case 'download':

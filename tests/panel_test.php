@@ -121,6 +121,8 @@ $fid = $store->storeFile('{"a":1}', 'backup.json');
 $g   = $transport->call('getFile', ['file_id' => $fid]);
 panelAssert('{"a":1}' === file_get_contents($bot->file . $g['result']['file_path']), 'getFile + Bot::$file дают содержимое');
 panelAssert(false === $store->filePath('../../etc/passwd'), 'выход за пределы папки файлов запрещён');
+$long = $store->storeFile('{}', str_repeat('ж', 300) . '.json');
+panelAssert('{}' === @file_get_contents($store->filePath($long)) && '.json' === substr($long, -5), 'файл с длинным именем сохраняется, расширение цело');
 
 // ── инкрементальный опрос ────────────────────────────────────────────────────
 $rev = $store->read()['rev'];

@@ -64,7 +64,7 @@ final class ShadowrocketStore
             $this->db->exec('COMMIT');
             return $result;
         } catch (Throwable $e) {
-            $this->db->exec('ROLLBACK');
+            try { $this->db->exec('ROLLBACK'); } catch (PDOException) {}
             throw $e;
         }
     }

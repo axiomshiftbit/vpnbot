@@ -172,7 +172,7 @@ try:
     mask=socket.create_server(('::',18443),family=socket.AF_INET6,backlog=32,dualstack_ipv6=True)
     def serve_mask(conn):
         try:
-            conn.settimeout(3)
+            conn.settimeout(30) # longer than REALITY's 5-second wait for its mask probe
             with tls.wrap_socket(conn,server_side=True) as wrapped:
                 wrapped.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nMASK')
         except OSError:

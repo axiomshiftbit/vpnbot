@@ -391,6 +391,11 @@ foreach (['/toggleOvpnProto', '/toggleOvpnGateway', '/setOvpnRoutes', '/toggleOv
 check(str_contains($menu['text'], 'сервер: <code>vpn.example.org:1194/udp</code>') && str_contains($menu['text'], 'клиенты: 2') && str_contains($menu['text'], 'весь трафик через VPN: ' . $bot->i18n('on')), 'main menu text is translated');
 $bot->language = 'en';
 check(str_contains($bot->ovpnMenu()['text'], 'clients: 2') && str_contains($bot->ovpnMenu()['text'], 'server: <code>'), 'and has an English version');
+check(!str_contains($bot->ovpnMenu()['text'], 'damaged'), 'readable counters need no warning');
+$counters = (string) @file_get_contents($bot->ovpnTrafficPath());
+file_put_contents($bot->ovpnTrafficPath(), '{broken');
+check(str_contains($bot->ovpnMenu()['text'], 'accepts no new connections'), 'the owner sees why nobody can log in');
+file_put_contents($bot->ovpnTrafficPath(), $counters ?: '{"users":{}}');
 $bot->language = 'ru';
 $bot->ovpnClientMenu($long);
 $buttons = buttonsOf($bot->t_buttons);

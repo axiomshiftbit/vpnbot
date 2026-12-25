@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as temp:
     def stop(proc):
         if proc.poll() is None:proc.kill()
         proc.wait()
-    def connects(outbound, client_core=CORE, ca=None):
+    def connects(outbound, client_core=CORE, ca=None, limit=4):
         outbound=copy.deepcopy(outbound)
         env=dict(os.environ)
         if ca:
@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as temp:
         c=start(client_core,'client',{'log':{'loglevel':'warning'},'inbounds':[{'listen':'127.0.0.1','port':p,'protocol':'socks'}],'outbounds':[outbound]},env)
         try:
             if not ready(p,c):return False
-            r=run(['curl','-s','--noproxy','','--max-time','4','--socks5-hostname',f'127.0.0.1:{p}',
+            r=run(['curl','-s','--noproxy','','--max-time',limit,'--socks5-hostname',f'127.0.0.1:{p}',
                    '-o','/dev/null','-w','%{http_code}','http://through-node.example.test/'])
             return r.stdout=='403'
         finally:stop(c)
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as temp:
     mask=socket.socket();mask.bind(('127.0.0.1',0));mask.listen(32);mask_port=mask.getsockname()[1]
     def serve_one(conn):
         try:
-            conn.settimeout(3)
+            conn.settimeout(30) # дольше шага ожидания REALITY (5 с), как у настоящих сайтов
             with context.wrap_socket(conn,server_side=True) as tls:tls.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nMASK')
         except OSError:pass
         finally:conn.close()
@@ -125,7 +125,8 @@ with tempfile.TemporaryDirectory() as temp:
             try:
                 if not ready(p,server):raise RuntimeError('REALITY fixture server did not start')
                 out=parsed(q,p)
-                for client in [CORE]+([OLD] if OLD else []):check(label+'-mldsa-client-'+Path(client).name,connects(out,client))
+                # После старта ядро опрашивает маску; первые входы ждут опрос шагами по 5 с.
+                for client in [CORE]+([OLD] if OLD else []):check(label+'-mldsa-client-'+Path(client).name,connects(out,client,limit=12))
                 if core==CORE:
                     for field,value in [('pqv',other['Verify']),('sid','deadbeef'),('sni','wrong.example.test')]:
                         check('reality-wrong-'+field+'-rejected',not connects(parsed(q|{field:value},p)))
@@ -195,7 +196,7 @@ with tempfile.TemporaryDirectory() as temp:
                         socks=port();client=start(client_core,'client',{'log':{'loglevel':'debug'},'inbounds':[{'listen':'127.0.0.1','port':socks,'protocol':'socks'}],'outbounds':[out]})
                         try:
                             if not ready(socks,client):raise RuntimeError('Vision data client did not start')
-                            r=run(['curl','-s','--noproxy','','--http1.1','--tlsv1.3','--max-time','8','--cacert',root/'cert.pem','--socks5-hostname',f'127.0.0.1:{socks}','-o',root/'payload',f'https://{SNI}:{target_port}/'])
+                            r=run(['curl','-s','--noproxy','','--http1.1','--tlsv1.3','--max-time','12','--cacert',root/'cert.pem','--socks5-hostname',f'127.0.0.1:{socks}','-o',root/'payload',f'https://{SNI}:{target_port}/'])
                             ok=r.returncode==0 and (root/'payload').is_file() and hashlib.sha256((root/'payload').read_bytes()).digest()==hashlib.sha256(payload).digest()
                             check(Path(core).name+'-vision-tls13-payload-client-'+Path(client_core).name,ok)
                         finally:stop(client)

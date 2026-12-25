@@ -105,6 +105,9 @@ try {
     $b->fault = 'telemt';
     $b->telemtLimitReply('1', 'alice', 0, '', 'ips', hash('sha256', $b->conf['telemt_users']['alice']));
     $check(!str_contains($b->screen, $b->i18n('telemt limits saved')) && empty($b->conf['telemt_user_limits']), 'busy lock rejects limit change');
+    $told = '';
+    try { $b->telemtToggleUser('alice'); } catch (RuntimeException $error) { $told = $error->getMessage(); }
+    $check($told !== '' && empty($b->conf['telemt_user_enabled']), 'an unavailable lock is reported, not silently ignored');
 
     foreach (['legacy', 'quota-only', 'empty'] as $case) {
         $b = new TelemtRestoreBot($root, $i);

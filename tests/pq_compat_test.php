@@ -27,7 +27,7 @@ class PqCompatBot extends Bot
     public array $answers = [];
     public function __construct()
     {
-        $this->p = self::PAC_DEFAULTS + ['transport' => 'Reality'];
+        $this->p = ['transport' => 'Reality'] + self::PAC_DEFAULTS;
         $this->language = 'ru';
         $this->i18n = $GLOBALS['i'];
         $this->input = ['callback_id' => 1, 'chat' => 1, 'message_id' => 1];

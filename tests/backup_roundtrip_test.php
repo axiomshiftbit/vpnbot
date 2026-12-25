@@ -19,6 +19,7 @@ require __DIR__.'/../app/i18n.php';
 class RoundTripBot extends Bot {
  public string $syncedDomain = '';
  public bool $rejectXray = false;
+ public bool $failAfterPac = false;
  public bool $nodeOnline = false;
  public int $offlineRequests = 0;
  public string $nodeGeneration = '1234567890abcdef1234567890abcdef';
@@ -50,7 +51,7 @@ class RoundTripBot extends Bot {
  public function protocolModuleEnabled(string $service):bool{return false;}
  public function ssh($cmd,$service='wg',$wait=true,$log='/dev/null'){return '';}
  // Вызывается после PAC и до Xray: здесь в работу вклинивается фоновый процесс.
- public function restartNaive(){if($this->cron){$this->cron->syncXrayProtocolUsers();$this->cronRuns++;}return true;}
+ public function restartNaive(){if($this->failAfterPac)throw new RuntimeException('fixture');if($this->cron){$this->cron->syncXrayProtocolUsers();$this->cronRuns++;}return true;}
  public function pacUpdate($import=''){}
  public function stopAd(){} public function startAd(){}
  public function update($chat,$message_id,$text,$button=false,$reply=false,$mode='HTML'){}
@@ -339,5 +340,21 @@ try{
  file_put_contents($b->update,json_encode(['xray'=>$snapshot['xray'],'xraystats'=>['users'=>[['global'=>['upload'=>99999,'download'=>77777]]]]]));
  rtCheck($b->importFile($b->update)===false,'Отказ ядра возвращает неполное восстановление');
  rtCheck($b->getXrayStats()===$beforeStats,'Отвергнутый снимок Xray не меняет расход прежних пользователей');
+ // Ссылки клиентов собираются по PAC: он обязан описывать то ядро, которое работает.
+ $linkFields=['transport'=>'Reality','reality'=>['domain'=>'mask.example.test','shortId'=>'0123456789abcdef'],'xray'=>'copied-public-key','xray_core'=>'origin'];
+ unlink("$root/config/protocol-services.status.json"); // без него импорт не ждёт обработчик модулей
+ $live=array_intersect_key($b->getPacConf(),$linkFields);$copied=$linkFields+['limitpage'=>7]+array_diff_key($snapshot['pac'],['managed_nodes'=>1]);
+ foreach (['отклонённый снимок Xray'=>['xray'=>$snapshot['xray']],'копия без раздела Xray'=>[],
+  'остановка до раздела Xray'=>['xray'=>$snapshot['xray']]] as $name=>$sections) {
+  $b->failAfterPac=$name==='остановка до раздела Xray';
+  $b->setPacConf(['limitpage'=>5]+$b->getPacConf());
+  file_put_contents($b->update,json_encode(['pac'=>$copied,'telemt_quota'=>$snapshot['telemt_quota']]+$sections));
+  $b->importFile($b->update);$after=$b->getPacConf();
+  rtCheck($after['limitpage']===7 && array_intersect_key($after,$linkFields)==$live && !isset($after['xray']),"$name: настройки ссылок остаются прежними");
+ }
+ $b->rejectXray=$b->failAfterPac=false;
+ file_put_contents($b->update,json_encode(['pac'=>$copied,'telemt_quota'=>$snapshot['telemt_quota'],'xray'=>$snapshot['xray']]));
+ $b->importFile($b->update);
+ rtCheck(array_intersect_key($b->getPacConf(),$linkFields)==$linkFields,'Принятый снимок Xray приносит свои настройки ссылок');
  echo "backup_roundtrip_test OK\n";
 }finally{rtRemove($root);}

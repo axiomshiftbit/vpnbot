@@ -42,6 +42,7 @@ try {
     $text = implode("\n", $b->subscriptionCardSummary($client, 0));
     diagnosticCheck(str_contains($text, '100 B') && str_contains($text, '50 B'), 'Карточка учитывает общий трафик новых протоколов');
     diagnosticCheck(str_contains(implode('', $b->subscriptionCardSummary($client + ['off' => 'disabled'], 0)), 'выключен'), 'Ручное отключение видно');
+    diagnosticCheck(str_contains(implode('', $b->subscriptionCardSummary($client + ['off' => 'disabled', 'expired_off' => 1], 0)), 'срок истёк'), 'Отключение по сроку названо сроком');
     diagnosticCheck(str_contains(implode('', $b->subscriptionCardSummary(['traffic' => 50, 'time' => 0], 0)), 'квота исчерпана'), 'Причина блокировки по квоте');
     diagnosticCheck($b->getBytes(1099511627776) === '1 TB', 'Большая групповая квота отображается полностью');
 } finally {

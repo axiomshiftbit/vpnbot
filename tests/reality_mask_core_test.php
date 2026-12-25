@@ -151,8 +151,10 @@ try {
             ], JSON_UNESCAPED_SLASHES));
             $client = $spawn([$binary, 'run', '-config', "$work/client.json"], "$work/client.log");
             $ok = false;
+            $expected = $verdicts[$name]['status'] === 'ok' || !$acks;
             if ($waitPort($socks)) {
-                for ($try = 0; $try < 2 && !$ok; $try++) {
+                // На загруженной машине первый приём опаздывает; отказ достаточно увидеть дважды.
+                for ($try = 0; $try < ($expected ? 5 : 2) && !$ok; $try++) {
                     $ch = curl_init('http://through-reality.example.test/');
                     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_PROXY => "socks5h://127.0.0.1:$socks", CURLOPT_TIMEOUT => 4, CURLOPT_CONNECTTIMEOUT => 3]);
                     curl_exec($ch);
@@ -162,7 +164,6 @@ try {
             $stop($client);
             $stop($server);
             $seen[$name] = $ok;
-            $expected = $verdicts[$name]['status'] === 'ok' || !$acks;
             if ($ok !== $expected) {
                 $failures[] = "ядро $version (REALITY $reality): маска $name " . ($ok ? 'принята' : 'отвергнута')
                     . ', а бот ожидал ' . ($expected ? 'приёма' : 'отказа');

@@ -15,6 +15,8 @@ class ManagedFixtureBot extends Bot
             : ($setting === 'xhttp' || str_starts_with($setting, 'xray.xhttp.') ? 'xhttp' : 'ws');
         $this->pacState['managed_nodes']['aabbccdd']['status']['options']['transport'] = $transport;
     }
+    public array $answers = [];
+    public function answer($callback_id, $textNotify = false, $notify = false) { $this->answers[] = $textNotify; }
     public function __construct()
     {
         $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 5, 'callback_id' => 'fixture', 'username' => 'admin'];

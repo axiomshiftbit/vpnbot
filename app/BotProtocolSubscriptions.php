@@ -26,8 +26,8 @@ trait BotProtocolSubscriptions
             foreach ($state['users'] as $id => $user) {
                 if (($user['xray_source'] ?? '') !== $source) continue;
                 $usage ??= $this->xrayProtocolUsageRows($store, $state);
-                $bytes = $usage[$id] ?? [];
-                if (($bytes['reset'] ?? '') !== $user['reset']) throw new RuntimeException($this->t('Общий расход недоступен; дождитесь подтверждения счётчиков', 'Shared usage is unavailable; wait for confirmed counters'));
+                $bytes = $store->usageRow($usage, $id, $user);
+                if ($bytes === null) throw new RuntimeException($this->t('Общий расход недоступен; дождитесь подтверждения счётчиков', 'Shared usage is unavailable; wait for confirmed counters'));
                 foreach ($total as $direction => $_) $total[$direction] += $bytes[$direction];
             }
         }
@@ -123,11 +123,11 @@ trait BotProtocolSubscriptions
                 continue;
             }
             try { $usage[$protocol] = $this->xrayProtocolUsageRows($store, $states[$protocol]); }
-            catch (Throwable $error) { $usage[$protocol] = []; $errors[$protocol] = 'usage_unavailable'; }
+            catch (Throwable $error) { $usage[$protocol] = null; $errors[$protocol] = 'usage_unavailable'; }
             foreach ($states[$protocol]['users'] as $id => $user) {
                 if (!isset($user['xray_source'])) continue;
-                $bytes = $usage[$protocol][$id] ?? [];
-                if (($bytes['reset'] ?? '') !== $user['reset']) { $unknown[$user['xray_source']] = true; continue; }
+                $bytes = $usage[$protocol] === null ? null : $store->usageRow($usage[$protocol], $id, $user);
+                if ($bytes === null) { $unknown[$user['xray_source']] = true; continue; }
                 $totals[$user['xray_source']] = ($totals[$user['xray_source']] ?? 0) + $bytes['upload'] + $bytes['download'];
             }
         }
@@ -186,10 +186,11 @@ trait BotProtocolSubscriptions
                     // Tie the requested reset to an existing, known ledger row.
                     if (!$state['enabled']) $user['offline_reset_from'] ??= $user['reset'];
                     else unset($user['offline_reset_from']);
-                    $user['reset'] = bin2hex(random_bytes(8)); $changed = true;
+                    $user['reset'] = bin2hex(random_bytes(8)); $user['reset_at'] = time(); $changed = true;
                 }
                 return $changed;
             });
+            if ($source === null && !$store->archived) $store->restartLostUsage();
         }
     }
 

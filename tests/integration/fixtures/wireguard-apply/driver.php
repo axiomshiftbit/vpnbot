@@ -7,7 +7,7 @@ class NativeWgApply extends Bot {
     public bool $amnezia;
     public function __construct(bool $amnezia) {
         $this->amnezia = $amnezia; $this->wg = 0; $this->clients = '/config/clients.json'; $this->clients1 = '/config/clients1.json';
-        $this->pac = '/config/pac.json'; $this->ip = '192.0.2.1';
+        $this->pac = '/config/pac.json'; $this->ip = '192.0.2.1'; $this->mtu = 1350;
         $this->language = 'ru'; $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'synthetic'];
     }
     public function getPacConf() { return is_file($this->pac) ? parent::getPacConf() : array_replace(self::PAC_DEFAULTS, ['wg_instance' => 0, 'amnezia' => $this->amnezia]); }
@@ -16,7 +16,7 @@ class NativeWgApply extends Bot {
     public function wgConfUnavailable(string $why): void {}
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         if ($service !== 'wg') { $this->sshFailed = true; return ''; }
-        if ($this->fault && str_contains($cmd, 'base64 -d >')) { $this->sshFailed = true; return ''; }
+        if ($this->fault && preg_match('~base64 -d >|-quick down~', $cmd)) { $this->sshFailed = true; return ''; }
         $cmd = preg_replace('~\\b(a?wg)-quick\\b~', '/audit-bin/bash /audit-bin/$1-quick', $cmd);
         return $this->execSynthetic(['/bin/sh', '-c', $cmd]);
     }
@@ -37,6 +37,7 @@ $failed = false; $mode = $argv[1] ?? 'wg'; $b = new NativeWgApply($mode === 'awg
 $assert = static function(bool $ok, string $label) use (&$checks) { $checks[$label] = $ok; };
 $seed = static function() use($b) {
     foreach (glob('/config/*') as $p) @unlink($p);
+    symlink('/etc/wireguard/wg0.conf', '/config/wg0.conf'); // у бота и контейнера WG это один файл
     $b->setPacConf(['wg_instance'=>0, 'amnezia'=>(int)$b->amnezia, 'domain'=>'node.example.test']);
     $b->fault = false;
     $keys = [];
@@ -62,6 +63,12 @@ try {
     $assert(in_array($a,$b->peers(),true),'failure_injection_keeps_real_peer');
     $b->fault=false; $b->shutdownClient();
     $assert(!in_array($a,$b->peers(),true) && in_array($other,$b->peers(),true) && !empty($b->readClients()[0]['# off']),'retry_revokes_real_peer_only');
+    // Правка одного клиента не пересоздаёт wg0: иначе обрываются все остальные.
+    [$a,$other]=$seed(); $index=static fn()=>strtok($b->execSynthetic(['ip','-o','link','show','wg0']),':'); $was=$index();
+    $b->switchClient(0);
+    $assert($was!==false && $index()===$was && $b->peers()===[$other],'client_change_keeps_interface');
+    $b->switchClient(0);
+    $assert($index()===$was && count($b->peers())===2,'client_return_keeps_interface');
     [$a,$other]=$seed(); $b->fault=true; $b->deletePeer(0,0,false);
     $assert(count($b->readClients())===2 && in_array($a,$b->peers(),true),'failed_delete_keeps_identity');
     $b->fault=false; $b->shutdownClient();

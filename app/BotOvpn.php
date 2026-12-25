@@ -53,7 +53,16 @@ trait BotOvpn
         }
         $body = $body === '' ? '' : rtrim($body, "\n") . "\n";
         $cfg = preg_replace_callback($re, static fn() => "#$marker\n$body#$marker", $cfg, 1);
-        return file_put_contents($srv, $cfg) !== false;
+        $this->ovpnSaveConf($cfg);
+        return true;
+    }
+
+    // При отказе записи прежний файл остаётся целым, сервер не перезапускается.
+    private function ovpnSaveConf(string $cfg): void
+    {
+        if (!self::replaceFile($this->ovpnPaths()['srv'], $cfg)) {
+            throw new RuntimeException($this->t('Не удалось сохранить настройки', 'Could not save the settings'));
+        }
     }
 
     // ---- udp, tcp или оба сразу ---------------------------------------------
