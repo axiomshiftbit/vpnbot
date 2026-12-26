@@ -20,8 +20,9 @@ class NativeBackupWireguard extends Bot {
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         if ($service !== 'wg') throw new RuntimeException('unexpected service');
         $cmd = preg_replace('~\b(a?wg)-quick\b~', '/tmp/$1-quick', $cmd);
-        $p = proc_open(['/bin/sh','-c',$cmd], [0=>['file','/dev/null','r'],1=>['pipe','w'],2=>['file','/dev/null','w']], $pipes);
+        $p = proc_open(['/bin/sh','-c',$cmd], [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','w']], $pipes);
         if (!is_resource($p)) throw new RuntimeException('native process unavailable');
+        fwrite($pipes[0], (string) $this->sshInputData);fclose($pipes[0]); // Конфиг бот передаёт через stdin.
         $body=stream_get_contents($pipes[1]);fclose($pipes[1]);$this->sshFailed=proc_close($p)!==0;return $body;
     }
 }
