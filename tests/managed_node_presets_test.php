@@ -60,7 +60,9 @@ foreach (['3.1','3.0','2.0','1.5'] as $version) foreach (Bot::amneziaTemplateLis
 }
 
 $b=$ready();
-$original=$b->generateAmneziaKeys('standard_2',static fn()=>'fixture');
+// Набор, который в 1.x не требует нового S1/S2 (см. awgSpreadPadding).
+do $original=$b->generateAmneziaKeys('standard_2',static fn()=>'fixture');
+while (($original['S1']-12)%16===0 || ($original['S2']-4)%16===0);
 foreach ([1,2,3] as $version) {
     $migrated=$b->amneziaKeysForVersion($original,$version,'standard_2',static fn()=>'fixture');
     $check($migrated['Jc']===$original['Jc'] && $migrated['S1']===$original['S1'] && $migrated['S2']===$original['S2'],'shared version migration keeps existing obfuscation');

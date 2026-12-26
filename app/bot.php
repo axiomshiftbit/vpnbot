@@ -11288,6 +11288,7 @@ NFT;
         $template=self::awgTemplateForVer($template,$ver);
         if (!$keys) $keys=$this->generateAmneziaKeys($template,$hpk);
         $protected=!empty($keys['HeaderProtectionKey']);
+        $padded=isset($keys['S3']) || isset($keys['S4']);
         for ($v=$ver+1;$v<=3;$v++) foreach(self::awgKeyNames($v) as $name) unset($keys[$name]);
         if ($ver<3) foreach(self::AWG_KEYS_31 as $name) unset($keys[$name]);
         if ($ver>=2) {
@@ -11304,7 +11305,12 @@ NFT;
         if ($ver<3) $keys=$this->awgWithoutHeaderProtection($keys);
         elseif (!$protected) $keys=array_replace($keys,self::AWG_HPK_HEADERS);
         if ($ver===3) $keys=self::enforceHeaderProtection($keys);
-        if ($ver===1) $keys=self::awgSpreadPadding(self::awgHeadersToV1($keys),['S1'=>64,'S2'=>64]);
+        if ($ver===1) {
+            $keys=self::awgHeadersToV1($keys);
+            // S1/S2 меняем только при переходе с 2.0 и 3.0: без S3/S4 конфиги всё равно
+            // раздают заново. У действующего набора 1.x выданные конфиги должны работать.
+            if ($padded) $keys=self::awgSpreadPadding($keys,['S1'=>64,'S2'=>64]);
+        }
         return $keys;
     }
 

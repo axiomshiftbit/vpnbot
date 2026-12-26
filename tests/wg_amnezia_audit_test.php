@@ -166,6 +166,18 @@ try {
         }
     }
     $check($clash === 0, "1.x ↔ 2.0: совпадений размеров — $clash");
+    // Повторное нажатие действующей версии не меняет набор: иначе выданные конфиги
+    // теряли связь (у набора 1.x с совпадением размеров подбирались новые S1/S2).
+    $changed = 0;
+    for ($n = 0; $n < 200; $n++) {
+        foreach ([1 => 'classic_1', 2 => 'standard_2', 3 => 'standard_3'] as $ver => $tpl) {
+            $k = $b->generateAmneziaKeys($tpl, fn() => 'fixture');
+            if ($ver === 1) $k['S1'] = $k['S2'] === 28 ? 44 : 28;
+            if ($ver === 2) $k = array_replace($k, ['S1' => 58, 'S2' => 38, 'S3' => 35, 'S4' => 18]);
+            if ($b->amneziaKeysForVersion($k, $ver, $tpl, fn() => 'fixture') != $k) $changed++;
+        }
+    }
+    $check($changed === 0, "повторный выбор той же версии изменил набор: $changed");
     // Стенд 26.12: с первым набором отдача через Mihomo висит, со вторым работает.
     $check($b->call('awgSizesCollide', ['S1' => 58, 'S2' => 38, 'S3' => 35, 'S4' => 18])
         && !$b->call('awgSizesCollide', ['S1' => 58, 'S2' => 39, 'S3' => 35, 'S4' => 18])
