@@ -414,8 +414,8 @@ awgAssert($clampedLow > 0 && $clampedHigh > 0, 'genHeaderProtectionKey: похо
 // ни другое нельзя ронять при supports3 === null: моргнувший ssh переписал бы
 // PersistentKeepalive во всех клиентских конфигах.
 $kaBot = (new ReflectionClass(Awg3TestBot::class))->newInstanceWithoutConstructor();
-$ka = function (string $stored, ?bool $sup) use ($kaBot) {
-    $kaBot->fakeConf  = $stored === '' ? [] : ['amnezia_keepalive' => $stored];
+$ka = function (string $stored, ?bool $sup, bool $set3 = true) use ($kaBot) {
+    $kaBot->fakeConf  = $stored === '' ? [] : ['amnezia_keepalive' => $stored, 'amnezia_keys' => ['RekeyAfterTime' => $set3 ? '110-130' : '']];
     $kaBot->supports3 = $sup;
     return $kaBot->awgKeepalive();
 };
@@ -424,6 +424,7 @@ awgAssert($ka('', false) === 20, 'keepalive: не задан на старых t
 awgAssert($ka('20-30', true) === '20-30', 'keepalive: диапазон на 3.0 отдаём как есть');
 awgAssert($ka('20-30', false) === 20, 'keepalive: диапазон на старых tools → нижняя граница');
 awgAssert($ka('20-30', null) === '20-30', 'keepalive: при неизвестной версии диапазон не гасим');
+awgAssert($ka('20-30', true, false) === 20, 'keepalive: набору 2.0 диапазон не отдаём — его получают и приложения без 3.0');
 awgAssert($ka('25', false) === '25', 'keepalive: одиночное число валидно в любой версии');
 awgAssert($ka('25', null) === '25', 'keepalive: одиночное число при неизвестной версии');
 awgAssert($ka('25', true) === '25', 'keepalive: одиночное число на 3.0');

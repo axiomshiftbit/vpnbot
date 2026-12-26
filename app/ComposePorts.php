@@ -17,6 +17,27 @@ final class ComposePorts
         return $port > 0 && $port <= 65535 ? $port : null;
     }
 
+    private static function address(mixed $entry): string
+    {
+        $host = is_array($entry) ? (string) ($entry['host_ip'] ?? '')
+            : (is_string($entry) && preg_match('~\A(.+):[0-9-]+:[0-9-]+(?:/[a-z]+)?\z~', $entry, $match) ? trim($match[1], '[]') : '');
+        return in_array($host, ['0.0.0.0', '::'], true) ? '' : $host;
+    }
+
+    /** Занят ли порт хоста одной из записей. Привязки к разным адресам ($own — записи самой службы) не мешают друг другу. */
+    public static function uses(array $entries, int $port, array $protocols, array $own = []): bool
+    {
+        $hosts = array_map(self::address(...), $own) ?: [''];
+        foreach ($entries as $entry) {
+            $host = self::address($entry);
+            if ($host !== '' && !in_array('', $hosts, true) && !in_array($host, $hosts, true)) continue;
+            $transport = is_array($entry) ? ($entry['protocol'] ?? 'tcp')
+                : (is_string($entry) && str_contains($entry, '/') ? explode('/', $entry, 2)[1] : 'tcp');
+            if (in_array($transport, $protocols, true) && self::published($entry) === $port) return true;
+        }
+        return false;
+    }
+
     public static function forTarget(array $entries, int $target, ?string $protocol = null): ?int
     {
         foreach ($entries as $entry) {

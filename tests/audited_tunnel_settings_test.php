@@ -11,6 +11,10 @@ class TunnelSettingsFixture extends Bot
     }
     public function withLock(string $name,callable $fn,int $timeout=0,$busy=null) { return $fn(); }
     public function menu($type=false,$arg=false,$return=false) {}
+    protected function composeOverridePath(): string {
+        file_put_contents($f = "$this->root/compose.yml", yaml_emit(['services'=>['wg'=>['ports'=>['51820:51820/udp']],'wg1'=>['ports'=>['51821:51820/udp']]]]));
+        return $f;
+    }
     public function send($chat,$text,?int $to=0,$button=false,$reply=false,$mode='HTML',$disable_notification=false) {}
     public function getPorts() { return ['wg'=>['port'=>51820],'wg1'=>['port'=>51821]]; }
     public function wgRelay(): ?array { return null; }
@@ -29,7 +33,7 @@ class TunnelSettingsFixture extends Bot
         if (!str_contains($cmd,'genpsk')) throw new RuntimeException('Unexpected fixture call');
         return base64_encode(str_repeat('x',32));
     }
-    public function restartWG($conf,$switch=false) {
+    public function restartWG($conf,$switch=false,bool $full=false) {
         if ($this->fault === 'restart' || $this->fault === 'invalid' && str_contains($conf, 'Jc = 199')) return false;
         file_put_contents("$this->root/runtime-".$this->getInstanceWG(),$this->getWGType());
         return true;
@@ -83,16 +87,12 @@ try {
         $export=$bot->getAwgClient('fixture');
         $native=$bot->createConfig($record);
         $check($record['peers'][0]['Endpoint'] === $expected && str_contains($native,"Endpoint = $expected") && $export['server'] === $host && (int)$export['port'] === $port,"endpoint $index $host");
-        if (str_contains($host,':')) {
-            $record['peers'][0]['Endpoint']="$host:$port";
+        // Адрес берётся из настроек: прежний или испорченный Endpoint клиента не выдаётся.
+        foreach (["$host:$port","$host:0","$host:65536","$host:100x",'old.example.test:1'] as $stored) {
+            $record['peers'][0]['Endpoint'] = $stored;
             file_put_contents($file,json_encode([$record]));
             $old=$bot->getAwgClient('fixture');
-            $check($old['server'] === $host && (int)$old['port'] === $port,'legacy unbracketed endpoint');
-        }
-        foreach (['0','65536','１２３','100x'] as $invalid) {
-            $record['peers'][0]['Endpoint'] = "$host:$invalid";
-            file_put_contents($file,json_encode([$record]));
-            $check($bot->getAwgClient('fixture') === false, 'reject invalid endpoint port');
+            $check($old['server'] === $host && $old['port'] === $port,"stored endpoint is ignored $index $host");
         }
     }
     $bot = new TunnelSettingsFixture($dir);

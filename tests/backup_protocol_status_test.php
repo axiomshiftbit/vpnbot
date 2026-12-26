@@ -48,7 +48,7 @@ class BackupStatusBot extends Bot {
         ManagedProtocol::writeJson("$this->root/hysteria/runtime/status.json",['time'=>time(),'running'=>true,'revision'=>$state['revision']]);
         return parent::verifyBackupServices($json);
     }
-    public function restartWG($conf_str, $switch=false) { return false; }
+    public function restartWG($conf_str, $switch=false, bool $full = false) { return false; }
     public function restartOcserv($conf, bool $syncCamouflage=true) { return false; }
     public function getStlsConfig() { return ['Enabled'=>1]; }
     public function update($chat,$message_id,$text,$button=false,$reply=false,$mode='HTML') { $this->messages[]=$text; }

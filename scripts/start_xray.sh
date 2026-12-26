@@ -28,7 +28,7 @@ mkdir -p /usr/local/bin
 ln -sf "$bin" /usr/local/bin/xray
 # Optional fixed AWG carriers are supervised separately from core restarts.
 # No keys are passed on the command line or written into logs.
-python3 -I /node-carrier/node_awg_client.py >/dev/null 2>&1 &
+while :; do python3 -I /node-carrier/node_awg_client.py; sleep 5; done >/dev/null 2>&1 &
 python3 -I /exit_failover.py >/dev/null 2>&1 &
 # Запускаем по наличию входов, а не клиентов: без единого клиента ядро всё
 # равно нужно — служебные входы wg-in (SOCKS для WireGuard/AWG) и api

@@ -12,7 +12,7 @@ export
 # в конец, не меняя порядок уже заданного PATH.
 export PATH := $(PATH):/usr/local/sbin:/usr/sbin:/sbin
 
-IP := $(or $(IP),$(shell hostname -I | awk '{print $$1}'))
+IP := $(or $(IP),$(shell sh scripts/host_ip.sh))
 # VER идёт в имена контейнеров (container_name: php-${VER} и т.д.). Если в клоне
 # нет тегов (теги не запушены в форк / не подтянуты), `git describe --tags`
 # отдаёт ПУСТО → имена схлопываются в "php-"/"telemt-"/… → конфликт имён при
@@ -63,8 +63,9 @@ start: pull # запуск контейнеров
 	# не загружается — молча пропускаем, чтобы не шуметь при каждом обновлении.
 	-modprobe xfrm_interface 2>/dev/null && echo xfrm_interface > /etc/modules-load.d/vpnbot-xfrm.conf || true
 	IP=$(IP) VER=$(VER) python3 scripts/protocol_modules.py compose up -d --force-recreate
+# IP передаётся явно: пустой IP= из .env иначе заставлял каждый вложенный make искать адрес заново.
 u: start
-	$(MAKE) preup
+	$(MAKE) preup IP=$(IP)
 d: # остановка контейнеров
 	# Через скрипт: PID из update_pid переиспользуются, и голый kill -9 после
 	# ребута уходил произвольному процессу. См. scripts/stop_update.sh.
@@ -73,8 +74,8 @@ d: # остановка контейнеров
 dv: # остановка контейнеров
 	docker compose --profile '*' down -v
 r: pull
-	$(MAKE) d
-	$(MAKE) u
+	$(MAKE) d IP=$(IP)
+	$(MAKE) u IP=$(IP)
 tgapi: # адрес Bot API и ретранслятор Telegram: make tgapi cmd="status" (список: cmd=help)
 	docker compose exec -T php php /app/tgapi.php $(or $(cmd),help)
 ps: # список контейнеров

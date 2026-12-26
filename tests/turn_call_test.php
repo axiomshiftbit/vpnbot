@@ -40,7 +40,7 @@ final class TurnCallBot extends Bot
     public function pacConfUpdate(callable $fn) { $fn($this->pacConf); return true; }
     public array $uploads = [];
     public array $qrs = [];
-    public function upload($name, $code, $chat = false) { $this->uploads[] = [$name, $code]; return ['ok' => true]; }
+    public function upload($name, $code, $chat = false, $caption = false) { $this->uploads[] = [$name, $code]; return ['ok' => true]; }
     public function sendQr($name, $code, $title = false) { $this->qrs[] = [$name, $code, $title]; }
     public array $wgClients = [[], []];
     public function readClients(): array { return $this->wgClients[$this->getInstanceWG(1) ? 1 : 0]; }
@@ -150,7 +150,7 @@ $tagOf = static fn(int $wg, int $i) => TurnCallBot::turnClientTag($bot->wgClient
 $bot->turnClient(0, 1, $tagOf(0, 1));
 $check(str_contains($bot->lastText(), 'выключен'), 'a disabled client is marked');
 $bot->turnSendProfile(0, 0, true, false, $tagOf(0, 0));
-$check(end($bot->uploads)[0] === 'turn-Phone-novk.conf' && str_contains(end($bot->uploads)[1], long2ip($vkLast + 1) . '/20'), 'profile file without VK is sent');
+$check(end($bot->uploads)[0] === 'tn-Phone.conf' && str_contains(end($bot->uploads)[1], long2ip($vkLast + 1) . '/20'), 'profile file without VK is sent');
 $bot->turnSendProfile(0, 0, false, true, $tagOf(0, 0));
 $check(str_contains(end($bot->qrs)[1], 'Endpoint = 127.0.0.1:9000'), 'profile QR is sent');
 $bot->turnTarget() === 'wg' || $bot->turnSetTarget('wg');

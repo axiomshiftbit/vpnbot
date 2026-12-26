@@ -12,7 +12,8 @@ class TrailersFixture extends Bot {
     public function awgSupports31():?bool{return true;}
     public function menu($type=false,$arg=false,$return=false){}
     public function answer($id,$textNotify=false,$notify=false){$this->notices[]=$textNotify;}
-    public function awgApplyGuarded(int $page,callable $mutate,bool $silent=false):bool{$mutate();$this->applied++;return true;}
+    public function withWireguardUpdate(callable $fn,$busy=false,int $timeout=120){return $fn();}
+    public function awgApplyGuarded(int $page,callable $mutate,bool $silent=false,bool $reset=false):bool{$mutate();$this->applied++;return true;}
 }
 $bot=new TrailersFixture();$bot->state=['amnezia_keys'=>$keys];$bot->toggleRandomTrailers();
 if($bot->applied!==1 || $bot->state['amnezia_keys']['RandomTrailers']!=='off')throw new RuntimeException('cannot explicitly disable legacy unsafe mode');
@@ -109,16 +110,16 @@ echo "PASS documented headers and padding in every AWG 3.1 transition\n";
 // даёт совпадение размеров ответа и cookie (92 + 20 = 64 + 48).
 class AwgSizeFixture extends TrailersMutationFixture {
     public function generateAmneziaKeys($template = 'standard_2', ?callable $hpk = null) {
-        return ['S1'=>30, 'S2'=>25, 'S3'=>48, 'S4'=>18];
+        return ['S1'=>31, 'S2'=>25, 'S3'=>48, 'S4'=>18];
     }
 }
 $bot = new AwgSizeFixture();
-$old = ['S1'=>30, 'S2'=>20];
+$old = ['S1'=>31, 'S2'=>20];
 $upgraded = $bot->amneziaKeysForVersion($old, 2, 'standard_2');
 $bot->state = ['amnezia'=>1, 'amnezia_tpl'=>'standard_2', 'amnezia_keys'=>$old+['S3'=>21,'S4'=>18]];
 $bot->rotateAmneziaJunk(true);
 foreach ([$upgraded, $bot->state['amnezia_keys']] as $merged) {
-    if ($merged['S1'] !== 30 || $merged['S2'] !== 20 || $merged['S4'] !== 18 || !Bot::awgPacketSizesOk($merged)) {
+    if ($merged['S1'] !== 31 || $merged['S2'] !== 20 || $merged['S4'] !== 18 || !Bot::awgPacketSizesOk($merged)) {
         throw new RuntimeException('Incompatible packet sizes after merging AmneziaWG parameters');
     }
 }

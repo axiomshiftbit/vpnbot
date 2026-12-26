@@ -15,7 +15,7 @@ TABLE_ID=100
 # RETURN не встают (оба под `|| true`), а MASQUERADE ниже остаётся, и трафик
 # клиентов выходит напрямую с публичного IP сервера мимо tun0/xray. Плюс в
 # wg0.conf уезжает «Address = », wg-quick падает, а контейнер живёт через
-# `tail -f /dev/null` и в меню бота выглядит зелёным. Падаем честно.
+# цикл в конце и в меню бота выглядит зелёным. Падаем честно.
 if [ -z "$ADDRESS" ]; then
     echo "FATAL: ADDRESS is empty (WGADDRESS/WG1ADDRESS not set) — refusing to start" >&2
     exit 1
@@ -61,16 +61,16 @@ else
     # молча возвращалась прошлая версия (удалённые клиенты воскресали).
     # cat > , а не mv: инод прибит bind-mount'ом, rename его подменит и
     # контейнер навсегда останется на старом файле.
+    # Код sed проверяем: при нехватке места он оставляет обрезанную копию. ADDRESS
+    # здесь не пуст (см. выше). Неизменный файл не переписываем.
     tmp=$(mktemp) || exit 1
-    if [ -n "$ADDRESS" ]; then
-        sed -e 's/ListenPort = [0-9]\+/ListenPort = 51820/' \
-            -e "s|Address = [0-9./ ]\+|Address = $ADDRESS|" \
-            /etc/wireguard/wg0.conf > "$tmp"
+    if sed -e 's/ListenPort = [0-9]\+/ListenPort = 51820/' \
+           -e "s|Address = [0-9./ ]\+|Address = $ADDRESS|" \
+           /etc/wireguard/wg0.conf > "$tmp" && [ -s "$tmp" ]; then
+        cmp -s "$tmp" /etc/wireguard/wg0.conf || cat "$tmp" > /etc/wireguard/wg0.conf
     else
-        # Пустой $ADDRESS затёр бы адрес интерфейса — правим только порт.
-        sed -e 's/ListenPort = [0-9]\+/ListenPort = 51820/' /etc/wireguard/wg0.conf > "$tmp"
+        echo "WARN: wg0.conf was not updated (disk full?), keeping it as is" >&2
     fi
-    [ -s "$tmp" ] && cat "$tmp" > /etc/wireguard/wg0.conf
     rm -f "$tmp"
 fi
 iptables -t nat -A POSTROUTING --destination 10.10.0.5 -j ACCEPT
@@ -114,6 +114,8 @@ ip tuntap add mode tun dev $INTERFACE_VPN || true
 ip addr add 10.255.0.1/24 dev $INTERFACE_VPN || true
 ip link set up dev $INTERFACE_VPN
 ip rule add from "$ADDRESS" table $TABLE_ID || true
+# Клиент с адресом вне $ADDRESS (копия с другого сервера) — тоже в tun0, а не напрямую.
+ip rule add iif wg0 table $TABLE_ID || true
 ip route add default dev $INTERFACE_VPN table $TABLE_ID || true
 # Служебная сеть docker недостижима для клиентской подсети. Штатно весь
 # клиентский трафик уводит в tun0 policy-routing выше, но обе команды идут с
@@ -125,17 +127,32 @@ ip route add default dev $INTERFACE_VPN table $TABLE_ID || true
 sh /wg_dns_guard.sh "$ADDRESS" || exit 1
 iptables -A FORWARD -i $INTERFACE_VPN -j ACCEPT
 iptables -A FORWARD -o $INTERFACE_VPN -j ACCEPT
+# MTU клиента бывает больше серверного (старый профиль, AmneziaVPN — 1376). Ответы
+# шлёт tun2socks, и ICMP «Fragmentation Needed» до него не доходит: загрузки висели.
+iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu \
+    || echo "WARN: xt_TCPMSS is unavailable, clients with a larger MTU may stall" >&2
 iptables -t nat -I POSTROUTING 1 -s "$ADDRESS" -j RETURN
+# У перезапущенного контейнера новый MAC, а объявление Docker о нём vpnbot-origin
+# отбрасывает: свои правила он обновляет позже. Бот и Xray до 40 с слали бы пакеты
+# на старый MAC. ARP-запрос к ним сообщает новый; ответ на ping не нужен.
+for n in 1 2 3 4 5; do ping -c 1 -W 1 php; ping -c 1 -W 1 xr; sleep 2; done >/dev/null 2>&1 &
 # tun2socks 2.7 использует pflag: длинным параметрам нужны два дефиса.
 # С одним дефисом -device/-proxy разбираются как -d evice / -p roxy.
-tun2socks --device "$INTERFACE_VPN" --proxy socks5://xr:10808 &
+# Завершившийся tun2socks запускаем снова: без него клиенты подключены, но интернета нет.
+while :; do
+    tun2socks --device "$INTERFACE_VPN" --proxy socks5://xr:10808 --loglevel warn
+    echo "WARN: tun2socks exited with code $?, restarting" >&2
+    sleep 2
+done &
 
-if [ "$(pac amnezia)" -eq 1 ]
-then
-    awg-quick up wg0
-else
-    wg-quick up wg0
-fi
+wg_up() {
+    if [ "$(pac amnezia)" -eq 1 ]; then quick=awg-quick; else quick=wg-quick; fi
+    # Отвергнутую строку awg печатает вместе с ключом: в журнал — без него.
+    "$quick" up wg0 >/tmp/wg-start.log 2>&1
+    sed -E 's#[A-Za-z0-9+/]{43}=#***#g' /tmp/wg-start.log
+    rm -f /tmp/wg-start.log
+}
+wg_up
 # block_*.sh вставляют правила через -I (в голову FORWARD), а ACCEPT для tun0
 # выше добавлен через -A (в хвост) — фильтры торрента проверяются раньше и не
 # обходятся им, порядок как был.
@@ -150,4 +167,15 @@ else
     sh /block_exchange.sh
 fi
 
-tail -f /dev/null
+# Упавший amneziawg-go или неудачный запуск. Бот на время своих операций оставляет
+# pending-файл, а сам перезапускает wg0 быстрее трёх проверок — ему не мешаем.
+if [ "$PFX" = wg1_ ]; then pending=/config/clients1.json.wg-apply.pending.json; else pending=/config/clients.json.wg-apply.pending.json; fi
+missed=0
+while sleep 10; do
+    if [ -e /sys/class/net/wg0 ] || [ -e "$pending" ]; then missed=0; continue; fi
+    missed=$((missed + 1))
+    [ "$missed" -ge 3 ] || continue
+    missed=0
+    echo "WARN: wg0 is down, starting it again" >&2
+    wg_up
+done

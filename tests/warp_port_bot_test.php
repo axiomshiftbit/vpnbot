@@ -6,7 +6,7 @@ set_error_handler(static function ($level, $message, $file, $line) { if (error_r
 class WarpPortBot extends Bot
 {
     public array $state = []; public array $commands = []; public array $sent = []; public array $screens = []; public array $keys = [];
-    public bool $up = true; public bool $await = true; public bool $check = true;
+    public bool $up = true; public bool $stop = true; public bool $await = true; public bool $check = true;
     public function __construct()
     {
         $this->input = ['chat' => 1, 'from' => 1, 'message_id' => 1, 'callback_id' => 'cb', 'username' => 'admin'];
@@ -23,10 +23,11 @@ class WarpPortBot extends Bot
     {
         $this->commands[] = $cmd;
         $this->sshFailed = false;
-        // The restart on a new port (stop; up) follows $up; restoring the previous port (up alone) works.
+        // Bringing the link up follows $up, stopping it follows $stop.
         $ok = match (true) {
             str_contains($cmd, 'warp_masque.sh check') => $this->check,
-            str_contains($cmd, 'pkill') && str_contains($cmd, 'warp_fixup.sh up') => $this->up,
+            str_contains($cmd, 'warp_fixup.sh down') => $this->stop,
+            str_contains($cmd, 'warp_fixup.sh up') => $this->up,
             default => true,
         };
         return $ok ? 'VPNBOT_WARP_OK' : '';
@@ -55,7 +56,12 @@ $check($bot->commands === $before && $bot->state['warp_port'] === 4500, 'repeate
 $bot->up = false;
 $bot->warpPort('500');
 $check(($bot->state['warp_port'] ?? null) === 4500 && str_contains(end($bot->sent), '❌'), 'failed port restores the previous one');
+$check(str_contains(end($bot->sent), 'На нём связи сейчас тоже нет'), 'the restored port without a connection is reported');
 $bot->up = true;
+$bot->stop = false;
+$bot->warpPort('500');
+$check(($bot->state['warp_port'] ?? null) === 4500 && str_contains(end($bot->sent), 'занят') && !str_contains(end($bot->sent), 'Рукопожатия'), 'a busy WARP is not reported as a blocked port');
+$bot->stop = true;
 $bot->warpPort('auto');
 $check(!isset($bot->state['warp_port']), 'auto removes the choice');
 $bot->warpPort('8443');
@@ -91,4 +97,8 @@ $bot->warpReregister(false);
 $check($bot->keys === [] && in_array('/warpRegYes', $cb($bot), true), 'new account asks first');
 $bot->warpReregister(true);
 $check($bot->keys === ['AAAA-BBBB-CCCC'], 'new account keeps the saved key');
+$bot->warpReregister(false);
+$check(in_array('/warpRegFree', $cb($bot), true), 'a rejected key can be dropped');
+$bot->warpReregister(true, true);
+$check($bot->keys === ['AAAA-BBBB-CCCC', ''], 'a free account does not use the saved key');
 echo "PASS main bot WARP ports and new account\n";

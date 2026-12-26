@@ -31,7 +31,7 @@ class WgKeyShellBot extends Bot
     public function readClients(): array { return []; }
     public function applyWgConfig(string $conf, ?array $clients = null, bool $switch = false, array $remap = []): bool { $this->client = $clients[0]; $this->server = $conf; return true; }
     public function createConfig($data) { return json_encode($data); }
-    public function restartWG($conf, $norestart = false) { $this->server = $conf; return true; }
+    public function restartWG($conf, $norestart = false, bool $full = false) { $this->server = $conf; return true; }
     public function menu($type = false, $arg = false, $return = false) {}
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) {}
 }

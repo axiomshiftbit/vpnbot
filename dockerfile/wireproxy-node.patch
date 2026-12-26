@@ -81,7 +81,19 @@
  }
  
  // STDIOTcpForward starts a new connection via wireguard and forward traffic from `conn`
-@@ -277,6 +301,7 @@
+@@ -259,7 +283,10 @@
+ 	for {
+ 		conn, err := server.Accept()
+ 		if err != nil {
+-			log.Fatal(err)
++			// Out of descriptors: exiting would drop every open connection.
++			errorLogger.Printf("TCP Client Tunnel: %s\n", err.Error())
++			time.Sleep(50 * time.Millisecond)
++			continue
+ 		}
+ 		go tcpClientForward(vt, raddr, conn)
+ 	}
+@@ -277,6 +304,7 @@
  
  // tcpServerForward starts a new connection locally and forward traffic from `conn`
  func tcpServerForward(vt *VirtualTun, raddr *addressPort, conn net.Conn) {
@@ -89,7 +101,7 @@
  	target, err := vt.resolveToAddrPort(raddr)
  	if err != nil {
  		errorLogger.Printf("TCP Server Tunnel to %s: %s\n", target, err.Error())
-@@ -291,8 +316,7 @@
+@@ -291,8 +319,7 @@
  		return
  	}
  

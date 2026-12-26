@@ -80,10 +80,10 @@ trait BotPersonalWarp
         $key = (string) ($this->getPacConf()['warp'] ?? '');
         $lic = preg_match('~^[A-Za-z0-9-]+$~D', $key)
             ? "sed -i 's/^license_key.*/license_key = \"$key\"/' wgcf-account.toml && "
-                . 'wgcf update --config wgcf-account.toml >/dev/null 2>&1 && '
+                . '{ wgcf update --config wgcf-account.toml >/dev/null 2>&1 || { printf VPNBOT_WARP_KEY; false; }; } && '
             : '';
         $name = escapeshellarg('vpnbot-' . substr(sha1(basename($dir)), 0, 12));
-        $this->ssh(
+        $out = $this->ssh(
             "umask 077; mkdir -p $d && cd $d && chmod 700 . && "
                 . "{ [ -s wgcf-account.toml ] || wgcf register --accept-tos --config wgcf-account.toml --name $name >/dev/null 2>&1; } && "
                 . 'chmod 600 wgcf-account.toml && ' . $lic
@@ -95,6 +95,8 @@ trait BotPersonalWarp
         if ($this->sshFailed || !($profile = $this->readPersonalWarp($dir))) {
             // Preserve a partial registration for retry, never publish an unfinished profile.
             @unlink("$dir/wgcf-profile.conf");
+            // Причина видна в карточке клиента до следующей попытки.
+            if (trim((string) $out) === 'VPNBOT_WARP_KEY') $this->writePrivateKey("$dir.retry", (time() + self::WARP_CLIENT_RETRY) . ' key');
             return false;
         }
         @unlink("$dir.retry");
@@ -251,8 +253,11 @@ trait BotPersonalWarp
             $this->warpOwnerScreen($text, [[['text'=>$this->i18n('confirm yes'), 'callback_data'=>"/warpXr $i $action " . $result['confirm']]]], "/warpXr $i");
             return;
         }
+        $refused = static fn(string $file): bool => str_ends_with((string) @file_get_contents($file), ' key');
         // Never hold the global Xray lock during registration.
         if ($result === 'create' || str_starts_with((string) $result, 'replace:')) {
+            // Ключ отвергнут: администратор мог его заменить, и кнопка не ждёт паузу между попытками.
+            foreach (["$dir.retry", "$dir.new.retry"] as $file) if (!is_link($file) && $refused($file)) @unlink($file);
             $revision = substr($result, 8);
             $result = $this->withWarpClient($dir, function () use ($dir, $action, $revision, $get) {
                 if (!($client = $get())) return 'stale';
@@ -280,7 +285,10 @@ trait BotPersonalWarp
         $text = self::esc($client['email']) . " · WARP · $status\n"
             . $this->t('Используется только в шаблонах с персональным WARP. Основной маршрут сохраняется.', 'Used only in personal WARP templates. The primary route is preserved.');
         if (!$ready) $text .= "\n" . $this->t('Без профиля в mihomo-warp.json блокируются только сайты из правил WARP.', 'Without a profile, mihomo-warp.json blocks only the sites selected by WARP rules.');
-        if (!$result) $text .= "\n" . $this->t('Операция не завершена. Проверьте хранилище и повторите позже.', 'Operation incomplete. Check storage and retry later.');
+        if ((!$ready && $refused("$dir.retry")) || (!$result && $refused("$dir.new.retry"))) $text .= "\n"
+            . $this->t('Cloudflare не принял ключ WARP+: он недействителен, занял все 5 устройств или сеть недоступна. Замените ключ или перейдите на бесплатный аккаунт в меню WARP.',
+                'Cloudflare rejected the WARP+ key: it is invalid, already bound to 5 devices, or the network is down. Replace the key or switch to a free account in the WARP menu.');
+        elseif (!$result) $text .= "\n" . $this->t('Операция не завершена. Проверьте хранилище и повторите позже.', 'Operation incomplete. Check storage and retry later.');
         $rows = [[['text'=>$ready ? $this->t('Заменить', 'Replace') : $this->t('Создать и включить', 'Create and enable'),
             'callback_data'=>"/warpXr $i " . ($ready ? 'replace' : 'create')]]];
         if (!$disabled || file_exists("$dir.purge")) $rows[] = [['text'=>$this->t('Отключить и удалить', 'Disable and delete'), 'callback_data'=>"/warpXr $i delete"]];

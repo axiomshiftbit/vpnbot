@@ -49,7 +49,9 @@ trait BotWarpMasque
     {
         $ready = '[ "$(cat /run/warp-mode 2>/dev/null)" = ' . escapeshellarg(self::warpModeMark($mode, $h2)) . ' ]'
             . ($mode === 'masque' ? ' && sh /warp_probe.sh' : '');
-        for ($attempt = 0; $attempt < $attempts; $attempt++) {
+        // Без связи одна проба MASQUE ждёт 12 с, а бот в это время не отвечает никому.
+        $until = time() + 75;
+        for ($attempt = 0; $attempt < $attempts && time() < $until; $attempt++) {
             if ($this->warpCommand($ready)) {
                 return true;
             }
@@ -122,7 +124,7 @@ trait BotWarpMasque
             $off  = !empty($p['warpoff']);
             $from = $this->warpMode($p);
             $to   = $from === 'masque' ? 'wireguard' : 'masque';
-            $h2   = $this->warpMasqueH2($p);
+            $h2   = $was = $this->warpMasqueH2($p);
             $log  = '';
             if ($to === 'masque') {
                 $reason = $this->warpMasqueSupported();
@@ -146,8 +148,13 @@ trait BotWarpMasque
                     }
                     $registered = true;
                 }
-                if (!$this->warpStep($log, 'checking MASQUE connection',
-                    fn() => $this->warpCommand('sh /warp_masque.sh check ' . ($h2 ? 'h2' : 'h3 ' . ($this->warpSelectedPort(['warp_mode' => 'masque'] + $p) ?? 443))))) {
+                $check = function (bool $h2) use (&$log, $p): bool {
+                    return $this->warpStep($log, 'checking MASQUE connection' . ($h2 ? ' (HTTP/2)' : ''),
+                        fn() => $this->warpCommand('sh /warp_masque.sh check ' . ($h2 ? 'h2' : 'h3 ' . ($this->warpSelectedPort(['warp_mode' => 'masque', 'warp_masque_h2' => 0] + $p) ?? 443))));
+                };
+                // Хостер режет UDP 443 или TCP 443, а сменить транспорт можно только внутри
+                // режима: не прошёл сохранённый — пробуем другой.
+                if (!$check($h2) && !$check($h2 = !$h2)) {
                     if ($registered) {
                         $this->warpCommand('sh /warp_masque.sh rollback');
                     }
@@ -163,12 +170,12 @@ trait BotWarpMasque
                     return;
                 }
             }
-            $this->warpSaveMode($to);
+            $this->warpSaveMode($to, $to === 'masque' ? $h2 : null);
             $this->warpKick();
             // Выключенный WARP переключается только флагом: проверять нечего.
             if (!$off && !$this->warpStep($log, 'switching to ' . $this->warpModeName($to, $h2),
                 fn() => $this->warpAwait($to, $h2))) {
-                $this->warpSaveMode($from);
+                $this->warpSaveMode($from, $to === 'masque' ? $was : null);
                 $this->warpKick();
                 $this->send($chat, $log . '❌ ' . $this->i18n('warp mode reverted'));
                 return;
@@ -237,10 +244,17 @@ trait BotWarpMasque
             return $this->t('Порт: ', 'Port: ') . '<code>' . ($h2 ? 'TCP 443' : 'UDP ' . ($selected ?? 443)) . '</code>'
                 . ($selected === null && !$h2 ? $this->t(' (по умолчанию)', ' (default)') : '');
         }
-        preg_match('~^Endpoint\s*=\s*.+:(\d+)\s*$~m', (string) @file_get_contents('/etc/warp/wgcf-profile.conf'), $m);
+        $now = $this->warpServerPort();
         return $this->t('Порт: ', 'Port: ') . ($selected === null
             ? $this->t('авто (2408 → 500 → 1701 → 4500)', 'auto (2408 → 500 → 1701 → 4500)') : '<code>UDP ' . $selected . '</code>')
-            . (isset($m[1]) ? $this->t(' · сейчас ', ' · now ') . '<code>' . (int) $m[1] . '</code>' : '');
+            . ($now !== null ? $this->t(' · сейчас ', ' · now ') . '<code>' . $now . '</code>' : '');
+    }
+
+    /** Порт, на котором серверный WARP работает по WireGuard; null — режим MASQUE или профиля нет. */
+    protected function warpServerPort(): ?int
+    {
+        if ($this->warpMode() !== 'wireguard') return null;
+        return preg_match('~^Endpoint\s*=\s*.+:(\d+)\s*$~m', (string) @file_get_contents('/etc/warp/wgcf-profile.conf'), $m) ? (int) $m[1] : null;
     }
 
     public function warpPorts(): void
@@ -307,11 +321,18 @@ trait BotWarpMasque
                 }
             } else {
                 $save($port);
-                if (!$off && !$this->warpStep($log, 'bringing WARP up on port ' . $label, fn() => $this->warpCommand(self::WARP_STOP . '; ' . self::WARP_UP))) {
+                if (!$off && !$this->warpStep($log, 'stopping WARP', fn() => $this->warpCommand(self::WARP_STOP))) {
                     $save(is_int($before) ? $before : null);
-                    $this->warpCommand(self::WARP_UP);
                     $this->warpKick();
-                    $this->send($chat, $log . '❌ ' . $this->t('Рукопожатия на этом порту нет; возвращён прежний порт.', 'No handshake on this port; the previous port is restored.'));
+                    $this->send($chat, $log . '❌ ' . $this->t('WARP не остановлен: занят другой операцией или контейнер не отвечает. Порт не проверен и не изменён. Повторите.', 'WARP was not stopped: it is busy with another operation or the container does not respond. The port was neither checked nor changed. Retry.'));
+                    return;
+                }
+                if (!$off && !$this->warpStep($log, 'bringing WARP up on port ' . $label, fn() => $this->warpCommand(self::WARP_UP))) {
+                    $save(is_int($before) ? $before : null);
+                    $back = $this->warpCommand(self::WARP_UP);
+                    $this->warpKick();
+                    $this->send($chat, $log . '❌ ' . $this->t('Рукопожатия на этом порту нет; возвращён прежний порт.', 'No handshake on this port; the previous port is restored.')
+                        . ($back ? '' : ' ' . $this->t('На нём связи сейчас тоже нет.', 'It has no connection now either.')));
                     return;
                 }
                 $this->warpKick();
@@ -322,17 +343,19 @@ trait BotWarpMasque
     }
 
     /** A new WARP account through the key path: backup, rollback and MASQUE device included. */
-    public function warpReregister(bool $confirmed): void
+    public function warpReregister(bool $confirmed, bool $free = false): void
     {
         $p = $this->getPacConf();
-        $key = (string) ($p['warp'] ?? '');
+        $key = $free ? '' : (string) ($p['warp'] ?? '');
         if (!$confirmed) {
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", ['Menu -> ' . $this->i18n('warp'),
                 $key !== '' ? $this->t('Зарегистрировать новый аккаунт WARP с сохранённым ключом WARP+? Ключ привяжется к новому устройству. При отказе вернётся прежний аккаунт.',
                     'Register a new WARP account with the saved WARP+ key? The key is bound to a new device. On failure the previous account is restored.')
                     : $this->t('Зарегистрировать новый бесплатный аккаунт WARP? При отказе вернётся прежний аккаунт.',
                     'Register a new free WARP account? On failure the previous account is restored.')]),
-                [[['text' => $this->t('🔄 Зарегистрировать', '🔄 Register'), 'callback_data' => '/warpRegYes'], ['text' => $this->i18n('back'), 'callback_data' => '/warp']]]);
+                array_merge([[['text' => $this->t('🔄 Зарегистрировать', '🔄 Register'), 'callback_data' => '/warpRegYes'], ['text' => $this->i18n('back'), 'callback_data' => '/warp']]],
+                    // Отозванный или занятый ключ иначе не убрать: пустое сообщение в Telegram не отправить.
+                    $key !== '' ? [[['text' => $this->t('🆓 Бесплатный, без ключа', '🆓 Free, without the key'), 'callback_data' => '/warpRegFree']]] : []));
             return;
         }
         $this->addWarpPlus($key);

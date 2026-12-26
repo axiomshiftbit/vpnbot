@@ -73,11 +73,14 @@ def restrict(uid):
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     # NoNewPrivileges remains set after exec. setuid clears permitted and
     # effective capabilities; no supplementary group can read another slot.
-    if ctypes.CDLL(None, use_errno=True).prctl(38, 1, 0, 0, 0) != 0:
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    if prctl(38, 1, 0, 0, 0) != 0:
         raise OSError('cannot restrict Amnezia helper')
     os.setgroups([])
     os.setgid(uid)
     os.setuid(uid)
+    # A restarted supervisor must find the ports free. setuid resets this flag.
+    prctl(1, signal.SIGTERM, 0, 0, 0)
 
 
 class Carriers:
@@ -119,7 +122,10 @@ class Carriers:
                 continue
             self.retry[slot] = time.monotonic()+5
             path = ROOT/(str(slot)+'.conf')
-            descriptor, temporary = tempfile.mkstemp(dir=ROOT, prefix='.carrier-')
+            try:
+                descriptor, temporary = tempfile.mkstemp(dir=ROOT, prefix='.carrier-')
+            except OSError:
+                continue
             try:
                 with os.fdopen(descriptor, 'w') as stream:
                     os.fchmod(stream.fileno(), 0o640)

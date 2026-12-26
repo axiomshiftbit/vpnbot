@@ -73,5 +73,16 @@ foreach (['ru', 'en'] as $language) {
         $bot->managedNodePeerExport($id, $key, $format);
         $check(count($bot->screens) > 0, 'failed private delivery is reported in originating menu');
     }
+    // Канал подключения выключен на ноде: значок, причина в карточке и никакого запроса профиля.
+    $bot = new ManagedPeerFixture(); $bot->language = $language;
+    $bot->pacState['managed_nodes'][$id]['status']['peers'][0]['channel'] = 'amnezia';
+    foreach ([[false, '⚠️ panel'], [true, '✅ panel']] as [$on, $label]) {
+        $bot->pacState['managed_nodes'][$id]['status']['options']['amnezia']['enabled'] = $on;
+        $bot->screens = []; $bot->requests = [];
+        $bot->managedNodePeersMenu($id);
+        $check(in_array($label, array_column(array_merge(...$bot->screens[0][1]), 'text'), true), "peer list shows the channel state: $label");
+        $bot->managedNodePeerExport($id, $key, 'json');
+        $check($on || !$bot->requests && str_contains(end($bot->screens)[0], $language === 'ru' ? 'канал выключен' : 'channel is turned off'), 'disabled channel is named, profile is not requested');
+    }
 }
 echo "PASS $checks external node peer checks\n";

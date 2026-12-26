@@ -145,6 +145,8 @@ case "$name" in
         # Настоящий запрос проходит только через уже запущенный пробный прокси:
         # без ожидания проба иногда завершалась раньше, чем он успевал стартовать.
         i=0; while [ -e "$WARP_RUN_DIR/warp-masque-check" ] && [ ! -e "$WARP_TEST_ROOT/check-ran" ] && [ "$i" -lt 100 ]; do /bin/sleep 0.05; i=$((i + 1)); done
+        [ "$WARP_TEST_TRACE" != h3 ] || { if grep -q '"h2"' "$WARP_RUN_DIR/warp-masque-check.json"; then exit 1; fi; echo warp=on; exit 0; }
+        [ "$WARP_TEST_TRACE" != h2 ] || { if grep -q '"h2"' "$WARP_RUN_DIR/warp-masque-check.json"; then echo warp=on; fi; exit 0; }
         [ "$WARP_TEST_TRACE" = none ] || printf 'warp=%s\n' "$WARP_TEST_TRACE"; exit 0 ;;
     esac
     cat > /dev/null
@@ -240,6 +242,20 @@ try {
     $b->warpSwitchMode();
     $check($b->warpMode() === 'wireguard' && str_contains($b->lastText(), 'Пробное подключение') && !is_dir("$root/warp/masque"), 'MASQUE с сервера недоступен: режим прежний, новое устройство убрано');
     $check($b->ran('warp-kick') === 0 && is_file("$root/up") && $b->calls('wg-quick') === 0, 'WireGuard при этом не останавливался, сторож не тревожился');
+    // UDP 443 закрыт хостером, TCP 443 открыт.
+    $b = $reset(); $b->t_trace = 'h2';
+    $b->warpSwitchMode();
+    $check($b->warpMode() === 'masque' && $b->warpMasqueH2() && str_contains($b->lastText(), 'MASQUE (HTTP/2)') && trim((string) @file_get_contents("$root/run/warp-mode")) === 'masque h2',
+        'HTTP/3 недоступен: переход на MASQUE по HTTP/2');
+    $check(str_contains($b->lastText(), "checking MASQUE connection... failed\n") && str_contains($b->lastText(), 'checking MASQUE connection (HTTP/2)... ok'), 'в итоге видно, какой транспорт не прошёл');
+    // Позже открыт только UDP 443: прежний выбор HTTP/2 не запирает режим.
+    $b->warpSwitchMode(); $b->t_trace = 'h3';
+    $check($b->warpMode() === 'wireguard' && $b->warpMasqueH2(), 'возврат на WireGuard помнит транспорт');
+    $b->warpSwitchMode();
+    $check($b->warpMode() === 'masque' && !$b->warpMasqueH2(), 'HTTP/2 закрыт: переход на MASQUE по HTTP/3');
+    $b = $reset(); $b->t_trace = 'h2'; $b->t_linkOk['masque'] = false;
+    $b->warpSwitchMode();
+    $check($b->warpMode() === 'wireguard' && !$b->warpMasqueH2(), 'переключение не удалось: выбранный ботом HTTP/2 не остаётся');
     $b = $reset('wireguard', false, true); $b->t_trace = 'none'; $kept = $b->device();
     $b->warpSwitchMode();
     $check($b->warpMode() === 'wireguard' && $b->device() === $kept, 'проба не прошла при уже существующем устройстве: оно остаётся');
@@ -385,7 +401,7 @@ try {
     $check(str_contains($text, "status: <pre>warp=on</pre>") && $b->ran('socks5h://127.0.0.1:1080') === 1 && $b->ran('wgcf trace') === 0, 'состояние в MASQUE берётся через прокси, а не напрямую');
     $check(!str_contains($text, 'рукопожатие') && !str_contains($text, 'профиль не найден') && !str_contains($text, 'PRIVATE') && !str_contains($text, 'token-'), 'в MASQUE нет строк WireGuard и нет секретов устройства');
     $check(($data['/warpMode'] ?? '') === 'режим: MASQUE (HTTP/3) → WireGuard' && ($data['/warpMasqueHttp'] ?? '') === 'транспорт MASQUE: HTTP/3 → HTTP/2', 'кнопки режима и транспорта говорят, что произойдёт');
-    $check(isset($data['/warpPlus'], $data['/offWarp'], $data['/menuhelp warp 0'], $data['/menu']), 'прежние кнопки меню на месте');
+    $check(isset($data['/warpPlus'], $data['/offWarp off'], $data['/menuhelp warp 0'], $data['/menu']), 'прежние кнопки меню на месте');
     $b = $reset(); $b->t_renderMenu = true;
     $b->warp();
     $text = end($b->t_menu); $data = [];

@@ -173,6 +173,9 @@ final class ManagedNodeFields
         foreach (explode('.', $path) as $name) { if (!isset($target[$name])) $target[$name] = []; $target =& $target[$name]; }
         $target = $value;
         unset($target);
+        // Отсчёт периода — с его включения и с выбора канала (в резерве генерация стоит):
+        // иначе ручные параметры заменились бы сразу.
+        if ($value && in_array($path, ['amnezia.rotation_days', 'amnezia.active'], true) && !empty($options['amnezia']['rotation_days'])) $options['amnezia']['generated_at'] = time();
         if ($value === true && $path === 'wireguard.active') $options['amnezia']['active'] = false;
         if ($value === true && $path === 'amnezia.active') $options['wireguard']['active'] = false;
         if ($path === 'mask' && ($options['transport'] ?? '') === 'reality') $options['cover'] = false;

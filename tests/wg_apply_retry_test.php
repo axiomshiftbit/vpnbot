@@ -52,11 +52,10 @@ class WgApplyFixture extends Bot {
         $runtime = "$this->root/runtime-$service.json";
         if ($cmd === 'cat /etc/wireguard/wg0.conf') return (string) file_get_contents($path);
         if (str_contains($cmd, 'while [ $i -lt')) return str_repeat('N', 43) . '= ' . str_repeat('P', 43) . "=\n" . str_repeat('M', 43) . '= ' . str_repeat('Q', 43) . "=\n";
-        if (str_contains($cmd, 'base64 -d >')) {
+        if (str_contains($cmd, 'VPNBOT_WG_SAVED')) {
             $this->tick($service);
             if ($this->fault === 'write') { $this->sshFailed = true; return ''; }
-            if (!preg_match("~echo '([A-Za-z0-9+/=]+)'~", $cmd, $m)) throw new RuntimeException('fixture command');
-            file_put_contents($path, base64_decode($m[1], true)); return '';
+            file_put_contents($path, $this->sshInputData); return 'VPNBOT_WG_SAVED';
         }
         if (str_contains($cmd, ' syncconf wg0 ')) {
             $this->ran[] = 'sync';

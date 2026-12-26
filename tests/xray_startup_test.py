@@ -39,6 +39,10 @@ class XrayStartupTest(unittest.TestCase):
                              ('/usr/local/bin', str(root / 'active')), ('/usr/bin/', str(root / 'bin') + '/'),
                              ('/xray.json', str(root / 'config.json')), ('/logs', str(root / 'logs'))]:
                 script = script.replace(old, new)
+            # Надзор за помощником AmneziaWG — вечный цикл, wait его не дождался бы.
+            supervised = 'while :; do python3 -I /node-carrier/node_awg_client.py; sleep 5; done'
+            self.assertIn(supervised + ' >/dev/null 2>&1 &', script)
+            script = script.replace(supervised, 'true')
             # В контейнере tail живёт постоянно. Наш tail завершается сразу;
             # дождёмся фоновых fixtures, прежде чем читать файл запуска.
             script += '\nwait\n'

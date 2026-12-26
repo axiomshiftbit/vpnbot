@@ -107,7 +107,7 @@ foreach (['dpi','finalmask'] as $group) {
     if ($b->pacState !== $before) throw new RuntimeException('Noncanonical noise saved');
 }
 foreach (['wireguard.mtu'=>['1279','1421'], 'amnezia.mtu'=>['0','1421'],
-          'wireguard.keepalive'=>['65536'], 'amnezia.keepalive'=>['65536','25-10'],
+          'wireguard.keepalive'=>['65536'], 'amnezia.keepalive'=>['65536','25-10','0-30'],
           'amnezia.parameters.Jmin'=>['63','1025'], 'amnezia.parameters.S4'=>['11','33'],
           'amnezia.parameters.H1'=>['0','5-4','2147483648'], 'amnezia.parameters.RekeyAfterTime'=>['109','110-131','-'],
           'xray.sniffing.ipsExcluded'=>['invalid','2001:db8::/129','192.0.2.0/33'],
@@ -127,7 +127,7 @@ foreach (['dpi','finalmask'] as $group) {
     }
 }
 $b=new NodeConnectionFixture();
-foreach (['wireguard.mtu'=>'1280','amnezia.mtu'=>'1420','wireguard.keepalive'=>'65535','amnezia.keepalive'=>'0-65535',
+foreach (['wireguard.mtu'=>'1280','amnezia.mtu'=>'1420','wireguard.keepalive'=>'65535','amnezia.keepalive'=>'1-65535',
     'amnezia.parameters.Jmin'=>'64','amnezia.parameters.H1'=>'5-2147483647','amnezia.parameters.RekeyAfterTime'=>'110',
     'xray.dpi.fragment.packets'=>'tlshello','xray.finalmask.fragment.length'=>'1-16384','xray.dpi.fragment.delay'=>'0',
     'xray.dpi.fragment.maxSplit'=>'-','xray.finalmask.noise.reset'=>'86400',
@@ -156,6 +156,11 @@ foreach (['enabled','metadataOnly'] as $name) {
     if ($b->pacState!==$before || $b->events || !str_contains(end($b->screens)[0],'BitTorrent'))
         throw new RuntimeException('Conflicting torrent draft should stay editable without submission');
 }
+// Сочетание проверяется, как только нода его проверит: канал включён или набор уже полный.
+$full=['Jc'=>4,'Jmin'=>64,'Jmax'=>900,'S1'=>20,'S2'=>20,'H1'=>'1','H2'=>'2','H3'=>'3','H4'=>'4'];
+foreach ([[['enabled'=>true,'parameters'=>['S1'=>20,'S2'=>20]],true],[['enabled'=>false,'parameters'=>$full],true],
+    [['enabled'=>false,'parameters'=>['S1'=>20,'S2'=>20]],false],[['enabled'=>true,'parameters'=>['S2'=>30]+$full],false]] as [$awg,$refused])
+    if (((new ReflectionMethod(Bot::class,'managedNodeAmneziaProblem'))->invoke($b,['amnezia'=>$awg])!=='')!==$refused) throw new RuntimeException('AmneziaWG draft conflict');
 foreach (['ru','en'] as $lang) {
     foreach ([['origin','26.11.9','torrent xray hint origin'],['origin3','26.7.28','torrent xray hint origin old'],
         ['fork','26.11.10-1249','torrent xray hint'],['fork','26.8.20','torrent xray hint fork old']] as [$core,$version,$key]) {

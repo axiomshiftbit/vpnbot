@@ -49,7 +49,7 @@ case "$3" in
   fwmark) if [ "$FAIL" = mark ]; then echo off; else echo 0xca6c; fi ;;
   latest-handshakes)
     if [ "$FAIL" = stale ]; then echo "peer 1"
-    elif grep -q ":$ANSWER$" "$T/interface"; then echo "peer $(date +%s)"
+    elif grep -q ":$ANSWER$" "$T/interface"; then echo "peer $(($(date +%s) + 1))"
     else echo "peer 0"; fi ;;
 esac""",
             'ip': r"""case "$*" in
@@ -180,6 +180,34 @@ esac""",
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['bin', 'generated', 'interface', 'log', 'pac.json', 'wgcf-profile.conf'])
             self.assertEqual(ups, ['up engage.example.test:2408', 'up engage.example.test:500', 'up engage.example.test:1701'])
 
+    def test_each_port_is_tried_once_when_the_profile_starts_elsewhere(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, _, ups = self.run_fixup_up(tmp, 'none', profile=self.profile.replace(':2408', ':500'))
+            self.assertEqual(ups, ['up engage.example.test:%d' % port for port in (500, 2408, 1701, 4500)])
+
+    def test_stop_button_interrupts_the_watchdog_port_search(self):
+        import threading, time
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_fixup_up(tmp, '2408')
+            root = Path(tmp)
+            (root/'interface').unlink()
+            (root/'log').write_text('')
+            (root/'bin/sleep').write_text('#!/bin/sh\nexec /bin/sleep 0.2\n')
+            env = dict(self.env, ANSWER='none', WARP_CANCEL=str(root/'cancel'))
+            script = str(ROOT/'scripts/warp_fixup.sh')
+            search = subprocess.Popen(['sh', script, 'up'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if 'up ' in (root/'log').read_text(): break
+                time.sleep(0.02)
+            stop = subprocess.run(['sh', script, 'down', 'wait'], env=env, capture_output=True, timeout=20)
+            self.assertEqual((stop.returncode, search.wait(5)), (0, 1))
+            self.assertEqual((root/'log').read_text().count('up '), 1)
+            self.assertFalse((root/'interface').exists())
+            self.assertFalse((root/'cancel').exists())
+            # Отмена относится к прошлому перебору: следующее включение работает.
+            again = subprocess.run(['sh', script, 'up'], env=dict(env, ANSWER='2408'), capture_output=True)
+            self.assertEqual(again.returncode, 0)
+
     def test_selected_port_is_used_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             result, conf, ups = self.run_fixup_up(tmp, '4500', 4500)
@@ -207,7 +235,7 @@ esac""",
         source = (ROOT / 'scripts/start_wp.sh').read_text()
         self.assertIn('warp_up() {\n    WGCF_CONF="$WGCF_CONF" sh "${WARP_FIXUP:-/warp_fixup.sh}" up\n}', source)
         bot = (ROOT / 'app/bot.php').read_text()
-        self.assertIn("private const WARP_UP = '{ sh /warp_fixup.sh up || exit 1; }';", bot)
+        self.assertIn("private const WARP_UP = '{ sh /warp_fixup.sh up wait || sh /warp_fixup.sh ready || exit 1; }';", bot)
 
 if __name__ == '__main__':
     unittest.main()
@@ -466,6 +494,19 @@ ip6tables() { echo "ip6tables $*" >> "$LOG"; case "$*" in '-C WARP_PROXY_OUT -p 
         self.assertLess(lost.index('socks_stop'), lost.index('link_down'))
         self.assertLess(lost.index('link_down'), lost.index('if link_up; then'))
         self.assertNotIn('warp_up; then', loop, 'сторож пользуется общими функциями режима')
+
+    def test_license_is_applied_after_a_partly_failed_registration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'wgcf').write_text('#!/bin/sh\necho "$1" >> "$T/log"\n'
+                                     'if [ "$1" = register ]; then echo \'license_key = "free"\' > "$T/account"; exit 1; fi\n')
+            (root/'wgcf').chmod(0o755)
+            body = self.source[self.source.index('retry() {'):self.source.index('# Кнопка «warp on/off» в боте пишет')]
+            script = f'set -eu\nsleep() {{ :; }}\nWGCF_DIR={tmp}; WGCF_TOML={tmp}/account; WGCF_CONF={tmp}/profile; WARP_LICENSE_KEY=PLUS-KEY\ncd {tmp}\n{body}\nwg_bootstrap'
+            result = subprocess.run(['bash', '-c', script], env=dict(os.environ, T=tmp, PATH=f"{tmp}:{os.environ['PATH']}"), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual((root/'log').read_text().split(), ['register', 'update'])
+            self.assertIn('PLUS-KEY', (root/'account').read_text())
 
     def test_wireguard_account_is_not_required_to_start_in_masque_mode(self):
         self.assertEqual(self.source.count('wg_bootstrap'), 2)

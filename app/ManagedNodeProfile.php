@@ -179,7 +179,7 @@ final class ManagedNodeProfile
         if (($profile['channel']??'vless')!=='amnezia') return XrayOutbound::client($outbound);
         $awg=$parsed['managed_amnezia']; $params=$awg['parameters'];
         $settings=['secretKey'=>$awg['private'],'address'=>['10.77.78.'.(($awg['slot']??0)+2).'/32'],
-            'mtu'=>$awg['mtu'],'s3'=>0,'s4'=>0,'randomTrailers'=>($awg['version']??'3.1')==='3.1','disableCookies'=>false,
+            'mtu'=>min($awg['mtu'],1420-($params['S4']??0)),'s3'=>0,'s4'=>0,'randomTrailers'=>($awg['version']??'3.1')==='3.1','disableCookies'=>false,
             'peers'=>[['publicKey'=>$awg['public'],'presharedKey'=>$awg['psk'],'allowedIPs'=>['10.77.78.1/32'],
                 'endpoint'=>(str_contains($awg['endpoint'],':')?'['.$awg['endpoint'].']':$awg['endpoint']).':51821',
                 'keepAlive'=>(int)($awg['keepalive']??25)]]];
@@ -223,6 +223,27 @@ final class ManagedNodeProfile
             unset($bounds);
         }
         return [$ints, $ranges];
+    }
+
+    /** Несовместимая пара среди заданных вручную параметров; нода отвергла бы её без объяснения. */
+    public static function amneziaConflict(array $params): string
+    {
+        if (isset($params['Jmin'], $params['Jmax']) && $params['Jmin'] > $params['Jmax']) return 'Jmin > Jmax';
+        if (isset($params['S1'], $params['S2']) && $params['S1'] === $params['S2']) return 'S1 = S2';
+        $sizes = $ranges = [];
+        foreach (['S1' => 148, 'S2' => 92, 'S3' => 64, 'S4' => 32] as $name => $size) {
+            if (!isset($params[$name])) continue;
+            if ($same = array_search($params[$name] + $size, $sizes, true)) return "$same / $name";
+            $sizes[$name] = $params[$name] + $size;
+        }
+        foreach (['H1', 'H2', 'H3', 'H4'] as $name) {
+            if (!isset($params[$name])) continue;
+            $range = explode('-', (string) $params[$name]);
+            [$left, $right] = [(int) $range[0], (int) end($range)];
+            foreach ($ranges as $other => [$a, $b]) if ($left <= $b && $a <= $right) return "$other / $name";
+            $ranges[$name] = [$left, $right];
+        }
+        return '';
     }
 
     private static function amnezia($value, string $address): array

@@ -303,6 +303,7 @@ class Manager:
         bundle = None
         certificate_result = {}
         if name == 'restart':
+            self.checkpoint_peer_usage()
             self.runtime.apply(self.store.current())
             return {'restarted': True}
         if name == 'configure':

@@ -24,7 +24,7 @@ class WarpLifecycleBot extends Bot
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         $this->commands[] = $cmd;
         $this->sshFailed = $this->transportFailure;
-        if ($this->transportFailure) return '';
+        if ($this->transportFailure || ($this->fail === 'busy' && str_contains($cmd, 'warp_fixup.sh down'))) return '';
         if ($this->concurrentEdit) {
             $this->concurrentEdit = false;
             $this->withLock('pac', function () {
@@ -168,6 +168,37 @@ try {
     $b = $reset(false); $b->fail = 'handshake-all'; $b->addWarpPlus('NEW-LICENSE');
     $check(!empty($b->getPacConf()['warpoff']) && !is_file("$root/up") && $b->getPacConf()['warp'] === 'OLD-LICENSE'
         && file_get_contents("$root/warp/.bak/wgcf-account.toml") === 'ORIGINAL ACCOUNT', 'Сервер недоступен и при откате: WARP выключен, копия прежнего аккаунта сохранена');
+    // WireGuard закрыт, администратор перешёл на MASQUE: возврат завершается без рукопожатия.
+    $b->pacConfUpdate(static function (&$p) { $p['warp_mode'] = 'masque'; });
+    $b->warpBackup('restore');
+    $check(!isset($b->getPacConf()['warp_registration']) && empty($b->getPacConf()['warpoff']) && !is_dir("$root/warp/.bak") && !is_file("$root/up"),
+        'После перехода на MASQUE прежний аккаунт возвращается без WireGuard');
+    // Копия файлов осталась на другом сервере.
+    $b = $reset(); $b->pacConfUpdate(static function (&$p) { $p['warp_registration'] = ['off' => 1, 'masque' => false, 'registered' => false, 'key' => '', 'decision' => 'restore']; });
+    $b->warpBackup('restore');
+    $check(!isset($b->getPacConf()['warp_registration']) && file_get_contents("$root/warp/wgcf-account.toml") === 'ORIGINAL ACCOUNT', 'Без копии операция завершается, рабочие файлы не тронуты');
+    // Том пуст: поднимать нечего, но операция не должна запирать «set key».
+    $b = $reset(); foreach (['conf', 'toml'] as $ext) array_map('unlink', glob("$root/warp/wgcf-*.$ext"));
+    $b->pacConfUpdate(static function (&$p) { $p['warpoff'] = 1; $p['warp_registration'] = ['off' => null, 'masque' => false, 'registered' => false, 'key' => '', 'decision' => 'restore']; });
+    $b->warpBackup('restore');
+    $check(!isset($b->getPacConf()['warp_registration']) && empty($b->getPacConf()['warpoff']) && count($kicks($b)) === 1, 'Пустой том: операция завершается, сторож регистрирует аккаунт сам');
+    // Сторож держит блокировку дольше ожидания: аккаунт не тронут, WARP остаётся включённым.
+    $b = $reset(false); $b->fail = 'busy'; $b->addWarpPlus('NEW-LICENSE');
+    $check(!isset($b->getPacConf()['warp_registration']) && empty($b->getPacConf()['warpoff']) && !is_dir("$root/warp/.bak") && $b->getPacConf()['warp'] === 'OLD-LICENSE'
+        && file_get_contents("$root/warp/wgcf-account.toml") === 'ORIGINAL ACCOUNT' && count($kicks($b)) === 1, 'WARP занят: прежний аккаунт и включённое состояние сохранены');
+    $merged = $b->preserveBackupSettings(['warpoff' => 1, 'warp_registration' => ['off' => null, 'decision' => 'restore']], []);
+    $check(!isset($merged['warp_registration']) && !isset($merged['warpoff']), 'Смена аккаунта не переносится бэкапом, возвращается прежнее состояние WARP');
+    $merged = $b->preserveBackupSettings(['warp' => 'NEW', 'warpoff' => 1, 'warp_registration' => ['off' => null, 'decision' => 'commit', 'key' => 'NEW', 'cleanup' => true]], []);
+    $check(!isset($merged['warp_registration']) && $merged['warpoff'] === 1 && $merged['warp'] === 'NEW', 'Настройки уже применены: позднее выключение WARP попадает в копию');
+    $merged = $b->preserveBackupSettings(['warp' => 'OLD', 'warpoff' => 1, 'warp_registration' => ['off' => null, 'decision' => 'commit', 'key' => 'NEW']], []);
+    $check($merged['warp'] === 'NEW' && !isset($merged['warpoff']), 'Подтверждённый новый ключ попадает в копию вместе с новыми файлами');
+    // Повторное нажатие прежней кнопки не переключает обратно.
+    $b = $reset(false); $b->offWarp('on');
+    $check(empty($b->getPacConf()['warpoff']) && is_file("$root/up") && !$b->commands, 'Повторное «включить» не выключает WARP');
+    // Диск заполнен: копия не создаётся, рабочий аккаунт не меняется.
+    $b = $reset(); file_put_contents("$root/bin/cp", "#!/bin/sh\nfor a in \"\$@\"; do last=\$a; done; : > \"\$last\"; exit 1\n"); chmod("$root/bin/cp", 0700);
+    $b->addWarpPlus('NEW-LICENSE'); unlink("$root/bin/cp");
+    $check(!glob("$root/warp/.bak*") && file_get_contents("$root/warp/wgcf-account.toml") === 'ORIGINAL ACCOUNT', 'Неполная копия не остаётся под видом прежнего аккаунта');
     // --- незавершённая смена ключа: копия прежнего аккаунта осталась
     $stale = function (bool $off) use ($reset, $root, $paid) {
         $b = $reset($off); mkdir("$root/warp/.bak", 0700);

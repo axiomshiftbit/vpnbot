@@ -53,6 +53,9 @@ $rotate->invoke($b,$id);
 $checkCase(!$b->requests, 'rotation before deadline');
 $n['status']['options']['amnezia']['generated_at'] -= 86401;
 $rotate->invoke($b,$id);
+$checkCase(!$b->requests, 'rotation restarts the node only for the channel in use');
+$n['status']['options']['amnezia']['active'] = true;
+$rotate->invoke($b,$id);
 $sent = $b->requests[0]['request']['value']['policy']['routes'] ?? [];
 $checkCase($sent === $n['status']['options']['policy']['routes'] && !isset($n['job']['lists_sent']), 'rotation retains applied lists and unsent additions/deletions');
 

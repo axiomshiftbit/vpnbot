@@ -76,7 +76,7 @@ class BackupDomainLockFixture extends Bot {
     public function verifyBackupServices(array $json): array { return []; }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') {}
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) {}
-    public function restartWG($body, $switch = false) {
+    public function restartWG($body, $switch = false, bool $full = false) {
         $mode = $this->getInstanceWG() === 'wg1' ? 'wg1_amnezia' : 'amnezia';
         $this->starts[] = ['mode' => !empty($this->getPacConf()[$mode]), 'switch' => (bool) $switch];
         return array_shift($this->restartOutcomes) ?? true;

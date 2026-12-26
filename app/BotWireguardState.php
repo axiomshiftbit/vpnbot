@@ -37,12 +37,16 @@ trait BotWireguardState
     // новый RMW до явного retry из cron или оператора.
     public function withWireguardUpdate(callable $fn, ?string $service = null)
     {
-        return $this->withWireguardLock(function () use ($fn) {
+        $entered = false;
+        $result = $this->withWireguardLock(function () use ($fn, &$entered) {
+            $entered = true;
             if (!$this->wireguardApplyCommit && $this->hasWireguardPending()) {
                 throw new RuntimeException($this->t('WireGuard: предыдущая операция ожидает подтверждения; cron повторит её', 'WireGuard: the previous operation is awaiting confirmation; cron will retry it'));
             }
             return $fn();
         }, $service);
+        if (!$entered) throw new RuntimeException($this->t('WireGuard занят другой операцией, ничего не изменено; повторите', 'WireGuard is busy with another operation, nothing was changed; try again'));
+        return $result;
     }
 
     private function writeWireguardPending(array $intent): bool
@@ -152,6 +156,9 @@ trait BotWireguardState
         $ok = $this->withWireguardLock(function () use (&$needsRemap) {
             $intent = $this->readWireguardPending();
             $needsRemap = !empty($intent['remap']);
+            // Конфиг, записанный прежней версией, мог быть негодным (поле выключенного
+            // пира без «# »): пересобираем его, иначе повтор не удался бы никогда.
+            if ($intent !== null) $intent['config'] = $this->createConfig($this->parseWireGuardConfig($intent['config']));
             return $intent === null || $this->applyWireguardPendingLocked($intent);
         }, $service, 20, false);
         if ($ok !== true) return false;

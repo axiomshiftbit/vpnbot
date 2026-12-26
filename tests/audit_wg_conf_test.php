@@ -70,7 +70,7 @@ class WgConfTestBot extends Bot
         return ['wg' => ['port' => 51820], 'wg1' => ['port' => 51821]];
     }
 
-    public function restartWG($conf, $norestart = false)
+    public function restartWG($conf, $norestart = false, bool $full = false)
     {
         $this->restarted = true;
         return true;

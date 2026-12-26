@@ -31,7 +31,7 @@ class LegacySettingsBot extends Bot
     public function readClients(): array { return $this->clientsFake; }
     public function getPorts() { return ['wg' => ['port' => 51820], 'wg1' => ['port' => 51821]]; }
     public function saveClients(array $clients) { $this->clientsFake = $clients; return true; }
-    public function restartWG($conf, $norestart = false) {
+    public function restartWG($conf, $norestart = false, bool $full = false) {
         $parsed = (new ReflectionMethod(Bot::class, 'parseWireGuardConfig'))->invoke($this, $conf);
         $this->peer = $parsed['peers'][0];
         return true;

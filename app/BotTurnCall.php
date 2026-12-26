@@ -315,7 +315,8 @@ trait BotTurnCall
         if (!$this->turnCallOpen('turn')) return;
         $profile = $this->turnProfile($instance, $index, $noVk, $tag);
         if ($profile === null) { $this->turnClients(0); return; }
-        $file = self::safeFileName('turn-' . preg_replace('~\s+~', '_', $profile['name']) . ($noVk ? '-novk' : ''), 'turn');
+        $address = preg_match('~^Address = (\S+)~m', $profile['conf'], $m) ? $m[1] : '';
+        $file = self::tunnelFileName($profile['name'], $address, $noVk ? 'tn-' : 't-');
         if ($qr) $this->sendQr($file, $profile['conf'], self::esc($profile['name']) . ' · TURN' . ($noVk ? $this->t(' без VK', ' without VK') : ''));
         else $this->upload("$file.conf", $profile['conf']);
     }

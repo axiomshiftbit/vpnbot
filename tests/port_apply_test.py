@@ -246,6 +246,13 @@ class PortApplyTests(unittest.TestCase):
         result = self.status()['results']['hy']
         self.assertEqual(result['state'], 'port_unavailable')
         self.assertEqual(result['ports'], [['', '5443', 443, 'udp']])
+        self.assertEqual(result['want'], [['', '5999', 443, 'udp']])
+
+    def test_busy_port_without_a_container_offers_nothing_to_restore(self):
+        fake = FakeDocker({'wg': [{'target': 51820, 'published': '51999', 'protocol': 'udp'}]}, {})
+        self.request(['wg'])
+        self.run_apply(fake, free=False)
+        self.assertEqual(self.status()['results']['wg'], {'state': 'port_unavailable', 'ports': []})
 
     def test_failed_start_rolls_back_previous_ports(self):
         old = [{'target': 8443, 'published': '2443', 'protocol': 'tcp'}, {'target': 8443, 'published': '2443', 'protocol': 'udp'}]

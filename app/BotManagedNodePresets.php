@@ -99,7 +99,8 @@ trait BotManagedNodePresets
             $awg = $options['amnezia'] ?? [];
             $days = $awg['rotation_days'] ?? 0;
             // Внешний сервер с прежними параметрами остался бы без связи, и никто бы об этом не узнал.
-            if (empty($awg['enabled']) || !in_array($days,[1,3,7,14,30],true) || $this->managedNodeAmneziaPeers($id) !== ''
+            // Канал без связи не обновляем: смена параметров перезапускает ноду и обрывает всех.
+            if (empty($awg['enabled']) || empty($awg['active']) || !in_array($days,[1,3,7,14,30],true) || $this->managedNodeChannelPeers($id, 'amnezia') !== ''
                 || (int) ($awg['generated_at'] ?? 0)+$days*86400 > time()
                 || (int) ($node['awg_rotation_attempt'] ?? 0)+3600 > time()) return;
             $this->managedNodeWrite($id, static function (&$node) { $node['awg_rotation_attempt'] = time(); });

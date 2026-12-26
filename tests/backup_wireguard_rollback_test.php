@@ -16,7 +16,7 @@ class RollbackWireGuardBot extends Bot {
         finally { flock($lock, LOCK_UN); fclose($lock); }
     }
     public function getPorts() { return ['wg' => ['port' => 51820], 'wg1' => ['port' => 51821]]; }
-    public function restartWG($body, $switch = false) {
+    public function restartWG($body, $switch = false, bool $full = false) {
         $this->starts[] = ['body' => $body, 'type' => $this->getWGType(), 'switch' => (bool) $switch];
         return array_shift($this->outcomes) ?? false;
     }

@@ -49,7 +49,7 @@ class ProtocolChatBot extends Bot {
         if ($this->qrFallback) return parent::sendQr($name, str_repeat('a', self::QR_MAX_BYTES + 1), $title);
         return $this->sendPhoto($this->input['chat'], 'fixture-photo', $name);
     }
-    public function upload($name, $code, $chat = false) {
+    public function upload($name, $code, $chat = false, $caption = false) {
         return $this->sendFile($chat ?: $this->input['chat'], new CURLStringFile($code, $name));
     }
     public function menu($type = false, $arg = false, $return = false) {

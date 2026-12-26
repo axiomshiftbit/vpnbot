@@ -64,7 +64,7 @@ trait BotBackup
     {
         foreach (['wg' => 'amnezia', 'wg1' => 'wg1_amnezia'] as $service => $modeKey) {
             $checked = $this->withWireguardLock(function () use ($json, $service, $modeKey) {
-                if ($this->hasWireguardPending()) throw new RuntimeException($this->t('WireGuard ожидает подтверждения; восстановление не начато', 'WireGuard confirmation is pending; restore has not started'));
+                if ($this->hasWireguardPending()) throw new RuntimeException($this->t('WireGuard ожидает подтверждения; восстановление не начато', 'WireGuard confirmation is pending; restore has not started'), self::BACKUP_REFUSED);
                 if (isset($json['pac']) && empty($json[$service]['server'])
                     && !empty($json['pac'][$modeKey]) !== !empty($this->getPacConf()[$modeKey])) {
                     throw new RuntimeException($this->t('Смена режима WireGuard требует его конфигурации в бэкапе', 'Changing WireGuard mode requires its configuration in the backup'));

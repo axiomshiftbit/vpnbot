@@ -3,6 +3,9 @@ set -e
 mkdir -p /logs
 exec >>/logs/warp 2>&1
 
+# Рабочие каталоги warp_fixup.sh с копией ключа: остаются, если контейнер остановили
+# посреди операции, и мешают удалить персональный профиль.
+find /etc/warp -maxdepth 3 -type d -name '.wgcf.????????' -exec rm -rf {} + 2>/dev/null || true
 cat /ssh/key.pub > /root/.ssh/authorized_keys
 # Ключ узла выдаёт контейнер php (ssh/hosts/<сервис>): бот сверяет его
 # отпечаток перед каждой командой. Случайный ключ бот не примет.
@@ -115,6 +118,9 @@ retry() {
 # Готовому профилю аккаунт не нужен. При потере профиля восстановлением
 # из существующего аккаунта занимается warp_fixup.sh up. Регистрируем
 # устройство только на пустом томе, вне незавершённой смены аккаунта.
+# wgcf пишет аккаунт на диск раньше, чем заканчивает запросы к Cloudflare. Готовый
+# файл — регистрация состоялась: иначе ключ WARP+ не применялся бы уже никогда.
+wg_register() { [ -s "$WGCF_TOML" ] || wgcf register --accept-tos; }
 wg_bootstrap() (
     umask 077
     [ ! -L "$WGCF_CONF" ] && [ ! -L "$WGCF_TOML" ] || return 1
@@ -122,7 +128,7 @@ wg_bootstrap() (
     if [ ! -e "$WGCF_TOML" ]; then
         [ ! -e .bak ] && [ ! -L .bak ] || return 1
         echo "[warp] Registering WARP account..."
-        retry wgcf register --accept-tos >/dev/null 2>&1 || return 1
+        retry wg_register >/dev/null 2>&1 || return 1
         if [ -n "$WARP_LICENSE_KEY" ]; then
             echo "[warp] Applying license key..."
             # Заменяем license_key в wgcf-account.toml на WARP_LICENSE_KEY.

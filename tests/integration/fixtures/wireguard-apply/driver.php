@@ -16,9 +16,9 @@ class NativeWgApply extends Bot {
     public function wgConfUnavailable(string $why): void {}
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         if ($service !== 'wg') { $this->sshFailed = true; return ''; }
-        if ($this->fault && preg_match('~base64 -d >|-quick down~', $cmd)) { $this->sshFailed = true; return ''; }
+        if ($this->fault && preg_match('~VPNBOT_WG_SAVED|-quick down~', $cmd)) { $this->sshFailed = true; return ''; }
         $cmd = preg_replace('~\\b(a?wg)-quick\\b~', '/audit-bin/bash /audit-bin/$1-quick', $cmd);
-        return $this->execSynthetic(['/bin/sh', '-c', $cmd]);
+        return $this->execSynthetic(['/bin/sh', '-c', $cmd], (string) $this->sshInputData);
     }
     public function execSynthetic(array $argv, string $input = ''): string {
         $p = proc_open($argv, [0 => ['pipe','r'], 1 => ['pipe','w'], 2 => ['file','/dev/null','w']], $pipes);

@@ -69,6 +69,14 @@ class Amnezia(unittest.TestCase):
         for value in (awg.server({'enabled': True}, self.keys), awg.client(self.value, 0)):
             self.assertTrue('DisableCookies = off\n' in value, 'cookie and handshake rate defenses must stay enabled')
 
+    def test_zero_junk_is_omitted_and_mtu_leaves_room_for_padding(self):
+        # wireproxy accepts Jc 1-128 only when present; S4 extends each data packet.
+        options = {'enabled': True, 'mtu': 1420, 'parameters': {'Jc': 0, 'S4': 32}}
+        for value in (awg.server(options, self.keys), awg.client(awg.profile(options, '1.1.1.1', self.keys), 0)):
+            self.assertNotIn('\nJc = ', value)
+            self.assertIn('MTU = 1388\n', value)
+        self.assertIn('MTU = 1280\n', awg.server({'enabled': True}, self.keys))
+
 
 if __name__ == '__main__':
     unittest.main()

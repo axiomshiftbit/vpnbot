@@ -128,6 +128,7 @@ class Bot
     // Потолок N у CPS-тегов <r>/<rc>/<rd> из офф. таблицы Tag Types
     // (docs.amnezia.org/documentation/amnezia-wg). См. validateCPSLine().
     public const CPS_MAX_LEN = 1000;
+    public const CPS_MAX_PACKET = 1400;
     // Границы MTU клиентского конфига. Взяты из валидатора самого AmneziaVPN
     // (client/ui/qml/Pages2/PageProtocolAwgClientSettings.qml:
     // IntValidator { bottom: 576; top: 65535 }) — значение вне диапазона
@@ -141,18 +142,6 @@ class Bot
     // вида «10.0.1.0/2», которую клиент считает валидной и маршрутизирует не
     // туда. Обрезка по границе элемента + запас на длинный список.
     public const WG_ALLOWEDIPS_MAX = 4096;
-    // Поля, которые перегенерируются авто-ротацией. HeaderProtectionKey включён
-    // осознанно: он даёт самый заметный статический отпечаток, но после каждой
-    // ротации ВСЕ клиенты обязаны перекачать конфиг — рассинхрон HPK рвёт
-    // handshake молча, без диагностики (см. текст в setAmneziaRotation).
-    // AWG_KEYS_31 (RandomTrailers/DisableCookies) намеренно НЕ входит сюда: это плоские
-    // on/off без случайного значения — «ротировать» булев тумблер значило бы дёргать его
-    // туда-сюда по таймеру, что просто рвёт туннель без всякой пользы для обфускации.
-    public const AWG_ROTATE_KEYS = [
-        'I1', 'I2', 'I3', 'I4', 'I5', 'S3', 'S4',
-        'HeaderProtectionKey', 'ContentPaddingAddition', 'RekeyAfterTime',
-        'RekeyTimeout', 'RejectAfterTime', 'KeepaliveTimeout', 'MaxHandshakeAttempts',
-    ];
     // Токен кнопки → [ключ конфига, min, max, подсказка]. Токен короткий, чтобы
     // callback_data влезал в лимит Telegram (64 байта) вместе с инстансом и
     // страницей. PersistentKeepalive живёт в [Peer], а не в amnezia_keys —
@@ -196,7 +185,7 @@ class Bot
     public ?int $sshExitStatus = null;
     // Только начальная настройка service.php ждёт поднимающиеся контейнеры.
     public int $sshStartupWait = 0;
-    private ?string $sshInputData = null;
+    protected ?string $sshInputData = null;
     // Открытые ключи узлов SSH сервисов (см. sshHostKeyTrusted).
     public string $sshHostKeys = '/ssh/hosts';
     public string $dnsttHostKey = '/config/dnstt/ssh_host_ed25519_key.pub';
@@ -808,7 +797,7 @@ class Bot
     private static function xrayCallbackIndex(string $command): ?int
     {
         $command = preg_replace('~^wg[01]:~', '', $command);
-        if (preg_match('~^/(?:userXr|dw|qrXray|userRelay|relaySub|exitRelayLink|exitRelayLinkFile|exitUser|warpXr|srXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
+        if (preg_match('~^/(?:userXr|dw|qrXray|userRelay|relaySub|exitRelayLink|exitRelayLinkFile|exitUser|warpXr|srXr|switchXr|delxr|renameXrUser|changeXrPwd|genXrPwd|resetXrUser|setTrafficXr|timerXr|regenIdXr|rotateSub|hwidUser|hwidUserToggle|hwidUserDefault|setHwidUserLimit|hwidUserDel|hwidBlock|hwidAllow|extUser|extAdd|extRename|extToggle|extDel|setVlessLink|svl|clientLogClear) ([0-9]+)(?:[ _]|$)~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/templateUser \w+ ([0-9]+)$~D', $command, $m)) return (int) $m[1];
         if (preg_match('~^/choiceTemplate (?:v2ray|sing|clash)_([0-9]+)(?:_|$)~D', $command, $m)) return (int) $m[1];
         return null;
@@ -993,7 +982,7 @@ class Bot
             $this->input['callback'] = $mw['cb'];
         }
         // До обновления эти кнопки содержали только индекс, который переиспользуется.
-        if (preg_match('~^/(?:menu client|rename|timer|qr|download|switchClient|dns|deletedns|changeAllowedIps|changeMTU|changeIps|wgClientLog(?:Clear)?|choiceVless|setVlessLink|unsetVlessLink) ~', $this->input['callback'] ?? '')) {
+        if (preg_match('~^/(?:menu client|rename|timer|qr|download|switchClient|dns|deletedns|changeAllowedIps|changeMTU|changeIps|wgClientLog(?:Clear)?|choiceVless|setVlessLink|svl|unsetVlessLink) ~', $this->input['callback'] ?? '')) {
             if (!preg_match('~^(.+) @([A-Za-z0-9_-]{11})$~D', $this->input['callback'], $target)) {
                 return $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
             }
@@ -1657,7 +1646,8 @@ class Bot
             case preg_match('~^/choiceVless (\d+)_(\d+)_(\d+)$~', $this->input['callback'], $m):
                 $this->choiceVless($m[1], $m[2], $m[3]);
                 break;
-            case preg_match('~^/setVlessLink (\d+)_(\d+)_(\d+)$~', $this->input['callback'], $m):
+            // /svl короче: с двумя метками /setVlessLink не помещалась в 64 байта кнопки.
+            case preg_match('~^/(?:svl|setVlessLink) (\d+)_(\d+)_(-?\d+)$~', $this->input['callback'], $m):
                 $this->setVlessLink($m[1], $m[2], $m[3]);
                 break;
             case preg_match('~^/unsetVlessLink (\d+)_(\d+)$~', $this->input['callback'], $m):
@@ -1706,10 +1696,10 @@ class Bot
             case preg_match('~^/wgLogClear ([01])$~', $this->input['callback'], $m):
                 $this->wgLogClear((int) $m[1]);
                 break;
-            case preg_match('~^/wgClientLog ([01]) (\d+)(?:\s(\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/wgClientLog ([01]) (\d+)(?:\s(-?\d+))?$~', $this->input['callback'], $m):
                 $this->wgClientLogView((int) $m[1], (int) $m[2], (int) ($m[3] ?? 0));
                 break;
-            case preg_match('~^/wgClientLogClear ([01]) (\d+)(?:\s(\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/wgClientLogClear ([01]) (\d+)(?:\s(-?\d+))?$~', $this->input['callback'], $m):
                 $this->wgClientLogClear((int) $m[1], (int) $m[2], (int) ($m[3] ?? 0));
                 break;
             case preg_match('~^/cleanDeny(?:\s(\d))?$~', $this->input['callback'], $m):
@@ -1748,8 +1738,8 @@ class Bot
             case preg_match('~^/adgStats$~', $this->input['callback'], $m):
                 $this->adgStats();
                 break;
-            case preg_match('~^/offWarp$~', $this->input['callback'], $m):
-                $this->offWarp();
+            case preg_match('~^/offWarp(?: (on|off))?$~D', $this->input['callback'], $m):
+                $this->offWarp($m[1] ?? null);
                 break;
             case preg_match('~^/addSubdomain$~', $this->input['callback'], $m):
                 $this->addSubdomain();
@@ -2035,8 +2025,8 @@ class Bot
             case preg_match('~^/subnetAdd (?P<arg>-?\d+(?:_-?\d+)?(?:_-?\d+)?)$~', $this->input['callback'], $m):
                 $this->subnetAdd(...explode('_', $m['arg']));
                 break;
-            case preg_match('~^/subnetDelete (?P<arg>-?\d+(?:_-?\d+)?(?:_-?\d+)?(?:_-?\d+)?)$~', $this->input['callback'], $m):
-                $this->subnetDelete(...explode('_', $m['arg']));
+            case preg_match('~^/subnetDelete (?P<arg>-?\d+(?:_-?\d+)?(?:_-?\d+)?(?:_-?\d+)?)(?: ([a-f0-9]{8}))?$~', $this->input['callback'], $m):
+                $this->subnetDelete(...array_pad(explode('_', $m['arg']), 4, 0), token: $m[2] ?? '');
                 break;
             case preg_match('~^/addSubnets (?P<arg>-?\d+(?:_(?:-)?\d+)?)$~', $this->input['callback'], $m):
                 $this->addSubnets(...explode('_', $m['arg']));
@@ -2613,9 +2603,9 @@ class Bot
             case preg_match('~^/genQuicInitial ([01]) (-?\d+)$~', $this->input['callback'], $m):
                 $this->genQuicInitial($m[1], $m[2]);
                 break;
-            case preg_match('~^/rotateAmnezia ([01]) (-?\d+)$~', $this->input['callback'], $m):
+            case preg_match('~^/rotateAmnezia ([01]) (-?\d+)( confirm)?$~', $this->input['callback'], $m):
                 $this->selectWG($m[1]);
-                $this->rotateAmneziaJunk(false, $m[2]);
+                $this->rotateAmneziaJunk(false, $m[2], !empty($m[3]));
                 break;
             case preg_match('~^/rotateAmnezia (-?\d+)$~', $this->input['callback'], $m):
                 $this->rotateAmneziaJunk(false, $m[1]);
@@ -2687,9 +2677,11 @@ class Bot
             case preg_match('~^/blinkmenuswitch$~', $this->input['callback'], $m):
                 $this->blinkmenuswitch();
                 break;
-            case preg_match('~^/switchClient (?P<arg>\d+(?:_(?:-)?\d+)?)$~', $this->input['callback'], $m):
-                $this->switchClient(...explode('_', $m['arg']));
-                $this->menu('client', $m['arg']);
+            case preg_match('~^/switchClient (\d+)_(-?\d+)(?:_(on|off))?$~', $this->input['callback'], $m):
+                // Кнопка без состояния — из старой карточки: действие могло уже устареть.
+                if (empty($m[3])) $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
+                else $this->switchClient($m[1], $m[3]);
+                $this->menu('client', "{$m[1]}_{$m[2]}");
                 break;
             case preg_match('~^/deladmin (\d+)$~', $this->input['callback'], $m):
                 $this->delAdmin($m[1]);
@@ -2768,8 +2760,8 @@ class Bot
             case preg_match('~^/warpPort (wireguard|masque) (auto|\d{3,4})$~D', $this->input['callback'], $m):
                 $this->warpPort($m[2], $m[1]);
                 break;
-            case preg_match('~^/warpReg(Yes)?$~D', $this->input['callback'], $m):
-                $this->warpReregister(($m[1] ?? '') === 'Yes');
+            case preg_match('~^/warpReg(Yes|Free)?$~D', $this->input['callback'], $m):
+                $this->warpReregister(($m[1] ?? '') !== '', ($m[1] ?? '') === 'Free');
                 break;
             case preg_match('~^/xrayRefresh(?: (\d+))?$~D', $this->input['callback'], $m):
                 $this->xrayCoreProbe(true);
@@ -8345,6 +8337,7 @@ NFT;
             'retryWarpCleanup',
             'retryTelemtApply',
             'rotateAmneziaCron',
+            'restoreRejectedPorts',
             'refreshExtSubCache',
             'checkDatUpdates',
             'checkShadowrocketUpdates',
@@ -9263,6 +9256,8 @@ NFT;
         if (empty($clients[$client])) {
             return $this->menu('wg', $page);
         }
+        // Ответ стикером или фото: текста нет, прежнее имя не стираем.
+        if ($name === '') return $this->menu('client', "{$client}_$page");
         // Серверный конфиг читаем ДО записи clients.json: при недоступном
         // контейнере имя менялось локально, в wg0.conf оставалось старое, и
         // пользователю об этом не сообщалось вовсе.
@@ -9374,7 +9369,7 @@ NFT;
             'ad'  => $this->adguardConf() ?? false,
             // acme_requested — пометка запроса к службе acme-window ЭТОГО сервера:
             // в копию не идёт, на другом сервере она ничего не значит.
-            'pac' => $this->withoutPanelGrants(array_diff_key($telemtBackup['pac'], ['acme_requested' => true])),
+            'pac' => $this->withoutPanelGrants(self::backupWarpState(array_diff_key($telemtBackup['pac'], ['acme_requested' => true]))),
             'hwid' => $this->getHwidStorage(),
             'ssl' => $ssl,
             'dnstt' => file_exists('/config/dnstt/server.key') ? [
@@ -9412,14 +9407,39 @@ NFT;
         return json_encode($conf, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
+    /** Незавершённая смена аккаунта WARP относится к файлам этого сервера; в копию идёт прежнее состояние. */
+    private static function backupWarpState(array $pac): array
+    {
+        if (is_array($pending = $pac['warp_registration'] ?? null)) {
+            unset($pac['warp_registration']);
+            // cleanup — настройки уже применены, осталось удалить копию файлов.
+            if (!empty($pending['cleanup'])) return $pac;
+            unset($pac['warpoff']);
+            if (($pending['off'] ?? null) !== null) $pac['warpoff'] = $pending['off'];
+            if (($pending['decision'] ?? '') === 'commit') {
+                unset($pac['warp']);
+                if (($pending['key'] ?? '') !== '') $pac['warp'] = $pending['key'];
+            }
+        }
+        return $pac;
+    }
+
+    /** Ключи pac.json, которые обязаны совпадать с работающим интерфейсом инстанса. */
+    private static function wgStateKeys(int $instance): array
+    {
+        return array_map(fn($name) => ($instance ? 'wg1_' : '') . $name, ['amnezia_keys', 'presharedkey', 'amnezia_keepalive', 'amnezia_tpl', 'amnezia_last_rotation']);
+    }
+
     private function backupWireGuard(int $instance, array &$modes = []): array
     {
         $snapshot = $this->withWireguardLock(function () use ($instance, &$modes) {
-            if ($this->hasWireguardPending()) throw new RuntimeException($this->t('WireGuard ожидает применения; повторите резервное копирование после подтверждения', 'WireGuard apply is pending; retry the backup after confirmation'));
+            if ($this->hasWireguardPending()) throw new RuntimeException($this->t('WireGuard ожидает применения; повторите резервное копирование после подтверждения', 'WireGuard apply is pending; retry the backup after confirmation'), self::BACKUP_REFUSED);
             $snapshot = $this->backupWireGuardLocked($instance);
             $key = $instance ? 'wg1_amnezia' : 'amnezia';
             $pac = $this->getPacConf();
-            $modes[$key] = ['present' => array_key_exists($key, $pac), 'value' => $pac[$key] ?? null];
+            foreach ([$key, ...self::wgStateKeys($instance)] as $name) {
+                $modes[$name] = ['present' => array_key_exists($name, $pac), 'value' => $pac[$name] ?? null];
+            }
             return $snapshot;
         }, $instance ? 'wg1' : 'wg', 120, false);
         if (!is_array($snapshot)) throw new RuntimeException($this->t('Не удалось заблокировать WireGuard для копирования', 'Could not lock WireGuard for the backup'));
@@ -9445,11 +9465,23 @@ NFT;
         return ['server' => $server, 'clients' => $users];
     }
 
-    private function restoreBackupWireGuard(array $snapshot, int $switch, ?bool $mode = null): bool
+    // $pac — настройки из копии: из них берутся только ключи этого инстанса.
+    private function restoreBackupWireGuard(array $snapshot, int $switch, ?bool $mode = null, ?array $pac = null): bool
     {
         $instance = $this->getInstanceWG() === 'wg1' ? 1 : 0;
         $service = $instance ? 'wg1' : 'wg';
-        return (bool) $this->withWireguardLock(function () use ($snapshot, $switch, $instance, $service, $mode) {
+        $keys = $pac === null ? [] : self::wgStateKeys($instance);
+        $setKeys = fn(array $from) => $this->pacConfUpdate(function (&$conf) use ($keys, $from) {
+            foreach ($keys as $key) {
+                if (array_key_exists($key, $from)) $conf[$key] = $from[$key];
+                else unset($conf[$key]);
+            }
+        });
+        // Старые версии слушали порт хоста; Docker публикует на 51820.
+        if (!empty($snapshot['server']['interface']['ListenPort'])) $snapshot['server']['interface']['ListenPort'] = 51820;
+        // Имя со скобками прежние версии разбирали как пустой пир: ядро отвергло бы весь файл.
+        $snapshot['server']['peers'] = array_values(array_filter((array) ($snapshot['server']['peers'] ?? []), fn($p) => !empty($p['PublicKey']) || !empty($p['# PublicKey'])));
+        return (bool) $this->withWireguardLock(function () use ($snapshot, $switch, $instance, $service, $mode, $keys, $setKeys, $pac) {
             if ($this->hasWireguardPending()) return false;
             $clients = $instance ? $this->clients1 : $this->clients;
             $path = dirname($clients) . '/wg' . $instance . '.conf';
@@ -9461,7 +9493,8 @@ NFT;
             }
             $body = $this->createConfig($snapshot['server']);
             $modeKey = $instance ? 'wg1_amnezia' : 'amnezia';
-            $currentMode = !empty($this->getPacConf()[$modeKey]);
+            $previousPac = $this->getPacConf();
+            $currentMode = !empty($previousPac[$modeKey]);
             $desiredMode = $mode ?? $currentMode;
             $wasAmnezia = $mode === null && $switch ? !$currentMode : $currentMode;
             if ($mode !== null) $switch = (int) ($wasAmnezia !== $desiredMode);
@@ -9474,12 +9507,13 @@ NFT;
                     });
                 }
                 $filesStarted = true;
+                if ($keys) $setKeys($pac);
                 // The server config is a file bind mount: retain its inode.
                 $saved = $this->backupWriteInPlace($path, $body);
                 if ($saved) $this->chmodSecret($path);
                 if ($saved && $this->saveClients($snapshot['clients'] ?? []) !== false) {
                     if (!$enabled) return true;
-                    if ($this->restartWG($body, $switch)) {
+                    if ($this->restartWG($body, $switch, true)) {
                         $this->iptablesWG();
                         if (!$this->sshFailed) return true;
                     }
@@ -9493,6 +9527,9 @@ NFT;
                 $ok = $raw === null ? (!file_exists($file) || @unlink($file))
                     : ($file === $path ? $this->backupWriteInPlace($file, $raw) : $this->writePrivateKey($file, $raw));
                 if (!$ok) $restored = false;
+            }
+            if ($keys && $filesStarted) {
+                try { $setKeys($previousPac); } catch (Throwable $error) { $restored = false; }
             }
             if ($switch) {
                 $modeRestored = $this->withLock('pac', function () use ($modeKey, $desiredMode, $wasAmnezia) {
@@ -9513,7 +9550,7 @@ NFT;
                 if (!$modeRestored) $restored = false;
             }
             if ($restored && $filesStarted && $enabled && $before[$path] !== null) {
-                $restored = $this->restartWG($before[$path], $switch);
+                $restored = $this->restartWG($before[$path], $switch, true);
                 if ($restored) { $this->iptablesWG(); $restored = !$this->sshFailed; }
             }
             if (!$restored) throw new RuntimeException($this->t('Откат WireGuard не завершён; проверьте прежние файлы и интерфейс', 'WireGuard rollback did not finish; check the previous files and interface'), self::BACKUP_PARTIAL);
@@ -9891,7 +9928,7 @@ NFT;
     {
         $incoming = $this->preservePanelPswd(self::normalizeLegacyRouteLists($incoming), $current);
         // Restoring a backup never reinstates invitations or web sessions.
-        $incoming = $this->withoutPanelGrants($incoming);
+        $incoming = $this->withoutPanelGrants(self::backupWarpState($incoming));
         if (isset($current['operator_places'])) $incoming['operator_places'] = $current['operator_places'];
         $scope = $current['operator_restored_scope'] ?? [];
         if (!empty($incoming['access_groups']['members'])) {
@@ -9913,7 +9950,8 @@ NFT;
         if (!empty($current['adg_panel_closed'])) $incoming['adg_panel_closed'] = true;
         // У клиентов копии прежних списков: см. routeListInterval().
         $incoming['ruleset_changed'] = time();
-        foreach ([self::OC_USERS, 'ocserv', 'amnezia', 'wg1_amnezia'] as $key) {
+        // Режим и ключи WireGuard меняет только restoreBackupWireGuard() вместе с интерфейсом.
+        foreach (array_merge([self::OC_USERS, 'ocserv', 'amnezia', 'wg1_amnezia'], self::wgStateKeys(0), self::wgStateKeys(1)) as $key) {
             if (array_key_exists($key, $current)) $incoming[$key] = $current[$key];
             else unset($incoming[$key]);
         }
@@ -10036,7 +10074,10 @@ NFT;
             . ' at ' . basename($error->getFile()) . ':' . $error->getLine() : ''));
         if (!$local) {
             $this->send($this->input['chat'], '❌ ' . $this->i18n('backup restore interrupted')
-                . "\n" . $this->i18n('backup stage ' . $stage) . "\n" . $this->i18n('try again'));
+                . "\n" . $this->i18n('backup stage ' . $stage)
+                // Тексты с этим кодом написаны для пользователя и секретов не содержат.
+                . ($error && $error->getCode() === self::BACKUP_REFUSED ? "\n" . self::esc($error->getMessage()) : '')
+                . "\n" . $this->i18n('try again'));
         }
         return false;
     }
@@ -10134,9 +10175,9 @@ NFT;
                 $out[] = '❌ ' . $protocol . ': ' . ($detail ?? $this->i18n('backup protocol failed'));
                 error_log('importFile: apply failed: ' . $protocol);
             };
-            $restoreWg = function (array $snapshot, ?bool $mode, string $label) use ($failed): void {
+            $restoreWg = function (array $snapshot, ?bool $mode, string $label) use ($failed, $json): void {
                 try {
-                    if (!$this->restoreBackupWireGuard($snapshot, 0, $mode)) $failed($label);
+                    if (!$this->restoreBackupWireGuard($snapshot, 0, $mode, $json['pac'] ?? null)) $failed($label);
                 } catch (Throwable $error) {
                     if ($error->getCode() !== self::BACKUP_PARTIAL) throw $error;
                     $failed($label, $this->t('Откат не завершён. Проверьте прежние файлы и состояние интерфейса.', 'Rollback did not finish. Check the previous files and interface state.'));
@@ -10551,12 +10592,23 @@ NFT;
         $client = $clients[$client];
         $name   = $this->getName($client['interface']);
         $code   = $this->createConfig($client);
-        $this->upload(preg_replace(['~\s+~', '~\(|\)~'], ['_', ''], $name) . ".conf", $code);
+        $this->upload(self::tunnelFileName($name, $client['interface']['Address'] ?? '') . ".conf", $code, false, htmlspecialchars($name));
         if (!empty(($this->getPacConf()['blinkmenu'] ?? false))) {
             $this->delete($this->input['chat'], $this->input['message_id']);
             $this->input['message_id'] = $this->send($this->input['chat'], '.')['result']['message_id'];
             $this->menu('client', "{$cl}_0");
         }
+    }
+
+    // Имя файла становится именем туннеля. Android и awg-quick принимают не больше
+    // 15 знаков латиницы, иначе импорт отклоняется. Адрес различает сокращённые имена.
+    public static function tunnelFileName(string $name, string $address, string $prefix = ''): string
+    {
+        $plain = $prefix . preg_replace(['~\s+~', '~[()]~'], ['_', ''], $name);
+        if (preg_match('~^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,14}$~D', $plain)) return $plain;
+        $file = $prefix . trim(preg_replace('~[^a-zA-Z0-9_-]+~', '', $plain === $prefix ? '' : substr($plain, strlen($prefix))), '_-');
+        $octet = preg_match('~\.(\d{1,3})(?:/|$)~', $address, $m) ? $m[1] : '0';
+        return substr($file === $prefix ? $prefix . 'wg' : $file, 0, 11) . '-' . $octet;
     }
 
     private static function wgPeerState(array $peer, bool $off): array
@@ -10570,25 +10622,36 @@ NFT;
         return $updated;
     }
 
-    public function switchClient($client)
+    // $want — нужное состояние (on|off): второе нажатие не отменяет первое.
+    public function switchClient($client, ?string $want = null)
     {
-        return $this->withWireguardUpdate(fn() => $this->switchClientLocked($client), null);
+        return $this->withWireguardUpdate(fn() => $this->switchClientLocked($client, $want), null);
     }
 
-    private function switchClientLocked($client)
+    private function switchClientLocked($client, ?string $want = null)
     {
         $clients = $this->wgActionClients($client);
         if (empty($clients[$client])) return false;
-        $server = $this->readConfig();
-        if (empty($server['interface'])) return false;
-        $peer = $this->peerIndexByClient($server, $clients[$client]);
         $off = empty($clients[$client]['# off']);
+        if ($want !== null && $off !== ($want === 'off')) return true;
+        $server = $this->readConfig();
+        if (empty($server['interface'])) {
+            if (isset($this->input['chat'])) $this->wgConfUnavailable($this->t('клиент не изменён', 'client unchanged'));
+            return false;
+        }
+        $peer = $this->peerIndexByClient($server, $clients[$client]);
         if ($off) $clients[$client]['# off'] = 1; else unset($clients[$client]['# off']);
         // Будущий срок сохраняется: иначе пауза и включение делали бы доступ бессрочным.
         $time = $clients[$client]['interface']['## time'] ?? '';
         if (strtotime($time) <= time()) unset($clients[$client]['interface']['## time']);
         if ($peer !== null) {
             $server['peers'][$peer] = self::wgPeerState($server['peers'][$peer], $off);
+            // Прежние версии при смене режима оставляли у выключенного пира чужой PSK.
+            if (!$off) {
+                unset($server['peers'][$peer]['PresharedKey']);
+                $psk = (string) ($clients[$client]['peers'][0]['PresharedKey'] ?? '');
+                if ($psk !== '') $server['peers'][$peer]['PresharedKey'] = $psk;
+            }
             if (isset($clients[$client]['interface']['## time'])) $server['peers'][$peer]['## time'] = $time;
         }
         $ok = $this->applyWgConfig($this->createConfig($server), $clients);
@@ -10650,6 +10713,9 @@ NFT;
     public static function amneziaProtoVer($keys): int
     {
         $keys = is_array($keys) ? $keys : [];
+        foreach (self::AWG_KEYS_31 as $k) {
+            if (($keys[$k] ?? '') === 'on') return 3;
+        }
         foreach (self::AWG_KEYS_3 as $k) {
             if (isset($keys[$k]) && $keys[$k] !== '') {
                 return 3;
@@ -10693,6 +10759,16 @@ NFT;
             }
         }
         return count($sizes) === count(array_unique($sizes));
+    }
+
+    // Пакет данных длиной S4 + 32 + 16n не должен совпадать по размеру с
+    // рукопожатием: ядро примет его за рукопожатие и потеряет (amneziawg-go#223).
+    private static function awgDataSizesOk(array $keys): bool
+    {
+        foreach (['S1' => 12, 'S2' => 4, 'S3' => 0] as $name => $rest) {
+            if (isset($keys[$name]) && ((int) $keys[$name] - (int) ($keys['S4'] ?? 0) - $rest) % 16 === 0) return false;
+        }
+        return true;
     }
 
     // Поднимает S1..S4 до порога header protection, сохраняя инварианты
@@ -10740,7 +10816,25 @@ NFT;
         if (isset($keys['S1'], $keys['S2']) && (int) $keys['S1'] === (int) $keys['S2'] && ($keys['RandomTrailers'] ?? '') !== 'on') {
             $keys = array_replace($keys, array_intersect_key(self::enforceHeaderProtection($keys), $keys));
         }
+        // Размеры пакетов данных важны только без шифрования заголовков.
+        return $standard === self::AWG_HPK_HEADERS ? self::awgSpreadPadding($keys, ['S3' => 64, 'S4' => 32]) : $keys;
+    }
+
+    // Подбирает заново названные паддинги (имя => верхняя граница), пока размеры
+    // рукопожатий и пакетов данных не разойдутся.
+    private static function awgSpreadPadding(array $keys, array $max): array
+    {
+        if (array_diff_key($max + ['S1' => 0, 'S2' => 0], $keys) || ($keys['RandomTrailers'] ?? '') === 'on') return $keys;
+        for ($try = 0; $try < 200 && !(self::awgPacketSizesOk($keys) && self::awgDataSizesOk($keys) && (int) $keys['S1'] !== (int) $keys['S2']); $try++) {
+            foreach ($max as $name => $top) $keys[$name] = random_int(self::AWG_HPK_MIN_S, $top);
+        }
         return $keys;
+    }
+
+    // Набор прежних версий, при котором Mihomo теряет часть пакетов данных: отдача зависает.
+    private static function awgSizesCollide(array $keys): bool
+    {
+        return empty($keys['HeaderProtectionKey']) && ($keys['RandomTrailers'] ?? '') !== 'on' && !self::awgDataSizesOk($keys);
     }
 
     // Срез набора до того, что РЕАЛЬНО уезжает в wg0.conf. Чистая функция —
@@ -10957,7 +11051,18 @@ NFT;
     }
 
     public function resetAmnezia($page = 0) {
-        $this->switchAmnezia($page, 1);
+        $prefix = $this->getInstanceWG(1);
+        // Прежние набор и PSK убирает сама switchAmnezia(): сотри их здесь, и обрыв до
+        // записи нового конфига оставил бы настройки, которых на сервере нет.
+        $this->awgApplyGuarded((int) $page, fn() => $this->pacConfUpdate(function (&$c) use ($prefix) {
+            self::awgRotationRestart($c, $prefix);
+        }), reset: true);
+    }
+
+    // Ключи только что сменились вручную: отсчёт до плановой ротации — заново.
+    private static function awgRotationRestart(array &$pac, string $prefix): void
+    {
+        if ((int) ($pac[$prefix . 'amnezia_rotation_period'] ?? 0) > 0) $pac[$prefix . 'amnezia_last_rotation'] = time();
     }
 
     // Историческая кнопка «reduce to 1» — теперь просто понижение версии.
@@ -10982,7 +11087,7 @@ NFT;
         'classic_1'    => ['ru' => 'без 2.0-полей, совместимо со старыми клиентами', 'en' => 'no 2.0 fields, compatible with old clients'],
         'standard_3'   => ['ru' => 'балансир + header protection и рандомные тайминги', 'en' => 'balanced + header protection and random timings'],
         'aggressive_3' => ['ru' => 'максимум обфускации 3.0; +10–15% трафика', 'en' => 'maximum 3.0 obfuscation; +10–15% traffic'],
-        'mobile_3'     => ['ru' => 'мелкие junk, редкий рекей — экономит батарею', 'en' => 'small junk, rare rekey; saves battery'],
+        'mobile_3'     => ['ru' => 'мелкие junk — меньше лишнего трафика', 'en' => 'small junk; less extra traffic'],
     ];
 
     public function applyAmneziaTemplate($template, $page = 0)
@@ -11003,17 +11108,12 @@ NFT;
         $prefix = $this->getInstanceWG(1);
         $mutate = function () use ($template, $prefix, $is3) {
             $this->pacConfUpdate(function (&$c) use ($template, $prefix, $is3) {
-                $c[$prefix . 'amnezia']      = 1;
                 $c[$prefix . 'amnezia_tpl']  = $template;
                 $c[$prefix . 'amnezia_keys'] = $this->generateAmneziaKeys(
                     $template,
                     $is3 ? fn() => $this->genHeaderProtectionKey() : null
                 );
-                // Сбросить ротационный таймер: ручная смена шаблона = свежая генерация
-                // I1-I5, нет смысла дёргать ротацию повторно через несколько часов.
-                if ((int) ($c[$prefix . 'amnezia_rotation_period'] ?? 0) > 0) {
-                    $c[$prefix . 'amnezia_last_rotation'] = time();
-                }
+                self::awgRotationRestart($c, $prefix);
                 // Диапазонный PersistentKeepalive — фича 3.0: на 2.0-шаблоне он не
                 // разберётся, а раньше оставался от прежнего набора и уезжал в
                 // клиентские конфиги. Так же поступают setAmneziaProto и resetAwg3.
@@ -11022,14 +11122,9 @@ NFT;
                 }
             });
         };
-        // 3.0-шаблон способен получить отказ от setconf (например, если в
-        // контейнере вдруг оказались старые tools) — применяем с откатом.
-        if ($is3) {
-            $this->awgApplyGuarded($page, $mutate);
-            return;
-        }
-        $mutate();
-        $this->switchAmnezia($page, false, false, 1);
+        // С откатом. Признак amnezia ставит само применение: отмеченный заранее, он
+        // скрывал смену режима, и обычный WireGuard снимали командой awg-quick.
+        $this->awgApplyGuarded((int) $page, $mutate);
     }
 
     public function amneziaTemplates($page = 0)
@@ -11104,9 +11199,9 @@ NFT;
         $text = [
             $this->t('Menu -> Wireguard -> версия протокола amnezia', 'Menu -> Wireguard -> amnezia protocol version'),
             '',
-            $this->t('<b>1.x</b> — Jc/Jmin/Jmax, S1-S2, H1-H4. Понимают все клиенты.', '<b>1.x</b>: Jc/Jmin/Jmax, S1-S2, H1-H4. All clients understand it.'),
-            $this->t('<b>2.0</b> — плюс S3/S4 и сигнатурные пакеты I1-I5.', '<b>2.0</b>: plus S3/S4 and the I1-I5 signature packets.'),
-            $this->t('<b>3.0</b> — плюс header protection, рандомизированный паддинг и тайминги.', '<b>3.0</b>: plus header protection, randomised padding and timings.'),
+            $this->t('<b>1.x</b> — Jc/Jmin/Jmax, S1-S2, H1-H4. Понимают все клиенты AmneziaWG.', '<b>1.x</b>: Jc/Jmin/Jmax, S1-S2, H1-H4. All AmneziaWG clients understand it.'),
+            $this->t('<b>2.0</b> — плюс S3/S4 и сигнатурные пакеты I1-I5. Нужны AmneziaVPN 4.8.12 или AmneziaWG 2.0.0 и новее.', '<b>2.0</b>: plus S3/S4 and the I1-I5 signature packets. Needs AmneziaVPN 4.8.12 or AmneziaWG 2.0.0 and newer.'),
+            $this->t('<b>3.0</b> — плюс header protection, рандомизированный паддинг и тайминги. Нужны AmneziaVPN 5.0 или AmneziaWG 3.0.1 (Windows — 3.1.0) и новее.', '<b>3.0</b>: plus header protection, randomised padding and timings. Needs AmneziaVPN 5.0 or AmneziaWG 3.0.1 (Windows: 3.1.0) and newer.'),
             '',
             $this->t('Смена версии не перегенерирует уже подобранные поля — только добавляет или снимает те, которых нет в целевой версии. H1–H4 меняются вместе с header protection: с ним — 1–4, без него — диапазоны.', 'Changing the version does not regenerate fields already chosen; it only adds or removes those absent in the target version. H1–H4 follow header protection: 1–4 with it, ranges without it.'),
             '',
@@ -11168,18 +11263,12 @@ NFT;
                 $keys = $this->amneziaKeysForVersion($keys, $ver, $tpl_new, fn() => $this->genHeaderProtectionKey());
                 if ($ver < 3) unset($c[$prefix . 'amnezia_keepalive']);
 
-                $c[$prefix . 'amnezia']      = 1;
                 $c[$prefix . 'amnezia_tpl']  = $tpl_new;
                 $c[$prefix . 'amnezia_keys'] = $keys;
+                self::awgRotationRestart($c, $prefix);
             });
         };
-
-        if ($ver === 3) {
-            $this->awgApplyGuarded($page, $mutate);
-            return;
-        }
-        $mutate();
-        $this->switchAmnezia($page, false, false, 1);
+        $this->awgApplyGuarded((int) $page, $mutate);
     }
 
     // При добавлении нового S3 сохраняем S2 прежнего профиля. Если размеры
@@ -11207,12 +11296,15 @@ NFT;
             for ($v=2;$v<=$ver;$v++) foreach(self::awgKeyNames($v) as $name) {
                 if (!isset($keys[$name]) && isset($fresh[$name])) $keys[$name]=$fresh[$name];
             }
-            if ($newS3) self::awgAlignGeneratedPadding($keys);
+            if ($newS3) {
+                self::awgAlignGeneratedPadding($keys);
+                if ($ver===2) $keys=self::awgSpreadPadding($keys,['S3'=>64,'S4'=>32]);
+            }
         }
         if ($ver<3) $keys=$this->awgWithoutHeaderProtection($keys);
         elseif (!$protected) $keys=array_replace($keys,self::AWG_HPK_HEADERS);
         if ($ver===3) $keys=self::enforceHeaderProtection($keys);
-        if ($ver===1) $keys=self::awgHeadersToV1($keys);
+        if ($ver===1) $keys=self::awgSpreadPadding(self::awgHeadersToV1($keys),['S1'=>64,'S2'=>64]);
         return $keys;
     }
 
@@ -11405,9 +11497,7 @@ NFT;
                 }
                 $c[$prefix . 'amnezia_keys'] = $this->awgWithoutHeaderProtection($c[$prefix . 'amnezia_keys'] ?? []);
                 unset($c[$prefix . 'amnezia_keepalive']);
-                // Шаблон обязан уехать вместе с полями: AWG_ROTATE_KEYS содержит
-                // весь блок 3.0, и ближайшая ротация по оставшемуся *_3 вернула бы
-                // его целиком — вместе с header protection, который только что сняли.
+                // Шаблон уезжает вместе с полями: по *_3 набор считался бы профилем 3.0.
                 $tpl = (string) ($c[$prefix . 'amnezia_tpl'] ?? '');
                 if (substr($tpl, -2) === '_3') {
                     $c[$prefix . 'amnezia_tpl'] = self::awgTemplateForVer($tpl, 2);
@@ -11528,10 +11618,15 @@ NFT;
         $cur    = $key === 'PersistentKeepalive'
             ? (string) $this->awgKeepalive()
             : (string) ($this->getPacConf()[$prefix . 'amnezia_keys'][$key] ?? '—');
+        $form = match (true) {
+            $key !== 'PersistentKeepalive' => $this->t('число или диапазон <code>LO-HI</code>', 'a number or a range <code>LO-HI</code>'),
+            self::amneziaProtoVer($this->getPacConf()[$prefix . 'amnezia_keys'] ?? []) < 3 => $this->t('одно число (диапазон — только для набора 3.0)', 'a single number (a range needs a 3.0 set)'),
+            default => $this->t('число или диапазон <code>LO-HI</code> от 1', 'a number or a range <code>LO-HI</code> from 1'),
+        };
 
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите значение <b>$key</b> — число или диапазон <code>LO-HI</code> ($hint).\n\n", "@{$this->input['username']} enter the <b>$key</b> value: a number or a range <code>LO-HI</code> ($hint).\n\n")
+            $this->t("@{$this->input['username']} введите значение <b>$key</b> — $form ($hint).\n\n", "@{$this->input['username']} enter the <b>$key</b> value: $form ($hint).\n\n")
             . $this->t("Текущее: <code>", "Current: <code>") . htmlspecialchars($cur, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "</code>\n"
             . $this->t("Допустимо: $min..$max. <code>0</code> — вернуть значение по умолчанию.\n\n", "Allowed: $min..$max. <code>0</code> restores the default.\n\n")
             . $this->t("Диапазон пишется без пробелов (<code>110-130</code>): amneziawg отвергает конфиг целиком при любой ошибке разбора.\n", "Write the range without spaces (<code>110-130</code>): amneziawg rejects the whole config on any parse error.\n")
@@ -11570,6 +11665,17 @@ NFT;
 
         if (!$reset && ($err = self::validateAwgRange($text, $min, $max))) {
             $this->update($this->input['chat'], $this->input['message_id'], "$key: $err");
+            sleep(3);
+            $this->menu('wg', $page);
+            return;
+        }
+
+        // Приложения до AWG 3.0 диапазон не разбирают, а выпавший 0 останавливает keepalive.
+        if (!$reset && $key === 'PersistentKeepalive' && str_contains($text, '-')
+            && (self::awgRangeBounds($text)[0] < 1 || self::amneziaProtoVer($this->getPacConf()[$prefix . 'amnezia_keys'] ?? []) < 3)) {
+            $this->update($this->input['chat'], $this->input['message_id'], $this->t(
+                'Диапазон keepalive — от 1 секунды и только для набора AWG 3.0. Для 1.x и 2.0 введите одно число.',
+                'A keepalive range starts from 1 second and needs an AWG 3.0 set. For 1.x and 2.0 enter a single number.'));
             sleep(3);
             $this->menu('wg', $page);
             return;
@@ -11686,6 +11792,10 @@ NFT;
                 }
             }
         }
+        // Пакет больше MTU дробится, а больше 64 КБ не уходит вместе с рукопожатием.
+        $size = 4 * substr_count($s, '<t>') + array_sum(array_column($m ?: [], 2));
+        if (preg_match_all('~<b 0x([0-9a-fA-F]+)>~', $s, $hex)) $size += intdiv(strlen(implode('', $hex[1])), 2);
+        if ($size > self::CPS_MAX_PACKET) return $this->t("пакет $size байт, допустимо не больше ", "the packet is $size bytes, the limit is ") . self::CPS_MAX_PACKET;
         return '';
     }
 
@@ -12146,7 +12256,7 @@ NFT;
             ],
             'DNS / mDNS (UDP/53)' => [
                 $this->t('RU: Yandex DNS-ответ (yabs.yandex.ru)', 'RU: Yandex DNS answer (yabs.yandex.ru)')
-                    => '<b 0x8580000100010000000004796162730679616e6465780272750000010001c00c000100010001c00c000100010000026d000457fa27d1><r 50>',
+                    => '<r 2><b 0x8580000100010000000004796162730679616e6465780272750000010001c00c000100010000026d000457fa27d1>',
                 $this->t('RU: Yandex DNS-ответ (widget.tickets.kinopoisk + Afisha)', 'RU: Yandex DNS answer (widget.tickets.kinopoisk + Afisha)')
                     => '<b 0x084481800001000300000000077469636b65747306776964676574096b696e6f706f69736b0272750000010001c00c0005000100000039001806776964676574077469636b6574730679616e646578c025c0390005000100000039002b1765787465726e616c2d7469636b6574732d776964676574066166697368610679616e646578036e657400c05d000100010000001c000457fafe25>',
                 $this->t('Global: Cloudflare A-ответ (cloudflare.com → 104.16.132.229)', 'Global: Cloudflare A answer (cloudflare.com → 104.16.132.229)')
@@ -12212,11 +12322,11 @@ NFT;
             $this->t('Токены CPS:', 'CPS tokens:'),
             $this->t('<code>&lt;b 0xHEX&gt;</code> — литерал-байты, для заголовков протоколов', '<code>&lt;b 0xHEX&gt;</code>: literal bytes, for protocol headers'),
             $this->t('<code>&lt;r N&gt;</code>     — N случайных байт, для CID/padding/IP/random fields', '<code>&lt;r N&gt;</code>     : N random bytes, for CID/padding/IP/random fields'),
-            $this->t('<code>&lt;rc N&gt;</code>    — N случайных printable-ASCII (буквы+цифры+пунктуация)', '<code>&lt;rc N&gt;</code>    : N random printable ASCII (letters, digits, punctuation)'),
+            $this->t('<code>&lt;rc N&gt;</code>    — N случайных латинских букв', '<code>&lt;rc N&gt;</code>    : N random Latin letters'),
             $this->t('<code>&lt;rd N&gt;</code>    — N случайных ASCII-цифр (0-9), для числовых ID', '<code>&lt;rd N&gt;</code>    : N random ASCII digits (0-9), for numeric IDs'),
             $this->t('<code>&lt;t&gt;</code>       — 4-байтный UNIX-timestamp', '<code>&lt;t&gt;</code>       : a 4-byte UNIX timestamp'),
             '',
-            $this->t('I1 пишется одинаково в server и client (требование протокола: обе стороны должны консьюмить тот же junk-паттерн). Для разнообразия fingerprint\'а во времени включите авто-ротацию: rotate: every Nd.', 'I1 is written the same on the server and the client (a protocol requirement: both sides must consume the same junk pattern). To vary the fingerprint over time, enable auto-rotation: rotate: every Nd.'),
+            $this->t('I1 описывает только исходящие пакеты: у сервера и клиента он может различаться, связь не прервётся. Чтобы пакеты со временем менялись, включите авто-ротацию: rotate: every Nd.', 'I1 describes outgoing packets only: it may differ between the server and the client without breaking the connection. To change the packets over time, turn on auto-rotation: rotate: every Nd.'),
         ];
 
         // Пресеты уезжают ОТДЕЛЬНЫМИ сообщениями, а не в одном со шпаргалкой:
@@ -12287,16 +12397,11 @@ NFT;
         $k      = $prefix . 'amnezia_keys';
 
         if ($text === '0' || $text === '') {
-            $changed = $this->pacConfUpdate(function (&$c) use ($k) {
-                if (empty($c[$k])) return false;
-                unset($c[$k]['I1']);
-                return true;
-            });
-            if ($changed) {
-                $this->switchAmnezia($page, false, false, 1);
+            if (!isset($this->getPacConf()[$k]['I1'])) {
+                $this->menu('wg', $page);
                 return;
             }
-            $this->menu('wg', $page);
+            $this->awgApplyGuarded((int) $page, fn() => $this->pacConfUpdate(function (&$c) use ($k) { unset($c[$k]['I1']); }));
             return;
         }
 
@@ -12308,12 +12413,16 @@ NFT;
             return;
         }
 
-        $this->pacConfUpdate(function (&$c) use ($k, $prefix, $text) {
+        $this->awgApplyGuarded((int) $page, fn() => $this->pacConfUpdate(function (&$c) use ($k, $prefix, $text) {
             if (empty($c[$k])) $c[$k] = $this->generateAmneziaKeys($c[$prefix . 'amnezia_tpl'] ?? 'standard_2');
             $c[$k]['I1'] = $text;
-            $c[$prefix . 'amnezia'] = 1;
-        });
-        $this->switchAmnezia($page, false, false, 1);
+        }));
+    }
+
+    private static function cpsQuicHost(): string
+    {
+        $hosts = ['www.cloudflare.com', 'www.google.com', 'www.youtube.com', 'www.microsoft.com'];
+        return $hosts[random_int(0, count($hosts) - 1)];
     }
 
     // Генерирует НАСТОЯЩИЙ шифрованный QUIC Initial и сразу ставит его в I1.
@@ -12328,9 +12437,8 @@ NFT;
     // связку «этот junk ↔ этот сервер».
     public function genQuicInitial($inst = 0, $page = 0)
     {
-        $hosts = ['www.cloudflare.com', 'www.google.com', 'www.youtube.com', 'www.microsoft.com'];
         try {
-            $cps = $this->cpsQUICInitial($hosts[random_int(0, count($hosts) - 1)]);
+            $cps = $this->cpsQUICInitial(self::cpsQuicHost());
         } catch (\Throwable $e) {
             $this->update($this->input['chat'], $this->input['message_id'], 'QUIC Initial: ' . $e->getMessage());
             sleep(3);
@@ -12341,7 +12449,7 @@ NFT;
         // конфиг за потолок ёмкости QR (2953 байта), и «show QR» для AWG
         // начнёт отдавать .conf файлом вместо картинки. Это не поломка —
         // sendQr() деградирует осознанно, — но поведение меняется заметно.
-        $this->send(
+        if (!empty($this->getPacConf()[($inst ? 'wg1_' : '') . 'amnezia'])) $this->send(
             $this->input['chat'],
             'QUIC Initial: ' . strlen($cps) . $this->t(" символов в I1.\n", " characters in I1.\n")
             . $this->t('Клиентский конфиг с ним не помещается в QR — «show QR» для AWG будет отдавать .conf файлом.', 'A client config with it does not fit in a QR code; show QR for AWG will send a .conf file.')
@@ -12439,11 +12547,10 @@ NFT;
         }
 
         foreach ($wg['peers'] ?? [] as $k => $v) {
-            if (!empty($amnezia)) {
-                $wg['peers'][$k]['PresharedKey'] = $pk;
-            } else {
-                unset($wg['peers'][$k]['PresharedKey']);
-            }
+            // У выключенного пира все поля идут с «# ». Ключ без префикса попадал
+            // под чужую секцию, и awg отвергал весь конфиг: связь пропадала у всех.
+            unset($wg['peers'][$k]['PresharedKey'], $wg['peers'][$k]['# PresharedKey']);
+            if (!empty($amnezia)) $wg['peers'][$k][(isset($v['# PublicKey']) ? '# ' : '') . 'PresharedKey'] = $pk;
         }
         if (!$this->stageWireguardConfig($this->createConfig($wg), $clients, $amnezia !== $wasAmnezia, [], $settings)) {
             // Кнопка режима: без отката wg0 оставался выключенным, пока причина отказа не
@@ -12580,13 +12687,18 @@ NFT;
             return;
         }
 
-        $amnezia = $this->getPacConf()[$this->getInstanceWG(1) . 'amnezia'] ?? false;
-        $psk     = null;
+        $pac      = $this->getPacConf();
+        $prefix   = $this->getInstanceWG(1);
+        $amnezia  = $pac[$prefix . 'amnezia'] ?? false;
+        $psk      = null;
+        $settings = null;
         if ($amnezia) {
-            // unset кэша заставляет presharedKey() сгенерировать новый — тот
-            // же приём, что switchAmnezia($reset=true).
-            $this->pacConfUpdate(function (&$p) { unset($p[$this->getInstanceWG(1) . 'presharedkey']); });
-            $psk = $this->presharedKey();
+            $psk = $this->generateWgPresharedKey();
+            // В pac.json новый ключ попадёт вместе с применением, а не раньше.
+            $settings = ['amnezia' => 1, 'presharedkey' => $psk];
+            foreach (['amnezia_keys', 'amnezia_keepalive'] as $name) {
+                if (array_key_exists($prefix . $name, $pac)) $settings[$name] = $pac[$prefix . $name];
+            }
             if ($psk === '') {
                 $this->wgConfUnavailable($this->t('не удалось получить presharedkey (контейнер недоступен), ключи не изменены', 'could not get the presharedkey (the container is unavailable), keys unchanged'));
 
@@ -12618,8 +12730,7 @@ NFT;
 
         $r = $this->applyRotatedPeerKeys($clients, $conf, $pairs, $psk);
 
-
-        if (!$this->applyWgConfig($this->createConfig($r['conf']), $r['clients'], false, $r['oldToNew'])) throw new RuntimeException($this->t('WireGuard: ротация не подтверждена; cron повторит операцию', 'WireGuard: rotation is unconfirmed; cron will retry the operation'));
+        if (!$this->stageWireguardConfig($this->createConfig($r['conf']), $r['clients'], false, $r['oldToNew'], $settings)) throw new RuntimeException($this->t('WireGuard: ротация не подтверждена; cron повторит операцию', 'WireGuard: rotation is unconfirmed; cron will retry the operation'));
 
         $this->answer(
             $this->input['callback_id'] ?? '',
@@ -12651,12 +12762,12 @@ NFT;
     // Снимок ограничен amnezia-ключами инстанса, а не всем pac.json: параллельный
     // воркер (cron, другой чат) мог тем временем поменять несвязанные поля, и
     // восстановление целого файла затёрло бы его работу.
-    public function awgApplyGuarded(int $page, callable $mutate, bool $silent = false): bool
+    public function awgApplyGuarded(int $page, callable $mutate, bool $silent = false, bool $reset = false): bool
     {
-        return $this->withWireguardUpdate(fn() => $this->awgApplyGuardedLocked($page, $mutate, $silent), null);
+        return $this->withWireguardUpdate(fn() => $this->awgApplyGuardedLocked($page, $mutate, $silent, $reset), null);
     }
 
-    private function awgApplyGuardedLocked(int $page, callable $mutate, bool $silent = false): bool
+    private function awgApplyGuardedLocked(int $page, callable $mutate, bool $silent = false, bool $reset = false): bool
     {
         $prefix = $this->getInstanceWG(1);
         $snapKeys = [
@@ -12670,14 +12781,30 @@ NFT;
             $prefix . 'amnezia_last_rotation',
         ];
         $before = $this->getPacConf();
+        // Кнопка из старого меню или запоздалый ответ: применение включило бы AmneziaWG
+        // и отключило всех клиентов обычного WireGuard.
+        if (empty($before[$prefix . 'amnezia'])) {
+            if (!$silent) {
+                $this->update($this->input['chat'], $this->input['message_id'], $this->t('Amnezia выключена, настройки не изменены. Сначала включите её.', 'Amnezia is off, settings unchanged. Turn it on first.'));
+                sleep(3);
+                $this->menu('wg', $page);
+            }
+            return false;
+        }
         $previous = $this->readConfig();
-        if (empty($previous['interface'])) return false;
+        if (empty($previous['interface'])) {
+            if (!$silent) $this->wgConfUnavailable($this->t('настройки Amnezia не изменены', 'Amnezia settings unchanged'));
+            return false;
+        }
         $previousClients = $this->readClients();
 
         $mutate();
         $expected = $this->getPacConf();
         try {
-            $accepted = $this->switchAmnezia($page, false, false, 1, true) && $this->awgLinkUp();
+            $accepted = $this->switchAmnezia($page, $reset, false, 1, true);
+            // Сброс создаёт новый набор сам: откат сверяется уже с ним.
+            if ($accepted && $reset) $expected = $this->getPacConf();
+            $accepted = $accepted && $this->awgLinkUp();
         } catch (RuntimeException $error) {
             if (!$this->hasWireguardPending()) throw $error;
             $accepted = false;
@@ -12721,17 +12848,29 @@ NFT;
         return false;
     }
 
-    // Ротация полей из AWG_ROTATE_KEYS (генерация заново по текущему шаблону):
-    // I1-I5, S3-S4 и весь блок 3.0, включая HeaderProtectionKey.
-    // S1/S2/H1-H4/Jc/Jmin/Jmax и PSK сохраняются — они влияют на совместимость
-    // handshake между сервером и клиентами. После ротации клиентам ОБЯЗАТЕЛЬНО
-    // нужно перекачать конфиги: рассинхрон HeaderProtectionKey рвёт связь молча.
-    public function rotateAmneziaJunk($silent = false, $page = 0)
+    // Ротация AmneziaWG. Без header protection меняются только пакеты I1–I5:
+    // приёмник их отбрасывает, поэтому выданные конфиги продолжают работать (другой
+    // S4 оставлял рукопожатие, но данные не проходили). С header protection меняются
+    // ещё сам ключ и S3/S4 — клиентам нужно скачать конфиги заново.
+    public function rotateAmneziaJunk($silent = false, $page = 0, bool $confirm = false)
     {
+        $prefix = $this->getInstanceWG(1);
+        if (!$silent && !$confirm && !empty($this->getPacConf()[$prefix . 'amnezia'])
+            && !empty($this->getPacConf()[$prefix . 'amnezia_keys']['HeaderProtectionKey'])) {
+            $inst = $this->wgNum();
+            return $this->update($this->input['chat'], $this->input['message_id'],
+                'Menu -> ' . $this->i18n('wg_title') . "\n" . $this->t(
+                    '⚠️ Ротация сменит HeaderProtectionKey. Все клиенты этого инстанса отключатся, пока не скачают конфиги заново.',
+                    '⚠️ Rotation changes the HeaderProtectionKey. All clients of this instance disconnect until they download their configs again.'),
+                [
+                    [['text' => '❌ rotate now', 'callback_data' => "/rotateAmnezia $inst $page confirm"]],
+                    [['text' => $this->i18n('cancel'), 'callback_data' => "/menu wg $inst $page"]],
+                ]);
+        }
         return $this->withWireguardUpdate(fn() => $this->rotateAmneziaJunkLocked($silent, $page), null);
     }
 
-    private function rotateAmneziaJunkLocked($silent = false, $page = 0)
+    private function rotateAmneziaJunkLocked($silent = false, $page = 0): bool
     {
         $c = $this->getPacConf();
         $prefix = $this->getInstanceWG(1);
@@ -12739,67 +12878,47 @@ NFT;
             if (!$silent) {
                 $this->menu('wg', $page);
             }
-            return;
+            return false;
         }
-        $tpl = $c[$prefix . 'amnezia_tpl'] ?? 'standard_2';
-        // classic_1 — это 1.x-режим без I1-I5/S3-S4. Ротировать нечего, но
-        // обновим last_rotation чтобы maybeRotate не дёргался каждый менеджмент.
-        if ($tpl === 'classic_1') {
-            $this->pacConfUpdate(function (&$c) use ($prefix) { $c[$prefix . 'amnezia_last_rotation'] = time(); });
-            if (!$silent) {
-                $this->menu('wg', $page);
-            }
-            return;
+        $keys = $this->amneziaKeys();
+        $next = $this->amneziaKeysRotated($keys, (string) ($c[$prefix . 'amnezia_tpl'] ?? 'standard_2'));
+        $mutate = fn() => $this->pacConfUpdate(function (&$c) use ($prefix, $next) {
+            $c[$prefix . 'amnezia_keys'] = $next;
+            $c[$prefix . 'amnezia_last_rotation'] = time();
+        });
+        // Менять нечего (набор 1.x или свои пакеты) — интерфейс не трогаем.
+        if ($next === $keys) {
+            $mutate();
+            if (!$silent) $this->menu('wg', $page);
+            return true;
         }
-        // Defensive: гарантировать наличие полного набора ключей перед частичной
-        // ротацией. Закрывает race-окно между resetAmnezia и завершением
-        // switchAmnezia (когда amnezia_keys могут быть пусты, но amnezia=1).
-        if (empty($c[$prefix . 'amnezia_keys'])) {
-            $this->amneziaKeys();
-            $c = $this->getPacConf();
-        }
-        $has3 = self::amneziaProtoVer($c[$prefix . 'amnezia_keys'] ?? []) === 3;
-        // Ротируем по шаблону ТЕКУЩЕЙ версии набора, а не по записанному tpl —
-        // в обе стороны. Вверх: header protection можно включить кнопкой поверх
-        // набора 2.0, и шаблон *_2 не сгенерировал бы 3.0-поля, ротация просто
-        // стёрла бы их. Вниз: набор без блока 3.0 при шаблоне *_3 получил бы
-        // его обратно, причём мимо awgApplyGuarded (ветка $has3 ниже).
-        if ($has3 !== (substr($tpl, -2) === '_3')) {
-            $tpl = self::awgTemplateForVer($tpl, $has3 ? 3 : 2);
-        }
-        $mutate = function () use ($prefix, $tpl) {
-            $this->pacConfUpdate(function (&$c) use ($prefix, $tpl) {
-                $new = $this->generateAmneziaKeys($tpl, fn() => $this->genHeaderProtectionKey());
-                // При RandomTrailers S1..S4 обязаны совпадать, а S1/S2 не ротируются.
-                if (($c[$prefix . 'amnezia_keys']['RandomTrailers'] ?? '') === 'on') {
-                    foreach (['S3', 'S4'] as $k) $new[$k] = $c[$prefix . 'amnezia_keys'][$k] ?? $new[$k];
-                }
-                foreach (self::AWG_ROTATE_KEYS as $k) {
-                    if (isset($new[$k])) {
-                        $c[$prefix . 'amnezia_keys'][$k] = $new[$k];
-                    } else {
-                        unset($c[$prefix . 'amnezia_keys'][$k]);
-                    }
-                }
-                self::awgAlignGeneratedPadding($c[$prefix . 'amnezia_keys']);
-                // Свежие S3/S4 из 2.0-шаблона могут выпасть меньше 12 — при живом
-                // header protection это тихо уронит интерфейс после ротации.
-                if (!empty($c[$prefix . 'amnezia_keys']['HeaderProtectionKey'])) {
-                    $c[$prefix . 'amnezia_keys'] = self::enforceHeaderProtection($c[$prefix . 'amnezia_keys']);
-                }
-                $c[$prefix . 'amnezia_last_rotation'] = time();
-            });
-        };
-        if ($has3) {
-            $this->awgApplyGuarded($page, $mutate, $silent);
-            return;
-        }
-        $mutate();
-        $this->switchAmnezia($page, false, false, 1, $silent);
+        return (bool) $this->awgApplyGuarded((int) $page, $mutate, (bool) $silent);
     }
 
-    // Ленивая проверка таймера ротации. Вызывается из statusWg при открытии
-    // wg-меню. Если ротация настроена и срок истёк — silent-перегенерация.
+    // Только то, что бот создал сам: свой или убранный I1 и тайминги остаются.
+    private function amneziaKeysRotated(array $keys, string $template): array
+    {
+        $protected = !empty($keys['HeaderProtectionKey']);
+        $new = $this->generateAmneziaKeys(self::awgTemplateForVer($template, $protected ? 3 : 2), fn() => $this->genHeaderProtectionKey());
+        $shape = fn(string $cps) => preg_replace('~<(r|rc|rd) \d+>~', '<$1>', $cps);
+        foreach (['I1', 'I2', 'I3', 'I4', 'I5'] as $name) {
+            $packet = (string) ($keys[$name] ?? '');
+            if ($packet === '') continue;
+            // Готовый QUIC Initial — один и тот же пакет, поэтому его и нужно обновлять.
+            if (preg_match('~^<b 0x[0-9a-f]{2400}>$~iD', $packet)) $keys[$name] = $this->cpsQUICInitial(self::cpsQuicHost());
+            elseif (isset($new[$name]) && in_array($shape($packet), [$shape($new[$name]), '<b 0xc000000001><r>'], true)) $keys[$name] = $new[$name];
+        }
+        if (!$protected) return $keys;
+        $keys['HeaderProtectionKey'] = $new['HeaderProtectionKey'];
+        // При RandomTrailers S1..S4 обязаны совпадать.
+        if (($keys['RandomTrailers'] ?? '') !== 'on') {
+            [$keys['S3'], $keys['S4']] = [$new['S3'], $new['S4']];
+            self::awgAlignGeneratedPadding($keys);
+        }
+        return self::enforceHeaderProtection(array_replace($keys, self::AWG_HPK_HEADERS));
+    }
+
+    // Плановая ротация. Зовёт cron (см. rotateAmneziaCron).
     public function maybeRotateAmnezia()
     {
         $c = $this->getPacConf();
@@ -12820,7 +12939,20 @@ NFT;
         if (self::amneziaProtoVer($c[$prefix . 'amnezia_keys'] ?? []) === 3 && $this->awgSupports3() === null) {
             return;
         }
-        $this->rotateAmneziaJunk(true);
+        $done = false;
+        try {
+            $done = $this->rotateAmneziaJunk(true);
+        } finally {
+            // Откат возвращает и отметку: без паузы cron обрывал бы связь каждый проход.
+            if (!$done) $this->pacConfUpdate(function (&$c) use ($prefix, $period_days) {
+                $c[$prefix . 'amnezia_last_rotation'] = time() - $period_days * 86400 + 3600;
+            });
+        }
+        if ($done && !empty($c[$prefix . 'amnezia_keys']['HeaderProtectionKey'])) {
+            $title = $this->getTitleWG();
+            $this->notifyAdmins($this->t("🔄 $title: плановая ротация сменила HeaderProtectionKey. Клиентам нужно скачать конфиги заново.",
+                "🔄 $title: the scheduled rotation changed the HeaderProtectionKey. Clients must download their configs again."));
+        }
     }
 
     // Шаг cron: maybeRotateAmnezia() исторически дёргался только из statusWg(),
@@ -12855,8 +12987,8 @@ NFT;
             $this->t("@{$this->input['username']} введите период авто-ротации junk-полей в днях (0 — выкл).\n\n", "@{$this->input['username']} enter the junk field auto-rotation period in days (0 to disable).\n\n")
             . $this->t("Текущий период: <code>", "Current period: <code>") . ($cur ?: $this->t('выкл', 'off')) . "</code>\n"
             . $this->t("Последняя ротация: <code>$last_str</code>\n\n", "Last rotation: <code>$last_str</code>\n\n")
-            . $this->t("Ротируются I1-I5, S3-S4 (кроме режима RandomTrailers) и весь блок 3.0, включая HeaderProtectionKey. S1/S2/H1-H4/Jc/PSK сохраняются.\n\n", "I1-I5, S3-S4 (except with RandomTrailers) and the whole 3.0 block, including HeaderProtectionKey, are rotated. S1/S2/H1-H4/Jc/PSK are kept.\n\n")
-            . $this->t("⚠️ На наборе 3.0 после каждой ротации клиенты ОБЯЗАНЫ перекачать конфиги: старый HeaderProtectionKey перестанет подходить, и связь пропадёт без сообщения об ошибке.", "⚠️ With a 3.0 set, clients MUST download their configs again after every rotation: the old HeaderProtectionKey stops fitting and the connection drops without an error message."),
+            . $this->t("Без header protection меняются только пакеты I1-I5, созданные ботом. Выданные конфиги продолжают работать. Свой I1 и тайминги сохраняются.\n\n", "Without header protection only the I1-I5 packets created by the bot change. Issued configs keep working. Your own I1 and timings are kept.\n\n")
+            . $this->t("⚠️ С header protection меняются ещё HeaderProtectionKey и S3-S4. После каждой ротации клиентам нужно скачать конфиги заново, иначе связь пропадёт без сообщения об ошибке. Бот сообщит о ротации владельцу.", "⚠️ With header protection, HeaderProtectionKey and S3-S4 change too. After every rotation clients must download their configs again, otherwise the connection drops without an error message. The bot notifies the owner about the rotation."),
             $this->input['message_id'],
             reply: $this->t('введите N или 0', 'enter N or 0'),
         );
@@ -12894,9 +13026,7 @@ NFT;
         $this->pacConfUpdate(function (&$c) use ($days) {
             $prefix = $this->getInstanceWG(1);
             $c[$prefix . 'amnezia_rotation_period'] = $days;
-            if ($days > 0 && empty($c[$prefix . 'amnezia_last_rotation'])) {
-                $c[$prefix . 'amnezia_last_rotation'] = time();
-            }
+            self::awgRotationRestart($c, $prefix);
         });
         $this->menu('wg', $page);
     }
@@ -12938,7 +13068,7 @@ NFT;
     private function switchEndpointLocked($page = 0)
     {
         $this->pacConfUpdate(function (&$c) {
-            $c[$this->getInstanceWG(1) . 'endpoint'] = $c[$this->getInstanceWG(1) . 'endpoint'] ? 0 : 1;
+            $c[$this->getInstanceWG(1) . 'endpoint'] = !empty($c[$this->getInstanceWG(1) . 'endpoint']) ? 0 : 1;
         });
         $this->menu('wg', $page);
     }
@@ -13071,12 +13201,19 @@ NFT;
 
     public function sendQr($name, $code, $title = false)
     {
+        return $this->sendQrOrFile($name, $code, $title);
+    }
+
+    // $file — чем заменить QR, если данные в него не помещаются: [имя, содержимое].
+    private function sendQrOrFile($name, $code, $title, ?array $file = null)
+    {
         $qr      = preg_replace(['~\s+~', '~\(~', '~\)~'], ['_'], $name);
         // $name — сырое имя пира: «../../config/xray» уводил запись и unlink()
         // за пределы /qr. Оставляем только безопасные для имени файла символы.
         $qr      = self::safeFileName($qr, 'qr');
         $code    = (string) $code;
         $caption = (string) ($title ?: $name);
+        $file    ??= ["$qr.conf", $code];
         // Слишком длинный вход qrencode не кодирует ВООБЩЕ: png не создаётся,
         // sendPhoto уходит с несуществующим путём, а unlink() сыпет warning'ом,
         // и пользователь видит просто молчание. Достижимо это стало с
@@ -13084,7 +13221,7 @@ NFT;
         // символов, и awg-конфиг с ним в QR не влезает ни при каком раскладе.
         // Отдаём файлом: конфиг всё равно импортируется и так.
         if (strlen($code) > self::QR_MAX_BYTES) {
-            $this->upload("$qr.conf", $code);
+            $this->upload(...$file);
             $this->send(
                 $this->input['chat'],
                 htmlspecialchars($caption) . ' — ' . strlen($code) . $this->t(' байт, в QR не помещается (потолок ', ' bytes, does not fit in a QR code (limit ')
@@ -13103,7 +13240,7 @@ NFT;
         // так же — тишиной.
         if ($rc !== 0 || !is_file($qr_file) || filesize($qr_file) === 0) {
             @unlink($qr_file);
-            $this->upload("$qr.conf", $code);
+            $this->upload(...$file);
             $this->send(
                 $this->input['chat'],
                 htmlspecialchars($caption) . $this->t(' — QR не сгенерировался (qrencode rc=', ': the QR code was not generated (qrencode rc=') . (int) $rc . $this->t('). Отправлено файлом.', '). Sent as a file.')
@@ -13127,11 +13264,13 @@ NFT;
         // Подпись уходит в sendPhoto с parse_mode=html — имя надо экранировать,
         // иначе фото с именем вида «Home <PC>» не отправляется (Telegram 400).
         $cap     = htmlspecialchars($name);
+        $file    = self::tunnelFileName($name, $client['interface']['Address'] ?? '');
         if ($this->getWGType() == 'awg') {
-            $this->sendQr($name, preg_replace('/^vpn:\/\//', '', $this->getAmneziaShortLink($client)), "$cap for AmneziaVPN");
-            $this->sendQr($name, $this->createConfig($client), "$cap for AmneziaWG");
+            $link = $this->getAmneziaShortLink($client);
+            $this->sendQrOrFile($file, preg_replace('/^vpn:\/\//', '', $link), "$cap for AmneziaVPN", ["$file.vpn", $link]);
+            $this->sendQr($file, $this->createConfig($client), "$cap for AmneziaWG");
         } else {
-            $this->sendQr($name, $this->createConfig($client), "$cap for Wireguard");
+            $this->sendQr($file, $this->createConfig($client), "$cap for Wireguard");
         }
         if (($this->getPacConf()['blinkmenu'] ?? false)) {
             $this->delete($this->input['chat'], $this->input['message_id']);
@@ -13163,6 +13302,7 @@ NFT;
     // разбора HTML). Длинную ссылку отправка резала на части, и ни одна не
     // открывалась целиком (аудит 07.12.2026, E04/E05).
     public const PHOTO_CAPTION_MAX = 1024;
+    public const WG_LINK_IN_CARD = 3000;
     public const LINK_MESSAGE_MAX = 4000;
 
     // Ссылка одним объектом: сообщением, если помещается, иначе файлом.
@@ -13231,7 +13371,7 @@ NFT;
         return trim(str_replace('..', '_', (string) $name), '.') ?: $fallback;
     }
 
-    public function upload($name, $code, $chat = false)
+    public function upload($name, $code, $chat = false, $caption = false)
     {
         // Имя выгрузки никогда не становится именем файла рабочего журнала.
         $stream = tmpfile();
@@ -13241,6 +13381,7 @@ NFT;
             return $this->sendFile(
                 $chat ?: $this->input['chat'],
                 curl_file_create(stream_get_meta_data($stream)['uri'], null, self::safeFileName($name)),
+                $caption,
             );
         } finally {
             fclose($stream);
@@ -14498,8 +14639,8 @@ NFT;
                 'Подставляется в relay-подписки пользователей (Xray JSON, sing-box, Mihomo, v2rayNG) и в общую подписку «relay одной подпиской». Relay должен пересылать TCP 443 этого сервера (или порт из карты). По этому адресу бот раз в минуту проверяет, отвечает ли relay.',
                 "Used in users' relay subscriptions (Xray JSON, sing-box, Mihomo, v2rayNG) and in the shared \"relays in one sub\" subscription. The relay must forward TCP 443 of this server (or the port from the map). The bot checks this address once a minute to see whether the relay answers."),
             'wg' => $this->t(
-                'Выбирается в меню WireGuard / AmneziaWG → relay: меняет Endpoint в выдаваемых конфигах и QR. Ещё подставляется в прокси awg пользовательских шаблонов Mihomo в relay-подписке. Relay должен пересылать UDP-порт WireGuard. UDP бот не проверяет.',
-                'Selected in the WireGuard / AmneziaWG menu → relay: changes the Endpoint in issued configs and QR codes. It is also put into the awg proxy of custom Mihomo templates in a relay subscription. The relay must forward the WireGuard UDP port. The bot does not check UDP.'),
+                'Выбирается в меню WireGuard / AmneziaWG → relay: меняет Endpoint в выдаваемых конфигах и QR. Ещё подставляется в узел awg в relay-подписке Mihomo; без этого канала привязанный клиент WireGuard в неё не входит. Relay должен пересылать UDP-порт WireGuard. UDP бот не проверяет.',
+                'Selected in the WireGuard / AmneziaWG menu → relay: changes the Endpoint in issued configs and QR codes. It is also put into the awg node of a Mihomo relay subscription; without this channel a linked WireGuard client is not included in it. The relay must forward the WireGuard UDP port. The bot does not check UDP.'),
             'hy' => $this->t(
                 'Ссылки hy2:// в меню Hysteria → relay. Relay должен пересылать UDP-порт Hysteria и, если включён, весь диапазон port hopping. Явный порт перебивает карту и сводит диапазон hopping к одному порту. UDP бот не проверяет.',
                 'hy2:// links in the Hysteria menu → relay. The relay must forward the Hysteria UDP port and, if enabled, the whole port hopping range. An explicit port overrides the map and collapses the hopping range to one port. The bot does not check UDP.'),
@@ -18792,10 +18933,6 @@ DNS-over-HTTPS with IP:
 
     public function statusWg(int $page = 0)
     {
-        // Lazy auto-rotation: silently regenerates I1-I5/S3-S4 if the configured
-        // period has elapsed. Must run BEFORE loading pacconf so subsequent reads
-        // see the freshly rotated keys.
-        $this->maybeRotateAmnezia();
         $c       = $this->getPacConf();
         $conf    = $this->readConfig();
         $status  = $this->readStatus();
@@ -18846,6 +18983,9 @@ DNS-over-HTTPS with IP:
                     $text[] = '⚠️ ' . htmlspecialchars($why, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\n";
                 }
             }
+            if (self::awgSizesCollide($ak)) $text[] = '⚠️ ' . $this->t(
+                'С этими S1–S4 Mihomo (Clash) теряет часть пакетов, и соединения зависают. Приложения Amnezia работают. Чтобы исправить, нажмите «reset obf-keys» и раздайте конфиги заново.',
+                'With these S1–S4 Mihomo (Clash) loses some packets and connections hang. Amnezia apps work. To fix it, press “reset obf-keys” and hand out the configs again.') . "\n";
         }
         $data   = [
             [
@@ -18998,7 +19138,7 @@ DNS-over-HTTPS with IP:
                     // ?? [] — у интерфейса без единого пира ключа 'peers' в
                     // статусе нет вовсе.
                     $conf['peers'][$k]['status'] = $status ? $this->getStatusPeer($v['PublicKey'], $status['peers'] ?? []) : 'error';
-                    $conf['peers'][$k]['online'] = preg_match('~^(\d+ seconds|[12] minute)~', (string) ($conf['peers'][$k]['status']['latest handshake'] ?? '')) ? 'online' : '';
+                    $conf['peers'][$k]['online'] = preg_match('~^(Now|\d+ seconds?|[12] minutes?)\b~', (string) ($conf['peers'][$k]['status']['latest handshake'] ?? '')) ? 'online' : '';
                 }
             }
             foreach ($conf['peers'] as $k => $v) {
@@ -19029,7 +19169,7 @@ DNS-over-HTTPS with IP:
             }
             foreach ($peers as $k => $v) {
                 $text[] = implode('', [
-                    $this->pad($v['name'], $pad['name'] - mb_strlen($v['name'])),
+                    $this->pad(htmlspecialchars($v['name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), $pad['name'] - mb_strlen($v['name'])),
                     $this->pad(" {$v['time']}", $pad['time'] - mb_strlen($v['time'])),
                     $this->pad($v['status'], $pad['status'] - mb_strlen($v['status'])),
                     $this->pad(" {$v['traffic']}", $pad['traffic'] - mb_strlen($v['traffic'])),
@@ -19038,6 +19178,7 @@ DNS-over-HTTPS with IP:
         }
         $ver  = $this->wgVersion();
         $text = "Menu -> " . $this->getTitleWG() . ($ver ? "\n$ver" : '') . "\n\n<code>" . implode(PHP_EOL, $text ?? []) . '</code>';
+        if ($this->dockerPortClosed($this->getInstanceWG(), 51820)) $text .= "\n\n⚠️ " . $this->t('Порт снят в меню портов: клиенты не подключатся.', 'The port is removed in the ports menu: clients cannot connect.');
         if ($bt && !$this->wgTorrentRulesReady()) $text .= "\n\n⚠️ " . $this->i18n('torrent wg incomplete');
         $data[] = [
             [
@@ -19127,7 +19268,17 @@ DNS-over-HTTPS with IP:
     private function setDNSLocked($text, $page = 0, $inst = null)
     {
         $this->promptInstWG($inst);
-        $text = self::sanitizeConfValue($text);
+        $text = trim((string) self::sanitizeConfValue($text));
+        if ($text !== '' && $text !== '0') {
+            // Домены поиска допустимы, но хотя бы один адрес нужен.
+            $list = preg_split('~[\s,;]+~', $text, -1, PREG_SPLIT_NO_EMPTY);
+            $ips  = array_filter($list, fn($v) => filter_var($v, FILTER_VALIDATE_IP) !== false);
+            if (!$ips || array_filter($list, fn($v) => filter_var($v, FILTER_VALIDATE_IP) === false && !preg_match('~^(?=.*[a-z])[a-z0-9-]+(\.[a-z0-9-]+)*$~iD', $v))) {
+                $this->send($this->input['chat'], $this->t('Укажите IP-адреса DNS через запятую, например 1.1.1.1, 8.8.8.8. Ничего не изменено.', 'Enter DNS IP addresses separated by commas, e.g. 1.1.1.1, 8.8.8.8. Nothing was changed.'));
+                return $this->menu('wg', $page);
+            }
+            $text = implode(', ', $list);
+        }
         $this->pacConfUpdate(function (&$c) use ($text) {
             if ($text) {
                 $c[$this->getInstanceWG(1) . 'dns'] = $text;
@@ -19174,6 +19325,11 @@ DNS-over-HTTPS with IP:
             if ($text === '' || $text === '0') unset($c[$key]);
             else $c[$key] = (int) $text;
         });
+        // Сразу и на сервере: иначе интерфейс пересоздало бы чужое действие позже.
+        $conf = $this->readConfig();
+        if (empty($conf['interface']) || !$this->applyWgConfig($this->createConfig($conf))) {
+            $this->wgConfUnavailable($this->t('MTU сохранён и применится на сервере позже', 'the MTU is saved and will be applied on the server later'));
+        }
         $this->menu('wg', $page);
     }
 
@@ -19221,6 +19377,11 @@ DNS-over-HTTPS with IP:
         ]);
     }
 
+    private static function subnetToken($subnet): string
+    {
+        return substr(hash('sha256', (string) $subnet), 0, 8);
+    }
+
     public function subnetSave($text, $wgpage, $page, $openconnect)
     {
         $subnets = array_filter(array_map('trim', explode(',', $text)));
@@ -19244,11 +19405,18 @@ DNS-over-HTTPS with IP:
         $this->subnet($wgpage, $page, $openconnect);
     }
 
-    public function subnetDelete($wgpage, $k, $page = 0, $openconnect = 0)
+    public function subnetDelete($wgpage, $k, $page = 0, $openconnect = 0, ?string $token = null)
     {
-        $this->pacConfUpdate(function (&$c) use ($k) {
+        // Номер мог достаться другой сети: список перенумеровывается при добавлении.
+        $deleted = $this->pacConfUpdate(function (&$c) use ($k, $token) {
+            if ($token !== null && !hash_equals(self::subnetToken($c['subnets'][$k] ?? ''), $token)) return false;
             unset($c['subnets'][$k]);
+            return true;
         });
+        if (!$deleted) {
+            $this->answer($this->input['callback_id'] ?? null, $this->t('Список подсетей изменился, ничего не удалено.', 'The subnet list has changed; nothing was deleted.'), true);
+            return $this->subnet($wgpage, $page, $openconnect);
+        }
         if (!empty($openconnect)) {
             $this->ocservRoute();
         }
@@ -19312,8 +19480,13 @@ DNS-over-HTTPS with IP:
     {
         $p = $this->getPacConf();
         $c = file_get_contents('/config/ocserv.conf');
-        $routes = (array) ($p['subnets'] ?? []);
-        if (!self::ocservSubnetsValid($routes)) {
+        // Список общий с WireGuard: IPv6 здесь пропускаем, адрес без маски — одна машина.
+        $subnets = array_map('trim', (array) ($p['subnets'] ?? []));
+        $routes = [];
+        foreach ($subnets as $v) {
+            if (filter_var(explode('/', $v)[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) $routes[] = str_contains($v, '/') ? $v : "$v/32";
+        }
+        if (($subnets && !$routes) || !self::ocservSubnetsValid($routes)) {
             $this->send($this->input['chat'], $this->t('Проверьте IPv4-подсети OpenConnect. Маршруты не изменены.',
                 'Check OpenConnect IPv4 networks. Routes unchanged.'));
             return;
@@ -19385,7 +19558,7 @@ DNS-over-HTTPS with IP:
                 $data[] = [
                     [
                         'text'          => $this->i18n('delete') . " $v",
-                        'callback_data' => "/subnetDelete {$wgpage}_{$k}_{$page}_$openconnect",
+                        'callback_data' => "/subnetDelete {$wgpage}_{$k}_{$page}_$openconnect " . self::subnetToken($v),
                     ],
                 ];
             }
@@ -19513,9 +19686,19 @@ DNS-over-HTTPS with IP:
         if (empty($clients[$k])) {
             return $this->menu('wg', $page);
         }
-        $clients[$k]['peers'][0]['AllowedIPs'] = self::sanitizeAllowedIps($ips);
+        $ips = self::allowedIpsList($ips);
+        if ($ips === null) {
+            $this->send($this->input['chat'], $this->wgNetworksHint());
+            return $this->menu('client', "{$k}_$page");
+        }
+        $clients[$k]['peers'][0]['AllowedIPs'] = $ips;
         if ($this->saveClients($clients) === false) throw new RuntimeException($this->t('Не удалось сохранить клиентов WireGuard', 'Could not save WireGuard clients'));
         $this->menu('client', "{$k}_$page");
+    }
+
+    private function wgClientMtu(array $client, ?string $prefix = null): int
+    {
+        return (int) (($client['interface']['MTU'] ?? 0) ?: ($this->getPacConf()[($prefix ?? $this->getInstanceWG(1)) . 'mtu'] ?? 0) ?: $this->mtu);
     }
 
     public function getAmneziaShortLink($client)
@@ -19523,7 +19706,7 @@ DNS-over-HTTPS with IP:
         $pac           = $this->getPacConf();
         $domain        = !empty($pac[$this->getInstanceWG(1) . 'endpoint']) ? $this->ip : $this->getDomain();
         $dnsRaw        = ($client['interface']['DNS'] ?? '') ?: ($pac[$this->getInstanceWG(1) . 'dns'] ?? '') ?: $this->dns;
-        $dns           = array_map('trim', explode(',', $dnsRaw));
+        $dns           = array_values(array_filter(array_map('trim', explode(',', $dnsRaw)), fn($v) => filter_var($v, FILTER_VALIDATE_IP) !== false));
         $ports         = $this->getPorts();
         $wgPort        = (int) $ports[$this->getInstanceWG()]['port'];
         // Relay инстанса: hostName/port ссылки — как Endpoint в createConfig()
@@ -19554,6 +19737,8 @@ DNS-over-HTTPS with IP:
                             "config"           => $this->createConfig($client),
                             "hostName"         => $domain,
                             "port"             => $wgPort,
+                            // Строкой: число AmneziaVPN читает как пустое и берёт 1376.
+                            "mtu"              => (string) $this->wgClientMtu($client),
                             "psk_key"          => $client['peers'][0]['PresharedKey'],
                             "server_pub_key"   => $client['peers'][0]['PublicKey'],
                             "allowed_ips"      => array_map('trim', explode(',', self::wgDnsAllowedIps($client['peers'][0]['AllowedIPs'], $dnsRaw))),
@@ -19569,7 +19754,8 @@ DNS-over-HTTPS with IP:
             "defaultContainer"  => $containerName,
             "description"       => $client['interface']['## name'],
             "dns1"              => $dns[0] ?? '',
-            "dns2"              => $dns[1] ?? '',
+            // Пустой второй адрес AmneziaVPN заменяет на 1.0.0.1, минуя внутренний DNS.
+            "dns2"              => $dns[1] ?? $dns[0] ?? '',
             "hostName"          => $domain,
             "isThirdPartyConfig" => true
         ];
@@ -19603,6 +19789,8 @@ DNS-over-HTTPS with IP:
             $sl   = '';
             if ($this->getWGType() == 'awg') {
                 $sl = htmlspecialchars($this->getAmneziaShortLink($clients[$client]));
+                // Разрезанную на два сообщения ссылку приложение не импортирует.
+                if (strlen($sl) > self::WG_LINK_IN_CARD) $sl = $this->t('Ссылка AmneziaVPN длинная: кнопка «' . $this->i18n('show QR') . '» пришлёт её файлом .vpn.', 'The AmneziaVPN link is long: the “' . $this->i18n('show QR') . '” button sends it as a .vpn file.');
             }
             return [
                 'text' => "<pre>$conf</pre>\n\n<code>$sl</code>\n\n<b>$name</b> ({$this->getTitleWG()})",
@@ -19630,7 +19818,7 @@ DNS-over-HTTPS with IP:
                     [
                         [
                             'text'          => $this->i18n(!empty($clients[$client]['# off']) ? 'off' : 'on'),
-                            'callback_data' => $this->wgClientButton($clients[$client], "/switchClient {$client}_$page"),
+                            'callback_data' => $this->wgClientButton($clients[$client], "/switchClient {$client}_{$page}_" . (!empty($clients[$client]['# off']) ? 'on' : 'off')),
                         ],
                         [
                             'text'          => $this->i18n(!empty($clients[$client]['interface']['DNS']) ? 'delete internal dns' : 'set internal dns'),
@@ -19689,6 +19877,7 @@ DNS-over-HTTPS with IP:
     {
         if (!$this->xrayClientMatches((int) $cl)) return $this->staleXrayAction();
         $c = $this->getXray();
+        if (isset($c['inbounds'][0]['settings']['clients'][$cl]['device_slot'])) return $this->staleXrayAction();
         $w = $this->wgActionClients($wg);
         $privatekey = $w[$wg]['interface']['PrivateKey'];
         foreach ($c['inbounds'][0]['settings']['clients'] as $i => $j) {
@@ -19734,6 +19923,9 @@ DNS-over-HTTPS with IP:
         $c = $this->getXray();
 
         $text[] = "Menu -> " . $this->i18n('link awg');
+        $text[] = '';
+        $text[] = $this->t('Клиент WireGuard появится узлом awg в подписке Mihomo этого пользователя. Срок, лимит трафика и пауза пользователя на сам клиент WireGuard не действуют: его выключают отдельно.',
+            'The WireGuard client appears as the awg node in this user’s Mihomo subscription. The user’s expiry, traffic limit and pause do not affect the WireGuard client itself: turn it off separately.');
 
         $data[] = [
             [
@@ -19742,7 +19934,8 @@ DNS-over-HTTPS with IP:
             ],
         ];
 
-        $clients = array_filter($c['inbounds'][0]['settings']['clients'], fn($e) => empty($e['off']));
+        // Подписка устройства узел awg не получает: привязка к нему ничего не дала бы.
+        $clients = array_filter($c['inbounds'][0]['settings']['clients'], fn($e) => empty($e['off']) && !isset($e['device_slot']));
         uasort($clients, fn($a, $b) => (($a['time'] ?? 0) ?: PHP_INT_MAX) <=> (($b['time'] ?? 0) ?: PHP_INT_MAX));
 
         $all     = (int) ceil(count($clients) / $this->limit);
@@ -19753,7 +19946,7 @@ DNS-over-HTTPS with IP:
             $data[]   = [
                 [
                     'text'          => $this->xrayClientLabel($v, (array) ($c['vpnbot_devices'] ?? [])),
-                    'callback_data' => $this->wgClientButton($peer, "/setVlessLink {$k}_{$i}_$page_wg"),
+                    'callback_data' => $this->wgClientButton($peer, "/svl {$k}_{$i}_$page_wg"),
                 ],
             ];
         }
@@ -27659,9 +27852,13 @@ DNS-over-HTTPS with IP:
     // IPs. WG is a tunnel with no per-destination logging, so we record the peer's
     // endpoint IP and reconnect sessions (not destinations). Bounded/pruned like the
     // vless log; shared across containers via the same atomic write.
+    private const WG_CONNLOG_MAX = 8 * 1024 * 1024;
+
     public function getWgConnLog(): array
     {
-        return json_decode(@file_get_contents('/config/wgconnlog.json'), true) ?: [];
+        // Слишком большой файл разбирать нельзя: нехватка памяти останавливала cron.
+        if ((int) @filesize('/config/wgconnlog.json') > self::WG_CONNLOG_MAX) return [];
+        return json_decode((string) @file_get_contents('/config/wgconnlog.json'), true) ?: [];
     }
 
     public function setWgConnLog(array $log)
@@ -27680,20 +27877,20 @@ DNS-over-HTTPS with IP:
                         unset($log[$inst][$name]['ips'][$ip]);
                         continue;
                     }
-                    // cap destinations per IP: keep the 50 most-used (ties: recent)
-                    $dst = $log[$inst][$name]['ips'][$ip]['dst'] ?? [];
-                    if (count($dst) > 50) {
-                        uasort($dst, fn($a, $b) => (($b['count'] ?? 0) <=> ($a['count'] ?? 0))
-                            ?: (($b['last'] ?? 0) <=> ($a['last'] ?? 0)));
-                        $log[$inst][$name]['ips'][$ip]['dst'] = array_slice($dst, 0, 50, true);
-                    }
                 }
-                // cap IPs per client: keep the 50 most-recent
+                // cap IPs per client: keep the 15 most-recent
                 $ips = $log[$inst][$name]['ips'] ?? [];
-                if (count($ips) > 50) {
-                    uasort($ips, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0));
-                    $log[$inst][$name]['ips'] = array_slice($ips, 0, 50, true);
+                uasort($ips, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0));
+                $ips = array_slice($ips, 0, 15, true);
+                // cap destinations: the most recent ones, so that new addresses get in
+                foreach (array_keys($ips) as $i => $ip) {
+                    $dst = $ips[$ip]['dst'] ?? [];
+                    if (count($dst) <= ($i < 3 ? 50 : 5)) continue;
+                    uasort($dst, fn($a, $b) => (($b['last'] ?? 0) <=> ($a['last'] ?? 0))
+                        ?: (($b['count'] ?? 0) <=> ($a['count'] ?? 0)));
+                    $ips[$ip]['dst'] = array_slice($dst, 0, $i < 3 ? 50 : 5, true);
                 }
+                $log[$inst][$name]['ips'] = $ips;
                 if (empty($log[$inst][$name]['ips'])) {
                     unset($log[$inst][$name]);
                 }
@@ -27739,9 +27936,12 @@ DNS-over-HTTPS with IP:
                 if (!isset($log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['first'])) {
                     $log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['first'] = $ts;
                 }
-                $log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['last']  = $ts;
-                $log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['count'] =
-                    ($log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['count'] ?? 0) + 1;
+                // The same 5-minute rule as above: samples are not connections.
+                if ($ts - ($log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['last'] ?? 0) > 300) {
+                    $log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['count'] =
+                        ($log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['count'] ?? 0) + 1;
+                }
+                $log[$inst][$name]['ips'][$ip]['dst'][$dstHost]['last'] = $ts;
             }
             $log[$inst][$name]['last'] = $ts;
         }
@@ -27784,6 +27984,15 @@ DNS-over-HTTPS with IP:
         return $map;
     }
 
+    // Ключ журнала. Одинаковые имена различаем адресом: иначе клиенты делили бы
+    // одну историю, а «очистить» стирало бы её обоим.
+    private function wgLogName(array $entry, array $all): string
+    {
+        $name = $this->getName($entry);
+        if (count(array_keys(array_map(fn($e) => $this->getName($e), $all), $name, true)) < 2) return $name;
+        return $name . ' (' . explode('/', $entry['Address'] ?? $entry['AllowedIPs'] ?? $entry['# AllowedIPs'] ?? '')[0] . ')';
+    }
+
     // Cron step: sample both wg/awg instances and record which client is connected
     // from which source IP. Reads live "wg show" status (endpoint + latest
     // handshake) and maps the peer's public key to its name via the server config.
@@ -27808,9 +28017,10 @@ DNS-over-HTTPS with IP:
                 }
                 $config = $this->readConfig();
                 $names  = [];
-                foreach ((is_array($config) ? ($config['peers'] ?? []) : []) as $p) {
+                $peers  = is_array($config) ? ($config['peers'] ?? []) : [];
+                foreach ($peers as $p) {
                     if (!empty($p['PublicKey'])) {
-                        $names[$p['PublicKey']] = $this->getName($p);
+                        $names[$p['PublicKey']] = $this->wgLogName($p, $peers);
                     }
                 }
                 // destinations per tunnel IP (peer AllowedIPs, e.g. 10.10.0.5) from
@@ -27821,7 +28031,7 @@ DNS-over-HTTPS with IP:
                 $events = [];
                 foreach ($status['peers'] as $p) {
                     // online only: a fresh handshake, mirroring the wg menu's rule
-                    if (!preg_match('~^(\d+ seconds|[12] minute)~', $p['latest handshake'] ?? '')) {
+                    if (!preg_match('~^(Now|\d+ seconds?|[12] minutes?)\b~', $p['latest handshake'] ?? '')) {
                         continue;
                     }
                     $ip = $this->endpointIp($p['endpoint'] ?? '');
@@ -27946,8 +28156,10 @@ DNS-over-HTTPS with IP:
             ]]);
             return;
         }
-        $name = $this->getName($iface);
-        $info = $this->getWgConnLog()[$inst][$name] ?? [];
+        $name = $this->wgLogName($iface, array_column($clients, 'interface'));
+        $log  = $this->getWgConnLog()[$inst] ?? [];
+        // Записи, сделанные до появления тёзки, лежат под одним именем без адреса.
+        $info = ['ips' => ($log[$name]['ips'] ?? []) + ($log[$this->getName($iface)]['ips'] ?? [])];
 
         $text[] = 'Menu -> ' . $this->i18n('connection log');
         $text[] = htmlspecialchars((string) $name, ENT_QUOTES);
@@ -28000,9 +28212,9 @@ DNS-over-HTTPS with IP:
         finally { $this->wg = $saved; }
         $iface    = $clients[$index]['interface'] ?? null;
         if ($iface !== null) {
-            $name = $this->getName($iface);
+            $name = $this->wgLogName($iface, array_column($clients, 'interface'));
             $log  = $this->getWgConnLog();
-            unset($log[$inst][$name]);
+            unset($log[$inst][$name], $log[$inst][$this->getName($iface)]);
             $this->setWgConnLog($log);
         }
         if (!empty($this->input['callback_id'])) {
@@ -33553,7 +33765,7 @@ DNS-over-HTTPS with IP:
     // Остановить прокси и туннель. Прокси первым: без туннеля он не должен
     // принимать соединения ни секунды.
     private const WARP_STOP = 'pkill -x warp-socks 2>/dev/null || true; pkill -x microsocks 2>/dev/null || true; '
-        . 'rm -f /run/warp-mode; sh /warp_fixup.sh down || exit 1';
+        . 'rm -f /run/warp-mode; sh /warp_fixup.sh down wait || exit 1';
 
     // Поднять туннель и дождаться настоящего рукопожатия, как это делает
     // warp_up() в start_wp.sh: wg-quick up успешен и при недоступном endpoint,
@@ -33561,7 +33773,8 @@ DNS-over-HTTPS with IP:
     // интерфейс убирается, чтобы сторож не принял его за готовый туннель.
     // Fixups, tunnel, real handshake and the endpoint port fallback: one
     // implementation shared with the container watchdog (warp_fixup.sh up).
-    private const WARP_UP = '{ sh /warp_fixup.sh up || exit 1; }';
+    // Сторож мог успеть первым: ждём его, а поднятый им туннель принимаем.
+    private const WARP_UP = '{ sh /warp_fixup.sh up wait || sh /warp_fixup.sh ready || exit 1; }';
 
     // Разбудить сторож в контейнере wp: он запускает SOCKS сразу, а не на
     // следующем проходе через минуту. В старом контейнере файл просто не читают.
@@ -33614,13 +33827,17 @@ DNS-over-HTTPS with IP:
     private function finishWarpRegistration(array $pending): bool
     {
         $commit = $pending['decision'] === 'commit';
+        // Файлы возвращаем, только если их успели тронуть и копия есть: том могли заменить,
+        // а настройки — прийти с другого сервера.
         if (empty($pending['cleanup']) && $commit) {
             if ($pending['masque'] && !$this->warpCommand('sh /warp_masque.sh commit')) return false;
-        } elseif (empty($pending['cleanup'])) {
+        } elseif (empty($pending['cleanup']) && empty($pending['untouched']) && !$this->warpCommand('test ! -e /etc/warp/.bak')) {
             $masque = $pending['registered'] ? 'sh /warp_masque.sh rollback && ' : '';
-            if (!$this->warpCommand(self::WARP_STOP . '; cd /etc/warp && test -d .bak && ' . $masque . 'for f in wgcf-profile.conf wgcf-account.toml; do '
+            // Режим мог смениться после обрыва: MASQUE туннеля WireGuard не ждёт.
+            $masqueNow = $pending['masque'] || $this->warpMode() === 'masque';
+            if (!$this->warpCommand(self::WARP_STOP . '; cd /etc/warp && test -e .bak && ' . $masque . 'for f in wgcf-profile.conf wgcf-account.toml; do '
                 . 'if [ -f ".bak/$f" ]; then cp -p ".bak/$f" "$f" || exit 1; else rm -f "$f" || exit 1; fi; done')) return false;
-            if (!$pending['off'] && !$pending['masque'] && !$this->warpCommand(self::WARP_UP)) return false;
+            if (!$pending['off'] && !$masqueNow && !$this->warpCommand(self::WARP_UP)) return false;
         }
         // Состояние уже сохранено до очистки. При потере ответа нельзя
         // повторно применять старые значения поверх более поздней правки.
@@ -33686,8 +33903,8 @@ DNS-over-HTTPS with IP:
             $pending = ['off' => $before['warpoff'] ?? null, 'masque' => $masque, 'registered' => false, 'key' => $key, 'decision' => 'restore'];
             // Не удаляем оставшийся после аварии backup: в нём может быть
             // единственная копия оплаченного аккаунта. Копируем до остановки.
-            if (!$step('backing up old profile', 'cd /etc/warp && test ! -e .bak && mkdir -m 700 .bak && '
-                . 'for f in wgcf-profile.conf wgcf-account.toml; do if [ -f "$f" ]; then cp -p "$f" ".bak/$f" || exit 1; fi; done')) {
+            if (!$step('backing up old profile', 'cd /etc/warp && test ! -e .bak && rm -rf .bak.new && mkdir -m 700 .bak.new && '
+                . 'for f in wgcf-profile.conf wgcf-account.toml; do if [ -f "$f" ]; then cp -p "$f" ".bak.new/$f" || { rm -rf .bak.new; exit 1; }; fi; done; mv .bak.new .bak')) {
                 $this->send($chat, $log);
                 return;
             }
@@ -33701,7 +33918,8 @@ DNS-over-HTTPS with IP:
                 $pac['warp_registration'] = $pending;
             });
             try {
-                if (!$step('stopping warp', self::WARP_STOP)) { $restore(); return; }
+                // WARP занят дольше ожидания: аккаунт ещё прежний, снимаем только отметки.
+                if (!$step('stopping warp', self::WARP_STOP)) { $pending['untouched'] = true; $restore(); return; }
                 if (!$step('registering WARP account', 'umask 077; cd /etc/warp && '
                     . 'rm -f wgcf-profile.conf wgcf-account.toml && wgcf register --accept-tos && chmod 600 wgcf-account.toml')) { $restore(); return; }
                 if ($key !== '') {
@@ -33902,10 +34120,13 @@ DNS-over-HTTPS with IP:
     // Теперь выключаем ровно тем же способом, каким поднимаем — wg-quick,
     // а флаг читает ещё и watchdog в start_wp.sh (иначе он поднял бы туннель
     // обратно через три минуты).
-    public function offWarp()
+    // $want — состояние с кнопки: включение длится до минуты, и второе нажатие
+    // выключало бы только что включённый WARP.
+    public function offWarp(?string $want = null)
     {
-        $this->withLock('warp-control', function () {
+        $this->withLock('warp-control', function () use ($want) {
             $off = !empty($this->getPacConf()['warpoff']);
+            if ($want !== null && $off !== ($want === 'on')) return;
             if (!empty($this->selfupdate)) {
                 if ($off) $this->ssh(self::WARP_STOP, 'wp');
                 return;
@@ -34026,7 +34247,7 @@ DNS-over-HTTPS with IP:
             ],
             [
                 'text'          => $this->i18n('warp') . ': ' . $this->i18n($off ? 'off' : 'on'),
-                'callback_data' => "/offWarp",
+                'callback_data' => '/offWarp ' . (empty($p['warpoff']) ? 'off' : 'on'),
             ],
         ];
         $data[] = [[
@@ -34931,8 +35152,10 @@ DNS-over-HTTPS with IP:
             ? $via . '<code>' . self::esc($this->relayChannelSummary($relay, 'vless')) . '</code>'
             : $this->t('напрямую на сервер (у relay нет адреса VLESS)', 'directly to the server (the relay has no VLESS address)'));
         if (!empty($relay['awg_address'])) {
-            $out[] = $this->t('WG/AWG (прокси awg в шаблоне Mihomo): ', 'WG/AWG (awg proxy in a Mihomo template): ')
+            $out[] = $this->t('WG/AWG (узел awg в Mihomo): ', 'WG/AWG (the awg node in Mihomo): ')
                 . $via . '<code>' . self::esc($this->relayChannelSummary($relay, 'wg')) . '</code>';
+        } else {
+            $out[] = $this->t('WG/AWG (узел awg в Mihomo): не входит — у relay нет этого канала', 'WG/AWG (the awg node in Mihomo): not included, the relay has no such channel');
         }
         $modules = [];
         foreach (ManagedProtocol::NAMES as $protocol => $label) {
@@ -36990,7 +37213,7 @@ DNS-over-HTTPS with IP:
             ? $pac['relays'][$_GET['relay']]
             : null;
         $flagHosts = $relayCfg
-            ? [($relayCfg['address'] ?: ($relayCfg['awg_address'] ?? '')), $this->ip]
+            ? [(($relayCfg['address'] ?? '') ?: ($relayCfg['awg_address'] ?? '')), $this->ip]
             : [$this->ip];
         $outbound = $this->flagName($outbound, $flagHosts);
         $c = json_decode($this->replaceTags(json_encode($c), [
@@ -37348,7 +37571,7 @@ DNS-over-HTTPS with IP:
                 }
 
 
-                    if ($deviceSlot === null && !empty($client['awg']) && !empty($awg = $this->getAwgClient($client['awg']))) {
+                    if ($deviceSlot === null && !empty($client['awg']) && ($relayCfg === null || !empty($relayCfg['awg_address'])) && !empty($awg = $this->getAwgClient($client['awg']))) {
                         $awgproxy = [
                             "name"        => 'awg',
                             "type"        => 'wireguard',
@@ -37371,8 +37594,18 @@ DNS-over-HTTPS with IP:
                         if (!empty($awg['amnezia-wg-option'])) {
                             $awgproxy['amnezia-wg-option'] = $awg['amnezia-wg-option'];
                         }
-                        $c['proxies'][] = $awgproxy;
-                        $c['proxy-groups'][0]['proxies'][] = 'awg';
+                        // Свой awg шаблона заменяем: второе такое имя Mihomo отвергает вместе со всем профилем.
+                        $at = array_search('awg', array_map(fn($p) => $p['name'] ?? '', $c['proxies']), true);
+                        $c['proxies'][$at === false ? count($c['proxies']) : $at] = $awgproxy;
+                        $group = array_search('PROXY', array_map(fn($g) => $g['name'] ?? '', $c['proxy-groups'] ?? []), true) ?: 0;
+                        // Группа с include-all возьмёт узел сама; явный стал бы в ней выбором по умолчанию.
+                        // Её фильтр может узел отсеять — тогда добавляем явно.
+                        if (isset($c['proxy-groups'][$group])
+                            && ((empty($c['proxy-groups'][$group]['include-all']) && empty($c['proxy-groups'][$group]['include-all-proxies']))
+                                || !empty($c['proxy-groups'][$group]['filter']) || !empty($c['proxy-groups'][$group]['exclude-filter']))
+                            && !in_array('awg', $c['proxy-groups'][$group]['proxies'] ?? [], true)) {
+                            $c['proxy-groups'][$group]['proxies'][] = 'awg';
+                        }
                     }
                 break;
         }
@@ -37412,6 +37645,9 @@ DNS-over-HTTPS with IP:
                     return;
                 }
                 $json = json_encode($c);
+            } else {
+                // Профиль выходит к Cloudflare с этого же сервера: порт — тот, на котором связь есть.
+                $warp['port'] = $this->warpServerPort() ?? $warp['port'];
             }
         }
         if ($_GET['t'] === 's' && isset($c['routing']['rules'])) {
@@ -37793,37 +38029,34 @@ DNS-over-HTTPS with IP:
         exit;
     }
 
+    private function wgNetworksHint(): string
+    {
+        return $this->t('Укажите адреса или сети через запятую, например 10.0.0.0/24. Ничего не изменено.',
+            'Enter addresses or networks separated by commas, e.g. 10.0.0.0/24. Nothing was changed.');
+    }
+
     public function getAwgClient($pk)
     {
         $c   = $this->getPacConf();
         $wg  = json_decode(file_get_contents($this->clients), true) ?: [];
         $wg1 = json_decode(file_get_contents($this->clients1), true) ?: [];
-        foreach ($wg as $k => $v) {
-            if ($v['interface']['PrivateKey'] == $pk) {
-                $container = '';
-                $cl = $v;
-                break;
+        foreach (['' => $wg, 'wg1_' => $wg1] as $prefix => $list) {
+            foreach ($list as $v) {
+                if (($v['interface']['PrivateKey'] ?? null) == $pk) [$container, $cl] = [$prefix, $v];
             }
         }
-        foreach ($wg1 as $k => $v) {
-            if ($v['interface']['PrivateKey'] == $pk) {
-                $container = 'wg1_';
-                $cl = $v;
-                break;
-            }
-        }
-
         if (empty($cl)) {
             return false;
         }
 
-        // Older clients.json entries used an unbracketed IPv6 literal followed by the port.
-        $endpoint = (string) ($cl['peers'][0]['Endpoint'] ?? '');
-        $separator = strrpos($endpoint, ':');
-        if ($separator === false) return false;
-        $host = trim(substr($endpoint, 0, $separator), '[]');
-        $port = substr($endpoint, $separator + 1);
-        if ($host === '' || !preg_match('~^[0-9]{1,5}$~D', $port) || (int) $port < 1 || (int) $port > 65535) return false;
+        // Узел, который заведомо не подключится, в подписку не кладём.
+        $service = $container === '' ? 'wg' : 'wg1';
+        $expires = strtotime((string) ($cl['interface']['## time'] ?? ''));
+        $keys = !empty($c["{$container}amnezia"]) ? ($c["{$container}amnezia_keys"] ?? []) : [];
+        if (!empty($cl['# off']) || ($expires !== false && $expires <= time()) || $this->dockerPortClosed($service, 51820)
+            || (!($c['mihomo_awg3'] ?? 1) && !empty($keys['HeaderProtectionKey']))) return false;
+        // Адрес и порт — как в createConfig(): сохранённый Endpoint отстаёт от смены порта и домена.
+        $host = !empty($c["{$container}endpoint"]) ? $this->ip : $this->getDomain();
 
         return [
             // Блок 3.0 выдаётся, пока владелец не выключил mihomo_awg3 (Mihomo
@@ -37835,7 +38068,7 @@ DNS-over-HTTPS with IP:
             // бы. Версию tools берём из кеша: ssh на пути подписки нельзя.
             "amnezia-wg-option" => self::amneziaKeysForMihomo(
                 self::amneziaKeysUsable(
-                    !empty($c["{$container}amnezia"]) ? ($c["{$container}amnezia_keys"] ?? []) : [],
+                    $keys,
                     $this->awgSupports3Cached($container),
                     $this->awgSupports31Cached($container)
                 ),
@@ -37848,11 +38081,11 @@ DNS-over-HTTPS with IP:
             // (keepaliveInt): ssh сюда звать нельзя — это путь подписки.
             "persistent-keepalive" => $c["{$container}amnezia_keepalive"] ?? 20,
             "server"            => $host,
-            "port"              => (int) $port,
+            "port"              => (int) $this->getPorts()[$service]['port'],
             "ip"                => explode('/', $cl['interface']['Address'])[0],
             "private-key"       => $cl['interface']['PrivateKey'],
             "public-key"        => $cl['peers'][0]['PublicKey'],
-            "mtu"               => $c["{$container}mtu"] ?? $this->mtu,
+            "mtu"               => $this->wgClientMtu($cl, $container),
         ];
     }
 
@@ -40290,6 +40523,7 @@ DNS-over-HTTPS with IP:
         }
         $text[] = 'Settings -> Ports';
         if ($notice !== '') $text[] = self::esc($notice);
+        $this->restoreRejectedPorts();
         $f      = $this->composeOverridePath();
         $c      = is_file($f) ? (yaml_parse_file($f)['services'] ?? []) : [];
         $pac = $this->getPacConf();
@@ -40692,6 +40926,13 @@ DNS-over-HTTPS with IP:
                 [$number, $protocol] = array_pad(explode('/', $target, 2), 2, 'tcp');
                 $targets[(int) $number][] = $protocol;
             }
+            // Docker не запустит две службы на одном порту, а конфиги ушли бы с чужим.
+            foreach ($c['services'] ?? [] as $name => $service) {
+                // Выключенный модуль порт не занимает: его контейнера нет.
+                if ($name === $container || !$this->protocolModuleEnabled($name)
+                    || !ComposePorts::uses((array) ($service['ports'] ?? []), $port, array_merge(...array_values($targets)), (array) ($c['services'][$container]['ports'] ?? []))) continue;
+                return $this->ports('⚠️ ' . $this->t("Порт не сохранён: $port уже занят службой $name.", "The port was not saved: $port is already used by the $name service."));
+            }
             $entries = $c['services'][$container]['ports'] ?? [];
             foreach ($targets as $target => $protocols) $entries = ComposePorts::update($entries, $target, $protocols, $port);
             $c['services'][$container]['ports'] = $entries;
@@ -40733,6 +40974,48 @@ DNS-over-HTTPS with IP:
     protected function portApplyFile(string $name): string
     {
         return dirname($this->protocolModulesFile) . '/port-apply.' . $name . '.json';
+    }
+
+    // Хост отклонил новый порт и оставил службу на прежнем: возвращаем прежний и в
+    // настройки. Иначе конфиги раздавались бы с портом, которого никто не слушает.
+    public function restoreRejectedPorts(): void
+    {
+        $status = $this->portApplyRead('status');
+        if (($status['request'] ?? '') !== ($this->portApplyRead('request')['id'] ?? null)) return;
+        // Настройки записаны после ответа хоста (новый порт, восстановление копии):
+        // отказ относится не к ним.
+        clearstatcache(true, $this->composeOverridePath());
+        if ((int) @filemtime($this->composeOverridePath()) > (int) ($status['at'] ?? 0)) return;
+        $targets = $this->ports + ['tt' => '8443', 'ovpn' => '1194'];
+        foreach (array_intersect_key((array) ($status['results'] ?? []), $targets) as $service => $result) {
+            if (!in_array($result['state'] ?? '', ['port_unavailable', 'rolled_back'], true) || !isset($result['want'])) continue;
+            try {
+                [$c, $overrides] = $snapshot = $this->composeOverrideRead($f = $this->composeOverridePath());
+                $entries = (array) ($c['services'][$service]['ports'] ?? []);
+                $target  = (int) explode('/', $targets[$service])[0];
+                $port    = fn(string $key) => array_column(array_filter((array) ($result[$key] ?? []), fn($p) => (int) $p[2] === $target), 1)[0] ?? null;
+                // Порт успели сменить ещё раз — отказ относится уже не к нему.
+                if ($port('want') === null || ComposePorts::forTarget($entries, $target) !== (int) $port('want')) continue;
+                if ($port('ports') !== null) {
+                    $c['services'][$service]['ports'] = ComposePorts::update($entries, $target, array_values(array_unique(array_column(
+                        array_filter((array) $result['ports'], fn($p) => (int) $p[2] === $target), 3))), (int) $port('ports'));
+                } else {
+                    unset($c['services'][$service]['ports'], $overrides[$service]);
+                    if (empty($c['services'][$service])) unset($c['services'][$service]);
+                }
+                // Ссылки, профили и nginx этих служб берут порт из .env и upstream.conf.
+                $env = match ($service) {
+                    'tt'    => ['TTPORT' => (int) $port('ports') ?: 2443],
+                    'ovpn'  => ['OVPNPORT' => (int) $port('ports') ?: 1194],
+                    default => [],
+                };
+                $this->withPortEnvironment($env, fn() => $this->composeOverrideWrite($f, $c, $overrides, $snapshot));
+                if (isset($env['TTPORT'])) $this->setUpstreamPortTt($env['TTPORT']);
+                if (isset($env['OVPNPORT'])) $this->setUpstreamPortOvpn($env['OVPNPORT']);
+            } catch (\Throwable $e) {
+                error_log("restoreRejectedPorts[$service]: " . $e->getMessage());
+            }
+        }
     }
 
     private ?array $lastPortRequest = null;
@@ -42026,6 +42309,14 @@ DNS-over-HTTPS with IP:
         return mb_substr(trim($v), 0, $max);
     }
 
+    /** Список сетей через запятую или пробел; null — пусто или есть не адрес. */
+    private static function allowedIpsList($text): ?string
+    {
+        $list = preg_split('~[\s,;]+~', trim((string) $text), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$list || array_filter($list, fn($v) => !self::ipOrCidr($v))) return null;
+        return self::sanitizeAllowedIps(implode(', ', array_unique($list)));
+    }
+
     // AllowedIPs — это СПИСОК подсетей через запятую, а не одно значение:
     // режем по границе элемента, иначе обрезка приходится на середину CIDR и
     // клиент получает валидную с виду, но неверную маску (см. WG_ALLOWEDIPS_MAX).
@@ -42062,6 +42353,10 @@ DNS-over-HTTPS with IP:
             if (empty($data['interface']['MTU'])) {
                 $data['interface']['MTU'] = ($pac[$this->getInstanceWG(1) . 'mtu'] ?? 0) ?: $this->mtu;
             }
+            // off — умолчание, а приложения AWG 3.0 с этой строкой файл не импортируют.
+            foreach (self::AWG_KEYS_31 as $key) {
+                if (($data['interface'][$key] ?? '') === 'off') unset($data['interface'][$key]);
+            }
         } else {
             // Серверная сторона: тот же MTU, что уезжает клиентам. Без этой
             // строки awg-quick считает его сам как «внешний MTU минус 80»
@@ -42070,11 +42365,8 @@ DNS-over-HTTPS with IP:
             // S4 и ContentPaddingAddition, и при 1420 внутри пакет на проводе
             // доходил до 1540 при пути 1500.
             //
-            // Клиентов это не задевало (им бот выдаёт 1350, и MSS с их стороны
-            // держит TCP), а UDP без PMTUD — большие DNS-ответы EDNS0, часть
-            // игровых протоколов — уходил бы негабаритным и молча гиб. Теперь
-            // сервер вместо этого отвечает ICMP Fragmentation Needed, и
-            // отправитель уменьшает пакет сам.
+            // Клиент с большим MTU (старый профиль, AmneziaVPN) держится на TCPMSS из
+            // start_wg.sh: ICMP Fragmentation Needed до tun2socks не доходит.
             //
             // Берём НЕ арифметику по S4/pad: она разъехалась бы при ротации
             // ключей и при правке параметров в меню. Равенство с клиентским
@@ -42112,6 +42404,11 @@ DNS-over-HTTPS with IP:
                     $peer['Endpoint'] = $this->relayHostPort($host, $port);
                 }
                 foreach ($peer as $k => $v) {
+                    // Прежние версии оставляли у выключенного пира поле без «# ».
+                    if (!empty($peer['# PublicKey']) && $k[0] !== '#') {
+                        if (isset($peer["# $k"])) continue;
+                        $k = "# $k";
+                    }
                     $conf[] = "$k = $v";
                 }
             }
@@ -42162,6 +42459,10 @@ DNS-over-HTTPS with IP:
     // импорта клиентских конфигов.
     public function amneziaKeys()
     {
+        // Готовый набор отдаём без блокировки: иначе незавершённая операция
+        // закрывала меню инстанса и карточки клиентов.
+        $keys = $this->getPacConf()[$this->getInstanceWG(1) . 'amnezia_keys'] ?? [];
+        if (!empty($keys)) return $keys;
         return $this->withWireguardUpdate(fn() => $this->amneziaKeysLocked(), null);
     }
 
@@ -42228,8 +42529,9 @@ DNS-over-HTTPS with IP:
         // Гасим ровно диапазон и ровно при заведомо старой версии: на null
         // (контейнер не ответил) понижать нельзя — иначе моргнувший ssh молча
         // перепишет keepalive во всех клиентских конфигах. Тот же принцип, что
-        // в amneziaKeysUsable().
-        if (strpos($v, '-') !== false && $this->awgSupports3() === false) {
+        // в amneziaKeysUsable(). Наборы 1.x и 2.0 получают и приложения без 3.0.
+        if (strpos($v, '-') !== false && ($this->awgSupports3() === false
+            || self::amneziaProtoVer($this->getPacConf()[$this->getInstanceWG(1) . 'amnezia_keys'] ?? []) < 3)) {
             return self::keepaliveInt($v);
         }
         return $v;
@@ -42278,7 +42580,7 @@ DNS-over-HTTPS with IP:
                 foreach ($bounds as $k => [$lo, $hi]) {
                     $out[$k] = random_int($lo, $hi);
                 }
-                if ($out['S1'] !== $out['S2'] && self::awgPacketSizesOk($out)) {
+                if ($out['S1'] !== $out['S2'] && self::awgPacketSizesOk($out) && self::awgDataSizesOk($out)) {
                     break;
                 }
             }
@@ -42309,7 +42611,7 @@ DNS-over-HTTPS with IP:
         $rngH1 = function () {
             $h = [];
             while (count($h) < 4) {
-                $v = random_int(1, 4_294_967_295);
+                $v = random_int(1, 2_147_483_647); // больше не сохраняет AmneziaWG для Windows до 2.0.2
                 if (!in_array($v, $h, true)) {
                     $h[] = $v;
                 }
@@ -42326,7 +42628,7 @@ DNS-over-HTTPS with IP:
                     'Jc' => 10, 'Jmin' => 256, 'Jmax' => 1024,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
-                    'I1' => '<b 0xc000000001><r ' . random_int(150, 250) . '>',
+                    'I1' => $this->cpsQUIC(1200),
                     'I2' => '<t><r ' . random_int(100, 200) . '>',
                     'I3' => '<r ' . random_int(100, 200) . '>',
                     'I4' => '<rd ' . random_int(16, 24) . '><r ' . random_int(100, 150) . '>',
@@ -42340,7 +42642,7 @@ DNS-over-HTTPS with IP:
                     'Jc' => random_int(2, 4), 'Jmin' => 64, 'Jmax' => 256,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
-                    'I1' => '<b 0xc000000001><r ' . random_int(100, 150) . '>',
+                    'I1' => $this->cpsQUIC(1200),
                     'I2' => '<t><r ' . random_int(100, 130) . '>',
                     'I3' => '<r ' . random_int(100, 130) . '>',
                     'I4' => '<rd ' . random_int(6, 12) . '><r ' . random_int(100, 130) . '>',
@@ -42365,7 +42667,7 @@ DNS-over-HTTPS with IP:
                     'Jc' => 10, 'Jmin' => 256, 'Jmax' => 1024,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
-                    'I1' => '<b 0xc000000001><r ' . random_int(150, 250) . '>',
+                    'I1' => $this->cpsQUIC(1200),
                     'I2' => '<t><r ' . random_int(100, 200) . '>',
                     'I3' => '<r ' . random_int(100, 200) . '>',
                     'I4' => '<rd ' . random_int(16, 24) . '><r ' . random_int(100, 150) . '>',
@@ -42388,14 +42690,13 @@ DNS-over-HTTPS with IP:
                     'Jc' => random_int(2, 4), 'Jmin' => 64, 'Jmax' => 256,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
-                    'I1' => '<b 0xc000000001><r ' . random_int(100, 150) . '>',
+                    'I1' => $this->cpsQUIC(1200),
                     'I2' => '<t><r ' . random_int(100, 130) . '>',
                     'I3' => '<r ' . random_int(100, 130) . '>',
                     'I4' => '<rd ' . random_int(6, 12) . '><r ' . random_int(100, 130) . '>',
                     'I5' => '<rc ' . random_int(100, 130) . '>',
                     'HeaderProtectionKey'    => $hpk(),
                     'ContentPaddingAddition' => $rngRange(10, 14, 4, 6, 20),
-                    // Мобильный профиль реже дёргает рекей — экономия батареи.
                     'RekeyAfterTime'         => $rngRange(115, 122, 5, 8, 130),
                     'RekeyTimeout'           => $rngRange(6, 8, 1, 2, 10),
                     'RejectAfterTime'        => $rngRange(175, 182, 5, 8, 190),
@@ -42412,7 +42713,7 @@ DNS-over-HTTPS with IP:
                     'Jc' => random_int(3, 10), 'Jmin' => 64, 'Jmax' => 1024,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
-                    'I1' => '<b 0xc000000001><r ' . random_int(120, 200) . '>',
+                    'I1' => $this->cpsQUIC(1200),
                     'I2' => '<t><r ' . random_int(100, 150) . '>',
                     'I3' => '<r ' . random_int(100, 150) . '>',
                     'I4' => '<rd ' . random_int(8, 16) . '><r ' . random_int(100, 150) . '>',
@@ -42433,7 +42734,7 @@ DNS-over-HTTPS with IP:
                     'Jc' => random_int(3, 10), 'Jmin' => 64, 'Jmax' => 1024,
                     'S1' => $s['S1'], 'S2' => $s['S2'],
                     'S3' => $s['S3'], 'S4' => $s['S4'],
-                    'I1' => '<b 0xc000000001><r ' . random_int(120, 200) . '>',
+                    'I1' => $this->cpsQUIC(1200),
                     'I2' => '<t><r ' . random_int(100, 150) . '>',
                     'I3' => '<r ' . random_int(100, 150) . '>',
                     'I4' => '<rd ' . random_int(8, 16) . '><r ' . random_int(100, 150) . '>',
@@ -42476,6 +42777,11 @@ DNS-over-HTTPS with IP:
     private function createPeerLocked($ips_user = false, $name = false, $inst = null)
     {
         $this->promptInstWG($inst);
+        $routes = $ips_user === false ? '0.0.0.0/0' : self::allowedIpsList($ips_user);
+        if ($routes === null) {
+            $this->send($this->input['chat'] ?? '', $this->wgNetworksHint());
+            return $this->menu('wg');
+        }
         $conf      = $this->readConfig();
         // readConfig() возвращает null, если контейнер недоступен: без проверки
         // дальше шли обращения к null и создавался пир с битым адресом.
@@ -42492,6 +42798,7 @@ DNS-over-HTTPS with IP:
                 $ips[] = ip2long(explode('/', $v['AllowedIPs'] ?: $v['# AllowedIPs'])[0]);
             }
         }
+        foreach ($this->readClients() as $v) $ips[] = ip2long(explode('/', (string) ($v['interface']['Address'] ?? ''))[0]);
         // Перебираем ВЕСЬ диапазон хостов подсети (network+1 … broadcast-1) и
         // берём первый свободный. Старый код искал `$i + $server_ip` с границей
         // `$ip_count`, которая уменьшалась с числом пиров → во фрагментированной
@@ -42568,11 +42875,7 @@ DNS-over-HTTPS with IP:
                     array_merge(
                         [
                             'PublicKey'           => $public_server_key,
-                            // Сюда приходит сырой ввод из Telegram (addips →
-                            // reply → createPeer, а через addSubnets — весь
-                            // список подсетей): перевод строки вставлял в
-                            // клиентский .conf произвольные директивы.
-                            'AllowedIPs'          => self::sanitizeAllowedIps($ips_user ?: "0.0.0.0/0"),
+                            'AllowedIPs'          => $routes,
                             // AWG 3.0 допускает диапазон («20-30»); awgKeepalive()
                             // отдаёт фиксированные 20, если 3.0 недоступен.
                             'PersistentKeepalive' => $amnezia ? $this->awgKeepalive() : 20,
@@ -42612,9 +42915,17 @@ DNS-over-HTTPS with IP:
 
     public function syncPortClients()
     {
-        foreach (['wg', 'wg1'] as $service) $this->withWireguardUpdate(function () {
-            if ($this->saveClients($this->readClients()) === false) throw new RuntimeException('WireGuard clients save failed');
-        }, $service);
+        // Зовётся при запуске php. Исключение здесь (незавершённая операция WG) не
+        // давало контейнеру стать healthy, и не поднимались все остальные службы.
+        foreach (['wg', 'wg1'] as $service) {
+            try {
+                $this->withWireguardUpdate(function () {
+                    if ($this->saveClients($this->readClients()) === false) throw new RuntimeException('WireGuard clients save failed');
+                }, $service);
+            } catch (\Throwable $e) {
+                error_log("syncPortClients[$service]: " . $e->getMessage());
+            }
+        }
     }
 
     public function saveClients(array $clients)
@@ -42654,20 +42965,15 @@ DNS-over-HTTPS with IP:
         return ($revert ? !$wg : $wg) ? 'awg' : 'wg';
     }
 
-    public function restartWG($conf_str, $switch = false)
+    // $full — пересоздать интерфейс, даже если файл уже совпадает: syncconf не
+    // снимает с ядра параметры AmneziaWG, которых в новом конфиге нет.
+    public function restartWG($conf_str, $switch = false, bool $full = false)
     {
-        return $this->withWireguardLock(fn() => $this->restartWGLocked($conf_str, $switch), null);
+        return $this->withWireguardLock(fn() => $this->restartWGLocked($conf_str, $switch, $full), null);
     }
 
-    private function restartWGLocked($conf_str, $switch = false)
+    private function restartWGLocked($conf_str, $switch = false, bool $full = false)
     {
-        // Конфиг пишем через base64, а НЕ `echo '$conf_str'`. Имя клиента
-        // (## name) — сырой пользовательский ввод (см. renameClient/addWg), и
-        // одиночная кавычка в нём рвала bash-строку `echo '...'` →
-        // wg0.conf обрезался/не записывался, а следующий wg-quick up падал с
-        // битым конфигом → туннель ложился. base64 выдаёт только [A-Za-z0-9+/=],
-        // что безопасно внутри одинарных кавычек при любом содержимом конфига.
-        $b64 = base64_encode($conf_str);
         // Раньше возвращали true безусловно: при лежащем контейнере ssh() отдаёт
         // "" и пользователю показывался «успех» на невыполненной операции.
         // Запись конфига — единственный шаг, который обязан пройти; на down
@@ -42675,21 +42981,21 @@ DNS-over-HTTPS with IP:
         $local = dirname($this->clients) . '/' . ($this->getInstanceWG() === 'wg1' ? 'wg1' : 'wg0') . '.conf';
         $before = is_file($local) ? (string) file_get_contents($local) : '';
         if ($before !== $conf_str) {
-            $this->ssh("echo '$b64' | base64 -d > /etc/wireguard/wg0.conf", $this->getInstanceWG());
-        } else {
-            $this->sshFailed = false;
-        }
-        if ($this->sshFailed) {
-            return false;
+            // Конфиг идёт через stdin: команду длиннее ~34 КБ libssh2 не отправляет,
+            // и от ~140 клиентов AmneziaWG любое изменение отклонялось. Во временный
+            // файл — чтобы обрыв или полный диск не обрезали действующий конфиг.
+            $size = strlen($conf_str);
+            $out = $this->sshInputCommand("umask 077; f=/tmp/wg0.new; head -c $size > \$f && [ \"\$(wc -c < \$f)\" -eq $size ] && cat \$f > /etc/wireguard/wg0.conf && printf VPNBOT_WG_SAVED; rm -f \$f", $conf_str, $this->getInstanceWG());
+            if ($this->sshFailed || trim($out) !== 'VPNBOT_WG_SAVED') return false;
         }
         $log = $this->getInstanceWG() === 'wg1' ? '/logs/wireguard1' : '/logs/wireguard';
-        if (!$switch && $this->wireguardTargetMode === null && $this->syncWireguardPeers($before, $conf_str, $log)) return true;
-        $this->ssh("mkdir -p /logs; {$this->getWGType((int) $switch)}-quick down wg0 >>$log 2>&1; exit \$?", $this->getInstanceWG());
-        if ($switch && $this->wireguardTargetMode !== null) {
-            // A retry may follow a successful up whose reply or local client commit was lost.
-            $this->ssh("{$this->getWGType()}-quick down wg0 >>$log 2>&1; exit \$?", $this->getInstanceWG());
-        }
-        $up = $this->ssh("{$this->getWGType()}-quick up wg0 >>$log 2>&1 && printf VPNBOT_WG_READY", $this->getInstanceWG());
+        if (!$full && !$switch && $this->wireguardTargetMode === null && $this->syncWireguardPeers($before, $conf_str, $log)) return true;
+        [$old, $other] = [$this->getWGType((int) $switch), $this->getWGType((int) !$switch)];
+        // wg-quick не видит интерфейс AmneziaWG и наоборот. Повтор может прийти после
+        // удавшегося up, ответ на который потерян: снимаем wg0 любого вида.
+        $this->ssh("mkdir -p /logs; $old-quick down wg0 >>$log 2>&1; [ ! -e /sys/class/net/wg0 ] || $other-quick down wg0 >>$log 2>&1; exit 0", $this->getInstanceWG());
+        // Отвергнутую строку awg печатает целиком, вместе с ключом: в журнал она идёт без него.
+        $up = $this->ssh("f=/tmp/wg-up.log; {$this->getWGType()}-quick up wg0 >\$f 2>&1; rc=\$?; sed -E 's#[A-Za-z0-9+/]{43}=#***#g' \$f >>$log; rm -f \$f; [ \$rc -eq 0 ] && printf VPNBOT_WG_READY", $this->getInstanceWG());
         return !$this->sshFailed && trim($up) === 'VPNBOT_WG_READY';
     }
 

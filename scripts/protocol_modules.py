@@ -1090,7 +1090,8 @@ def apply_port_service(root, current, service):
     bound = {(host, port, proto) for host, port, _, proto in previous}
     added = {item for item in want['ports'] if (item[0], item[1], item[3]) not in bound}
     if not ports_free(added, own):
-        return {'state': 'port_unavailable', 'ports': sorted(map(list, previous))}
+        # Без контейнера прежней публикации нет, и вернуть боту нечего.
+        return {'state': 'port_unavailable', 'ports': sorted(map(list, previous))} | ({'want': sorted(map(list, want['ports']))} if have else {})
     result = compose(current, ['up', '-d', '--no-deps', service], capture=True)
     after = actual_service(current, service) if result.returncode == 0 else None
     if after is not None and after['running'] and after['ports'] == want['ports'] and after['env'] == want['env']:
@@ -1106,7 +1107,7 @@ def apply_port_service(root, current, service):
         # Успех Compose — ещё не работающий контейнер: сверяем, как и после up.
         restored = actual_service(current, service) if back.returncode == 0 else None
         if restored is not None and restored['running'] and restored['ports'] == previous and restored['env'] == have['env']:
-            return {'state': 'rolled_back', 'ports': sorted(map(list, previous))}
+            return {'state': 'rolled_back', 'ports': sorted(map(list, previous)), 'want': sorted(map(list, want['ports']))}
     return {'state': 'failed', 'ports': sorted(map(list, previous))}
 
 

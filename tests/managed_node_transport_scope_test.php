@@ -35,6 +35,14 @@ foreach(['ru','en'] as $lang) foreach($expected as $transport=>$groups){
 }
 // A transport change never strands a draft with an option that is now hidden.
 $options=['transport'=>'xhttp','core'=>'fork','xray'=>['xhttp'=>['mux'=>true],'reality'=>['requireMlkem'=>true,'mldsa'=>false],'encryption'=>['auth'=>'x25519','mode'=>'native']]];
+$out=ManagedNodeFields::change($options,'amnezia.rotation_days',30);
+$check(abs($out['amnezia']['generated_at']-time())<5,'scheduled generation counts from the moment it is enabled');
+$out['amnezia']=['active'=>false,'generated_at'=>1]+$out['amnezia'];
+$check(abs(ManagedNodeFields::change($out,'amnezia.active',true)['amnezia']['generated_at']-time())<5,'a reserve channel starts the count when it is selected');
+$check(ManagedNodeFields::change($out,'amnezia.mtu',1300)['amnezia']['generated_at']===1,'other edits keep the count');
+foreach ([[['Jmin'=>900,'Jmax'=>100],'Jmin > Jmax'],[['S1'=>20,'S2'=>20],'S1 = S2'],[['S1'=>12,'S2'=>68],'S1 / S2'],[['H1'=>'1-5','H2'=>'2-2'],'H1 / H2'],
+    [['Jmin'=>100,'Jmax'=>900,'S1'=>20,'S2'=>30,'S3'=>40,'S4'=>12,'H1'=>'1-1','H2'=>'2-2'],''],[[],'']] as [$params,$want])
+    $check(ManagedNodeProfile::amneziaConflict($params)===$want,"conflicting AmneziaWG parameters: $want");
 $out=ManagedNodeFields::change($options,'transport','ws');
 if($out['xray']['xhttp']['mux']!==false||$out['xray']['reality']['requireMlkem']!==false||$out['xray']['encryption']['auth']!=='x25519')throw new RuntimeException('Leaving XHTTP');
 $out=ManagedNodeFields::change($options,'transport','trojan-grpc');

@@ -262,6 +262,7 @@ trait BotNodeRoutes
                 'After expanding .dat categories and sets the lists exceed the node limit (3 MB, about 150–200 thousand entries). Make them smaller or disable large sets and categories.'),
             'frame' => $this->t('Превышен лимит ноды. Допускается до 200 000 запретов IP основного сервера и до 4 МиБ на всё задание вместе со списками.', 'Node limit exceeded. Up to 200,000 controller IP blocks and 4 MiB for the complete request including the lists are supported.'),
             'disabled' => $this->managedNodeDisabledNotice(),
+            'draft' => $error->entry,
             'warp_probe' => $this->t('Блокировка мешает проверке WARP. Проверьте правила ноды и основного бота для www.cloudflare.com и 1.1.1.1.',
                 'A block conflicts with the WARP check. Review node and main bot rules for www.cloudflare.com and 1.1.1.1.'),
             'probe' => $this->t('«Блокировка» задевает www.gstatic.com: через него основной бот проверяет ноду, и каждое применение откатится. Уберите запись, которая его блокирует.',
@@ -516,6 +517,7 @@ trait BotNodeRoutes
             $this->managedNodeLocked($id, function () use ($id) {
                 $node = $this->managedNodes()[$id] ?? null;
                 if (!$node || empty($node['connected']) || $node['job']) throw new RuntimeException('Node is not ready');
+                if (isset($node['draft']) && ($problem = $this->managedNodeAmneziaProblem($node['draft'])) !== '') throw new NodeRoutesException('draft', $problem);
                 $this->managedNodeSubmitLocked($id, 'configure', $node['draft'] ?? $node['status']['options'],
                     isset($node['draft']) ? ($node['draft_generation'] ?? null) : null, true, true);
             });

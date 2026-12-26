@@ -2398,8 +2398,8 @@ $i = [
         'ru' => 'Устройство MASQUE не зарегистрировано в Cloudflare, режим не изменён. Если задан ключ WARP+, проверьте его; возможно также, что Cloudflare временно ограничил регистрации с этого адреса — повторите позже. Подробности в журнале warp.',
     ],
     'warp masque unreachable'  => [
-        'en' => 'The trial MASQUE connection from this server did not get through, the mode is unchanged. The server network may block UDP 443 to Cloudflare; WireGuard keeps working.',
-        'ru' => 'Пробное подключение по MASQUE с этого сервера не прошло, режим не изменён. Возможно, сеть сервера не пропускает UDP 443 до Cloudflare; WireGuard продолжает работать.',
+        'en' => 'The trial MASQUE connection from this server did not get through over HTTP/3 or HTTP/2, the mode is unchanged. The server network may block port 443 to Cloudflare; WireGuard keeps working.',
+        'ru' => 'Пробное подключение по MASQUE с этого сервера не прошло ни по HTTP/3, ни по HTTP/2, режим не изменён. Возможно, сеть сервера не пропускает порт 443 до Cloudflare; WireGuard продолжает работать.',
     ],
     'warp masque transport unreachable'  => [
         'en' => 'The trial connection over this transport did not get through, the transport is unchanged.',

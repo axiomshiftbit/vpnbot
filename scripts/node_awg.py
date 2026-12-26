@@ -200,7 +200,10 @@ def common(private, mtu, params, version='3.1'):
     # amneziawg-go#186: broad handshake headers can misclassify data with
     # random trailers. Use the same safe value on the server and every client.
     trailers = version == '3.1' and all(len(set(str(params[k]).split('-'))) == 1 for k in ('H1', 'H2', 'H3'))
-    return '\n'.join(lines)+ '\nRandomTrailers = '+('on' if trailers else 'off')+'\nDisableCookies = off\n'
+    # S4 extends every data packet; a larger MTU would fragment full ones on a 1500-byte path.
+    lines[1] = 'MTU = '+str(min(mtu, 1420-parameters(params, version).get('S4', 0)))
+    # wireproxy rejects an explicit Jc = 0; without the line it means the same.
+    return '\n'.join(line for line in lines if line != 'Jc = 0')+ '\nRandomTrailers = '+('on' if trailers else 'off')+'\nDisableCookies = off\n'
 
 
 def server(options, keys, external_peers=()):

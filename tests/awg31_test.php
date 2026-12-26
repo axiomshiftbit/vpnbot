@@ -93,12 +93,16 @@ $rep = Bot::amneziaKeysReport(['RandomTrailers' => 'on', 'DisableCookies' => 'of
 awg31Assert(strpos($rep, 'RandomTrailers: on') !== false, 'report: RandomTrailers потерялся');
 awg31Assert(strpos($rep, 'DisableCookies: off') !== false, 'report: DisableCookies потерялся');
 
-// ── 4. amneziaProtoVer(): поля 3.1 сами по себе не поднимают версию протокола ───
-// Дизайн: RandomTrailers/DisableCookies — надстройка над шаблоном 3.0, а не признак
-// версии протокола (та выводится только из AWG_KEYS_3, см. комментарий у функции).
+// ── 4. amneziaProtoVer(): включённое поле 3.1 — признак версии 3 ───────────────
+// Последнее поле 3.0 можно снять, оставив RandomTrailers: сервер дописывает
+// хвосты, и клиент Mihomo без version:3 к нему не подключился бы.
 awg31Assert(
-    Bot::amneziaProtoVer(['I1' => '<t><r 100>', 'RandomTrailers' => 'on']) === 2,
-    'amneziaProtoVer: RandomTrailers на 2.0-наборе не должен давать версию 3'
+    Bot::amneziaProtoVer(['I1' => '<t><r 100>', 'RandomTrailers' => 'on']) === 3,
+    'amneziaProtoVer: включённый RandomTrailers — версия 3'
+);
+awg31Assert(
+    Bot::amneziaProtoVer(['I1' => '<t><r 100>', 'RandomTrailers' => 'off', 'DisableCookies' => 'off']) === 2,
+    'amneziaProtoVer: выключенные поля 3.1 версию не поднимают'
 );
 awg31Assert(
     Bot::amneziaProtoVer(array_merge($full, ['I1' => '<t><r 100>'])) === 3,
@@ -144,10 +148,10 @@ $mihOff = Bot::amneziaKeysForMihomo(array_merge($full, ['RandomTrailers' => 'on'
 awg31Assert(!isset($mihOff['random-trailers']) && !isset($mihOff['disable-cookies']), 'mihomo: awg3=false должен гасить и поля 3.1');
 awg31Assert(!isset($mihOff['version']), 'mihomo: awg3=false не должен объявлять version');
 
-// Набор ещё 2.0 (нет AWG_KEYS_3), но RandomTrailers каким-то образом лежит в pac.json —
-// без version:3 mihomo проигнорирует блок целиком, поэтому поле 3.1 тоже не должно уйти.
+// Поля 3.0 сняты, RandomTrailers остался: без version:3 mihomo проигнорирует
+// его целиком, поэтому поле уходит только вместе с версией.
 $mih2 = Bot::amneziaKeysForMihomo(['I1' => '<t><r 100>', 'RandomTrailers' => 'on'], true);
-awg31Assert(!isset($mih2['random-trailers']), 'mihomo: RandomTrailers на 2.0-наборе не должен эмититься без version:3');
+awg31Assert(($mih2['random-trailers'] ?? null) === true && ($mih2['version'] ?? null) === 3, 'mihomo: RandomTrailers выдаётся вместе с version:3');
 
 if ($failed) {
     echo "awg31_test FAILED ($failed)\n";

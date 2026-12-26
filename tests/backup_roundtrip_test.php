@@ -122,7 +122,7 @@ try{
  $quota['users']['test']['used_bytes']=222222;
  file_put_contents("$root/config/telemt/data/telemt.checkpoint.json",json_encode($quota));
  foreach([0,1] as $n){
-  $server=['interface'=>['PrivateKey'=>base64_encode(str_repeat(chr(65+$n),32)),'Address'=>"10.0.$n.1/24",'ListenPort'=>51820+$n],
+  $server=['interface'=>['PrivateKey'=>base64_encode(str_repeat(chr(65+$n),32)),'Address'=>"10.0.$n.1/24",'ListenPort'=>51820],
    'peers'=>[['PublicKey'=>base64_encode(str_repeat('P',32)),'AllowedIPs'=>"10.0.$n.2/32"]]];
   file_put_contents("$root/config/wg$n.conf",$b->createConfig($server));
   $client=['interface'=>['PrivateKey'=>base64_encode(str_repeat('K',32)),'Address'=>"10.0.$n.2/32",'## name'=>'Тест'],

@@ -139,6 +139,14 @@ class WatchGuard(unittest.TestCase):
             apply.assert_called_once_with(generation)
             self.assertEqual(counters.call_count, 2)
 
+    def test_manual_restart_saves_counters_before_the_core_loses_them(self):
+        runtime = Runtime(self.store, HOST)
+        calls = []
+        with patch.object(runtime, 'peer_counters', side_effect=lambda **_: calls.append('counters')), \
+                patch.object(runtime, 'apply', side_effect=lambda *_: calls.append('apply')):
+            manager.Manager(self.store, runtime).execute({'operation': 'restart', 'value': None})
+        self.assertEqual(calls, ['counters', 'apply'])
+
     def test_broken_snapshot_does_not_skip_firewall_or_reuse_previous_peers(self):
         runtime = Runtime(self.store, HOST)
         with patch.object(runtime, 'container', return_value={'State': {'Running': True}}), \

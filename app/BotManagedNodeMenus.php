@@ -135,8 +135,8 @@ trait BotManagedNodeMenus
             for ($n=1;$n<=5;$n++) $row[]=['text'=>"I$n: " . $this->t('пресеты','presets'), 'callback_data'=>"/nodePreset $id cps$n"];
             array_push($data, ...array_chunk($row, 3));
             $text[] = $this->t('Шаблон: ', 'Template: ') . self::esc($options['amnezia']['template'] ?? 'standard_3');
-            if (!empty($options['amnezia']['generated_at'])) $text[]=$this->t('Генерация: ', 'Generated: ').date('Y-m-d H:i', $options['amnezia']['generated_at']);
-            if (($peers = $this->managedNodeAmneziaPeers($id)) !== '') $text[] = $this->t('⚠️ Через AmneziaWG подключены внешние серверы: ', '⚠️ External servers use AmneziaWG: ') . self::esc($peers)
+            if (!empty($options['amnezia']['generated_at'])) $text[] = (!empty($options['amnezia']['rotation_days']) ? $this->t('Отсчёт автогенерации с: ', 'Generation interval counts from: ') : $this->t('Генерация: ', 'Generated: ')) . date('Y-m-d H:i', $options['amnezia']['generated_at']);
+            if (($peers = $this->managedNodeChannelPeers($id, 'amnezia')) !== '') $text[] = $this->t('⚠️ Через AmneziaWG подключены внешние серверы: ', '⚠️ External servers use AmneziaWG: ') . self::esc($peers)
                 . $this->t('. После смены параметров или ключей канала им нужен новый «📄 JSON для панели». Автогенерация, пока они включены, не работает.',
                     '. After the channel parameters or keys change they need a new 📄 Panel JSON. Scheduled generation is paused while they are enabled.');
         }
@@ -158,6 +158,8 @@ trait BotManagedNodeMenus
         if (in_array($group,['wireguard','amnezia'],true)) {
             $text[]=$this->t('Это защищённый канал между основным ботом и нодой. Маршруты, DNS клиентов, лимиты пользователей и подписки настраиваются на основном боте. Доступ клиентов к локальным подсетям ноды и обмен между ними не разрешаются.',
                 'This is the protected bot–node channel. Client routes, DNS, user limits and subscriptions belong to the main bot. Access to node private subnets and peer-to-peer forwarding is not permitted.');
+            if (!empty($options[$group]['enabled']) && ($peers = $this->managedNodeChannelPeers($id, $group)) !== '') $text[] = $this->t('Если выключить этот канал, связь потеряют внешние подключения: ',
+                'Turning this channel off disconnects the external connections: ') . self::esc($peers) . '.';
             $data[]=[['text'=>$this->t('Торренты и sniffing','Torrents and sniffing'), 'callback_data'=>"/nodeSettings $id torrent"],
                 ['text'=>$this->t('Выбор канала','Select channel'), 'callback_data'=>"/nodeSettings $id reserve"]];
         }
@@ -376,6 +378,7 @@ trait BotManagedNodeMenus
             if (!$node || empty($node['connected']) || !empty($node['job'])) throw new RuntimeException('Node unavailable');
             if (!isset($node['draft'])) $node['draft_generation'] = $node['status']['generation'] ?? '';
             $options = $node['draft'] ?? $node['status']['options'];
+            if ($channel === 'amnezia' && empty($options['amnezia']['active']) && !empty($options['amnezia']['rotation_days'])) $options['amnezia']['generated_at'] = time();
             foreach (['wireguard','amnezia'] as $name) {
                 $options[$name]['active'] = $channel === $name;
                 if ($channel === $name) $options[$name]['enabled'] = true;
@@ -383,6 +386,17 @@ trait BotManagedNodeMenus
             $node['draft'] = $options;
         })) return;
         $this->managedNodeSettingsMenu($id, 'reserve');
+    }
+
+    // Нода проверяет сочетания, как только у неё есть ключи канала, даже если он выключен:
+    // тогда набор полный. Отдельные поля ни разу не включённого канала правкам не мешают.
+    private function managedNodeAmneziaProblem(array $options): string
+    {
+        $set = (array) ($options['amnezia']['parameters'] ?? []);
+        $known = !empty($options['amnezia']['enabled']) || isset($set['Jc'], $set['S1'], $set['S2'], $set['H1'], $set['H4']);
+        $conflict = $known ? ManagedNodeProfile::amneziaConflict($set) : '';
+        return $conflict === '' ? '' : $this->t("Параметры AmneziaWG несовместимы: $conflict. Измените их или создайте новый набор по шаблону.",
+            "Incompatible AmneziaWG parameters: $conflict. Change them or generate a new set from a template.");
     }
 
     private function managedNodeNetworkProblem(array $options, array $node): string
@@ -535,6 +549,8 @@ trait BotManagedNodeMenus
         }
         if ($path === 'amnezia.keepalive') {
             XrayNoise::range($value, 0, 65535);
+            // Выпавший 0 останавливает таймер keepalive до следующего пакета данных.
+            if (preg_match('~^0+-~', (string) $value)) throw new InvalidArgumentException('Keepalive range must start at 1 or more');
             if (!str_starts_with($options['amnezia']['version'] ?? '3.1', '3.') && str_contains($value, '-')) {
                 throw new InvalidArgumentException('Legacy keepalive must be fixed');
             }
@@ -662,6 +678,8 @@ trait BotManagedNodeMenus
             }
             $problem=$this->managedNodeNetworkProblem($node['draft'],$node);
             if ($problem !== '') { $this->managedNodeSettingsMenu($id,'network',$problem); return; }
+            $problem = $this->managedNodeAmneziaProblem($node['draft']);
+            if ($problem !== '') { $this->managedNodeSettingsMenu($id, 'amnezia', $problem); return; }
             $problem = $this->managedNodeMaskRefusal($node);
             if ($problem !== '') { $this->managedNodeSettingsMenu($id, 'reality', $problem); return; }
             $this->managedNodeSubmitDraft($id);

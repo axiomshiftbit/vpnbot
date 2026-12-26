@@ -48,6 +48,7 @@ class PersonalWarpFixture extends Bot
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') {
         $this->calls++; $this->sshFailed = $this->fail === 'ssh';
         if ($this->sshFailed || $service !== 'wp' || !preg_match("~mkdir -p '([^']+)'~", $cmd, $m)) return '';
+        if ($this->fail === 'key') return 'VPNBOT_WARP_KEY';
         $d = $m[1];
         if (!str_starts_with($d, "$this->backupWarpRoot/clients/")) throw new RuntimeException('unexpected destination');
         @mkdir($d,0700,true);
@@ -133,6 +134,12 @@ try {
     $check(!empty($bot->profile()['proxies'][1]['private-key']) && $bot->calls === $n+1, 'create');
     $bot->press($confirm);
     $check(is_dir($dir), 'replay');
+    // WARP+ key refused by Cloudflare: the screen names the reason, not the storage.
+    $bot->press($button); $bot->press($bot->buttons[1]); $bot->press($bot->buttons[0]);
+    $bot->press($button); $bot->fail = 'key'; $bot->press($bot->buttons[0]); $bot->fail = '';
+    $check(str_contains($bot->notice, 'не принял ключ WARP+') && !str_contains($bot->notice, 'хранилище'), 'key refusal reason');
+    $bot->press($button); $bot->press($bot->buttons[0]);
+    $check(is_file("$dir/wgcf-profile.conf") && !str_contains($bot->notice, 'WARP+'), 'recovers after the key is replaced');
     $bot->press('/warpOld');
     $check(!str_contains(json_encode($bot->buttons),'first') && !str_contains($bot->notice, 'first'), 'opaque');
     $bot->press($bot->buttons[0]); $old = $bot->buttons[0];

@@ -13,10 +13,17 @@ trait BotManagedNodePeers
     }
 
     /** Внешние серверы на AmneziaWG: после каждой смены его параметров или ключей им нужен новый JSON. */
-    private function managedNodeAmneziaPeers(string $id): string
+    private function managedNodeChannelPeers(string $id, string $channel): string
     {
         return implode(', ', array_column(array_filter($this->managedNodePeers($id),
-            static fn($peer) => $peer['enabled'] && ($peer['channel'] ?? '') === 'amnezia'), 'name'));
+            static fn($peer) => $peer['enabled'] && ($peer['channel'] ?? '') === $channel), 'name'));
+    }
+
+    // Подключение включено, а его канал на ноде выключен: связи нет, и без пометки это не видно.
+    private function managedNodePeerChannelOff(string $id, array $peer): bool
+    {
+        $channel = $peer['channel'] ?? 'vless';
+        return $peer['enabled'] && $channel !== 'vless' && empty($this->managedNodes()[$id]['status']['options'][$channel]['enabled']);
     }
 
     private function managedNodePeer(string $id, string $key): ?array
@@ -33,7 +40,7 @@ trait BotManagedNodePeers
             $this->t('Отдельный ключ для каждой панели или сервера. Адрес сервера панели добавьте в «🛡 Серверы для VPN (без SSH)» ноды; правила и пользователей панели настраивайте в самой панели.',
                 'A separate identity for each panel or server. Add the panel server address to the node’s “🛡 VPN servers (no SSH)”; configure its routing and users in that panel.')];
         $data = [];
-        foreach ($this->managedNodePeers($id) as $peer) $data[] = [['text' => ($peer['enabled'] ? '✅ ' : '⏸ ') . $peer['name'],
+        foreach ($this->managedNodePeers($id) as $peer) $data[] = [['text' => (!$peer['enabled'] ? '⏸ ' : ($this->managedNodePeerChannelOff($id, $peer) ? '⚠️ ' : '✅ ')) . $peer['name'],
             'callback_data' => "/nodePeer $id " . self::exitEntryKey($peer['id'])]];
         if (count($data) < 32) $data[] = [['text' => $this->t('➕ Создать подключение', '➕ Create connection'), 'callback_data' => "/nodePeerAdd $id"]];
         $data[] = $this->menuHelpButton('nodepeers', $id);
@@ -52,6 +59,8 @@ trait BotManagedNodePeers
         $channel=$peer['channel'] ?? 'vless';
         $direct=self::managedNodeDirectLabel($this->managedNodes()[$id]['status']['options'] ?? []);
         $text[]=$this->t('Протокол подключения: ','Connection protocol: ').strtoupper($channel==='vless' ? $direct : $channel);
+        if ($this->managedNodePeerChannelOff($id, $peer)) $text[] = $this->t('⚠️ Этот канал выключен на ноде: подключение не работает. Разрешите канал в настройках ноды.',
+            '⚠️ This channel is turned off on the node: the connection does not work. Enable the channel in the node settings.');
         if ($channel==='amnezia') $text[]=str_replace('VLESS',$direct,$this->t('Для 3x-ui 3.11.0 и новее импортируйте оба outbound из JSON. Маршруты панели направляйте в первый, VLESS: он использует защищённый канал Amnezia. Обычная VLESS-ссылка этот канал не включает.',
             'For 3x-ui 3.11.0 or later import both JSON outbounds. Route panel traffic to the first, VLESS, which uses the Amnezia carrier. A plain VLESS link does not include this carrier.'));
         $data = [];
@@ -201,6 +210,8 @@ trait BotManagedNodePeers
     {
         $peer = $this->managedNodePeer($id, $key);
         if (!$peer || !$peer['enabled'] || !in_array($format, ['link', 'json', 'sub', 'https'], true)) { $this->managedNodePeersMenu($id); return; }
+        // Причина уже написана в карточке.
+        if ($this->managedNodePeerChannelOff($id, $peer)) { $this->managedNodePeerMenu($id, $key); return; }
         try {
             if (!empty($this->managedNodes()[$id]['job'])) throw new RuntimeException('Node busy');
             if ((int) ($this->input['from'] ?? 0) <= 0) throw new RuntimeException('Private chat unavailable');

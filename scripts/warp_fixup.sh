@@ -20,18 +20,30 @@ routes_ready() {
     ip -4 route get 1.1.1.1 2>/dev/null |
         awk -v dev="$WGCF_IF" '$2 == "dev" && $3 == dev { ok=1 } END { exit !ok }'
 }
+# date может выполниться раньше wg: рукопожатие на границе секунды — не «из будущего».
 handshaken() {
     wg show "$WGCF_IF" latest-handshakes 2>/dev/null |
-        awk -v now="$(date +%s)" '$2 > 0 && now >= $2 && now-$2 < 300 { ok=1 } END { exit !ok }'
+        awk -v now="$(date +%s)" '$2 > 0 && now-$2 > -5 && now-$2 < 300 { ok=1 } END { exit !ok }'
 }
 
 # Во время ожидания рукопожатия интерфейс уже существует. Сторож
 # не должен снять его у кнопки, которая сейчас проверяет новый порт.
 # Блокировка каталога снимается ядром и при аварийном выходе.
+# down wait — кнопка бота: перебор портов у сторожа занимает блокировку до минуты,
+# просим его прерваться и ждём. Иначе «остановить» отказывало в половине случаев.
+cancel="${WARP_CANCEL:-/run/warp-cancel}"
 case "${1:-}" in
     up|down)
         exec 9<"$dir"
-        flock -n 9 || exit 2 ;;
+        waited=0
+        until flock -n 9; do
+            [ "${2:-}" = wait ] || exit 2
+            [ "$waited" -lt 20 ] || { rm -f "$cancel"; exit 2; }
+            touch "$cancel" 2>/dev/null || true
+            sleep 1
+            waited=$((waited + 1))
+        done
+        rm -f "$cancel" ;;
 esac
 
 case "${1:-}" in
@@ -167,7 +179,7 @@ handshake() {
     wg-quick up "$profile" >/dev/null 2>&1 || return 1
     i=0
     if routes_ready; then
-        while [ "$i" -lt 15 ]; do
+        while [ "$i" -lt "$tries" ] && [ ! -e "$cancel" ]; do
             if handshaken; then
                 if routes_ready && save_profile; then return 0; fi
                 break
@@ -177,9 +189,12 @@ handshake() {
         done
     fi
     wg-quick down "$profile" >/dev/null 2>&1 || exit 1
-    [ "$i" -eq 15 ] || exit 1
+    [ "$i" -eq "$tries" ] || exit 1
     return 1
 }
+# Запросы рукопожатия идут раз в 5 с. Четыре порта вместе укладываются в минуту,
+# после которой бот считает команду без вывода оборванной.
+tries=12
 set_port() {
     sed -i -E "s/^(Endpoint = .+):[0-9]+$/\1:$1/" "$profile"
 }
@@ -192,9 +207,10 @@ case "$fixed" in
         exit 1 ;;
 esac
 current=$(sed -n 's/^Endpoint = .*:\([0-9][0-9]*\)$/\1/p' "$profile")
+first=$current
 handshake && exit 0
 for port in 2408 500 1701 4500; do
-    [ "$port" = "$current" ] && continue
+    [ "$port" = "$first" ] && continue
     set_port "$port"
     echo "[warp] no handshake on UDP $current, trying endpoint port $port"
     handshake && exit 0
