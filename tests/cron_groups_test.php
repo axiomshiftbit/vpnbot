@@ -76,7 +76,7 @@ mkdir($dir, 0700);
 try {
     $script = "$dir/maintenance.php";
     // Дочерний процесс пишет свою группу и сразу «падает».
-    file_put_contents($script, '<?php file_put_contents(__DIR__ . "/runs", ($argv[1] ?? "-") . "\n", FILE_APPEND); exit(1);');
+    file_put_contents($script, '<?php file_put_contents(__DIR__ . "/pid", getmypid()); file_put_contents(__DIR__ . "/runs", ($argv[1] ?? "-") . "\n", FILE_APPEND); exit(1);');
     // Шаги access подменены: проверяется только порядок работы цикла.
     $access = new class extends CronBot {
         public string $dir;
@@ -93,7 +93,11 @@ try {
             $this->health[] = $this->serviceStatuses(true)['st']['cron'];
             touch($this->dir . '/.cron-access', time()-300);
             $this->health[] = $this->serviceStatuses()['st']['cron'];
-            usleep(300000);
+            // Ждём конца процесса, а не 0,3 с: под нагрузкой он запускается дольше.
+            for ($end = microtime(true) + 15; microtime(true) < $end; usleep(20000)) {
+                if (count(@file($this->dir . '/runs') ?: []) < count($this->languages)) continue;
+                if (!preg_match('~\) [^Z]~', (string) @file_get_contents('/proc/' . (int) @file_get_contents($this->dir . '/pid') . '/stat'))) break;
+            }
         }
         public function shutdownClientXr() { $this->ran[] = 'shutdownClientXr'; }
         public function checkResetXrayStats() { $this->ran[] = 'checkResetXrayStats'; }
@@ -131,6 +135,7 @@ try {
     cgCheck(array_unique($access->ran) === Bot::CRON_ACCESS, 'access выполняет ровно свои шаги по порядку');
 } finally {
     @unlink("$dir/runs");
+    @unlink("$dir/pid");
     @unlink("$dir/maintenance.php");
     @unlink("$dir/.cron-access");
     @unlink("$dir/menu_status.json");
