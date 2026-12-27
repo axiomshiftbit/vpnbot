@@ -83,6 +83,7 @@ if len(sys.argv)>1 and sys.argv[1]=='echo':
     ipv6 = len(sys.argv)>3 and ':' in sys.argv[3]
     s=socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET)
     s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('::' if ipv6 else '0.0.0.0',int(sys.argv[2]) if len(sys.argv)>2 else 443));s.listen(8)
+    print('ready',flush=True)
     c,peer=s.accept()
     if len(sys.argv)>3 and peer[0]!=sys.argv[3]: sys.exit(1)
     while True:
@@ -118,7 +119,8 @@ def nft(text): return run(['nft', '-f', '-'], input=text)
 def peer(name, bridge=None):
     p = subprocess.Popen(['unshare', '-n', 'sleep', '600'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     processes.append(p)
-    time.sleep(.08)
+    # Until unshare has left our namespace, the link would stay in it.
+    while os.readlink('/proc/%d/ns/net' % p.pid) == os.readlink('/proc/self/ns/net'): time.sleep(.01)
     run(['ip', 'link', 'add', name, 'type', 'veth', 'peer', 'name', 'p-'+name])
     run(['ip', 'link', 'set', 'p-'+name, 'netns', p.pid])
     run(['ip', 'link', 'set', name, 'up'])
@@ -127,6 +129,14 @@ def peer(name, bridge=None):
     info = json.loads(run(['nsenter', '-t', p.pid, '-n', 'ip', '-j', 'link', 'show', 'p-'+name]))[0]
     hostinfo = json.loads(run(['ip', '-j', 'link', 'show', name]))[0]
     return {'pid': p.pid, 'dev': 'p-'+name, 'mac': info['address'], 'hostmac': hostinfo['address'], 'index': hostinfo['ifindex'], 'host': name}
+
+def listen(command):
+    # The port must be open before the client connects: on a busy host a fixed
+    # pause was too short and the refused connection looked like a blocked one.
+    server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    processes.append(server)
+    server.stdout.readline()
+    return server
 
 def source(profile):
     text = Path('/src/nftables/'+profile+'.conf').read_text()
@@ -213,7 +223,6 @@ def marked_service(service, port, proto):
 def check(label, endpoint, src, dst, port=22, proto='tcp', expected=False, dmac=None, smac=None, origin_drop=None, maximum=None, **extra):
     global serial
     serial += 1
-    for family in ('inet', 'bridge', 'arp'): run(['nft','reset','counter',family,'audit_witness','arrived'])
     # Count only this probe. Kernel-generated NDP/ARP from peer namespaces must
     # never turn a denied TCP/UDP probe into an apparent successful bypass.
     rules=[]
@@ -232,6 +241,9 @@ def check(label, endpoint, src, dst, port=22, proto='tcp', expected=False, dmac=
     if origin_drop is not None:
         rules.append('insert rule bridge vpnbot_origin denied '+bridge_match+' counter comment "audit-origin-probe"')
     nft('\n'.join(rules))
+    # Reset after the rules are replaced: until then the catch-all rule of witness()
+    # counts kernel NDP/MLD, and the first probe after a profile load looked accepted.
+    for family in ('inet', 'bridge', 'arp'): run(['nft','reset','counter',family,'audit_witness','arrived'])
     v = dict(src=src, dst=dst, port=port, proto=proto, sport=serial, dev=endpoint['dev'], smac=smac or endpoint['mac'], dmac=dmac or endpoint['hostmac'], **extra)
     run(['nsenter','-t',endpoint['pid'],'-n','python3','-B','/probes/packets.py','send',json.dumps(v)])
     time.sleep(.025)
@@ -351,13 +363,11 @@ try:
         prefix=['nsenter','-t',endpoint['pid'],'-n']
         run(prefix+['ip','address','add',address,'dev',endpoint['dev']])
         run(prefix+['ip','route','add','default','via',gateway])
-    echo=subprocess.Popen(['nsenter','-t',str(good['pid']),'-n','python3','-B','/probes/packets.py','echo'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);processes.append(echo)
-    time.sleep(.1)
+    echo=listen(['nsenter','-t',str(good['pid']),'-n','python3','-B','/probes/packets.py','echo'])
     flow=subprocess.Popen(['nsenter','-t',str(wan['pid']),'-n','python3','-B','/probes/packets.py','flow','41000'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True);processes.append(flow)
     started=flow.stdout.readline().strip()=='connected'
     rows.append(dict(case='main-real-tcp-dnat-connection',passed=started))
-    echo_wan=subprocess.Popen(['nsenter','-t',str(wan['pid']),'-n','python3','-B','/probes/packets.py','echo'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);processes.append(echo_wan)
-    time.sleep(.1)
+    echo_wan=listen(['nsenter','-t',str(wan['pid']),'-n','python3','-B','/probes/packets.py','echo'])
     outgoing=subprocess.Popen(['python3','-B','/probes/packets.py','flow','41002','11.77.0.2','11.77.0.10'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True);processes.append(outgoing)
     outgoing_ready=outgoing.stdout.readline().strip()=='connected'
     rows.append(dict(case='main-outgoing-connection-control',passed=outgoing_ready))
@@ -372,8 +382,7 @@ try:
               inner=dict(src='11.77.0.10',dst='11.77.0.2',sport=443,dport=41000))
     check('main-unrelated-icmp-private-router',wan,'192.168.77.1','11.77.0.10',proto='icmp',type=3,code=4,
           inner=dict(src='11.77.0.10',dst='11.77.0.2',sport=41999,dport=443))
-    echo_host=subprocess.Popen(['python3','-B','/probes/packets.py','echo','22'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);processes.append(echo_host)
-    time.sleep(.1)
+    echo_host=listen(['python3','-B','/probes/packets.py','echo','22'])
     hostflow=subprocess.Popen(['nsenter','-t',str(wan['pid']),'-n','python3','-B','/probes/packets.py','flow','41003','11.77.0.10','11.77.0.2','22'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True);processes.append(hostflow)
     host_ready=hostflow.stdout.readline().strip()=='connected'
     rows.append(dict(case='main-input-tcp-connection-control',passed=host_ready))
@@ -399,9 +408,7 @@ try:
     def tcp_round_trip(name, listener, client, dst, port, src, seen, sport, revoke=None, internal_port=None, check_pmtu=False):
         def command(endpoint):
             return (['nsenter','-t',str(endpoint['pid']),'-n'] if endpoint else [])+['python3','-B','/probes/packets.py']
-        server=subprocess.Popen(command(listener)+['echo',str(internal_port or port),seen],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        processes.append(server)
-        time.sleep(.1)
+        server=listen(command(listener)+['echo',str(internal_port or port),seen])
         client_proc=subprocess.Popen(command(client)+['flow',str(sport),dst,src,str(port)],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
         processes.append(client_proc)
