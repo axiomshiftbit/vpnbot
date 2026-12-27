@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -63,6 +64,11 @@ class HysteriaServiceTest(unittest.TestCase):
         shared = self.s.authenticate("старый:общий-пароль")
         self.assertTrue(shared["ok"] and shared["id"].startswith("legacy."))
         self.assertFalse(self.s.authenticate("wrong")["ok"])
+        # One id per credential while the core runs, and nothing in it depends on the password.
+        self.assertEqual(shared, self.s.authenticate("старый:общий-пароль"))
+        self.assertNotIn(hashlib.sha256("старый:общий-пароль".encode()).hexdigest()[:8], shared["id"])
+        self.s.authorized = {}
+        self.assertNotEqual(shared["id"], self.s.authenticate("старый:общий-пароль")["id"])
 
     def test_revocation_and_expiry_read_current_file(self):
         self.assertTrue(self.auth())

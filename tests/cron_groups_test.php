@@ -35,13 +35,14 @@ cgCheck(count($all) >= 30 && !array_diff($access, $all), 'шаги access — и
 cgCheck(count($access) === count(array_unique($access)), 'шаги access без повторов');
 $maintenance = array_values(array_diff($all, $access));
 cgCheck(count($access) + count($maintenance) === count($all), 'группы не пересекаются и покрывают все шаги');
-foreach (['shutdownClient', 'shutdownClientXr', 'xrayStatsUser', 'checkTrafficLimits', 'checkAccessPolicies', 'trackOnline'] as $step) {
+foreach (['shutdownClient', 'shutdownClientXr', 'xrayStatsUser', 'checkTrafficLimits', 'syncVlessWireguard', 'checkAccessPolicies', 'trackOnline'] as $step) {
     cgCheck(in_array($step, $access, true), "критичный шаг в access: $step");
 }
 foreach (['checkExitNodes', 'refreshExtSubCache', 'checkDatUpdates', 'checkShadowrocketUpdates', 'checkVersion', 'checkBackup', 'checkRealityMask', 'checkRelayHealth', 'warmGeoCache', 'checkCert', 'checkXrayCore'] as $step) {
     cgCheck(in_array($step, $maintenance, true), "медленный шаг в maintenance: $step");
 }
 cgCheck(array_search('xrayStatsUser', $access, true) < array_search('checkTrafficLimits', $access, true), 'учёт трафика перед проверкой лимитов');
+cgCheck(array_search('syncVlessWireguard', $access, true) > max(array_search('shutdownClientXr', $access, true), array_search('checkTrafficLimits', $access, true)), 'WireGuard закрывается в том же проходе, что и пользователь VLESS');
 
 class CronBot extends Bot
 {
@@ -103,6 +104,7 @@ try {
         public function checkResetXrayStats() { $this->ran[] = 'checkResetXrayStats'; }
         public function xrayStatsUser() { $this->ran[] = 'xrayStatsUser'; }
         public function checkTrafficLimits() { $this->ran[] = 'checkTrafficLimits'; }
+        public function syncVlessWireguard(): void { $this->ran[] = 'syncVlessWireguard'; }
         public function syncXrayProtocolUsers(): void { $this->ran[] = 'syncXrayProtocolUsers'; }
         public function checkAccessPolicies(?int $now = null): void { $this->ran[] = 'checkAccessPolicies'; }
         public function trackOnline(): array { $this->ran[] = 'trackOnline'; return []; }

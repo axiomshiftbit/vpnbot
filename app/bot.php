@@ -2699,6 +2699,9 @@ class Bot
                 $this->delupstream($m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/delete (?P<client>\d+)_(?P<page>-?\d+)_(?P<tok>[a-f0-9]{8})$~', $this->input['callback'], $m):
+                $this->deletePeerConfirm((int) $m['client'], (int) $m['page'], $m['tok']);
+                break;
+            case preg_match('~^/deletewg (?P<client>\d+)_(?P<page>-?\d+)_(?P<tok>[a-f0-9]{8})$~', $this->input['callback'], $m):
                 $this->deletePeer($m['client'], $m['page'], true, $m['tok']);
                 break;
             // Кнопка до обновления адресовала клиента только номером: после
@@ -8264,8 +8267,12 @@ NFT;
             unset($clients[$client]['interface']['## time'], $server['peers'][$i]['## time'], $server['peers'][$i]['# ## time']);
         } else {
             if (!empty($clients[$client]['# off'])) {
-                unset($clients[$client]['# off']);
-                $server['peers'][$i] = self::wgPeerState($server['peers'][$i], false);
+                if ($this->vlessHoldsWireguard($clients[$client]) !== null) {
+                    $clients[$client]['# off'] = 'vless';
+                } else {
+                    unset($clients[$client]['# off']);
+                    $server['peers'][$i] = self::wgPeerState($server['peers'][$i], false);
+                }
             }
             $date = date('Y-m-d H:i:s', $ts);
             $clients[$client]['interface']['## time'] = $server['peers'][$i]['## time'] = $date;
@@ -8281,7 +8288,7 @@ NFT;
     // откладывалось на всё это время. Общие файлы шаги меняют под withLock().
     public const CRON_ACCESS = [
         'shutdownClient', 'shutdownClientXr', 'checkResetXrayStats', 'xrayStatsUser', 'checkTrafficLimits',
-        'syncXrayProtocolUsers', 'checkAccessPolicies', 'trackOnline', 'trackWgOnline', 'trackTelemtOnline', 'trackOvpnTraffic', 'retryIkev2Users',
+        'syncVlessWireguard', 'syncXrayProtocolUsers', 'checkAccessPolicies', 'trackOnline', 'trackWgOnline', 'trackTelemtOnline', 'trackOvpnTraffic', 'retryIkev2Users',
         'retryTelemtApply',
     ];
 
@@ -8327,6 +8334,7 @@ NFT;
             'autoAnalyzeLogs',
             'xrayStatsUser',
             'checkTrafficLimits',
+            'syncVlessWireguard',
             'syncXrayProtocolUsers',
             'checkAccessPolicies',
             'trackOnline',
@@ -9088,6 +9096,8 @@ NFT;
                             if (empty($client['interface']['## time']) || strtotime($client['interface']['## time']) >= time()) continue;
                             // Expiry is an idempotent revoke, never an enable toggle.
                             if (!empty($client['# off'])) {
+                                // Истёкшего клиента пользователь VLESS обратно не включит.
+                                $clients[$index]['# off'] = 1;
                                 unset($clients[$index]['interface']['## time']);
                                 if ($this->saveClients($clients) === false) throw new RuntimeException('WireGuard expiry save failed');
                             } elseif ($this->switchClient($index) === false) {
@@ -9102,6 +9112,66 @@ NFT;
         } finally {
             if ($previous === null) unset($this->wg); else $this->wg = $previous;
         }
+    }
+
+    /** Привязки «клиент WireGuard — пользователь VLESS»: PrivateKey => [email, off]. */
+    private function vlessWireguardLinks(): array
+    {
+        $links = [];
+        foreach ($this->getXray()['inbounds'][0]['settings']['clients'] ?? [] as $user) {
+            if (!empty($user['awg'])) $links[$user['awg']] = ['email' => (string) ($user['email'] ?? ''), 'off' => !empty($user['off'])];
+        }
+        return $links;
+    }
+
+    /** Имя выключенного пользователя VLESS, к которому привязан клиент WireGuard; null — ничто не держит. */
+    private function vlessHoldsWireguard(array $client): ?string
+    {
+        $link = $this->vlessWireguardLinks()[$client['interface']['PrivateKey'] ?? ''] ?? null;
+        return $link !== null && $link['off'] ? $link['email'] : null;
+    }
+
+    // Клиент WireGuard выключается и включается вместе с пользователем VLESS, к которому
+    // привязан: иначе после срока, лимита или паузы узел awg из подписки работал бы дальше.
+    // '# off' = 'vless' отличает такую паузу от ручной (1): ручную пользователь не снимает.
+    // Привязка исчезла (пользователь удалён, ключ меняется) — состояние не трогаем.
+    public function syncVlessWireguard(): void
+    {
+        $links = $this->vlessWireguardLinks();
+        if (!$links) return;
+        $previous = $this->wg ?? null; $closed = [];
+        try {
+            for ($instance = 0; $instance < 2; $instance++) {
+                $this->wg = $instance;
+                try {
+                    $this->withWireguardUpdate(function () use ($links, &$closed) {
+                        $clients = $this->readClients(); $change = [];
+                        foreach ($clients as $index => $client) {
+                            $link = $links[$client['interface']['PrivateKey'] ?? ''] ?? null;
+                            if ($link === null) continue;
+                            // Собственный срок клиента сильнее: истёкшего пользователь не возвращает.
+                            $until = strtotime($client['interface']['## time'] ?? '');
+                            $expired = $until !== false && $until <= time();
+                            if ($link['off'] && empty($client['# off'])) $change[$index] = $expired ? 1 : 'vless';
+                            elseif (!$link['off'] && ($client['# off'] ?? '') === 'vless' && !$expired) $change[$index] = false;
+                        }
+                        if (!$change) return;
+                        $server = $this->readConfig();
+                        if (empty($server['interface'])) throw new RuntimeException('config is unavailable');
+                        foreach ($change as $index => $off) $this->wgClientState($server, $clients[$index], $off);
+                        if (!$this->applyWgConfig($this->createConfig($server), $clients)) throw new RuntimeException('apply is unconfirmed');
+                        foreach (array_filter($change) as $index => $off) {
+                            $closed[] = self::esc($this->getName($clients[$index]['interface']) . ' — ' . $links[$clients[$index]['interface']['PrivateKey']]['email']);
+                        }
+                    });
+                } catch (Throwable $error) {
+                    error_log("WireGuard/VLESS sync[$instance]: " . $error->getMessage());
+                }
+            }
+        } finally {
+            if ($previous === null) unset($this->wg); else $this->wg = $previous;
+        }
+        if ($closed) $this->notifyAdmins($this->t("⏸ WireGuard: выключены вместе с пользователем VLESS\n", "⏸ WireGuard: turned off together with the VLESS user\n") . implode("\n", $closed));
     }
 
     public function shutdownClientXr()
@@ -10622,6 +10692,26 @@ NFT;
         return $updated;
     }
 
+    // Состояние клиента в обеих записях. $off: false — включён, 1 — выключен вручную
+    // или по сроку, 'vless' — выключен вместе с пользователем VLESS.
+    private function wgClientState(array &$server, array &$client, int|string|false $off): void
+    {
+        $peer = $this->peerIndexByClient($server, $client);
+        if ($off) $client['# off'] = $off; else unset($client['# off']);
+        // Будущий срок сохраняется: иначе пауза и включение делали бы доступ бессрочным.
+        $time = $client['interface']['## time'] ?? '';
+        if (strtotime($time) <= time()) unset($client['interface']['## time']);
+        if ($peer === null) return;
+        $server['peers'][$peer] = self::wgPeerState($server['peers'][$peer], (bool) $off);
+        // Прежние версии при смене режима оставляли у выключенного пира чужой PSK.
+        if (!$off) {
+            unset($server['peers'][$peer]['PresharedKey']);
+            $psk = (string) ($client['peers'][0]['PresharedKey'] ?? '');
+            if ($psk !== '') $server['peers'][$peer]['PresharedKey'] = $psk;
+        }
+        if (isset($client['interface']['## time'])) $server['peers'][$peer]['## time'] = $time;
+    }
+
     // $want — нужное состояние (on|off): второе нажатие не отменяет первое.
     public function switchClient($client, ?string $want = null)
     {
@@ -10634,26 +10724,18 @@ NFT;
         if (empty($clients[$client])) return false;
         $off = empty($clients[$client]['# off']);
         if ($want !== null && $off !== ($want === 'off')) return true;
+        if (!$off && ($user = $this->vlessHoldsWireguard($clients[$client])) !== null) {
+            $clients[$client]['# off'] = 'vless';
+            if ($this->saveClients($clients) === false) return false;
+            if (!empty($this->input['callback_id'])) $this->answer($this->input['callback_id'], $this->t("Пользователь VLESS «{$user}» выключен. Клиент включится вместе с ним.", "The VLESS user “{$user}” is off. The client will turn on together with that user."), true);
+            return true;
+        }
         $server = $this->readConfig();
         if (empty($server['interface'])) {
             if (isset($this->input['chat'])) $this->wgConfUnavailable($this->t('клиент не изменён', 'client unchanged'));
             return false;
         }
-        $peer = $this->peerIndexByClient($server, $clients[$client]);
-        if ($off) $clients[$client]['# off'] = 1; else unset($clients[$client]['# off']);
-        // Будущий срок сохраняется: иначе пауза и включение делали бы доступ бессрочным.
-        $time = $clients[$client]['interface']['## time'] ?? '';
-        if (strtotime($time) <= time()) unset($clients[$client]['interface']['## time']);
-        if ($peer !== null) {
-            $server['peers'][$peer] = self::wgPeerState($server['peers'][$peer], $off);
-            // Прежние версии при смене режима оставляли у выключенного пира чужой PSK.
-            if (!$off) {
-                unset($server['peers'][$peer]['PresharedKey']);
-                $psk = (string) ($clients[$client]['peers'][0]['PresharedKey'] ?? '');
-                if ($psk !== '') $server['peers'][$peer]['PresharedKey'] = $psk;
-            }
-            if (isset($clients[$client]['interface']['## time'])) $server['peers'][$peer]['## time'] = $time;
-        }
+        $this->wgClientState($server, $clients[$client], $off ? 1 : false);
         $ok = $this->applyWgConfig($this->createConfig($server), $clients);
         if (!$ok && isset($this->input['chat'])) $this->wgConfUnavailable($this->t('применение не подтверждено; cron повторит операцию', 'application is unconfirmed; cron will retry the operation'));
         return $ok;
@@ -18732,6 +18814,25 @@ DNS-over-HTTPS with IP:
         return substr(hash('sha256', 'wg-client|' . ($client['interface']['Address'] ?? '') . '|' . ($client['interface']['PrivateKey'] ?? '')), 0, 8);
     }
 
+    // Удаление необратимо: ключ клиента не восстановить. Одного нажатия мало.
+    public function deletePeerConfirm(int $client, int $page, string $token): void
+    {
+        $peer = $this->readClients()[$client] ?? null;
+        if ($peer === null || !hash_equals($this->wgClientToken($peer), $token)) {
+            $this->answer($this->input['callback_id'], $this->i18n('confirm stale'), true);
+            $this->menu('wg', $page);
+            return;
+        }
+        $link = $this->vlessWireguardLinks()[$peer['interface']['PrivateKey'] ?? ''] ?? null;
+        $text = 'Menu -> ' . $this->getTitleWG() . ' -> <code>' . self::esc($this->getName($peer['interface'])) . "</code>\n⚠ "
+            . $this->t('Удалить клиента безвозвратно? Его конфиг перестанет работать.', 'Delete the client permanently? Its config will stop working.')
+            . ($link === null ? '' : "\n" . $this->t('Из подписки пользователя VLESS исчезнет узел awg: ', 'The awg node will disappear from the subscription of the VLESS user: ') . '<code>' . self::esc($link['email']) . '</code>');
+        $this->update($this->input['chat'], $this->input['message_id'], $text, [
+            [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => $this->cbWG("/deletewg {$client}_{$page}_$token")]],
+            [['text' => $this->i18n('cancel'), 'callback_data' => $this->wgClientButton($peer, "/menu client {$client}_$page")]],
+        ]);
+    }
+
     public function deletePeer($client, $page, $menu = true, ?string $token = null)
     {
         return $this->withWireguardUpdate(fn() => $this->deletePeerLocked($client, $page, $menu, $token), null);
@@ -19232,7 +19333,7 @@ DNS-over-HTTPS with IP:
             $this->t("@{$this->input['username']} введите MTU\n\n", "@{$this->input['username']} enter MTU\n\n")
             . $this->t('Допустимо: <code>', 'Allowed: <code>') . self::MTU_MIN . '..' . self::MTU_MAX . $this->t('</code> — вне этих границ конфиг не примет клиент AmneziaVPN. ', '</code>; outside these bounds the AmneziaVPN client will not accept the config. ')
             . $this->t("Пусто или <code>0</code> — вернуть значение по умолчанию ({$this->mtu}).\n", "Empty or <code>0</code> restores the default ({$this->mtu}).\n")
-            . $this->t('Ниже 1280 в туннеле перестанет работать IPv6.', 'Below 1280 IPv6 stops working in the tunnel.'),
+            . $this->t('Ниже 1280 туннель не забирает IPv6: на iPhone и Mac он пойдёт мимо.', 'Below 1280 the tunnel does not take IPv6: on iPhone and Mac it goes outside.'),
             $this->input['message_id'],
             reply: $this->t('введите MTU', 'enter MTU'),
         );
@@ -19253,7 +19354,7 @@ DNS-over-HTTPS with IP:
             $this->t("@{$this->input['username']} введите MTU\n\n", "@{$this->input['username']} enter MTU\n\n")
             . $this->t('Допустимо: <code>', 'Allowed: <code>') . self::MTU_MIN . '..' . self::MTU_MAX . $this->t('</code> — вне этих границ конфиг не примет клиент AmneziaVPN. ', '</code>; outside these bounds the AmneziaVPN client will not accept the config. ')
             . $this->t("Пусто или <code>0</code> — вернуть значение инстанса.\n", "Empty or <code>0</code> restores the instance value.\n")
-            . $this->t('Ниже 1280 в туннеле перестанет работать IPv6.', 'Below 1280 IPv6 stops working in the tunnel.'),
+            . $this->t('Ниже 1280 туннель не забирает IPv6: на iPhone и Mac он пойдёт мимо.', 'Below 1280 the tunnel does not take IPv6: on iPhone and Mac it goes outside.'),
             $this->input['message_id'],
             reply: $this->t('введите MTU', 'enter MTU'),
         );
@@ -19607,11 +19708,19 @@ DNS-over-HTTPS with IP:
         }
         // parse_mode HTML: сырое имя клиента ломает разметку (см. getClient).
         $name    = htmlspecialchars($this->getName($clients[$k]['interface']));
-        $text    = "Menu -> Wireguard -> $name -> Change AllowedIPs\n\n";
+        $text    = "Menu -> Wireguard -> $name -> Change AllowedIPs\n\n"
+            . $this->t('«Весь трафик» забирает в туннель и IPv6, иначе iPhone и Mac отправляют его мимо. Сервер ведёт только IPv4, поэтому сайты открываются по IPv4. Если на устройстве IPv6 выключен (контейнер, часть роутеров и серверов Linux) и туннель не поднимается, выберите «весь трафик, только IPv4»: IPv6, если он есть, пойдёт мимо туннеля. После изменения выдайте клиенту конфиг заново.',
+                '“All traffic” also takes IPv6 into the tunnel; otherwise iPhone and Mac send it outside. The server carries IPv4 only, so sites open over IPv4. If IPv6 is disabled on the device (a container, some routers and Linux servers) and the tunnel does not start, choose “all traffic, IPv4 only”: IPv6, if any, then goes outside the tunnel. After a change, issue the client config again.');
         $data[]  = [
             [
                 'text'          =>  $this->i18n('all traffic'),
                 'callback_data' => $this->wgClientButton($clients[$k], "/changeIps all_{$k}_$page"),
+            ]
+        ];
+        $data[]  = [
+            [
+                'text'          =>  $this->t('весь трафик, только IPv4', 'all traffic, IPv4 only'),
+                'callback_data' => $this->wgClientButton($clients[$k], "/changeIps v4_{$k}_$page"),
             ]
         ];
         $data[] = [
@@ -19655,6 +19764,9 @@ DNS-over-HTTPS with IP:
             case 'all':
                 $this->setIps('0.0.0.0/0', $k, $page);
                 break;
+            case 'v4':
+                $this->setIps('0.0.0.0/0', $k, $page, null, true);
+                break;
             case 'subnet':
                 $r = $this->send(
                     $this->input['chat'],
@@ -19680,12 +19792,12 @@ DNS-over-HTTPS with IP:
 
     // $inst передаётся только с пути промпта (changeIps 'subnet'); прямые вызовы
     // из changeIps идут в том же запросе и инстанс уже верный — там null.
-    public function setIps($ips, $k, $page = 0, $inst = null)
+    public function setIps($ips, $k, $page = 0, $inst = null, bool $ipv4 = false)
     {
-        return $this->withWireguardUpdate(fn() => $this->setIpsLocked($ips, $k, $page, $inst), ($inst === null || !in_array((int) $inst, [0, 1], true) ? null : ((int) $inst === 1 ? 'wg1' : 'wg')));
+        return $this->withWireguardUpdate(fn() => $this->setIpsLocked($ips, $k, $page, $inst, $ipv4), ($inst === null || !in_array((int) $inst, [0, 1], true) ? null : ((int) $inst === 1 ? 'wg1' : 'wg')));
     }
 
-    private function setIpsLocked($ips, $k, $page = 0, $inst = null)
+    private function setIpsLocked($ips, $k, $page = 0, $inst = null, bool $ipv4 = false)
     {
         $this->promptInstWG($inst);
         $clients = $this->wgActionClients($k);
@@ -19698,6 +19810,7 @@ DNS-over-HTTPS with IP:
             return $this->menu('client', "{$k}_$page");
         }
         $clients[$k]['peers'][0]['AllowedIPs'] = $ips;
+        if ($ipv4) $clients[$k]['# ipv4'] = 1; else unset($clients[$k]['# ipv4']);
         if ($this->saveClients($clients) === false) throw new RuntimeException($this->t('Не удалось сохранить клиентов WireGuard', 'Could not save WireGuard clients'));
         $this->menu('client', "{$k}_$page");
     }
@@ -19747,7 +19860,7 @@ DNS-over-HTTPS with IP:
                             "mtu"              => (string) $this->wgClientMtu($client),
                             "psk_key"          => $client['peers'][0]['PresharedKey'],
                             "server_pub_key"   => $client['peers'][0]['PublicKey'],
-                            "allowed_ips"      => array_map('trim', explode(',', self::wgDnsAllowedIps($client['peers'][0]['AllowedIPs'], $dnsRaw))),
+                            "allowed_ips"      => array_map('trim', explode(',', self::wgClientRoutes($client, $dnsRaw, $this->wgClientMtu($client)))),
                             "persistent_keep_alive" => (string) $this->awgKeepalive()
                         ])),
                         "port" => $wgPort,
@@ -19798,8 +19911,10 @@ DNS-over-HTTPS with IP:
                 // Разрезанную на два сообщения ссылку приложение не импортирует.
                 if (strlen($sl) > self::WG_LINK_IN_CARD) $sl = $this->t('Ссылка AmneziaVPN длинная: кнопка «' . $this->i18n('show QR') . '» пришлёт её файлом .vpn.', 'The AmneziaVPN link is long: the “' . $this->i18n('show QR') . '” button sends it as a .vpn file.');
             }
+            $hold = ($clients[$client]['# off'] ?? '') === 'vless' ? $this->vlessHoldsWireguard($clients[$client]) : null;
+            $hold = $hold === null ? '' : "\n⏸ " . $this->t('Выключен вместе с пользователем VLESS ', 'Turned off together with the VLESS user ') . '<code>' . self::esc($hold) . '</code>';
             return [
-                'text' => "<pre>$conf</pre>\n\n<code>$sl</code>\n\n<b>$name</b> ({$this->getTitleWG()})",
+                'text' => "<pre>$conf</pre>\n\n<code>$sl</code>\n\n<b>$name</b> ({$this->getTitleWG()})$hold",
                 'data' => [
                     [
                         [
@@ -19930,8 +20045,8 @@ DNS-over-HTTPS with IP:
 
         $text[] = "Menu -> " . $this->i18n('link awg');
         $text[] = '';
-        $text[] = $this->t('Клиент WireGuard появится узлом awg в подписке Mihomo этого пользователя. Срок, лимит трафика и пауза пользователя на сам клиент WireGuard не действуют: его выключают отдельно.',
-            'The WireGuard client appears as the awg node in this user’s Mihomo subscription. The user’s expiry, traffic limit and pause do not affect the WireGuard client itself: turn it off separately.');
+        $text[] = $this->t('Клиент WireGuard появится узлом awg в подписке Mihomo этого пользователя. Когда пользователь выключен (пауза, срок, лимит трафика), клиент WireGuard тоже выключается, а вместе с пользователем включается снова. Клиента, выключенного вручную, это не включает. Трафик самого WireGuard в лимит пользователя не входит. Удаление пользователя клиента WireGuard не удаляет.',
+            'The WireGuard client appears as the awg node in this user’s Mihomo subscription. While the user is off (pause, expiry, traffic limit), the WireGuard client is off too, and it turns on again together with the user. This does not turn on a client that was turned off manually. WireGuard’s own traffic does not count towards the user’s limit. Deleting the user does not delete the WireGuard client.');
 
         $data[] = [
             [
@@ -42345,6 +42460,25 @@ DNS-over-HTTPS with IP:
         return $routes === '' ? self::INTERNAL_DNS : $routes . ', ' . self::INTERNAL_DNS;
     }
 
+    // Сервер ведёт только IPv4. Если в туннель идёт весь трафик, забираем в него и IPv6:
+    // без ::/0 iPhone и Mac отправляют IPv6 мимо туннеля, с настоящего адреса клиента.
+    // '# ipv4' — для устройств без IPv6: awg-quick на них конфиг с ::/0 не поднимает.
+    // При MTU ниже 1280 IPv6 не работает нигде.
+    private static function wgClientRoutes(array $client, string $dns, int $mtu): string
+    {
+        $routes = self::wgDnsAllowedIps((string) $client['peers'][0]['AllowedIPs'], $dns);
+        $list   = array_map('trim', explode(',', $routes));
+        $all    = in_array('0.0.0.0/0', $list, true) && !in_array('::/0', $list, true);
+        return $all && empty($client['# ipv4']) && $mtu >= 1280 ? $routes . ', ::/0' : $routes;
+    }
+
+    // Адрес IPv6 клиента из его IPv4. Без адреса система не направляет IPv6 в туннель, а
+    // частный адрес (ULA) она ставит ниже IPv4: сайты сразу открываются по IPv4.
+    private static function wgClientIpv6(string $address): string
+    {
+        return inet_ntop(substr(inet_pton('fd76:706e:6273::'), 0, 12) . inet_pton(explode('/', $address)[0])) . '/128';
+    }
+
     public function createConfig($data)
     {
         $pac = $this->getPacConf();
@@ -42353,11 +42487,12 @@ DNS-over-HTTPS with IP:
             if (empty($data['interface']['DNS'])) {
                 $data['interface']['DNS'] = ($pac[$this->getInstanceWG(1) . 'dns'] ?? '') ?: $this->dns;
             }
-            if (isset($data['peers'][0]['AllowedIPs'])) {
-                $data['peers'][0]['AllowedIPs'] = self::wgDnsAllowedIps($data['peers'][0]['AllowedIPs'], (string) $data['interface']['DNS']);
-            }
             if (empty($data['interface']['MTU'])) {
                 $data['interface']['MTU'] = ($pac[$this->getInstanceWG(1) . 'mtu'] ?? 0) ?: $this->mtu;
+            }
+            if (isset($data['peers'][0]['AllowedIPs'])) {
+                $data['peers'][0]['AllowedIPs'] = self::wgClientRoutes($data, (string) $data['interface']['DNS'], (int) $data['interface']['MTU']);
+                $ipv6 = $data['interface']['MTU'] >= 1280 && preg_match('~(^|[\s,])::/0~', $data['peers'][0]['AllowedIPs']);
             }
             // off — умолчание, а приложения AWG 3.0 с этой строкой файл не импортируют.
             foreach (self::AWG_KEYS_31 as $key) {
@@ -42384,6 +42519,9 @@ DNS-over-HTTPS with IP:
             $data['interface']['MTU'] = ($pac[$this->getInstanceWG(1) . 'mtu'] ?? 0) ?: $this->mtu;
         }
         foreach ($data['interface'] as $k => $v) {
+            // Отдельной строкой и раньше IPv4: AmneziaVPN берёт из файла последнюю строку
+            // Address, а список через запятую на Linux и macOS не разбирает.
+            if ($k === 'Address' && !empty($ipv6)) $conf[] = 'Address = ' . self::wgClientIpv6($v);
             $conf[] = "$k = $v";
         }
         $ports = $this->getPorts();

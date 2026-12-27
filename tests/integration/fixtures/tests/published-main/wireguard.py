@@ -55,6 +55,9 @@ try:
         run('docker','cp',str(f),CLIENT+':/etc/wireguard/audit.conf').check_returncode()
         started=up(kind,name);check(name+'-up',started)
         if not started: continue
+        # Without ::/0 and an address an iPhone sends IPv6 outside the tunnel.
+        check(name+'-ipv6-taken','fd76:706e:6273:' in run('docker','exec',CLIENT,'ip','-6','addr','show','dev','audit').stdout
+            and '::/0' in run('docker','exec',CLIENT,kind,'show','audit','allowed-ips').stdout.split())
         # Подключённый маршрут Docker иначе позволяет обойти клиентский
         # туннель для адреса DNS. Проверяем оба транспорта на самом туннеле.
         run('docker','exec',CLIENT,'ip','route','replace',dns+'/32','dev','audit').check_returncode()

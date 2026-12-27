@@ -136,9 +136,12 @@ class Supervisor:
 
     def admit(self, uid, password):
         # The core sees one id per credential, so /kick after a password change
-        # closes the old connections and leaves the new ones alone.
-        session = uid + "." + hashlib.sha256(password.encode()).hexdigest()[:8]
-        self.authorized[session] = (uid, password)
+        # closes the old connections and leaves the new ones alone. The id is random:
+        # a digest in the core's log would let an owner-chosen password be guessed.
+        session = next((key for key, known in self.authorized.items() if known == (uid, password)), None)
+        if session is None:
+            session = uid + "." + secrets.token_hex(4)
+            self.authorized[session] = (uid, password)
         return {"ok": True, "id": session}
 
     def eligible(self, uid, state=None):

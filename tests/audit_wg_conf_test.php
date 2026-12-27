@@ -237,7 +237,7 @@ wgConfAssert(str_contains($cli, 'DNS = '), 'а в клиентский — уе�
 $split = $cliData;
 $split['interface']['DNS'] = '10.10.0.5';
 foreach (['203.0.113.0/24'=>'203.0.113.0/24, 10.10.0.5/32', '10.10.0.0/24'=>'10.10.0.0/24',
-    '0.0.0.0/0'=>'0.0.0.0/0', '10.10.0.5/32'=>'10.10.0.5/32'] as $given=>$want) {
+    '0.0.0.0/0'=>'0.0.0.0/0, ::/0', '10.10.0.5/32'=>'10.10.0.5/32'] as $given=>$want) {
     $split['peers'][0]['AllowedIPs'] = $given;
     wgConfAssert(in_array("AllowedIPs = $want", explode("\n", $b->createConfig($split)), true), 'Маршрут внутреннего DNS в клиентском профиле ' . $given);
 }

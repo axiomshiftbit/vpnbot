@@ -5,11 +5,11 @@ require_once __DIR__ . '/../app/bot.php';
 final class WgAuditBot extends Bot
 {
     public array $commands = []; public array $screens = []; public array $answers = []; public array $files = []; public array $notes = [];
-    public int $applied = 0; public string $breakOn = ''; public bool $link = true;
+    public array $buttons = []; public int $applied = 0; public string $breakOn = ''; public bool $link = true;
     public function __construct(public string $root)
     {
         [$this->pac, $this->clients, $this->clients1] = ["$root/pac.json", "$root/clients.json", "$root/clients1.json"];
-        $this->protocolModulesFile = "$root/protocol-services.json"; $this->backupEnvFile = "$root/.env"; file_put_contents("$root/.env", "TTPORT=2443\n");
+        $this->xrayConf = "$root/xray.json"; $this->protocolModulesFile = "$root/protocol-services.json"; $this->backupEnvFile = "$root/.env"; file_put_contents("$root/.env", "TTPORT=2443\n");
         $this->language = 'ru'; $this->ip = '192.0.2.1'; $this->wg = 0; $this->mtu = 1350; $this->dns = '1.1.1.1';
         $this->ports = ['wg' => '51820/udp', 'wg1' => '51820/udp', 'hy' => '443/udp'];
         $this->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'synthetic', 'from' => 1];
@@ -26,7 +26,7 @@ final class WgAuditBot extends Bot
     public function subnet($wgpage = 0, $page = 0, $openconnect = 0) {}
     public function notifyAdmins(string $text): void { $this->notes[] = $text; }
     public function answer($callback_id, $textNotify = false, $notify = false) { $this->answers[] = $textNotify; }
-    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->screens[] = $text; return ['ok' => true]; }
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->screens[] = $text; $this->buttons = $button ?: []; return ['ok' => true]; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->screens[] = $text; return ['result' => ['message_id' => 2]]; }
     public function ports(string $notice = '') { $this->screens[] = $notice; }
     public function applyPortsNow(array $services): void { $this->applied++; }
@@ -58,6 +58,23 @@ final class WgAuditBot extends Bot
         file_put_contents($this->clients, json_encode($clients)); file_put_contents($this->clients1, '[]');
         file_put_contents("$this->root/compose.yml", yaml_emit(['services' => ['wg' => ['ports' => ['51820:51820/udp']], 'wg1' => ['ports' => ['51821:51820/udp']]]]));
         file_put_contents("$this->root/wg0.conf", $this->createConfig(['interface' => ['PrivateKey' => base64_encode(str_repeat('k', 32)), 'Address' => '10.0.0.1/16', 'ListenPort' => 51820], 'peers' => $peers]));
+    }
+    /** Пользователи VLESS: [email, номер привязанного клиента WireGuard или null, выключен]. */
+    public function vless(array $users): void
+    {
+        $clients = $this->readClients();
+        file_put_contents($this->xrayConf, json_encode(['inbounds' => [['protocol' => 'vless', 'settings' => ['clients' => array_map(fn($u) => ['id' => $u[0], 'email' => $u[0]]
+            + ($u[1] === null ? [] : ['awg' => is_int($u[1]) ? $clients[$u[1]]['interface']['PrivateKey'] : $u[1]]) + ($u[2] ? ['off' => $u[0]] : []), $users)]]]]));
+    }
+    /** Состояние клиентов: 'on', 'off' или 'vless', и совпадает ли с ним сервер. */
+    public function states(): string
+    {
+        $live = $this->readConfig()['peers']; $out = [];
+        foreach ($this->readClients() as $n => $c) {
+            $out[] = $state = empty($c['# off']) ? 'on' : ($c['# off'] === 'vless' ? 'vless' : 'off');
+            if (isset($live[$n]['PublicKey']) !== ($state === 'on')) return "сервер расходится с клиентом $n";
+        }
+        return implode(' ', $out);
     }
     public function conf(): string { return (string) file_get_contents("$this->root/wg0.conf"); }
 }
@@ -250,6 +267,85 @@ try {
     $b->selectWG(0); $b->pacConfUpdate(function (&$c) use ($b) { $c['amnezia_keys'] = $b->generateAmneziaKeys('standard_2'); $c['amnezia_keepalive'] = '20-30'; });
     $two = $b->awgKeepalive(); $b->pacConfUpdate(function (&$c) use ($b) { $c['amnezia_keys'] = $b->generateAmneziaKeys('standard_3'); });
     $check([$two, $b->awgKeepalive()] === [20, '20-30'], 'диапазон keepalive — только для набора 3.0');
+
+    // Удаление клиента: сначала вопрос, необратимое действие — отдельной кнопкой.
+    foreach ([0, 1] as $inst) {
+        $b->seed(3); if ($inst) { copy($b->clients, $b->clients1); copy("$root/wg0.conf", "$root/wg1.conf"); file_put_contents($b->clients, '[]'); }
+        $b->input['callback'] = ''; $b->selectWG($inst); $b->vless([['ivan', 1, false]]);
+        $names = fn() => implode(' ', array_map(fn($c) => $c['interface']['## name'], $b->readClients()));
+        $delete = array_values(array_filter(array_merge(...$b->getClient(1, 0)['data']), fn($x) => str_contains($x['callback_data'] ?? '', ':/delete ')))[0]['callback_data'];
+        $b->screens = []; $b->press($delete);
+        $ask = array_column(array_merge(...$b->buttons), 'callback_data');
+        $check($names() === 'client 0 client 1 client 2' && str_contains($b->screens[0], 'client 1') && str_contains($b->screens[0], 'ivan') && count($ask) === 2
+            && max(array_map('strlen', $ask)) <= 64, "wg$inst: первое нажатие только спрашивает");
+        $b->menus = []; $b->press($ask[1]);
+        $check($names() === 'client 0 client 1 client 2' && $b->menus === ['client 1_0'], "wg$inst: отмена возвращает в карточку");
+        $b->press($ask[0]);
+        $check($names() === 'client 0 client 2' && count($b->readConfig()['peers']) === 2, "wg$inst: подтверждение удаляет выбранного клиента");
+        // Номер занял другой клиент: ни вопрос, ни подтверждение из старого экрана его не трогают.
+        $b->answers = $b->screens = []; $b->press($delete); $b->press($ask[0]);
+        $check($names() === 'client 0 client 2' && count($b->answers) === 2 && $b->screens === [], "wg$inst: устаревшие кнопки не удаляют соседа");
+    }
+    unset($b->input['callback']); $b->selectWG(0);
+
+    // «Весь трафик» забирает и IPv6; сервер остаётся на IPv4.
+    // Значения строк Address и AllowedIPs профиля по порядку.
+    $b->seed(3); $lines = fn(int $n) => preg_match_all('~^(?:Address|AllowedIPs) = (.*)$~m', $b->createConfig($b->readClients()[$n]), $m) ? $m[1] : [];
+    $check($lines(0) === ['fd76:706e:6273::a00:102/128', '10.0.1.2/32', '0.0.0.0/0, ::/0'], 'профиль с IPv6: ' . implode(' | ', $lines(0)));
+    $check($lines(1)[0] !== $lines(0)[0], 'у каждого клиента свой адрес IPv6');
+    $check(!str_contains($b->conf(), ':/') && !str_contains((string) file_get_contents($b->clients), '::/0'), 'на сервере и в списке клиентов IPv6 нет');
+    $b->setIps('0.0.0.0/0', 1, 0, null, true);
+    $check($lines(1) === ['10.0.1.3/32', '0.0.0.0/0'], 'весь трафик, только IPv4');
+    $b->switchClient(1); $b->switchClient(1); $check(count($lines(1)) === 2, 'пауза не меняет выбор IPv4');
+    $b->press($b->call('wgClientButton', $b->readClients()[1], '/changeIps all_1_0')); $check(count($lines(1)) === 3, 'кнопка «весь трафик» возвращает IPv6');
+    $b->press($b->call('wgClientButton', $b->readClients()[1], '/changeIps v4_1_0')); $check(count($lines(1)) === 2, 'кнопка «весь трафик, только IPv4»');
+    unset($b->input['callback']);
+    $b->setIps('10.1.0.0/24', 2, 0); $check($lines(2) === ['10.0.1.4/32', '10.1.0.0/24'], 'выборочные сети без IPv6');
+    $b->pacConfUpdate(function (&$c) { $c['mtu'] = 1279; }); $check(count($lines(0)) === 2, 'при MTU ниже 1280 IPv6 не добавляется');
+    $b->pacConfUpdate(function (&$c) { $c['mtu'] = 1280; }); $check(count($lines(0)) === 3, 'при MTU 1280 добавляется');
+    $b->switchAmnezia(silent: true);
+    $link = substr($b->getAmneziaShortLink($b->readClients()[0]), 6);
+    $app = json_decode(json_decode(gzuncompress(substr(base64_decode(strtr($link, '-_', '+/')), 4)), true)['containers'][0]['awg']['last_config'], true);
+    $check($app['allowed_ips'] === ['0.0.0.0/0', '::/0'] && $app['client_ip'] === '10.0.1.2/32' && str_contains($app['config'], 'fd76:'), 'ссылка AmneziaVPN: IPv6 в маршрутах, адрес IPv4 прежний');
+    $b->switchAmnezia(silent: true);
+
+    // Пользователь VLESS выключен — клиент WireGuard закрыт, включён — открыт.
+    $b->seed(4); $b->vless([['ivan', 0, true], ['olga', 1, false], ['petr', null, true]]); $b->notes = []; $b->syncVlessWireguard();
+    $check($b->states() === 'vless on on on' && count($b->notes) === 1 && str_contains($b->notes[0], 'client 0 — ivan'), 'закрыт только клиент выключенного пользователя: ' . $b->states());
+    $b->commands = $b->notes = []; $b->syncVlessWireguard();
+    $check($b->notes === [] && !preg_grep('~VPNBOT_WG_SAVED~', $b->commands), 'повторный проход ничего не применяет');
+    $b->input['callback_id'] = 'x'; $b->answers = []; $b->switchClient(0, 'on');
+    $check($b->states() === 'vless on on on' && str_contains($b->answers[0] ?? '', 'ivan') && str_contains($b->getClient(0, 0)['text'], 'ivan'), 'кнопка «вкл» не обходит пользователя VLESS');
+    $b->vless([['ivan', 0, false], ['olga', 1, false]]); $b->syncVlessWireguard();
+    $check($b->states() === 'on on on on' && $foreign($b->conf()) === [], 'возврат пользователя включает клиента');
+    // Ручная пауза остаётся ручной.
+    $b->switchClient(1, 'off'); $b->vless([['olga', 1, true]]); $b->syncVlessWireguard(); $b->vless([['olga', 1, false]]); $b->syncVlessWireguard();
+    $check($b->states() === 'on off on on', 'ручную паузу пользователь VLESS не снимает: ' . $b->states());
+    // Привязка исчезла: доступ сам не возвращается, но включить клиента можно.
+    $b->vless([['ivan', 0, true]]); $b->syncVlessWireguard(); $b->vless([['ivan', null, true]]); $b->syncVlessWireguard();
+    $check($b->states() === 'vless off on on', 'снятая привязка не включает клиента');
+    $b->switchClient(0, 'on'); $check($b->states() === 'on off on on', 'без привязки кнопка работает');
+    // Собственный срок клиента сильнее: истёкший во время паузы не включается.
+    $b->vless([['ivan', 0, true], ['olga', 2, true]]); $b->syncVlessWireguard();
+    $list = $b->readClients(); $list[0]['interface']['## time'] = date('Y-m-d H:i:s', time() - 5); $b->saveClients($list);
+    $b->timerClient('+1 day', 2); $check($b->states() === 'vless off vless on', 'новый срок не включает клиента при выключенном пользователе: ' . $b->states());
+    $b->shutdownClient(); $b->vless([['ivan', 0, false], ['olga', 2, false]]); $b->syncVlessWireguard();
+    $check($b->states() === 'off off on on' && !empty($b->readClients()[2]['interface']['## time']) && str_contains($b->conf(), '## time = '), 'истёкший клиент закрыт, действующий срок сохранён: ' . $b->states());
+    // Срок истёк между двумя шагами одного прохода cron: пользователь такого клиента не возвращает.
+    $b->seed(1); $list = $b->readClients(); $list[0]['interface']['## time'] = date('Y-m-d H:i:s', time() - 2); $b->saveClients($list);
+    $b->vless([['ivan', 0, true]]); $b->syncVlessWireguard(); $b->shutdownClient(); $b->vless([['ivan', 0, false]]); $b->syncVlessWireguard();
+    $check($b->states() === 'off', 'истёкший в середине прохода клиент остаётся закрытым: ' . $b->states());
+    // Оба инстанса, PSK и отказ сервера.
+    $b->seed(2); $b->switchAmnezia(silent: true); copy($b->clients, $b->clients1); copy("$root/wg0.conf", "$root/wg1.conf");
+    $list = $b->readClients(); foreach ($list as &$one) $one['interface']['PrivateKey'] .= '1'; unset($one); file_put_contents($b->clients1, json_encode($list));
+    $b->vless([['ivan', 0, true], ['olga', $list[1]['interface']['PrivateKey'], true]]); $b->syncVlessWireguard();
+    $second = function () use ($b) { $b->wg = 1; $s = $b->states(); $b->wg = 0; return $s; };
+    $check($b->states() === 'vless on' && $second() === 'on vless' && $b->wg === 0, 'второй инстанс: ' . $b->states() . ' / ' . $second());
+    $b->breakOn = 'VPNBOT_WG_SAVED'; $b->vless([['ivan', 0, false], ['olga', $list[1]['interface']['PrivateKey'], true]]); $b->syncVlessWireguard(); $b->breakOn = '';
+    $b->shutdownClient(); $b->syncVlessWireguard();
+    $check($b->states() === 'on on' && substr_count($b->conf(), "\nPresharedKey") === 2 && $second() === 'on vless', 'после отказа сервера следующий проход завершает включение: ' . $b->states());
+    file_put_contents($b->xrayConf, '{'); $b->syncVlessWireguard(); $check($b->states() === 'on on', 'нечитаемый xray.json ничего не меняет');
+    @unlink($b->xrayConf);
 
     // Новый MAC перезапущенного контейнера бот и Xray узнают из ARP-запроса до старта tun2socks.
     $start = file_get_contents(__DIR__ . '/../scripts/start_wg.sh');
