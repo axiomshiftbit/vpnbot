@@ -5,6 +5,7 @@
     "timeout": 120,
     "method": "chacha20-ietf-poly1305",
     "no_delay": true,
+    "dns": "10.10.0.5:53",
     "fast_open": true,
     "reuse_port": true,
     "workers": 1,

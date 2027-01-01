@@ -49,6 +49,8 @@ $adapter = file_get_contents(__DIR__ . '/../scripts/service_daemon.sh');
 $acl = file_get_contents(__DIR__ . '/../config/ss.acl');
 $ssTemplate = json_decode(file_get_contents(__DIR__ . '/../config/ssserver.json'), true);
 ssAssert(($ssTemplate['acl'] ?? '') === '/config/ss.acl', 'ssserver включает запрет служебных сетей');
+ssAssert(($ssTemplate['dns'] ?? '') === '10.10.0.5:53', 'имена клиентов SS разрешает AdGuard: ключ ядра — dns');
+ssAssert((yaml_parse_file(__DIR__ . '/../config/AdGuardHome.yaml')['dns']['ratelimit'] ?? 0) === Bot::ADG_RATE_DEFAULT, 'предел AdGuard в шаблоне');
 ssAssert(str_contains($acl, '[outbound_block_list]'), 'ACL фильтрует назначения, не клиентские IP');
 foreach (['10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '::1/128', 'fc00::/7'] as $net) {
     ssAssert(str_contains($acl, $net), 'SS закрывает ' . $net);

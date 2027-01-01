@@ -7186,6 +7186,29 @@ NFT;
         }
     }
 
+    // Ключа nameserver у shadowsocks-rust нет, он его молча пропускает: имена клиентов
+    // разрешал DNS сервера, мимо фильтров AdGuard. Ключ ядра — dns. Только TCP не годится:
+    // соединение одно, ответы в нём по очереди. Без схемы ядро спрашивает по UDP, а по TCP —
+    // только обрезанный ответ. По UDP мешал предел AdGuard (ensureAdguardRate).
+    public function ensureShadowsocksDns(): bool
+    {
+        $old = static fn(array $c): bool => !isset($c['dns']) && ($c['nameserver'] ?? '') === '10.10.0.5';
+        if ($this->shadowsocksDnsRejected || !$this->protocolModuleEnabled('ss')
+            || empty($this->getPacConf()['adguard_rate_raised']) || !$old($this->shadowsocksConfig('ss'))) return false;
+        // Свой список клиентов в AdGuard может не пускать контейнер: тогда остаёмся на DNS сервера.
+        if (!str_contains((string) $this->ssh('timeout 6 nslookup -type=a vpnbot.invalid 10.10.0.5 2>&1', 'ss'), 'NXDOMAIN')) return false;
+        return $this->withShadowsocksLock(function () use ($old) {
+            $c = $this->shadowsocksConfig('ss');
+            if (!$old($c)) return false;
+            $c['dns'] = '10.10.0.5:53';
+            // При отказе вернётся прежний файл. Cron не должен перезапускать службу каждую минуту.
+            $this->shadowsocksDnsRejected = true;
+            return !($this->shadowsocksDnsRejected = !$this->applyShadowsocksConfigsLocked(['ss' => $c], true));
+        });
+    }
+
+    private bool $shadowsocksDnsRejected = false;
+
     public function sspwdch($pass, $nomenu = false)
     {
         if (!is_string($pass) || $pass === '' || strlen($pass) > 1024 || str_contains($pass, "\0")) {
@@ -8339,7 +8362,7 @@ NFT;
     // Идемпотентные сверки конфигурации читают весь Xray под общей
     // блокировкой. Первый проход сразу, затем раз в минуту. Сроки,
     // лимиты, восстановление служб и защитные проверки идут как прежде.
-    private const CRON_RECONCILE = ['ensureFullDnsServerRoute', 'reconcileManagedUpstreams'];
+    private const CRON_RECONCILE = ['ensureFullDnsServerRoute', 'reconcileManagedUpstreams', 'ensureAdguardRate', 'ensureShadowsocksDns'];
 
     public int $cronPeriod = 10;
 
@@ -8375,6 +8398,8 @@ NFT;
             'ensureNginxPhpMultipartGuard',
             'ensureFullDnsServerRoute',
             'reconcileManagedUpstreams',
+            'ensureAdguardRate',
+            'ensureShadowsocksDns',
             'autoAnalyzeLogs',
             'xrayStatsUser',
             'checkTrafficLimits',
@@ -15557,6 +15582,21 @@ NFT;
 
     // ── Настройки AdGuard через его API: без перезапуска и разрыва DNS ─────
     public const ADG_RATE_LIMITS = [0, 20, 100, 300, 500, 700, 900, 1100];
+    public const ADG_RATE_DEFAULT = 1100;
+
+    // По умолчанию AdGuard даёт 20 ответов/с на подсеть /24, а она общая у всех клиентов
+    // WireGuard и у всех, кто приходит через контейнеры. UDP/53 наружу не открыт, предел
+    // мешал только своим. Поднимаем один раз, дальше решает владелец в меню AdGuard.
+    public function ensureAdguardRate(): bool
+    {
+        if (!empty($this->getPacConf()['adguard_rate_raised'])) return false;
+        if (($dns = $this->adguardApi('GET', 'dns_info', null, 4)) === null) return false;
+        $rate = (int) ($dns['ratelimit'] ?? 0);
+        if ($rate > 0 && $rate < self::ADG_RATE_DEFAULT
+            && $this->adguardApi('POST', 'dns_config', ['ratelimit' => self::ADG_RATE_DEFAULT]) === null) return false;
+        $this->pacConfUpdate(static function (&$p) { $p['adguard_rate_raised'] = 1; });
+        return true;
+    }
     public const ADG_RETENTION_DAYS = [0, 1, 7, 30, 90];
     public const ADG_UPSTREAM_MODES = ['lb' => 'load_balance', 'parallel' => 'parallel', 'fastest' => 'fastest_addr'];
 

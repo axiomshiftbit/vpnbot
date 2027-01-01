@@ -18,6 +18,15 @@ class ClassicApplyBot extends Bot {
     public function dnstt($update=false){$this->menus++;}
     public function protocolModuleEnabled(string $name):bool{return in_array($name,['ss','proxy','dnstt','wp'],true);}
     public function sshHostKeyRememberDnstt():void{}
+    public ?array $adguard_info=['ratelimit'=>20];
+    public array $adguardCalls=[];
+    public function adguardApi(string $method,string $path,?array $body=null,int $timeout=8):?array{
+        if($this->adguard_info===null)return null;
+        if($method==='GET')return $this->adguard_info;
+        $this->adguardCalls[]=[$path,$body];
+        if($this->fault==='adguard-post')return null;
+        $this->adguard_info=$body+$this->adguard_info;return [];
+    }
     public bool $warpAllowed=false;
     public function warpSocksAllowSS(bool $on):bool{$this->warpAllowed=$on;return true;}
     public function warpStatus(){return 'on';}
@@ -47,6 +56,7 @@ class ClassicApplyBot extends Bot {
     public function ssh($cmd,$service='wg',$wait=true,$log='/dev/null') {
         $this->commands[]=[$service,$cmd];$this->sshFailed=false;
         $lock=fopen("$this->root/.lock.pac",'c');if(!flock($lock,LOCK_EX|LOCK_NB))throw new RuntimeException('PAC held during SSH');flock($lock,LOCK_UN);fclose($lock);
+        if(str_contains($cmd,'nslookup')){array_pop($this->commands);return $this->fault==='acl'?';; connection timed out; no servers could be reached':"** server can't find vpnbot.invalid: NXDOMAIN";}
         if($this->fault==='ssh'){$this->sshFailed=true;return 'VPNBOT_SERVICE_READY:ssserver';}
         if($this->fault==='missing-helper')return '';
         if(str_contains($cmd,'/service_supervisor.sh')){
@@ -147,6 +157,29 @@ try{
         foreach($before as$n=>$raw){clearstatcache();$check(file_get_contents("$root/$n.json")===$raw,"SS $fault restores $n file");$check(fileinode("$root/$n.json")===$inodes[$n],"SS $fault retains $n inode");}
         if(in_array($fault,['start-ssserver','start-sslocal','write-server','write-local'],true))foreach(['ssserver','sslocal']as$n)$check(file_get_contents("$root/runtime-$n")==='stopped',"SS $fault never restarts old credentials in $n");
     }
+    // Предел AdGuard поднимается один раз: выбор владельца потом не трогаем.
+    foreach([[20,1100],[300,1100],[1100,null],[0,null]] as [$rate,$want]){
+        $b=$seed();$b->adguard_info=['ratelimit'=>$rate];$check($b->ensureAdguardRate()&&$b->adguardCalls===($want?[['dns_config',['ratelimit'=>$want]]]:[]),"AdGuard limit $rate");
+        $b->adguard_info['ratelimit']=20;$b->adguardCalls=[];$check(!$b->ensureAdguardRate()&&!$b->adguardCalls,"AdGuard limit $rate: the owner's later choice stays");
+    }
+    foreach(['down','adguard-post'] as $fault){
+        $b=$seed();$b->fault=$fault;if($fault==='down')$b->adguard_info=null;$check(!$b->ensureAdguardRate()&&empty($b->getPacConf()['adguard_rate_raised']),"AdGuard limit: $fault is retried");
+    }
+    // Ключ nameserver сервер не читает: переводим на dns, но не раньше, чем поднят предел.
+    $legacy=static function()use($seed,$root):array{$b=$seed();$c=json_decode(file_get_contents("$root/ssserver.json"),true)+['nameserver'=>'10.10.0.5','acl'=>'/config/ss.acl'];file_put_contents("$root/ssserver.json",json_encode($c));$b->pacConfUpdate(static function(&$p){$p['adguard_rate_raised']=1;});return [$b,$c];};
+    [$b,$old]=$legacy();$b->pacConfUpdate(static function(&$p){unset($p['adguard_rate_raised']);});$check(!$b->ensureShadowsocksDns()&&!$b->commands,'SS DNS waits for the AdGuard limit');
+    [$b,$old]=$legacy();$check($b->ensureShadowsocksDns(),'SS DNS migrated');
+    $new=$old;$new['dns']='10.10.0.5:53';
+    $check(json_decode(file_get_contents("$root/ssserver.json"),true)===$new,'SS DNS: only the resolver key changes');
+    $check(file_get_contents("$root/runtime-ssserver")!=='stopped','SS DNS: service restarted');
+    $b->commands=[];$check(!$b->ensureShadowsocksDns()&&!$b->commands,'SS DNS: second pass does nothing');
+    foreach(['acl','start-ssserver'] as $fault){
+        [$b,$old]=$legacy();$b->fault=$fault;
+        $check(!classicInvoke(fn()=>$b->ensureShadowsocksDns())&&json_decode(file_get_contents("$root/ssserver.json"),true)===$old,"SS DNS $fault keeps the previous file");
+        if($fault==='acl'){$check(!$b->commands,'SS DNS: AdGuard does not answer the container, the service is not touched');continue;}
+        $b->commands=[];$b->fault='';$check(!classicInvoke(fn()=>$b->ensureShadowsocksDns())&&!$b->commands,'SS DNS: a rejected configuration is not retried every minute');
+    }
+    $b=$seed();$b->pacConfUpdate(static function(&$p){$p['adguard_rate_raised']=1;});$check(!$b->ensureShadowsocksDns()&&!$b->commands,'SS DNS: own resolver settings are left alone');
     foreach([null,"bad\0password",'']as$pass){$b=$seed();$check(!classicInvoke(fn()=>$b->sspwdch($pass)), 'SS invalid password rejected');$check(!$b->commands,'SS invalid password keeps running services');}
     $b=$seed();file_put_contents("$root/sslocal.json",'{synthetic-invalid');$check(!classicInvoke(fn()=>$b->sspwdch('synthetic-new')),'SS corrupt pair rejected');$check(!$b->commands,'SS corrupt pair is rejected before stop');
     $b=$seed();$inode=fileinode("$root/ssserver.json");$check(classicInvoke(fn()=>$b->sspwdch('synthetic-new')),'SS positive apply control');
