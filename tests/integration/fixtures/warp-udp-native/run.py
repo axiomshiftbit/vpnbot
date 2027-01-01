@@ -5,7 +5,7 @@ O=pathlib.Path(sys.argv[1]) if len(sys.argv)>1 else S/'result';O.mkdir(parents=T
 for name in ('client.py','server.py'):
     shutil.copyfile(S/name,O/name)
 B=pathlib.Path('/opt/vpnbot-hosted-ci/stand/bot')
-for name in ('start_wp.sh','warp_fixup.sh','warp_probe.sh'):
+for name in ('start_wp.sh','block_rules.sh','warp_fixup.sh','warp_probe.sh'):
     shutil.copyfile(B/'scripts'/name,O/name)
 bundle=json.loads(pathlib.Path(os.environ['VPNBOT_BUNDLE_FILE']).read_text())['images']
 image=bundle['wg']
@@ -78,7 +78,7 @@ try:
         f'[Peer]\nPublicKey = {spub}\nAllowedIPs = ::/0, 0.0.0.0/0\nEndpoint = {addresses[peer]}:51820\nPersistentKeepalive = 25\n')
     (O/'ssh/key.pub').write_text('# no SSH login needed in isolated fixture\n')
     args=['docker','run','-d','--name',proxy,'--network',network,'--ip','10.80.0.13','--cap-add','NET_ADMIN','--sysctl','net.ipv4.conf.all.src_valid_mark=1','--sysctl','net.ipv4.ip_local_port_range=20000 29999','-e','WARP_SOCKS_ALLOW=10.80.0.9']
-    for src,dst in [('config','/config'),('warp','/etc/warp'),('logs','/logs'),('ssh','/ssh'),('start_wp.sh','/start_wp.sh'),('warp_fixup.sh','/warp_fixup.sh'),('warp_probe.sh','/warp_probe.sh')]:args+=['-v',str(O/src)+':'+dst]
+    for src,dst in [('config','/config'),('warp','/etc/warp'),('logs','/logs'),('ssh','/ssh'),('start_wp.sh','/start_wp.sh'),('block_rules.sh','/block_rules.sh'),('warp_fixup.sh','/warp_fixup.sh'),('warp_probe.sh','/warp_probe.sh')]:args+=['-v',str(O/src)+':'+dst]
     run(*args,'--entrypoint','sh',image,'/start_wp.sh');made.append(('container',proxy))
     children.append(subprocess.Popen(['nsenter','-t',pid(peer),'-n','python3',str(O/'server.py')],stdout=subprocess.DEVNULL,stderr=open(O/'server.log','w')))
     children.append(subprocess.Popen(['nsenter','-t',pid(proxy),'-n','tcpdump','-U','-n','-i','any','-s','256','-w',str(O/'udp.pcap'),'udp'], stdout=subprocess.DEVNULL,stderr=open(O/'tcpdump.log','w')))
