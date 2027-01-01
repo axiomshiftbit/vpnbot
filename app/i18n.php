@@ -3119,8 +3119,8 @@ $i = [
         'ru' => '🔐 ML-DSA-65 включена: подпись проверяют только клиенты Xray (Xray-core 25.7.26+, параметр ссылки pqv); Mihomo и sing-box подключаются без её проверки. На выбор отпечатка не влияет.',
     ],
     'fp pq vless' => [
-        'en' => '🔐 VLESS Encryption is on: clients on Xray-core 25.9.5+ and Mihomo 1.19.13+, Hiddify 5.9.15+, Shadowrocket 2.2.78+; sing-box (1.14.11, 1.15.0-beta.5) does not support it, in Karing UDP does not pass. It does not limit the fingerprint.',
-        'ru' => '🔐 VLESS Encryption включена: клиенты на Xray-core 25.9.5+ и Mihomo 1.19.13+, Hiddify 5.9.15+, Shadowrocket 2.2.78+; sing-box (1.14.11, 1.15.0-beta.5) её не поддерживает, в Karing не проходит UDP. На выбор отпечатка не влияет.',
+        'en' => '🔐 VLESS Encryption is on: clients on Xray-core 25.9.5+ and Mihomo 1.19.13+, Hiddify 5.9.15+, Shadowrocket 2.2.78+; sing-box (1.14.13, 1.15.0-beta.8) does not support it, in Karing UDP does not pass. It does not limit the fingerprint.',
+        'ru' => '🔐 VLESS Encryption включена: клиенты на Xray-core 25.9.5+ и Mihomo 1.19.13+, Hiddify 5.9.15+, Shadowrocket 2.2.78+; sing-box (1.14.13, 1.15.0-beta.8) её не поддерживает, в Karing не проходит UDP. На выбор отпечатка не влияет.',
     ],
     'fp reality core any' => [
         'en' => 'REALITY core: accepts any fingerprint with TLS 1.3 (the fork without «Require ML-KEM»).',
