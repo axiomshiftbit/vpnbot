@@ -35,7 +35,9 @@ trait BotManagedNodes
             $callback();
             return true;
         }, 1, false);
-        if (!$done) throw new RuntimeException('Node controller busy');
+        // Текст видит администратор: бот в это время сам передаёт ноде списки или настройки.
+        if (!$done) throw new RuntimeException($this->t('бот сейчас обновляет списки или настройки этой ноды. Повторите через несколько секунд.',
+            'the bot is updating the lists or settings of this node. Try again in a few seconds.'));
     }
 
     // Те же стабильные inode, что у node_ssh.py: каталог ноды может
