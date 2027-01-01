@@ -42031,7 +42031,7 @@ DNS-over-HTTPS with IP:
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите в формате: начало / период", "@{$this->input['username']} enter like: start / period"),
+            $this->t("@{$this->input['username']} введите в формате: начало / период (0 — выключить)", "@{$this->input['username']} enter like: start / period (0 to turn off)"),
             $this->input['message_id'],
             reply: $this->t('например: now / 12 hours', 'enter like: now / 12 hours'),
         );
@@ -42047,7 +42047,7 @@ DNS-over-HTTPS with IP:
     {
         $r = $this->send(
             $this->input['chat'],
-            $this->t("@{$this->input['username']} введите в формате: начало / период", "@{$this->input['username']} enter like: start / period"),
+            $this->t("@{$this->input['username']} введите в формате: начало / период (0 — выключить)", "@{$this->input['username']} enter like: start / period (0 to turn off)"),
             $this->input['message_id'],
             reply: $this->t('например: now / 12 hours', 'enter like: now / 12 hours'),
         );
@@ -42356,7 +42356,8 @@ DNS-over-HTTPS with IP:
     {
         $text = trim($text);
         $value = '';
-        if ($text !== '') {
+        // Пустое сообщение Telegram не отправит: выключает «0».
+        if ($text !== '' && $text !== '0') {
             [$start, $period] = array_pad(explode('/', $text, 2), 2, '');
             if (!strtotime($start) || !strtotime($period)) {
                 $this->send($this->input['from'], self::esc($text) . $this->t(': неверный формат', ' - wrong format'));
@@ -42378,7 +42379,7 @@ DNS-over-HTTPS with IP:
     public function setAutoCleanLogs($text)
     {
         $value = '';
-        if (trim($text) !== '') {
+        if (!in_array(trim($text), ['', '0'], true)) {
             $schedule = self::logSchedule($text);
             if (!$schedule) {
                 $this->send($this->input['from'], $this->t('Неверное расписание. Пример — now / 12 hours', 'Invalid schedule. Example — now / 12 hours'));

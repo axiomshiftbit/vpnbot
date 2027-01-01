@@ -20,6 +20,7 @@ final class ReplyFeedbackBot extends Bot
     public function managedNodes(?array $pac = null): array { return ['aaaaaaaa' => ['name' => 'n', 'connected' => 1, 'job' => null, 'status' => ['options' => []]]]; }
     public function managedNodeTrackScreen(): void {}
     public function chatNavigationStart(): void {}
+    public function stashReply($r, array $entry): void {}
     public function withShadowsocksLock(callable $fn) { return $fn(); }
     public function request($method, $data, $json_header = 0) { $this->calls[] = [$method, $data]; return ['ok' => true, 'result' => ['message_id' => 9]]; }
     public function subnet($wgpage = 0, $page = 0, $openconnect = 0) { $this->screen = 'subnet'; }
@@ -45,6 +46,12 @@ foreach (['ru', 'en'] as $lang) {
         $text = $b->text();
         $check(str_contains($text, '&lt;b&gt;&amp;') && !str_contains($text, '<b>'), "$lang: $method показывает отказ с экранированным вводом");
     }
+    // Пустое сообщение Telegram не отправит: расписание выключает «0».
+    $b->conf = ['backup' => 'now / 1 day', 'autocleanlogs' => 'now / 1 day'];
+    $b->setBackup('0'); $b->setAutoCleanLogs(' 0 ');
+    $check($b->conf['backup'] === '' && $b->conf['autocleanlogs'] === '', "$lang: «0» выключает автобэкап и автоочистку журналов");
+    $b->take(); $b->backup(); $b->autoCleanLogs();
+    $check(substr_count($b->text(), $lang === 'ru' ? '0 — выключить' : '0 to turn off') === 2, "$lang: подсказка говорит, как выключить расписание");
     $b->chStlsSNI(str_repeat('x', 300));
     $check($b->text() !== '', "$lang: имя сервера длиннее 253 символов отвергается");
 
