@@ -152,6 +152,13 @@ def xray_nginx_handler(body, commented, h2):
                   lambda l: l[1] + ('' if l[3] == want else '# ') + l[2], body)
 
 
+def xray_nginx_grpc_body(body):
+    # Counterpart of Bot::xrayNginxGrpcBody: by default nginx closed a gRPC
+    # stream whose client had sent nothing for 60 s.
+    if 'client_body_timeout' in body: return body
+    return re.sub(r'(?m)^([ \t]*(?:#[ \t]*)?)grpc_pass\s+grpc://xr:443\s*;[ \t]*$', r'\g<0>\n\1client_body_timeout 5d;', body, count=1)
+
+
 def xray_nginx_routes(text, xray):
     # Cold update counterpart of Bot::xrayNginxRoutes. Keep the route enabled
     # only for the actual inbound on xr:443; preserve custom backends.
@@ -166,7 +173,7 @@ def xray_nginx_routes(text, xray):
         backend = r'\bgrpc_pass\s+grpc://xr:443\s*;' if m[2] == 'grpc' else r'\bproxy_pass\s+http://xr_backend\s*;'
         if not re.search(backend, m[3]): return m[0]
         prefix = re.match(r'^([ \t]*(?:#[ \t]*)?)location', m[1])[1]
-        body = xray_nginx_handler(m[3], '#' in prefix, 'xhttp' in networks) if m[2] == 'ws' else m[3]
+        body = xray_nginx_handler(m[3], '#' in prefix, 'xhttp' in networks) if m[2] == 'ws' else xray_nginx_grpc_body(m[3])
         active = 'grpc' in networks if m[2] == 'grpc' else bool(set(networks) & {'ws', 'xhttp'})
         if active: return m[1] + body
         return m[1] + '\n' + prefix + '    return 404; # vpnbot-inactive-xray-route' + body

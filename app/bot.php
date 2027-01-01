@@ -5298,6 +5298,10 @@ PYTHON;
             // читает свой. Форк 26.12.23 с прежним блоком не запускается.
             $c['outbounds'][$k] = $core === 'fork' ? XrayOutbound::client($outbound) : XrayOutbound::multiplex(XrayOutbound::flat($outbound));
         }
+        foreach (['inbounds', 'outbounds'] as $side) foreach (is_array($c[$side] ?? null) ? $c[$side] : [] as $k => $handler) {
+            $settings = is_array($handler) ? $handler['streamSettings']['xdriveSettings'] ?? null : null;
+            if (is_array($settings)) $c[$side][$k]['streamSettings']['xdriveSettings'] = self::xdriveCoreSettings($settings, $core);
+        }
         $c = XrayOutbound::dns($c);
     }
 
@@ -5317,10 +5321,6 @@ PYTHON;
         ];
         // Разбивка по inbound'ам — снимок тех же счётчиков xray, которые его
         // рестарт обнуляет. В global она не сворачивается (это диагностика, не
-        foreach (['inbounds', 'outbounds'] as $side) foreach (is_array($c[$side] ?? null) ? $c[$side] : [] as $k => $handler) {
-            $settings = is_array($handler) ? $handler['streamSettings']['xdriveSettings'] ?? null : null;
-            if (is_array($settings)) $c[$side][$k]['streamSettings']['xdriveSettings'] = self::xdriveCoreSettings($settings, $core);
-        }
         // учёт), но и оставлять её означало бы показывать в меню до минуты
         // цифры, которых в ядре уже нет.
         unset($p['inbounds']);
@@ -39317,11 +39317,19 @@ DNS-over-HTTPS with IP:
                 preg_match('~^([ \t]*(?:#[ \t]*)?)location~', $m[1], $prefix);
                 $body = $m[2] === 'ws'
                     ? self::xrayNginxHandler($m[3], str_contains($prefix[1], '#'), in_array('xhttp', $networks, true))
-                    : $m[3];
+                    : self::xrayNginxGrpcBody($m[3]);
                 $active = $m[2] === 'grpc' ? in_array('grpc', $networks, true) : (bool) array_intersect(['ws', 'xhttp'], $networks);
                 if ($active) return $m[1] . $body;
                 return $m[1] . "\n" . $prefix[1] . '    return 404; # vpnbot-inactive-xray-route' . $body;
             }, $text);
+    }
+
+    // Установки до этой строки: nginx закрывал gRPC-стрим, по которому клиент
+    // не отправлял данные 60 с (client_body_timeout по умолчанию).
+    private static function xrayNginxGrpcBody(string $body): string
+    {
+        return str_contains($body, 'client_body_timeout') ? $body
+            : preg_replace('~^([ \t]*(?:#[ \t]*)?)grpc_pass\s+grpc://xr:443\s*;[ \t]*$~m', "$0\n$1client_body_timeout 5d;", $body, 1);
     }
 
     // $commented — блок целиком закомментирован (копия #-domain): к его «#»

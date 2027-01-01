@@ -129,6 +129,21 @@ class XrayNginxRoutesTest(unittest.TestCase):
                     self.assertIn('grpc_pass grpc://xr:443; # vpnbot-xhttp-h2',text)
                     self.assertNotIn('grpc_pass grpc://xr_backend; # vpnbot-xhttp-h2',text)
 
+    def test_idle_grpc_stream_is_not_closed_by_the_body_timeout(self):
+        # Без строки nginx закрывал соединение gRPC, по которому клиент молчал 60 с.
+        old = 'location /grpcabcdef01 {\n    client_max_body_size 0;\n    grpc_pass grpc://xr:443;\n    grpc_read_timeout 5d;\n}\n'
+        for prefix in ('', '# '):
+            text = ''.join(prefix + line for line in old.splitlines(keepends=True))
+            for network in ('ws', 'grpc'):
+                text = self.render(text, {'inbounds': [{'port': 443, 'streamSettings': {'network': network}}]})
+                self.assertIn(prefix + '    grpc_pass grpc://xr:443;\n' + prefix + '    client_body_timeout 5d;\n', text)
+                self.assertEqual(text.count('client_body_timeout'), 1)
+        own = old.replace('    grpc_read', '    client_body_timeout 30m;\n    grpc_read')
+        self.assertEqual(self.render(own, {'inbounds': [{'port': 443, 'streamSettings': {'network': 'grpc'}}]}), own)
+        for filename in ('nginx.conf', 'nginx_default.conf'):
+            blocks = re.findall(r'location /grpc \{(.*?)\n[ \t]*(?:#[ \t]*)?\}', (ROOT / 'config' / filename).read_text(), re.S)
+            self.assertEqual([body.count('client_body_timeout 5d;') for body in blocks], [1, 1], filename)
+
     def test_custom_backends_and_other_locations_are_preserved(self):
         text = ('location /grpc-custom {\n    grpc_pass grpc://custom:443;\n}\n'
                 'location /ws-custom {\n    proxy_pass http://custom;\n}\n'
