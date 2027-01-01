@@ -1825,7 +1825,7 @@ class Bot
                 $this->trackTelemtOnline(true);
                 $this->telemtUsers($m[2] ?? '', (int) $m[1]);
                 break;
-            case preg_match('~^/tuc ([a-f0-9]{12}) (\d{1,6}) (direct|[a-f0-9]{12})(?: (toggle|regen|regen-confirm|delete|delete-confirm|qr|web|limits|quota|ips|deny|reset|log|logclear|refresh|qreset-[a-f0-9]{8}|period|period-(?:off|daily|weekly|monthly)-[a-f0-9]{8}))?$~D', $this->input['callback'], $m):
+            case preg_match('~^/tuc ([a-f0-9]{12}) (\d{1,6}) (direct|[a-f0-9]{12})(?: (toggle|regen|regen-confirm|delete|delete-confirm|qr|web|limits|quota|ips|rate|conns|until|deny|reset|log|logclear|refresh|qreset-[a-f0-9]{8}|period|period-(?:off|daily|weekly|monthly)-[a-f0-9]{8}))?$~D', $this->input['callback'], $m):
                 $this->telemtUserAction($m[1], (int) $m[2], $m[3], $m[4] ?? '');
                 break;
             case preg_match('~^/tu ([tdr]) (\w+) (\d+) ([\w.\-]+)$~', $this->input['callback'], $m):
@@ -3028,11 +3028,19 @@ class Bot
         $t .= "classic = " . $b($mode === 'classic') . "\n";
         $t .= "secure = " . $b($mode === 'secure') . "\n";
         $t .= "tls = " . $b($mode === 'tls') . "\n\n";
+        // Дробление ServerHello: listener работает с обычным размером сегмента, а
+        // первую запись ответа ядро отправляет кусками меньше 100 байт. Без
+        // prefix на куски делился бы весь ответ с сертификатом, и потеря одного
+        // из десятков пакетов задерживала бы вход. WEB и режимы без TLS не
+        // затрагивает; строгий разбор ключей старого ядра новый ключ отверг бы.
+        $fragment = $mode === 'tls' && $this->telemtBool($conf, 'telemt_fragment') && $this->telemtVersionAtLeast(self::TELEMT_FRAGMENT_MIN);
         $t .= "[server]\n";
         // В бридж-сети vpnbot telemt всегда слушает 443 внутри контейнера;
         // наружу порт пробрасывается через override (setPort), как у tg.
         $t .= "port = 443\n";
-        $t .= "listen_addr_ipv4 = \"0.0.0.0\"\n\n";
+        $t .= "listen_addr_ipv4 = \"0.0.0.0\"\n";
+        if ($fragment) $t .= "client_mss_bulk = \"1400\"\nclient_mss_prefix = \"server-hello\"\n";
+        $t .= "\n";
         // Управляющий HTTP-API нужен боту для расширенной диагностики
         // (/v1/* эндпоинты: health, stats, security posture), квот и учёта
         // подключений (BotTelemtActivity). Включён всегда, строго на loopback внутри
@@ -3056,6 +3064,7 @@ class Bot
         $t .= "read_only = true\n\n";
         $t .= "[[server.listeners]]\n";
         $t .= "ip = \"0.0.0.0\"\n";
+        if ($fragment) $t .= "client_mss = \"tspu\"\n";
         // telemt отвергает пустой announce_ip ("invalid IP address syntax") и не
         // стартует вовсе. getenv('IP') бывает пуст, когда стек подняли не через
         // make (make экспортирует IP из hostname -I; .env держит IP пустым, а
@@ -3134,7 +3143,8 @@ class Bot
         $t .= "ignore_time_skew = false\n\n";
         $disabledUsers = array_filter(
             array_keys($users),
-            fn($name) => array_key_exists($name, $userEnabled) && empty($userEnabled[$name])
+            fn($name) => (array_key_exists($name, $userEnabled) && empty($userEnabled[$name]))
+                || (!empty($limits[$name]['until']) && $limits[$name]['until'] <= time())
         );
         if ($disabledUsers) {
             $t .= "[access.user_enabled]\n";
@@ -3147,7 +3157,7 @@ class Bot
         foreach ($users as $name => $secret) {
             $t .= $q($name) . " = " . $q($secret) . "\n";
         }
-        foreach (['quota' => 'user_data_quota', 'ips' => 'user_max_unique_ips'] as $field => $table) {
+        foreach (['quota' => 'user_data_quota', 'ips' => 'user_max_unique_ips', 'conns' => 'user_max_tcp_conns'] as $field => $table) {
             $values = [];
             foreach ($limits as $name => $row) if (!empty($row[$field])) $values[] = $q($name) . ' = ' . $row[$field];
             // В ядре quota=0 запрещает трафик; безлимит означает отсутствие ключа.
@@ -3161,6 +3171,14 @@ class Bot
         if ($periods && $this->telemtVersionAtLeast(self::TELEMT_QUOTA_PERIOD_MIN)) {
             $t .= "\n[access.user_quota_periods]\n" . implode("\n", $periods) . "\n";
         }
+        $rates = $until = [];
+        foreach ($limits as $name => $row) {
+            if (!empty($row['rate'])) $rates[] = $q($name) . " = { up_bps = {$row['rate']}, down_bps = {$row['rate']} }";
+            // После срока ядро не принимает новых соединений; открытые закрывает telemtCloseExpired().
+            if (!empty($row['until'])) $until[] = $q($name) . ' = ' . $q(gmdate('Y-m-d\TH:i:s\Z', $row['until']));
+        }
+        if ($rates) $t .= "\n[access.user_rate_limits]\n" . implode("\n", $rates) . "\n";
+        if ($until) $t .= "\n[access.user_expirations]\n" . implode("\n", $until) . "\n";
         $deny = [];
         foreach ($limits as $name => $row) if (!empty($row['deny'])) $deny[] = $q($name) . ' = [' . implode(', ', array_map($q, $row['deny'])) . ']';
         if ($deny && $this->telemtVersionAtLeast(self::TELEMT_SOURCE_DENY_MIN)) {
@@ -3640,6 +3658,7 @@ class Bot
     // ссылки добавленных пользователей целью telemt::links независимо от
     // [general.links]; фильтр журнала отключает только эту цель. Та же
     // строка — в scripts/start_telemt.sh.
+    public const TELEMT_FRAGMENT_MIN = '3.5.18'; // client_mss_prefix
     public const TELEMT_RUN = 'RUST_LOG=info,telemt::links=off telemt run --data-path /telemt/data /telemt/telemt.toml';
     // Адрес ng в дефолтной сети сборки: тот самый доверенный L7-пир, чьему
     // X-Forwarded-For telemt верит. Тот же литерал уже зашит в listen-строки
@@ -8293,7 +8312,7 @@ NFT;
     public const CRON_ACCESS = [
         'shutdownClient', 'shutdownClientXr', 'checkResetXrayStats', 'xrayStatsUser', 'checkTrafficLimits',
         'syncVlessWireguard', 'syncXrayProtocolUsers', 'checkAccessPolicies', 'trackOnline', 'trackWgOnline', 'trackTelemtOnline', 'trackOvpnTraffic', 'retryIkev2Users',
-        'retryTelemtApply',
+        'retryTelemtApply', 'telemtCloseExpired',
     ];
 
     // Идемпотентные сверки конфигурации читают весь Xray под общей
@@ -8348,6 +8367,7 @@ NFT;
             'retryIkev2Users',
             'retryWarpCleanup',
             'retryTelemtApply',
+            'telemtCloseExpired',
             'rotateAmneziaCron',
             'restoreRejectedPorts',
             'refreshExtSubCache',
@@ -21588,8 +21608,10 @@ DNS-over-HTTPS with IP:
         $data = [];
         foreach (array_slice($users, $page * 8, 8, true) as $name => $secret) {
             $enabled = !array_key_exists($name, $conf['telemt_user_enabled'] ?? []) || !empty($conf['telemt_user_enabled'][$name]);
-            // Точка — разрешён ли доступ; «в сети», трафик и квота — справа.
+            $until = $this->telemtUserUntil($conf, (string) $name);
+            // Точка — разрешён ли доступ; «в сети», трафик, квота и истёкший срок — справа.
             $tail = $this->telemtActivityTail($this->telemtActivityOf((string) $name, $activity), $quotas[$name] ?? 0);
+            if ($until && $until <= time()) { $enabled = false; $tail .= ' · ⌛'; }
             $data[] = [['text' => ($enabled ? '🟢 ' : '🔴 ') . mb_strimwidth((string) $name, 0, 60 - mb_strlen($tail), '…') . $tail,
                 'callback_data' => $this->telemtUserCallback((string) $name, $page, $relay)]];
         }
@@ -21647,9 +21669,12 @@ DNS-over-HTTPS with IP:
             case 'log': $this->telemtUserLog($name, $page, $relay); return;
             case 'refresh': $this->trackTelemtOnline(true); break;
             case 'logclear': $this->telemtUserLog($name, $page, $relay, true); return;
-            case 'quota': $this->telemtLimitPrompt($name, $page, $relay, 'quota'); return;
-            case 'ips': $this->telemtLimitPrompt($name, $page, $relay, 'ips'); return;
-            case 'deny': $this->telemtLimitPrompt($name, $page, $relay, 'deny'); return;
+            case 'quota':
+            case 'ips':
+            case 'rate':
+            case 'conns':
+            case 'until':
+            case 'deny': $this->telemtLimitPrompt($name, $page, $relay, $action); return;
             case 'reset': $this->telemtResetQuota($name, $page, $relay); return;
             case 'toggle': $this->telemtToggleUser($name, $page, $relay, true, $key); return;
             case 'regen-confirm': $this->telemtRegen($name, $page, $relay, true, $key); return;
@@ -21680,6 +21705,7 @@ DNS-over-HTTPS with IP:
         $native = $this->linkTelemt($name, $rl);
         $text = ['Menu → TeleMT → ' . $this->i18n('telemt users'), '<b>' . self::esc(mb_strimwidth($name, 0, 256, '…')) . '</b> · ' . $this->telemtState($enabled)];
         if (!$enabled) $text[] = $this->i18n('telemt user disabled');
+        if ($until = $this->telemtUserUntil($conf, $name)) $text[] = $this->i18n('telemt limits until') . ': ' . $this->telemtUntilText($until);
         $text[] = implode("\n", $this->telemtActivityLines($name, $this->telemtActivityQuotas($conf)[$name] ?? 0));
         $text[] = $this->i18n('telemt user restart note');
         $data = $qr = [];
@@ -22411,8 +22437,13 @@ DNS-over-HTTPS with IP:
         $text[] = "port: " . ($ports['enable'] ? $ports['port'] : $this->i18n('port unavailable'));
         $text[] = "fake-TLS domain: <code>" . htmlspecialchars($domain, ENT_QUOTES) . "</code>";
         $text[] = "fast mode: " . $this->i18n('on');
+        $fragment = $this->telemtBool($conf, 'telemt_fragment');
+        $text[] = $this->i18n('telemt fragment') . ': ' . $this->telemtState($fragment);
+        if ($fragment && $this->telemtModeOf($conf) !== 'tls') $text[] = '⚠️ ' . $this->i18n('telemt fragment tls only');
+        if ($fragment && !$this->telemtVersionAtLeast(self::TELEMT_FRAGMENT_MIN)) $text[] = '⚠️ ' . $this->i18n('telemt fragment need core');
 
         $data[] = [['text' => $this->i18n('changeFakeDomain'), 'callback_data' => "/telemtDomain"]];
+        $data[] = [['text' => $this->i18n('telemt fragment') . ': ' . $this->telemtState($fragment), 'callback_data' => '/telemtToggle telemt_fragment settings']];
         $data[] = $this->menuHelpButton('telemt_settings');
         $data[] = [['text' => $this->i18n('back'), 'callback_data' => "/telemt"]];
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
@@ -22490,6 +22521,7 @@ DNS-over-HTTPS with IP:
             'telemt_mask_aggressive' => true,
             'telemt_mask_blur' => true,
             'telemt_mask_timing' => true,
+            'telemt_fragment' => true,
         ];
         if (empty($allowed[$key])) {
             return $this->telemt(true);
@@ -22504,7 +22536,11 @@ DNS-over-HTTPS with IP:
             }
         });
         $this->restartTelemt();
-        return $return === 'diagnostics' ? $this->telemtDiagnostics() : $this->telemtMasking();
+        return match ($return) {
+            'diagnostics' => $this->telemtDiagnostics(),
+            'settings' => $this->telemtSettings(),
+            default => $this->telemtMasking(),
+        };
     }
 
     public function telemtCycleBeobachtenMinutes()

@@ -12,6 +12,9 @@ trait BotTelemtLimits
     // Строгий разбор ключей старого ядра отверг бы таблицу целиком.
     public const TELEMT_SOURCE_DENY_MIN = '3.5.17';
     public const TELEMT_SOURCE_DENY_MAX = 32;
+    // Скорость (бит/с в каждую сторону), число соединений и срок доступа ядро
+    // знает с 3.5.0. Скорость кратна 100 кбит/с: ядро считает её долями по 20 мс.
+    public const TELEMT_LIMIT_MAX = ['quota' => 1073741824000000, 'ips' => 1000, 'rate' => 10000000000, 'conns' => 10000, 'until' => 253402300799];
 
     /** Канонический CIDR: адрес без хостовых битов; одиночный адрес — /32 или /128. */
     public static function telemtCidr(string $text): ?string
@@ -54,7 +57,7 @@ trait BotTelemtLimits
         foreach ($limits as $name => $row) {
             if (!isset($conf['telemt_users'][$name])) continue;
             if (!is_array($row)) throw new RuntimeException($this->i18n('telemt limits invalid'));
-            foreach (['quota' => 1073741824000000, 'ips' => 1000] as $field => $max) {
+            foreach (self::TELEMT_LIMIT_MAX as $field => $max) {
                 $value = $row[$field] ?? 0;
                 if (!is_int($value) || $value < 0 || $value > $max) throw new RuntimeException($this->i18n('telemt limits invalid'));
                 if ($value > 0) $result[$name][$field] = $value;
@@ -76,13 +79,70 @@ trait BotTelemtLimits
     public function telemtParseLimit(string $field, string $text): int
     {
         $text = trim($text);
-        if ($field === 'ips' && preg_match('~^\d{1,4}$~D', $text) && (int) $text <= 1000) return (int) $text;
+        if (in_array($field, ['ips', 'conns'], true) && preg_match('~^\d{1,5}$~D', $text) && (int) $text <= self::TELEMT_LIMIT_MAX[$field]) return (int) $text;
+        if ($field === 'rate' && preg_match('~^(\d{1,5})(?:[.,](\d))?$~D', $text, $m)) {
+            $rate = (int) $m[1] * 1000000 + (int) ($m[2] ?? 0) * 100000;
+            if ($rate <= self::TELEMT_LIMIT_MAX['rate']) return $rate;
+        }
+        if ($field === 'until') {
+            if ($text === '0') return 0;
+            // Число до 999 — дни от этой минуты. Дата — только полная: «2030» strtotime
+            // разобрал бы как время 20:30, а «-5» — как часовой пояс.
+            $time = preg_match('~^\d{1,3}$~D', $text) ? time() + (int) $text * 86400
+                : (preg_match('~^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\.\d{1,2}\.\d{4})(?: \d{1,2}:\d{2})?$~D', $text)
+                    && !date_parse($text)['warning_count'] ? strtotime($text) : false);
+            if ($time !== false && $time > time() && $time <= self::TELEMT_LIMIT_MAX['until']) return $time;
+        }
         if ($field === 'quota' && preg_match('~^(\d{1,7})(?:[.,](\d{1,6}))?$~D', $text, $m)) {
             $bytes = (int) $m[1] * 1073741824;
             if (isset($m[2])) $bytes += (int) round((int) $m[2] * 1073741824 / (10 ** strlen($m[2])));
             if ($bytes <= 1073741824000000) return $bytes;
         }
-        throw new RuntimeException($this->i18n('telemt limits input ' . ($field === 'ips' ? 'ips' : 'quota')));
+        throw new RuntimeException($this->i18n('telemt limits input ' . $field));
+    }
+
+    // Срок для списка и карточки: повреждённые лимиты не мешают их открыть.
+    public function telemtUserUntil(array $conf, string $name): int
+    {
+        $until = $conf['telemt_user_limits'][$name]['until'] ?? 0;
+        return is_int($until) ? $until : 0;
+    }
+
+    // Ядро сверяет срок только при входе: уже открытое соединение жило бы и после него.
+    // telemtToml() пишет истёкших выключенными, ядро перечитывает файл без перезапуска и
+    // закрывает только их соединения. Файл старше срока — отметки в нём ещё нет.
+    public function telemtCloseExpired(): void
+    {
+        if (!$this->protocolModuleEnabled('telemt')) return;
+        $due = function (): bool {
+            $conf = $this->getPacConf();
+            $written = $this->telemtTomlTime();
+            foreach (array_keys($conf['telemt_users'] ?? []) as $name) {
+                $until = $this->telemtUserUntil($conf, (string) $name);
+                if ($written && $until && $until <= time() && $written < $until) return true;
+            }
+            return false;
+        };
+        if (!$due()) return;
+        try {
+            $this->withLock('telemt', function () use ($due) {
+                if ($due()) $this->telemtWriteToml($this->telemtToml($this->getPacConf()));
+            });
+        } catch (Throwable $e) {
+            error_log('telemtCloseExpired: ' . get_class($e));
+        }
+    }
+
+    protected function telemtTomlTime(): int
+    {
+        clearstatcache(true, '/config/telemt/telemt.toml');
+        return (int) @filemtime('/config/telemt/telemt.toml');
+    }
+
+    private function telemtUntilText(int $until): string
+    {
+        return $until === 0 ? $this->i18n('telemt limits until off')
+            : date('d.m.Y H:i T', $until) . ' · ' . ($until <= time() ? $this->i18n('telemt limits until expired') : $this->getTime($until));
     }
 
     // Вызывается под общей блокировкой telemt. API остаётся только для чтения.
@@ -283,7 +343,7 @@ trait BotTelemtLimits
     {
         if (!$this->admin) return;
         $this->withTelemtWrite(function () use ($name, $field, $value, $fingerprint) {
-            if (!in_array($field, ['quota', 'ips', 'reset', 'period', 'deny'], true)) throw new LogicException('TeleMT limit field');
+            if (!in_array($field, ['quota', 'ips', 'rate', 'conns', 'until', 'reset', 'period', 'deny'], true)) throw new LogicException('TeleMT limit field');
             if (($field === 'period') !== is_string($value) || ($field === 'period' && !in_array($value, ['', ...self::TELEMT_QUOTA_PERIODS], true))
                 || ($field === 'deny') !== is_array($value)) {
                 throw new LogicException('TeleMT limit value');
@@ -338,7 +398,7 @@ trait BotTelemtLimits
     public function telemtLimitPrompt(string $name, int $page, string $relay, string $field): void
     {
         $conf = $this->getPacConf();
-        if (!isset($conf['telemt_users'][$name]) || !in_array($field, ['quota', 'ips', 'deny'], true)) return;
+        if (!isset($conf['telemt_users'][$name]) || !in_array($field, ['quota', 'ips', 'rate', 'conns', 'until', 'deny'], true)) return;
         $hint = $this->i18n('telemt limits input ' . $field) . "\n" . $this->i18n('telemt limits apply note');
         $r = $this->send($this->input['chat'], $hint, $this->input['message_id'], reply: $this->i18n('telemt limits ' . $field));
         $this->stashReply($r, ['start_message' => $this->input['message_id'], 'callback' => 'telemtLimitReply',
@@ -404,6 +464,11 @@ trait BotTelemtLimits
             'TeleMT → <b>' . self::esc($name) . '</b> → ' . $this->i18n('telemt limits period') . "\n\n" . $this->i18n('telemt limits period about'), $data);
     }
 
+    private function telemtRateText(int $rate): string
+    {
+        return rtrim(rtrim(number_format($rate / 1000000, 1, $this->language === 'en' ? '.' : ',', ''), '0'), '.,') . ' ' . $this->t('Мбит/с', 'Mbit/s');
+    }
+
     public function telemtUserLimits(string $name, int $page = 0, string $relay = '', string $message = ''): void
     {
         $conf = $this->getPacConf();
@@ -413,9 +478,13 @@ trait BotTelemtLimits
         $text = ['TeleMT → <b>' . self::esc($name) . '</b> → ' . $this->i18n('telemt limits')];
         if ($message !== '') $text[] = self::esc($message);
         $text[] = $this->i18n('telemt limits quota') . ': ' . ($quota ? $this->fmtBytes($quota) : $this->i18n('off'));
-        $usage = null; $active = null; $live = false;
-        if ($quota || $ips) {
-            $api = $this->telemtApiFetch(['/v1/stats/users/quota', '/v1/stats/users/active-ips']);
+        $usage = null; $active = null; $live = false; $connected = null;
+        $conns = $limits['conns'] ?? 0;
+        if ($quota || $ips || $conns) {
+            $api = $this->telemtApiFetch(['/v1/stats/users/quota', '/v1/stats/users/active-ips', '/v1/stats/users']);
+            foreach (is_array($api['/v1/stats/users'] ?? null) ? $api['/v1/stats/users'] : [] as $row) {
+                if (($row['username'] ?? null) === $name) $connected = (int) ($row['current_connections'] ?? 0);
+            }
             foreach ($api['/v1/stats/users/quota']['users'] ?? [] as $row) {
                 if (($row['username'] ?? null) === $name) { $usage = $row; $live = true; break; }
             }
@@ -447,13 +516,16 @@ trait BotTelemtLimits
             $text[] = $line;
         }
         $text[] = 'Limit IP: ' . ($ips ?: $this->i18n('off')) . ' · ' . $this->i18n('telemt limits active') . ': ' . ($active ?? '—');
+        $text[] = $this->i18n('telemt limits rate') . ': ' . (empty($limits['rate']) ? $this->i18n('off') : $this->telemtRateText($limits['rate']));
+        $text[] = $this->i18n('telemt limits conns') . ': ' . ($conns ? $conns . ' · ' . $this->i18n('telemt limits conns now') . ': ' . ($connected ?? '—') : $this->i18n('off'));
+        $text[] = $this->i18n('telemt limits until') . ': ' . $this->telemtUntilText($limits['until'] ?? 0);
         $deny = $limits['deny'] ?? [];
         $text[] = $this->i18n('telemt limits deny list') . ': ' . ($deny ? "\n<code>" . self::esc(implode("\n", $deny)) . '</code>' : $this->i18n('off'));
         if ($deny && !$this->telemtVersionAtLeast(self::TELEMT_SOURCE_DENY_MIN)) $text[] = '⚠️ ' . $this->i18n('telemt limits deny need core');
         $text[] = $this->i18n('telemt limits apply note');
         $data = [];
-        foreach ($quota ? ['quota', 'period', 'ips', 'deny', 'reset'] : ['quota', 'ips', 'deny', 'reset'] as $action) {
-            $data[] = [['text' => $this->i18n('telemt limits ' . ($action === 'period' ? 'period button' : $action)), 'callback_data' => $this->telemtUserCallback($name, $page, $relay, $action)]];
+        foreach ($quota ? ['quota', 'period', 'reset', 'ips', 'conns', 'rate', 'until', 'deny'] : ['quota', 'reset', 'ips', 'conns', 'rate', 'until', 'deny'] as $action) {
+            $data[] = [['text' => $this->i18n('telemt limits ' . (in_array($action, ['period', 'conns', 'rate', 'until'], true) ? $action . ' button' : $action)), 'callback_data' => $this->telemtUserCallback($name, $page, $relay, $action)]];
         }
         $data[] = [['text' => $this->i18n('refresh'), 'callback_data' => $this->telemtUserCallback($name, $page, $relay, 'limits')]];
         $context = $this->telemtUserIdentity($name, $this->getPacConf()) . '.' . $page . '.' . ($relay === '' ? 'direct' : substr(hash('sha256', $relay), 0, 12));

@@ -11,7 +11,8 @@ class TelemtLimitsBot extends Bot
     public array $conf = [], $screen = [], $prompt = [], $locks = [], $calls = [], $apiFixture = [];
     public string $root, $toml = '';
     public bool $image = true, $stateEnabled = true, $failReady = false, $failWrite = false;
-    public int $starts = 0;
+    public int $starts = 0, $tomlTime = 0;
+    protected function telemtTomlTime(): int { return $this->tomlTime; }
     public string $version = '3.5.17';
     public function telemtVersion(): string { return $this->version; }
     public function __construct(string $root, array $strings) {
@@ -278,6 +279,72 @@ try {
     $check(str_contains($b->screen['text'], $b->i18n('telemt limits deny need core')), 'Предупреждение о старом ядре в меню');
     $b->telemtChangeLimit('bob', 'deny', [], $fpBob);
     $check(!isset($b->conf['telemt_user_limits']['bob']['deny']) && !str_contains($b->toml, 'user_source_deny'), 'Снятие запрета на старом ядре разрешено');
+    // Скорость, соединения и срок: таблицы ядра есть с 3.5.0, поэтому и на старом ядре (3.5.16) пишутся.
+    foreach (['20' => 20000000, '0,5' => 500000, '0.1' => 100000, '10000' => 10000000000, '0' => 0] as $input => $expected) {
+        $check($b->telemtParseLimit('rate', (string) $input) === $expected, 'Скорость: ' . $input);
+    }
+    foreach (['', '-1', '10001', '0,05', '1e3', '20 Мбит', '10000.1'] as $input) $reject(fn()=>$b->telemtParseLimit('rate', $input), 'Некорректная скорость: ' . $input);
+    foreach (['0' => 0, '50' => 50, '10000' => 10000] as $input => $expected) $check($b->telemtParseLimit('conns', (string) $input) === $expected, 'Соединения: ' . $input);
+    foreach (['', '-1', '10001', '1.5'] as $input) $reject(fn()=>$b->telemtParseLimit('conns', $input), 'Некорректное число соединений: ' . $input);
+    $check($b->telemtParseLimit('until', '0') === 0 && $b->telemtParseLimit('until', '2099-01-31 18:00') === strtotime('2099-01-31 18:00')
+        && $b->telemtParseLimit('until', '31.01.2099 18:00') === strtotime('2099-01-31 18:00'), 'Срок: снятие и дата');
+    $check(abs($b->telemtParseLimit('until', '30') - time() - 30 * 86400) <= 2, 'Срок: число дней');
+    foreach (['', '2020-01-01', '2030', '20300131', '2099-02-31', '2099-01-31 25:00', '31.02.2099', 'завтра', '+1 day', 'чушь', '-5'] as $input) $reject(fn()=>$b->telemtParseLimit('until', $input), 'Некорректный срок: ' . $input);
+    $until = strtotime('2099-01-31 18:00');
+    foreach (['rate' => '20', 'conns' => '50', 'until' => '2099-01-31 18:00'] as $field => $input) {
+        $b->click($b->telemtUserCallback('bob', 0, '', $field));
+        $check(($b->prompt['callback'] ?? '') === 'telemtLimitReply' && $b->prompt['args'][3] === $field, 'Ввод: ' . $field);
+        $starts = $b->starts;
+        $b->telemtLimitReply($input, 'bob', 0, '', $field, $fpBob);
+        $check($b->starts === $starts + 1, 'Применение перезапускает TeleMT: ' . $field);
+    }
+    $check(str_contains($b->toml, "[access.user_rate_limits]\n\"bob\" = { up_bps = 20000000, down_bps = 20000000 }"), 'Таблица скорости');
+    $check(str_contains($b->toml, "[access.user_max_tcp_conns]\n\"bob\" = 50"), 'Таблица соединений');
+    $check(str_contains($b->toml, "[access.user_expirations]\n\"bob\" = \"" . gmdate('Y-m-d\TH:i:s\Z', $until) . '"'), 'Таблица сроков в UTC');
+    foreach (['user_rate_limits', 'user_max_tcp_conns', 'user_expirations'] as $table) {
+        $check(substr_count($b->toml, "[access.$table]") === 1 && strpos($b->toml, "[access.$table]") < strpos($b->toml, '[[upstreams]]'), "Одна таблица $table внутри [access]");
+    }
+    $b->click($b->telemtUserCallback('bob', 0, '', 'limits'));
+    $check(str_contains($b->screen['text'], '20 Мбит/с') && str_contains($b->screen['text'], $b->i18n('telemt limits conns') . ': 50') && str_contains($b->screen['text'], '31.01.2099'), 'Лимиты видны в меню');
+    foreach ($b->screen['buttons'] as $row) foreach ($row as $button) $check(strlen($button['callback_data']) <= 64, 'Лимиты: callback <=64');
+    $starts = $b->starts; $kept = $b->conf;
+    foreach (['rate' => 'x', 'conns' => 'x', 'until' => '2020-01-01'] as $field => $input) {
+        $b->telemtLimitReply($input, 'bob', 0, '', $field, $fpBob);
+        $check($b->conf === $kept && $b->starts === $starts && str_contains($b->screen['text'], '❌'), 'Ошибка ввода ничего не меняет: ' . $field);
+    }
+    $kept = $b->conf; $b->conf['telemt_user_limits']['bob']['until'] = time() - 60;
+    $check(str_contains($b->telemtToml(), '[access.user_expirations]'), 'Истёкший срок не превращается в бессрочный доступ');
+    // Ядро сверяет срок только при входе: открытые соединения закрывает отметка user_enabled.
+    $off = "[access.user_enabled]\n\"bob\" = false\n";
+    $b->toml = ''; $starts = $b->starts; $b->tomlTime = time() - 3600; $b->telemtCloseExpired();
+    $check(str_contains($b->toml, $off) && $b->starts === $starts && $b->locks === [], 'Истёкший срок: пользователь выключен в конфигурации без перезапуска ядра');
+    $b->toml = ''; $b->tomlTime = time() - 60; $b->telemtCloseExpired();
+    $check($b->toml === '', 'Отметка уже записана: файл не переписывается');
+    $check(in_array('telemtCloseExpired', Bot::CRON_ACCESS, true), 'Закрытие истёкших стоит в быстрой группе cron');
+    $b->tomlTime = 0; $b->telemtCloseExpired();
+    $check($b->toml === '', 'Ядро ещё не настроено: cron файл не создаёт');
+    $b->tomlTime = time() - 3600; $b->failWrite = true; $log = ini_set('error_log', '/dev/null'); $b->telemtCloseExpired(); ini_set('error_log', (string) $log); $b->telemtCloseExpired();
+    $check(str_contains($b->toml, $off), 'Отказ записи: следующий проход повторяет');
+    $b->conf['telemt_user_limits']['bob']['until'] = time() + 60; $b->toml = ''; $b->telemtCloseExpired();
+    $check($b->toml === '' && !str_contains($b->telemtToml(), 'user_enabled'), 'До срока и после продления пользователь включён');
+    $b->conf = $kept;
+    foreach (['rate' => 1.5, 'conns' => '50', 'until' => -1] as $field => $value) {
+        $bad = $b->conf; $bad['telemt_user_limits']['bob'][$field] = $value;
+        $reject(fn()=>$b->telemtToml($bad), 'Неверный импортированный лимит отклонён: ' . $field);
+    }
+    foreach (['rate', 'conns', 'until'] as $field) $b->telemtChangeLimit('bob', $field, 0, $fpBob);
+    $check(!preg_match('~user_rate_limits|user_max_tcp_conns|user_expirations~', $b->toml), 'Снятые лимиты убирают таблицы');
+    // Дробление ServerHello: только Fake-TLS, только ядро 3.5.18+, по умолчанию выключено.
+    $frag = static fn(string $toml): array => [substr_count($toml, 'client_mss = "tspu"'), substr_count($toml, 'client_mss_bulk = "1400"'), substr_count($toml, 'client_mss_prefix = "server-hello"')];
+    $tls = $b->conf; $tls['telemt_mode'] = 'tls'; $b->version = '3.5.18';
+    $check($frag($b->telemtToml($tls)) === [0, 0, 0], 'Дробление по умолчанию выключено');
+    $tls['telemt_fragment'] = 1; $toml = $b->telemtToml($tls);
+    $check($frag($toml) === [1, 1, 1], 'Дробление включает все три ключа');
+    $check(strpos($toml, 'client_mss_prefix') > strpos($toml, "[server]\n") && strpos($toml, 'client_mss_prefix') < strpos($toml, '[server.api]')
+        && strpos($toml, 'client_mss = ') > strpos($toml, '[[server.listeners]]'), 'Ключи дробления в своих таблицах');
+    foreach (['classic', 'secure'] as $mode) $check($frag($b->telemtToml(['telemt_mode' => $mode] + $tls)) === [0, 0, 0], "Дробление не действует в режиме $mode");
+    $b->version = '3.5.17';
+    $check($frag($b->telemtToml($tls)) === [0, 0, 0], 'Старое ядро не получает неизвестный ключ');
     $b->version = '3.5.17';
     $b->language = 'en';
     $b->click($b->telemtUserCallback('bob', 0, '', 'limits'));

@@ -311,6 +311,15 @@ try {
     $b->conf['telemt_user_limits'] = ['alice' => ['quota' => 'много']];
     $b->telemtUsers(); $b->telemtUserCard('alice');
     $check(str_contains($b->screen['text'], 'alice') && !str_contains($b->screen['text'], $i['telemt limits quota']['ru'] . ':'), 'повреждённые лимиты не мешают открыть список и карточку');
+    // Срок доступа: действующий виден в карточке, истёкший отмечен и в списке.
+    $b->conf['telemt_user_limits'] = ['alice' => ['until' => time() - 60], 'bob' => ['until' => strtotime('2099-01-31 18:00')]];
+    $b->telemtUsers(); $list = $labels($b->screen);
+    $check(count(array_filter($list, static fn($l) => str_starts_with($l, '🔴 alice') && str_ends_with($l, ' · ⌛'))) === 1, 'истёкший срок отмечен в списке');
+    $check(count(array_filter($list, static fn($l) => str_starts_with($l, '🟢 bob') && !str_contains($l, '⌛'))) === 1, 'действующий срок список не меняет');
+    $b->telemtUserCard('alice');
+    $check(str_contains($b->screen['text'], $i['telemt limits until expired']['ru']), 'карточка: срок истёк');
+    $b->telemtUserCard('bob');
+    $check(str_contains($b->screen['text'], '31.01.2099 18:00') && !str_contains($b->screen['text'], $i['telemt limits until expired']['ru']), 'карточка: дата окончания');
     unset($b->conf['telemt_user_limits']);
     $feed($b, [
         $row('alice', 2, ['198.51.100.1', '2001:db8::1'], [], 5 * 1024 * 1024),
