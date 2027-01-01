@@ -617,7 +617,7 @@ trait BotBackup
     }
 
     /** Published ports the administrator sets in the port menu: compose override and .env, outside config/. */
-    private const BACKUP_PORT_SERVICES = ['hy', 'wg', 'wg1', 'ss', 'ad', 'dnstt', 'telemt', 'tt', 'ovpn', 'turn'];
+    private const BACKUP_PORT_SERVICES = ['hy', 'wg', 'wg1', 'ss', 'ad', 'dnstt', 'telemt', 'tt', 'ovpn', 'turn', 'ipsec'];
     private const BACKUP_PORT_ENV = ['TTPORT', 'OVPNPORT', 'CKPORT', 'STLSPORT', 'IPSECIKEPORT', 'IPSECNATTPORT'];
     /** Порты, появившиеся в копии позже: пишутся, только если отличаются от значения
      *  по умолчанию (null — только заданные), чтобы копию принимали и прежние версии. */
@@ -637,8 +637,8 @@ trait BotBackup
         $this->backupPortsSkipped = [];
         foreach (self::BACKUP_PORT_SERVICES as $service) {
             $entries = $compose['services'][$service]['ports'] ?? null;
-            // TURN — только заданная публикация: копию без него принимают и версии до TURN.
-            if ($service === 'turn' && $entries === null) continue;
+            // TURN и IPsec — только заданная публикация: копию без них принимают и прежние версии.
+            if (in_array($service, ['turn', 'ipsec'], true) && $entries === null) continue;
             if (is_array($entries)) $entries = array_values($entries);
             // A binding this format cannot carry (edited by hand) is left out: restore keeps the target's own.
             try { $this->validateBackupPorts(['services' => [$service => $entries]]); }

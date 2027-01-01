@@ -97,6 +97,20 @@ $check($fresh->call('restoreBackupPorts', ['services' => ['hy' => null, 'wg' => 
 $second = $again->backupPorts();
 foreach (['hy', 'wg', 'tt', 'ad', 'wg1'] as $service) $check($second['services'][$service] === $ports['services'][$service], "round trip keeps $service");
 
+// Порты IPsec открывают в docker-compose.override.yml вручную: после переезда
+// IKEv2 и L2TP не подключались, и копия об этом не предупреждала.
+$check(!array_key_exists('ipsec', $ports['services']), 'unpublished IPsec ports stay out of the copy');
+mkdir("$root/ipsec", 0700);
+file_put_contents("$root/ipsec/compose", "services:\n  ipsec:\n    ports:\n    - 500:500/udp\n    - 4500:4500/udp\n");
+$ipsec = (new BackupPortsBot("$root/ipsec"))->backupPorts();
+$check(($ipsec['services']['ipsec'] ?? null) === ['500:500/udp', '4500:4500/udp'], 'published IPsec ports are saved');
+mkdir("$root/ipsectarget", 0700);
+$moved = new BackupPortsBot("$root/ipsectarget");
+$moved->call('restoreBackupPorts', json_decode(json_encode($ipsec), true));
+$check((yaml_parse((string) @file_get_contents("$root/ipsectarget/compose"))['services']['ipsec']['ports'] ?? null) === ['500:500/udp', '4500:4500/udp']
+    && in_array('ipsec', json_decode((string) @file_get_contents("$root/ipsectarget/port-apply.request.json"), true)['services'] ?? [], true),
+    'published IPsec ports are restored and applied');
+
 // Порты в .env, которые меню тоже меняет: Cloak, simple-tls, IPsec. Значения по
 // умолчанию в копию не идут (её принимают и прежние версии), заданные — идут.
 mkdir("$root/env", 0700);

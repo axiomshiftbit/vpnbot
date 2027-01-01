@@ -10680,6 +10680,8 @@ NFT;
     }
 
     public function dw($u, $t)
+                // В кэше — состояние посреди восстановления: работающие службы стояли бы с 🔴.
+                $this->serviceStatuses(true);
     {
         $pac = $this->getPacConf();
         $c   = $this->getXray()['inbounds'][0]['settings']['clients'][$u] ?? null;
