@@ -3,6 +3,7 @@ package socks5
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/enfein/mieru/v3/apis/common"
 	"github.com/enfein/mieru/v3/apis/constant"
 	"github.com/enfein/mieru/v3/apis/model"
+	"github.com/enfein/mieru/v3/pkg/appctl/appctlpb"
 )
 
 func TestVPNBotUDPForwardingDoesNotAdvertiseEgressIPToClient(t *testing.T) {
@@ -90,5 +92,42 @@ func TestVPNBotUDPForwardingDoesNotAdvertiseEgressIPToClient(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("association did not stop with client")
+	}
+}
+
+type fixedResolver struct{ ip net.IP }
+
+func (r fixedResolver) LookupIP(context.Context, string, string) ([]net.IP, error) {
+	return []net.IP{r.ip}, nil
+}
+
+// The block list filter needs the requested name. Other proxies keep receiving
+// the address checked here, and a private address is refused in both cases.
+func TestVPNBotBlockFilterReceivesRequestedName(t *testing.T) {
+	for _, test := range []struct {
+		proxy string
+		ip    net.IP
+		want  byte
+	}{
+		{"filter", net.IPv4(1, 1, 1, 1), constant.Socks5FQDNAddress},
+		{"warp", net.IPv4(1, 1, 1, 1), constant.Socks5IPv4Address},
+		{"filter", net.IPv4(10, 10, 0, 9), 0},
+	} {
+		action, name := appctlpb.EgressAction_PROXY, test.proxy
+		s := &Server{config: &Config{Resolver: fixedResolver{test.ip}, Egress: &appctlpb.Egress{
+			Rules:   []*appctlpb.EgressRule{{IpRanges: []string{"*"}, DomainNames: []string{"*"}, Action: &action, ProxyNames: []string{name}}},
+			Proxies: []*appctlpb.EgressProxy{{Name: &name}},
+		}}}
+		req := &model.Request{Command: constant.Socks5ConnectCmd, DstAddr: model.AddrSpec{FQDN: "site.example", Port: 443}}
+		err := s.checkConnectRequest(req)
+		if test.want == 0 {
+			if err == nil {
+				t.Fatal("private destination accepted for the filter")
+			}
+			continue
+		}
+		if err != nil || len(req.Raw) < 4 || req.Raw[3] != test.want {
+			t.Fatal(test.proxy, err, req.Raw)
+		}
 	}
 }

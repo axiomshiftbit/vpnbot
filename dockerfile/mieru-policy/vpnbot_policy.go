@@ -17,6 +17,9 @@ import (
 
 type destinationPolicy func(*model.AddrSpec) error
 
+// Name of the egress proxy added by scripts/protocol_service.py.
+const blockFilterProxy = "filter"
+
 var isolatedRanges = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -98,8 +101,16 @@ func (s *Server) checkConnectRequest(req *model.Request) error {
 	if req.Command != constant.Socks5ConnectCmd {
 		return nil // An association's address is not its packets' destination.
 	}
+	requested := req.DstAddr
 	if err := s.checkDestination(&req.DstAddr); err != nil {
 		return err
+	}
+	// The block list filter matches the requested name, resolves it itself and
+	// refuses private addresses. Any other proxy receives the checked IP.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if action := s.forwardToProxyAction(ctx, req); requested.FQDN != "" && action.Proxy.GetName() == blockFilterProxy {
+		req.DstAddr = requested
 	}
 	var raw bytes.Buffer
 	if err := req.WriteToSocks5(&raw); err != nil {

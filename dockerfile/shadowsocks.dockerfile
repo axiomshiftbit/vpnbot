@@ -31,6 +31,7 @@ RUN apk add --no-cache build-base cmake perl pkgconf linux-headers curl binutils
     && RUSTFLAGS="-C target-feature=-crt-static" cargo install --locked cargo-auditable --version "=${CARGO_AUDITABLE_VERSION}"
 COPY dockerfile/sources.sha256 /sources.sha256
 COPY dockerfile/rustls-0.23.46.patch /tmp/rustls.patch
+COPY dockerfile/shadowsocks-udp-proxy.patch /tmp/udp-proxy.patch
 COPY dockerfile/download-file.sh /build-tools/download-file.sh
 WORKDIR /rust-source
 RUN ref=$(awk -v key="shadowsocks-rust-commit/${SS_RUST_VERSION}" '$2 == key {print $1}' /sources.sha256) \
@@ -46,6 +47,9 @@ RUN ref=$(awk -v key="shadowsocks-rust-commit/${SS_RUST_VERSION}" '$2 == key {pr
     && for crate in hickory-proto hickory-net hickory-resolver; do cargo update -p $crate --precise 0.26.2; done \
     && awk -v key="shadowsocks-rust-lock/${SS_RUST_VERSION}" '$2 == key {print $1 "  Cargo.lock"}' /sources.sha256 | sha256sum -c - \
     && patch -p1 --fuzz=0 < /tmp/rustls.patch \
+    # outbound_proxy выпуска действует только на TCP: UDP шёл мимо WARP и мимо
+    # списка блокировки. С патчем UDP идёт через тот же SOCKS5.
+    && patch -p1 --fuzz=0 < /tmp/udp-proxy.patch \
     && sha256sum Cargo.lock > /tmp/cargo-lock.sha256 \
     && cargo auditable build --locked --release --target x86_64-unknown-linux-musl --features full --bins \
     && sha256sum -c /tmp/cargo-lock.sha256 \

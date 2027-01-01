@@ -600,6 +600,8 @@ services:
                 XRAY_VERSION: ${XRAY_VERSION:-}
                 XRAY_VERSION_3: ${XRAY_VERSION_3:-}
                 XRAY_FORK_VERSION: ${XRAY_FORK_VERSION:-}
+        environment:
+            VPNBOT_HOST_ADDRS: ${VPNBOT_HOST_ADDRS:-${IP:-}}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro
@@ -611,6 +613,9 @@ services:
             # правка пережила бы рестарт.
             - ./config/xray.json:/xray.json:ro
             - ./scripts/start_xray.sh:/start_xray.sh:ro
+            - ./scripts/block_filter.sh:/block_filter.sh:ro
+            - ./scripts/block_rules.sh:/block_rules.sh:ro
+            - ./logs/block:/block
             - ./scripts/xray_hot_apply.py:/xray_hot_apply.py:ro
             - ./scripts/exit_failover.py:/exit_failover.py:ro
             - ./scripts/node_warp_probe.py:/node_warp_probe.py:ro
@@ -789,6 +794,7 @@ services:
             - ./config:/config:ro
             - ./logs/geodata:/logs/geodata:ro
             - ./scripts/start_wp.sh:/start_wp.sh:ro
+            - ./scripts/block_rules.sh:/block_rules.sh:ro
             - ./scripts/warp_fixup.sh:/warp_fixup.sh:ro
             - ./scripts/warp_probe.sh:/warp_probe.sh:ro
             # Второй режим туннеля — WARP через MASQUE. Только чтение: скрипт
@@ -899,6 +905,7 @@ services:
             - ./ssh/hosts/ss:/hostkey:ro
             - ./config/sshd_config:/etc/ssh/sshd_config:ro
             - ./scripts/start_ss.sh:/start_ss.sh:ro
+            - ./logs/block:/block:ro
             - ./scripts/service_supervisor.sh:/service_supervisor.sh:ro
             - ./scripts/service_daemon.sh:/service_daemon.sh:ro
             - ./logs/shadowsocks:/logs/shadowsocks
@@ -1185,6 +1192,7 @@ services:
             # :ro — hysteria только читает /config/hysteria.yaml (пишет его бот).
             - ./config:/config:ro
             - ./config/hysteria/runtime:/var/lib/hysteria
+            - ./logs/block:/block:ro
             - ./scripts/start_hysteria.sh:/start_hysteria.sh:ro
         cap_drop: [NET_RAW]
         hostname: hysteria
@@ -1225,6 +1233,7 @@ services:
         volumes:
             - ./config/protocols/anytls:/config:ro
             - ./config/protocols/anytls/runtime:/state
+            - ./logs/block:/block:ro
             - ./update/protocol-certs/anytls:/certs:ro
             - ./scripts/protocol_service.py:/protocol_service.py:ro
         hostname: anytls
@@ -1258,6 +1267,7 @@ services:
         volumes:
             - ./config/protocols/mieru:/config:ro
             - ./config/protocols/mieru/runtime:/state
+            - ./logs/block:/block:ro
             - ./scripts/protocol_service.py:/protocol_service.py:ro
             - ./scripts/mieru_service.py:/mieru_service.py:ro
         tmpfs:
@@ -1299,6 +1309,7 @@ services:
         volumes:
             - ./config/protocols/tuic:/config:ro
             - ./config/protocols/tuic/runtime:/state
+            - ./logs/block:/block:ro
             - ./update/protocol-certs/tuic:/certs:ro
             - ./scripts/protocol_service.py:/protocol_service.py:ro
         ports:
@@ -1456,6 +1467,7 @@ services:
         volumes:
             - ./config/protocols/shadowtls:/config:ro
             - ./config/protocols/shadowtls/runtime:/state
+            - ./logs/block:/block:ro
             - ./scripts/protocol_service.py:/protocol_service.py:ro
         ports:
             - ${SHADOWTLS_PORT:-24447}:24447/tcp

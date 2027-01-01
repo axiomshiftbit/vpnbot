@@ -21,6 +21,12 @@ from urllib.request import ProxyHandler, Request, build_opener
 import yaml
 
 
+# The block list filter of the xr container (block_filter.sh) is in use while
+# this mark exists, that is, while the list is not empty.
+BLOCK_ACTIVE = Path("/block/active")
+BLOCK_FILTER = "10.10.0.9:1082"
+
+
 def read_json(path):
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
@@ -285,6 +291,9 @@ class Supervisor:
         candidate = copy.deepcopy(config)
         candidate["auth"] = {"type": "http", "http": {"url": f"http://127.0.0.1:{self.auth_port}{self.auth_path}"}}
         candidate["trafficStats"] = {"listen": f"127.0.0.1:{self.stats_port}", "secret": self.api_secret}
+        # The first outbound is the default one; an administrator's own stay.
+        if BLOCK_ACTIVE.exists() and not candidate.get("outbounds"):
+            candidate["outbounds"] = [{"name": "filter", "type": "socks5", "socks5": {"addr": BLOCK_FILTER}}]
         return candidate
 
     def validate_config(self, config):
@@ -384,6 +393,7 @@ class Supervisor:
                 material = [json.dumps(config, sort_keys=True).encode()]
                 for key in ("cert", "key"):
                     material.append(Path(config["tls"][key]).read_bytes())
+                if BLOCK_ACTIVE.exists(): material.append(b"block filter")
                 fingerprint = hashlib.sha256(b"".join(material)).hexdigest()
                 if fingerprint != self.fingerprint:
                     self.validate_config(config)

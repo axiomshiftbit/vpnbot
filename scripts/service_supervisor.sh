@@ -210,6 +210,13 @@ start_daemon() {
     return 1
 }
 
+# Список блокировки появился или опустел уже после запуска ssserver: выход
+# выбирается при старте (service_daemon.sh), поэтому его нужно перезапустить.
+filter_changed() {
+    [ "${DIR##*/}" = ssserver ] || return 1
+    if [ -e /block/active ]; then [ ! -e "$DIR/filter" ]; else [ -e "$DIR/filter" ]; fi
+}
+
 # Секунда ожидания без запуска sleep: встроенный read ждёт на канале, куда
 # никто не пишет, и по тайм-ауту возвращает код больше 128. Любой другой код
 # (оболочка без read -t, ошибка канала) — обычный sleep. Ждём долями: гибель
@@ -274,11 +281,12 @@ if [ "$ACTION" = supervise ]; then
                 && [ -f "$DIR/desired" ] && [ ! -L "$DIR/desired" ] \
                 && read -r desired < "$DIR/desired"; then
                 if [ "$desired" = off ] && [ ! -e "$DIR/pid" ] && [ ! -L "$DIR/pid" ]; then continue; fi
-                if [ "$desired" = on ] && [ -f "$DIR/pid" ] && [ ! -L "$DIR/pid" ] && alive; then continue; fi
+                if [ "$desired" = on ] && [ -f "$DIR/pid" ] && [ ! -L "$DIR/pid" ] && alive && ! filter_changed; then continue; fi
             fi
             if select_service "$member" && lock_service; then
                 read -r desired < "$DIR/desired" || desired=off
                 if [ "$desired" = on ]; then
+                    if alive && filter_changed; then stop_daemon || true; fi
                     if [ $((tick % READY_EVERY)) -eq 0 ] || ! alive; then
                         ready || start_daemon || true
                     fi

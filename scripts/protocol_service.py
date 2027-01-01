@@ -43,6 +43,12 @@ def atomic_json(path, data):
         temporary.unlink(missing_ok=True)
 
 
+# The block list filter of the xr container (block_filter.sh) is in use while
+# this mark exists, that is, while the list is not empty.
+BLOCK_ACTIVE = Path("/block/active")
+BLOCK_FILTER = ("10.10.0.9", 1082)
+
+
 class Supervisor:
     protocol = "anytls"
     # Where the running core's own copy lives; the service sets /dev/shm, so that
@@ -222,7 +228,28 @@ class Supervisor:
             if self.protocol == "shadowtls":
                 config["inbounds"][1]["users"] = [{"name": uid, "password": u["ss_key"]} for uid, u in active.items()]
             config["experimental"]["v2ray_api"]["stats"] = {"enabled": True, "users": list(active)}
+        if BLOCK_ACTIVE.exists():
+            self.use_block_filter(config)
         return config, active
+
+    def use_block_filter(self, config):
+        # Egress through WARP applies the same list in the WARP proxy itself.
+        host, port = BLOCK_FILTER
+        if self.protocol == "mieru":
+            egress = config["egress"]
+            if not any(rule["action"] == "PROXY" for rule in egress["rules"]):
+                egress["rules"].append({"ipRanges": ["*"], "domainNames": ["*"], "action": "PROXY", "proxyNames": ["filter"]})
+                egress["proxies"].append({"name": "filter", "protocol": "SOCKS5_PROXY_PROTOCOL", "host": host, "port": port})
+            return
+        route = config["route"]
+        if route["final"] != "direct":
+            return
+        config["outbounds"].append({"type": "socks", "tag": "filter", "server": host, "server_port": port})
+        route["final"] = "filter"
+        # The filter matches the requested name, resolves it itself and refuses
+        # private addresses, so TCP names must leave before they are resolved here.
+        position = next(i for i, rule in enumerate(route["rules"]) if rule.get("action") == "resolve")
+        route["rules"].insert(position, {"network": "tcp", "domain_regex": ["."], "outbound": "filter"})
 
     def active_users(self, state):
         now = time.time()

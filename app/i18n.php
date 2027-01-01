@@ -418,8 +418,8 @@ $i = [
         'ru' => 'ss через warp',
     ],
     'ss via warp hint'     => [
-        'en' => 'Only TCP of ssserver goes through the WARP SOCKS5: the UDP relay of the core ignores the chain, so QUIC and plain-UDP DNS keep leaving from the server address. If WARP dies, TCP does not fall back to direct — it just stops.',
-        'ru' => 'Через SOCKS5 WARP идёт только TCP ssserver: UDP-релей ядра цепочку не знает, поэтому QUIC и DNS по UDP по-прежнему уходят с адреса сервера. Если WARP отвалится, TCP НЕ откатится на direct — он просто перестанет ходить.',
+        'en' => 'TCP and UDP of ssserver go through the WARP SOCKS5. If WARP dies, the traffic does not fall back to direct — it just stops.',
+        'ru' => 'Через SOCKS5 WARP идут и TCP, и UDP ssserver. Если WARP отвалится, трафик НЕ откатится на direct — он просто перестанет ходить.',
     ],
     'ss warp acl failed'   => [
         'en' => 'The SOCKS access rule was not installed — the wp container is not answering, or its firewall rejected the rule (the chain appears only at the very end of the wp startup). Not switching ss to WARP: without the rule the TCP of every ss client would stop silently. Try again in a minute.',

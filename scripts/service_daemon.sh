@@ -120,7 +120,21 @@ fi
 case "$name" in
     adguard)
         exec "$executable" --no-check-update --pidfile /opt/adguardhome/pid -c /config/AdGuardHome.yaml -h 0.0.0.0 -w /opt/adguardhome/work;;
-    ssserver|sslocal)
+    ssserver)
+        config=/config.json
+        rm -f "$directory/filter"
+        # Список блокировки не пуст: выход через фильтр контейнера xr
+        # (block_filter.sh). При выходе через WARP список применяет его прокси.
+        # Адрес фильтра записан в самой отметке.
+        if filter=$(cat /block/active 2>/dev/null); then
+            : > "$directory/filter"
+            if [ -z "$(jq -r '.outbound_proxy // empty' /config.json)" ]; then
+                config=$directory/config.json
+                jq --arg filter "$filter" '.outbound_proxy = "socks5://" + $filter' /config.json > "$config"
+            fi
+        fi
+        exec "$executable" -v -c "$config";;
+    sslocal)
         exec "$executable" -v -c /config.json;;
     ck-server)
         # Производная копия содержит private key и никогда не лежит в /tmp.

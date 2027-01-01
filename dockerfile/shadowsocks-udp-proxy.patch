@@ -1,0 +1,120 @@
+--- a/crates/shadowsocks-service/src/server/udprelay.rs
++++ b/crates/shadowsocks-service/src/server/udprelay.rs
+@@ -23,8 +23,9 @@
+ };
+ use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle, time};
+ 
++use crate::local::socks::client::Socks5UdpClient;
+ use crate::net::{
+-    MonProxySocket, UDP_ASSOCIATION_KEEP_ALIVE_CHANNEL_SIZE, UDP_ASSOCIATION_SEND_CHANNEL_SIZE,
++    MonProxySocket, OutboundProxyKind, UDP_ASSOCIATION_KEEP_ALIVE_CHANNEL_SIZE, UDP_ASSOCIATION_SEND_CHANNEL_SIZE,
+     packet_window::PacketWindowFilter, utils::to_ipv4_mapped,
+ };
+ 
+@@ -440,6 +441,8 @@
+     peer_addr: SocketAddr,
+     outbound_ipv4_socket: Option<OutboundUdpSocket>,
+     outbound_ipv6_socket: Option<OutboundUdpSocket>,
++    /// VPNBot: relay through the single SOCKS5 `outbound_proxy`, like TCP.
++    outbound_proxy: Option<Socks5UdpClient>,
+     keepalive_tx: mpsc::Sender<NatKey>,
+     keepalive_flag: bool,
+     inbound: Arc<MonProxySocket<InboundUdpSocket>>,
+@@ -487,6 +490,7 @@
+             peer_addr,
+             outbound_ipv4_socket: None,
+             outbound_ipv6_socket: None,
++            outbound_proxy: None,
+             keepalive_tx,
+             keepalive_flag: false,
+             inbound,
+@@ -503,6 +507,7 @@
+     async fn dispatch_packet(&mut self, mut receiver: mpsc::Receiver<UdpAssociationSendMessage>) {
+         let mut outbound_ipv4_buffer = Vec::new();
+         let mut outbound_ipv6_buffer = Vec::new();
++        let mut outbound_proxy_buffer = Vec::new();
+         let mut keepalive_interval = time::interval(Duration::from_secs(1));
+ 
+         loop {
+@@ -549,6 +554,17 @@
+                     self.send_received_respond_packet(addr, &outbound_ipv6_buffer[..n]).await;
+                 }
+ 
++                received_opt = receive_from_proxy_opt(&self.outbound_proxy, &mut outbound_proxy_buffer), if self.outbound_proxy.is_some() => {
++                    match received_opt {
++                        Ok((n, addr)) => self.send_received_respond_packet(addr, &outbound_proxy_buffer[..n]).await,
++                        Err(err) => {
++                            error!("udp relay {} <- ... failed, error: {}", self.peer_addr, err);
++                            // The proxy restarted or refused the packet. Associate again.
++                            self.outbound_proxy = None;
++                        }
++                    }
++                }
++
+                 _ = keepalive_interval.tick() => {
+                     if self.keepalive_flag {
+                         let nat_key = match self.client_session {
+@@ -584,6 +600,23 @@
+                 }
+             }
+         }
++
++        #[inline]
++        async fn receive_from_proxy_opt(
++            client: &Option<Socks5UdpClient>,
++            buf: &mut Vec<u8>,
++        ) -> io::Result<(usize, Address)> {
++            match *client {
++                None => future::pending().await,
++                Some(ref c) => {
++                    if buf.is_empty() {
++                        buf.resize(MAXIMUM_UDP_PAYLOAD_SIZE, 0);
++                    }
++                    let (n, _, addr) = c.recv_from(buf).await.map_err(io::Error::other)?;
++                    Ok((n, addr))
++                }
++            }
++        }
+     }
+ 
+     async fn dispatch_received_packet(
+@@ -649,7 +682,39 @@
+         }
+     }
+ 
++    /// Send through the configured proxy. `Ok(false)`: there is no proxy.
++    async fn send_received_proxy_packet(&mut self, target_addr: &Address, data: &[u8]) -> io::Result<bool> {
++        let context = self.context.clone();
++        let Some(client) = context.outbound_client() else {
++            return Ok(false);
++        };
++        let [hop] = client.hops() else {
++            return Err(io::Error::other("udp relay needs a single outbound proxy"));
++        };
++        let OutboundProxyKind::Socks5 { ref auth } = hop.kind else {
++            return Err(io::Error::other("udp relay needs a SOCKS5 outbound proxy"));
++        };
++        if self.outbound_proxy.is_none() {
++            let proxy = (hop.addr.host(), hop.addr.port());
++            let mut socks = Socks5UdpClient::bind("0.0.0.0:0").await?;
++            time::timeout(Duration::from_secs(5), socks.associate_with_auth(proxy, auth))
++                .await?
++                .map_err(io::Error::other)?;
++            self.outbound_proxy = Some(socks);
++        }
++        if let Some(ref socks) = self.outbound_proxy
++            && let Err(err) = socks.send_to(0, data, target_addr.clone()).await
++        {
++            self.outbound_proxy = None;
++            return Err(io::Error::other(err));
++        }
++        Ok(true)
++    }
++
+     async fn dispatch_received_outbound_packet(&mut self, target_addr: &Address, data: &[u8]) -> io::Result<()> {
++        if self.send_received_proxy_packet(target_addr, data).await? {
++            return Ok(());
++        }
+         match *target_addr {
+             Address::SocketAddress(sa) => self.send_received_outbound_packet(sa, data).await,
+             Address::DomainNameAddress(ref dname, port) => {

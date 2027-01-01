@@ -106,6 +106,13 @@ class OriginTest(unittest.TestCase):
         self.assertIn('@th,64,24 0 ct direction original ct state established ct status assured return', rules)
         self.assertNotIn('udp dport >= 32768 return', rules)
         self.assertNotIn('@wg_udp', origin.render(origin.BRIDGES, [self.endpoint(service='wg')]))
+        # Фильтр списка блокировки открыт только отдельным протоколам, UDP — по тем же правилам.
+        filtered = '10.10.0.17, 10.10.0.22, 10.10.0.23, 10.10.0.24, 10.10.0.25, 10.10.0.6'
+        self.assertIn(f'ip saddr {{ {filtered} }} ip daddr {{ 10.10.0.9, 10.10.1.9 }} tcp dport {{ 1082 }} return', rules)
+        self.assertIn('tcp dport 1082 ct direction original jump wg_socks_request', rules)
+        self.assertIn('tcp sport 1082 ct direction reply ip daddr . ip saddr . tcp dport @wg_request', rules)
+        self.assertEqual(3, sum('tcp dport { 1082 }' in x or 'tcp dport 1082 ' in x or 'tcp sport 1082 ' in x for x in rules.splitlines()))
+        self.assertIn(f'ip saddr {{ {filtered} }} ip daddr {{ 10.10.0.9, 10.10.1.9 }} udp dport >= 32768 @th,64,24 0 ip saddr . ip daddr', rules)
         self.assertNotIn('10.10.0.9, 10.10.1.2, 10.10.1.9 } tcp dport { 80, 443 }', rules)
 
     def test_partial_install_cannot_confirm_readiness(self):

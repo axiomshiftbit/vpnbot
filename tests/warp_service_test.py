@@ -437,7 +437,8 @@ link_down; echo "after-down ready=$MASQUE_READY"
         self.assertLess(failed.index('[ "$MASQUE_WAITING" = 1 ]; then\n                continue'), failed.index('BOUNCES=$((BOUNCES + 1))'))
 
     def blocking(self):
-        return ('BLOCK_SOURCES="10.10.0.9 10.10.1.9"; XRAY_CONFIG=%s/xray.json; GEODATA=%s/geodata\n' % (self.dir, self.dir)
+        return ('BLOCK_SOURCES="10.10.0.9 10.10.1.9"; XRAY_CONFIG=%s/xray.json; GEODATA=%s/geodata; BLOCK_LIB=%s\n'
+                % (self.dir, self.dir, ROOT / 'scripts/block_rules.sh')
                 + self.piece('XRAY_CONFIG="${XRAY_CONFIG', '\ntunnel_up() {'))
 
     def blocked(self, rules, base, fail=''):

@@ -192,12 +192,16 @@ def service_policy(bridges, endpoints):
     # Внутренний TLS nginx: DoH Xray и сайт прикрытия AnyTLS/ShadowTLS/Hysteria. MASQUE туда не ходит.
     allow('xr shadowtls anytls hy', 'ng', '10443')
     allow('wg wg1', 'xr', '10808')
+    # Список блокировки отдельных протоколов: фильтр в контейнере xr (block_filter.sh).
+    filtered = 'hy ss anytls mieru tuic shadowtls'
+    allow(filtered, 'xr', '1082')
     # SOCKS5 UDP ASSOCIATE: Xray назначает отдельный UDP-порт. Запоминаем
-    # только подтверждённые пары WG/Xray, без открытия диапазона. На мосту
+    # только подтверждённые пары WG/Xray и протокол/фильтр, без открытия диапазона. На мосту
     # Учитываем переменную длину TCP-заголовка. Два байта BND.PORT сравниваем
     # как integer в обоих выражениях (udp dport имеет другой тип в nft).
-    wg, xr = ips('wg wg1'), ips('xr')
-    if wg and xr:
+    xr = ips('xr')
+    socks = [(clients, port) for clients, port in ((ips('wg wg1'), 10808), (ips(filtered), 1082)) if clients and xr]
+    if socks:
         rules[:0] = [
             ' set wg_request { type ipv4_addr . ipv4_addr . inet_service; flags dynamic,timeout; timeout 10s; size 8192; }',
             ' set wg_udp { typeof ip saddr . ip daddr . @th,0,32; flags dynamic,timeout; timeout 5m; size 65536; }',
@@ -216,18 +220,19 @@ def service_policy(bridges, endpoints):
                            'delete @wg_request { ip daddr . ip saddr . tcp dport }')
         rules[2:2] = requests + [' }'] + replies + [' }']
         start = rules.index(' chain peers {') + 1
-        rules[start:start] = [
-            f'  ip saddr {{ {wg} }} ip daddr {{ {xr} }} tcp dport 10808 ct direction original jump wg_socks_request',
-            f'  ip saddr {{ {xr} }} ip daddr {{ {wg} }} tcp sport 10808 ct direction reply '
+        rules[start:start] = [rule for clients, port in socks for rule in (
+            f'  ip saddr {{ {clients} }} ip daddr {{ {xr} }} tcp dport {port} ct direction original jump wg_socks_request',
+            f'  ip saddr {{ {xr} }} ip daddr {{ {clients} }} tcp sport {port} ct direction reply '
             'ip daddr . ip saddr . tcp dport @wg_request jump wg_socks_reply',
-        ]
+        )]
         # При смене соседнего veth nft пересоздаёт наборы. Уже получившие
         # ответ UDP-потоки продолжают работать по своей записи conntrack.
-        relay = f'  ip saddr {{ {wg} }} ip daddr {{ {xr} }} udp dport >= 32768 @th,64,24 0 '
-        rules.append(relay + 'ct direction original ct state established ct status assured return')
-        rules.append(relay +
-                     'ip saddr . ip daddr . @th,0,32 & 0xffff @wg_udp '
-                     'update @wg_udp { ip saddr . ip daddr . @th,0,32 & 0xffff } return')
+        for clients, _ in socks:
+            relay = f'  ip saddr {{ {clients} }} ip daddr {{ {xr} }} udp dport >= 32768 @th,64,24 0 '
+            rules.append(relay + 'ct direction original ct state established ct status assured return')
+            rules.append(relay +
+                         'ip saddr . ip daddr . @th,0,32 & 0xffff @wg_udp '
+                         'update @wg_udp { ip saddr . ip daddr . @th,0,32 & 0xffff } return')
     allow('telemt', 'up', '443')
     allow('telemt', 'ad', '853')
     allow('turn', 'wg wg1', '51820', 'udp')

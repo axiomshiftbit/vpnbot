@@ -66,8 +66,9 @@ rm -f /run/warp-mode
 # идёт через первую, лишний ACCEPT ничего не ослабляет.
 XRAY_IPS=$(getent hosts xr 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
 SOCKS_ALLOW="${WARP_SOCKS_ALLOW:-${XRAY_IPS:-10.10.0.9}}"
-# Адреса одного xr: только к его соединениям применяется список блокировки.
-BLOCK_SOURCES="$SOCKS_ALLOW"
+# К чьим соединениям применяется список блокировки: xr и отдельные протоколы
+# (Shadowsocks, AnyTLS, mieru, TUIC, ShadowTLS). Собственная проба — без списка.
+BLOCK_SOURCES="$SOCKS_ALLOW 10.10.0.6 10.10.0.22 10.10.0.23 10.10.0.24 10.10.0.25"
 if [ "$(jq -r '.settings.egress // empty' /config/protocols/anytls/desired.json 2>/dev/null)" = warp ]; then
     SOCKS_ALLOW="$SOCKS_ALLOW 10.10.0.22"
 fi
@@ -267,58 +268,20 @@ chmod 644 /run/warp-socks.json
 
 # Список блокировки бота для «полного WARP». Клиент в этом режиме сам открывает
 # SOCKS к этому контейнеру через VLESS: xr видит только адрес прокси, поэтому его
-# правила block на такие сайты не действовали. Берём их из того же xray.json.
-# Правила с условиями (пользователь, вход, порт) сюда не относятся. Остальные
-# идут в исходном порядке: «напрямую» раньше «block» остаётся исключением и здесь.
+# правила block на такие сайты не действовали. Так же прокси видит отдельные
+# протоколы с выходом через WARP. Правила общие: block_rules.sh.
 XRAY_CONFIG="${XRAY_CONFIG:-/config/xray.json}"
-GEODATA="${GEODATA:-/logs/geodata}"
 export XRAY_LOCATION_ASSET=/run/warp-geodata
 BLOCK_RULES=/run/warp-block.json
-BLOCK_SEEN=""
-BLOCK_USED=""
-block_rules() {
-    jq -c --arg sources "$BLOCK_SOURCES" '
-        [.routing.rules[]? | (
-            if .outboundTag == "block" and .protocol == ["bittorrent"] and (has("domain") or has("ip") | not) then {protocol}
-            elif (has("domain") or has("ip")) and (keys - ["type", "ruleTag", "outboundTag", "balancerTag", "domain", "ip"]) == []
-            then with_entries(select(.key == "domain" or .key == "ip"))
-            else empty end
-        ) + {type: "field", source: ($sources | split(" ") | map(select(length > 0))),
-             outboundTag: (if .outboundTag == "block" then "block" else "pass" end)}]
-        | .[:((map(.outboundTag) | rindex("block")) // -1) + 1]' "$XRAY_CONFIG"
-}
-# Перечитать правила, если файл или .dat сменились. Код 0 — для прокси есть новые.
-block_changed() {
-    seen=$(stat -c '%n %Y %s' "$XRAY_CONFIG" "$GEODATA"/*.dat 2>/dev/null)
-    [ "$seen" != "$BLOCK_SEEN" ] || return 1
-    # Бот пишет файл на месте: недописанный jq не прочтёт, повторим через 2 с.
-    rules=$(block_rules 2>/dev/null) || return 1
-    [ -n "$rules" ] || return 1
-    BLOCK_SEEN=$seen
-    used=$rules
-    case "$rules" in *'"geosite:'*|*'"geoip:'*|*'"ext:'*) used="$rules $(stat -c '%n %Y %s' "$GEODATA"/*.dat 2>/dev/null)" ;; esac
-    [ "$used" != "$BLOCK_USED" ] || return 1
-    BLOCK_USED=$used
-    printf '%s\n' "$rules" > "$BLOCK_RULES"
-    # Прокси работает без root, а каталог .dat закрыт: копируем нужные файлы.
-    rm -rf "$XRAY_LOCATION_ASSET"
-    mkdir -p "$XRAY_LOCATION_ASSET"
-    for dat in $(jq -r '[.[] | (.domain, .ip)[]? | if startswith("geosite:") then "geosite.dat" elif startswith("geoip:") then "geoip.dat"
-            elif startswith("ext:") then split(":")[1] else empty end] | unique[] | select(contains("/") | not)' "$BLOCK_RULES"); do
-        install -m 644 "$GEODATA/$dat" "$XRAY_LOCATION_ASSET/$dat" || true
-    done
-}
+. "${BLOCK_LIB:-/block_rules.sh}"
 # Конфиг прокси с правилами блокировки; печатает путь. Без правил конфиг прежний.
 # Если ядро не принимает записи .dat (файла нет), остаются обычные записи.
 block_config() {
     if [ ! -s "$BLOCK_RULES" ] || [ "$(cat "$BLOCK_RULES")" = '[]' ]; then echo "$1"; return 0; fi
     blocked="${1%.json}-block.json"
     for assets in true false; do
-        (umask 077; jq --slurpfile rules "$BLOCK_RULES" --argjson assets "$assets" '
-            ($rules[0] | if $assets then . else map(
-                (if .domain then .domain |= map(select(test("^(geosite|ext):") | not)) else . end)
-                | (if .ip then .ip |= map(select(test("^(geoip|ext):") | not)) else . end)
-                | select(.domain != [] and .ip != [])) end) as $rules
+        (umask 077; jq --slurpfile rules "$BLOCK_RULES" --argjson assets "$assets" "$BLOCK_USABLE"'
+            ($rules[0] | usable($assets)) as $rules
             | .outbounds |= sort_by(.tag != "resolve")
             | .outbounds[0].tag //= "warp"
             | .outbounds[0].tag as $exit

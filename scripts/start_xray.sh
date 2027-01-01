@@ -29,6 +29,8 @@ ln -sf "$bin" /usr/local/bin/xray
 # No keys are passed on the command line or written into logs.
 while :; do python3 -I /node-carrier/node_awg_client.py; sleep 5; done >/dev/null 2>&1 &
 python3 -I /exit_failover.py >/dev/null 2>&1 &
+# Список блокировки для отдельных протоколов (Hysteria, TUIC и других).
+while :; do sh /block_filter.sh; sleep 5; done &
 # Запускаем по наличию входов, а не клиентов: без единого клиента ядро всё
 # равно нужно — служебные входы wg-in (SOCKS для WireGuard/AWG) и api
 # (статистика бота), а бот после удаления последнего клиента и сам держит
