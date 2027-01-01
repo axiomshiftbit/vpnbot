@@ -153,6 +153,7 @@ iptables() { firewall iptables "$@"; }
 ip6tables() { firewall ip6tables "$@"; }
 wg() { echo 51820; }
 su() { echo PROXY_START_REACHED; }
+socks_listening() { :; }
 mode_mark() { :; }
 ''' + functions + '''
 proxy_firewall

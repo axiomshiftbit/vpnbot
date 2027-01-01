@@ -9956,7 +9956,7 @@ NFT;
                 if (!empty($this->getPacConf()['warpoff'])) return true;
                 if (!$this->warpCommand(self::WARP_UP)) return false;
                 $this->warpKick();
-                return $this->warpAwait('wireguard', false, 6) && $this->warpCommand('sh /warp_probe.sh');
+                return $this->warpAwait('wireguard', false, 15) && $this->warpCommand('sh /warp_probe.sh');
             })) $failed[] = 'WARP';
         }
         if (isset($files['stlsserver.json'])) {
@@ -34407,6 +34407,8 @@ DNS-over-HTTPS with IP:
                 // Только после снятия флага: иначе сторож проснётся, увидит
                 // «выключено» и остановит прокси вместо запуска.
                 $this->warpKick();
+                // Прокси запускает сторож: без ожидания экран показал бы «off».
+                $this->warpAwait('wireguard', false, 8);
             } else {
                 $save(true);
                 if (!$this->warpCommand(self::WARP_STOP)) $this->send($this->input['chat'], '❌ ' . $this->i18n('warp stop failed'));

@@ -524,20 +524,40 @@ cat "%s/three.json" > "$XRAY_CONFIG"; step block-changed
         self.assertEqual(result.stdout.splitlines(), ['== first', 'stop block list changed', 'start', '== same', '== users-changed',
                                                       '== half-written', '== block-changed', 'stop block list changed', 'start'], result.stderr)
 
-    def socks_start(self, mode, ready):
+    def socks_start(self, mode, ready, listening=0):
+        """listening: сколько проверок порта ядро ещё грузит списки; None — завершилось, не открыв порт"""
         self.log.write_text('')
+        (self.dir / 'checks').write_text('')
         (self.dir / 'run/warp-mode').unlink(missing_ok=True)
         functions = self.blocking() + self.piece('mode_name() {', '# Отпечаток аккаунта MASQUE') + self.piece('socks_running() {', 'socks_stop() {')
         script = '''
 MODE=%s; ALPN=h3; MASQUE_READY=%s; MS_PID=""; PROXY_FIREWALL_READY=1
 warp_disabled() { return 1; }
 wg() { echo "wg $*" >> "$LOG"; echo 0xca6c; }
-su() { echo "su $*" >> "$LOG"; }
+su() { echo "su $*" >> "$LOG"; %s; }
+sleep() { [ "$1" = 0.5 ] || command sleep "$1"; }
+ss() {
+    [ "$2" = 'sport = :1080' ] || return 1
+    [ ! -e "$PWD_DIR/run/warp-mode" ] || echo "mark before the port" >> "$LOG"
+    echo >> "$PWD_DIR/checks"
+    [ "$(wc -l < "$PWD_DIR/checks")" -le %d ] || echo 'LISTEN 0 4096 *:1080 *:*'
+}
 # Правила с меткой ещё нет: проверка -C отвечает «нет», и скрипт обязан его вставить.
 iptables() { echo "iptables $*" >> "$LOG"; case "$*" in '-C WARP_PROXY_OUT -p udp -m mark '*) return 1;; esac; }
 ip6tables() { echo "ip6tables $*" >> "$LOG"; case "$*" in '-C WARP_PROXY_OUT -p udp -m mark '*) return 1;; esac; }
-''' % (mode, ready) + functions + 'socks_start; echo "start=$?"; cat "%s/run/warp-mode" 2>/dev/null\n' % self.dir
-        return self.shell(script).stdout.splitlines(), self.log.read_text()
+''' % (mode, ready, 'return 1' if listening is None else 'exec sleep 3', 9999 if listening is None else listening) + functions + 'socks_start; echo "start=$?"; cat "%s/run/warp-mode" 2>/dev/null; kill $MS_PID 2>/dev/null\n' % self.dir
+        return self.shell(script, PWD_DIR=str(self.dir)).stdout.splitlines(), self.log.read_text()
+
+    def test_ready_mark_appears_only_after_the_proxy_opens_its_port(self):
+        out, log = self.socks_start('wireguard', 0, listening=5)
+        self.assertEqual(out[-2:], ['start=0', 'wireguard'])
+        self.assertEqual(len((self.dir / 'checks').read_text()), 6)
+        self.assertNotIn('mark before the port', log, 'бот проверяет WARP сразу после отметки')
+        out, log = self.socks_start('wireguard', 0, listening=None)
+        self.assertEqual(out[-1], 'start=1', 'ядро завершилось: ждать порт незачем, отметки нет')
+        out, log = self.socks_start('wireguard', 0, listening=1000)
+        self.assertEqual(out[-1], 'start=1', 'порт так и не открыт: ожидание конечно')
+        self.assertEqual(len((self.dir / 'checks').read_text()), 61)
 
     def test_proxy_start_depends_on_the_mode(self):
         out, log = self.socks_start('masque', 1)

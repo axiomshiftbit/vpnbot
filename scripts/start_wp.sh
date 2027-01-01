@@ -476,6 +476,9 @@ masque_account() {
 socks_running() {
     [ -n "$MS_PID" ] && kill -0 "$MS_PID" 2>/dev/null
 }
+socks_listening() {
+    [ -n "$(ss -Hltn "sport = :$SOCKS_PORT" 2>/dev/null)" ]
+}
 socks_start() {
     [ "${PROXY_FIREWALL_READY:-0}" = 1 ] || return 1
     if warp_disabled; then return 1; fi
@@ -502,15 +505,21 @@ socks_start() {
                 || return 1
         done
     fi
-    if socks_running; then
-        mode_mark
-        return 0
+    if ! socks_running; then
+        block_changed || true
+        socks_config=$(block_config "$socks_config")
+        echo "[warp] Starting Xray SOCKS5 TCP:$SOCKS_PORT UDP:$SOCKS_UDP_PORTS ($MODE)..."
+        su -s /bin/sh -c "exec warp-socks run -config $socks_config" warp-proxy &
+        MS_PID=$!
     fi
-    block_changed || true
-    socks_config=$(block_config "$socks_config")
-    echo "[warp] Starting Xray SOCKS5 TCP:$SOCKS_PORT UDP:$SOCKS_UDP_PORTS ($MODE)..."
-    su -s /bin/sh -c "exec warp-socks run -config $socks_config" warp-proxy &
-    MS_PID=$!
+    # Ядро открывает порт после загрузки списков. Отметка до этого обманывала
+    # бота: он сразу проверял WARP, получал отказ и сообщал о сбое восстановления.
+    waited_port=0
+    until socks_listening; do
+        socks_running && [ "$waited_port" -lt 60 ] || return 1
+        waited_port=$((waited_port + 1))
+        sleep 0.5
+    done
     mode_mark
 }
 socks_stop() {
@@ -688,8 +697,7 @@ while true; do
         if link_up; then
             socks_start || echo "[warp] SOCKS не запущен: нет fwmark туннеля или не встало правило фильтра"
             FAILS=0
-            # Прокси только что запущен и ещё не слушает порт: проба в этом же
-            # проходе дала бы ложный отказ. Проверим на следующем.
+            # Прокси только что запущен, проверим его на следующем проходе.
             continue
         else
             # Пауза перед повторной регистрацией MASQUE — не сбой туннеля:

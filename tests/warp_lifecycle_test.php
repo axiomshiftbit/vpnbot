@@ -46,7 +46,10 @@ class WarpLifecycleBot extends Bot
     public array $sent = [];
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->sent[] = [$text, $button]; return []; }
     public function sendDraft($chat, $draft_id, $text = '', $mode = 'HTML') {}
-    public function warp() {}
+    public ?bool $shownReady = null;
+    public function warp() { $this->shownReady = is_file("$this->root/mode"); }
+    // Сторож: увидел сигнал — запустил прокси и поставил отметку.
+    protected function warpPause(int $seconds): void { if (is_file("$this->root/kick")) file_put_contents("$this->root/mode", "wireguard\n"); }
 }
 
 $root = sys_get_temp_dir() . '/vpnbot-warp-lifecycle-' . bin2hex(random_bytes(6));
@@ -153,6 +156,7 @@ try {
     // --- включение: настоящее рукопожатие, а не код возврата wg-quick
     $b = $reset(); $b->offWarp();
     $check(empty($b->getPacConf()['warpoff']) && is_file("$root/up"), 'Включение при отвечающем сервере');
+    $check($b->shownReady === true, 'Экран открывается после запуска прокси и не показывает «off»');
     $kicks = static fn(WarpLifecycleBot $b) => array_keys(array_filter($b->commands, static fn($c) => str_contains($c, 'touch /run/warp-kick')));
     // The bot brings the tunnel up through the shared warp_fixup.sh up.
     $ups = array_keys(array_filter($b->commands, static fn($c) => str_contains($c, 'warp_fixup.sh up')));
