@@ -19,7 +19,7 @@ final class ManagedNodeFields
     {
         $fields = [
             'transport' => ['basic', 'ru' => 'Транспорт', 'en' => 'Transport', 'choice', ['reality', 'ws', 'grpc', 'xhttp', 'trojan-grpc']],
-            'core' => ['basic', 'ru' => 'Ядро', 'en' => 'Core', 'choice', ['origin', 'origin2', 'origin3', 'fork']],
+            'core' => ['basic', 'ru' => 'Ядро', 'en' => 'Core', 'choice', ['origin', 'origin3', 'fork']],
             'family' => ['network', 'ru' => 'Выход в интернет', 'en' => 'Internet egress', 'choice', [4, 6]],
             'warp_mode' => ['warp', 'ru' => 'Выход пользователей через WARP (IPv4)', 'en' => 'User egress via WARP (IPv4)', 'choice', ['off', 'wireguard', 'masque']],
             'connect_family' => ['network', 'ru' => 'Связь бот → нода', 'en' => 'Bot → node link', 'choice', [4, 6]],

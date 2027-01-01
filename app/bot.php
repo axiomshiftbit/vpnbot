@@ -5298,6 +5298,10 @@ PYTHON;
         ];
         // Разбивка по inbound'ам — снимок тех же счётчиков xray, которые его
         // рестарт обнуляет. В global она не сворачивается (это диагностика, не
+        foreach (['inbounds', 'outbounds'] as $side) foreach (is_array($c[$side] ?? null) ? $c[$side] : [] as $k => $handler) {
+            $settings = is_array($handler) ? $handler['streamSettings']['xdriveSettings'] ?? null : null;
+            if (is_array($settings)) $c[$side][$k]['streamSettings']['xdriveSettings'] = self::xdriveCoreSettings($settings, $core);
+        }
         // учёт), но и оставлять её означало бы показывать в меню до минуты
         // цифры, которых в ядре уже нет.
         unset($p['inbounds']);
@@ -32606,7 +32610,7 @@ DNS-over-HTTPS with IP:
     }
 
     // ---- Выбор ядра Xray ----------------------------------------------------
-    // В образе xr лежат до трёх версий XTLS и форк Jolymmiles со sing-mux.
+    // В образе xr лежат две версии XTLS и форк Jolymmiles со sing-mux.
     // Активное ядро — симлинк /usr/local/bin/xray (в PATH alpine он раньше
     // /usr/bin), желаемое — маркер /logs/core/xray_core, который переживает
     // пересоздание контейнера и читается start_xray.sh при каждом старте.
@@ -32616,7 +32620,6 @@ DNS-over-HTTPS with IP:
     public const XRAY_BIN_FORK    = '/usr/bin/xray-smux';
     public const XRAY_BINARIES = [
         'origin' => self::XRAY_BIN_ORIGIN,
-        'origin2' => '/usr/bin/xray-2',
         'origin3' => '/usr/bin/xray-3',
         'fork' => self::XRAY_BIN_FORK,
     ];
@@ -32726,7 +32729,7 @@ DNS-over-HTTPS with IP:
         if ($this->sshFailed) return [];
         $versions = [];
         foreach (explode("\n", $out) as $line) {
-            if (preg_match('~^(origin[23]?|fork)\|Xray\s+v?([0-9][\w.+-]*)\s~', $line, $m)) {
+            if (preg_match('~^(origin3?|fork)\|Xray\s+v?([0-9][\w.+-]*)\s~', $line, $m)) {
                 $versions[$m[1]] = $m[2];
             }
         }
@@ -33118,7 +33121,7 @@ DNS-over-HTTPS with IP:
         if ($core === 'fork' && !$probe['fork']) {
             return ['ok' => false, 'note' => ['fork missing']];
         }
-        if (in_array($core, ['origin2', 'origin3'], true) && !isset($this->xrayCoreInventory()[$core])) {
+        if ($core === 'origin3' && !isset($this->xrayCoreInventory()[$core])) {
             return ['ok' => false, 'note' => [$this->sshFailed ? 'xr unreachable' : 'core missing']];
         }
 

@@ -85,9 +85,8 @@ COMPONENTS = [
     dict(name='Caddy', pin='CADDY_VERSION', cpe='caddyserver:caddy', repo='caddyserver/caddy'),
     dict(name='Xray', pin='XRAY_VERSION', repo='XTLS/Xray-core'),
     dict(name='Xray (fork)', pin='XRAY_FORK_VERSION', repo='Jolymmiles/Xray-core', upstream='XTLS/Xray-core'),
-    # Older cores kept in the xr image (selectable on the main server and nodes): advisories
-    # apply to them as to the current core; only the comparison with the latest release is skipped.
-    dict(name='Xray (slot 2)', pin='XRAY_VERSION_2', repo='XTLS/Xray-core', stale=True),
+    # The older core kept in the xr image (selectable on the main server and nodes): advisories
+    # apply to it as to the current core; only the comparison with the latest release is skipped.
     dict(name='Xray (slot 3)', pin='XRAY_VERSION_3', repo='XTLS/Xray-core', stale=True),
     dict(name='Xray (MASQUE)', pin='MASQUE_XRAY_VERSION', repo='XTLS/Xray-core'),
     dict(name='Hysteria', pin='HYSTERIA_VERSION', repo='apernet/hysteria', tag_prefix='app/'),

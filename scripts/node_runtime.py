@@ -792,7 +792,7 @@ exit 1"""
             version = command(prefix + ['version'], timeout=3).stdout.split()
             # У форка ReloadRules не атомарен (см. xray_hot_apply.FORKS): без перезапуска
             # на нём добавляются только пользователи.
-            exercised = (b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22') \
+            exercised = (b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22', b'26.12.31') \
                 + (() if old_rules != rules else (b'26.11.10-1249', b'26.12.23-1733'))
             if version[0] != b'Xray' or version[1] not in exercised:
                 return False
@@ -1020,7 +1020,7 @@ exit 1"""
         if not info or not info.get('State', {}).get('Running'):
             return versions
         # Binaries change only with a new container: the per-minute status RPC
-        # reuses the versions of this exact container start instead of 4 execs.
+        # reuses the versions of this exact container start instead of 3 execs.
         root = getattr(self.store, 'root', None)
         started = info.get('Id'), info.get('State', {}).get('StartedAt')
         cache = root/'core-versions.json' if isinstance(root, Path) and all(isinstance(v, str) and v for v in started) else None

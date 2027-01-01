@@ -75,7 +75,7 @@ class MetadataTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, b'Xray 26.10.31 (Xray, Penetrates Everything.)\n', b'')
             with patch.object(node_runtime, 'command', command):
                 status = Runtime(store, HOST).status()
-            self.assertEqual(set(status.get('cores', {})), {'origin', 'origin2', 'origin3', 'fork'})
+            self.assertEqual(set(status.get('cores', {})), {'origin', 'origin3', 'fork'})
             self.assertEqual(status.get('certificate', {}).get('expires'), 1893456000)
             self.assertEqual(status['certificate']['domains'], ['node.example.test', 'alt.example.test'])
             self.assertNotIn('PRIVATE-FIXTURE-DO-NOT-READ', str(calls))
@@ -170,24 +170,24 @@ class MetadataTest(unittest.TestCase):
             with patch.object(node_runtime, 'command', command):
                 expected = {core: '26.10.31' for core in node_runtime.config.CORES}
                 self.assertEqual(rt.core_versions(first), expected)
-                self.assertEqual(len(calls), 4)
+                self.assertEqual(len(calls), 3)
                 self.assertEqual(rt.core_versions(first), expected)
-                self.assertEqual(len(calls), 4, 'same container start: no version execs')
+                self.assertEqual(len(calls), 3, 'same container start: no version execs')
                 restarted = copy.deepcopy(first); restarted['State']['StartedAt'] = '2026-11-06T08:00:00Z'
                 answer['value'] = b'Xray 26.11.1 (Xray, Penetrates Everything.)\n'
                 self.assertEqual(set(rt.core_versions(restarted).values()), {'26.11.1'})
-                self.assertEqual(len(calls), 8, 'a restarted container is measured again')
+                self.assertEqual(len(calls), 6, 'a restarted container is measured again')
                 other = copy.deepcopy(restarted); other['Id'] = 'b'*64; answer['fail3'] = True
                 self.assertNotIn('origin3', rt.core_versions(other))
-                self.assertEqual(len(rt.core_versions(other)), 3)
-                self.assertEqual(len(calls), 16, 'an incomplete answer is not reused')
+                self.assertEqual(len(rt.core_versions(other)), 2)
+                self.assertEqual(len(calls), 12, 'an incomplete answer is not reused')
                 (Path(temp)/'state/core-versions.json').write_bytes(b'{"container":')
                 answer.pop('fail3')
-                self.assertEqual(len(rt.core_versions(other)), 4, 'a damaged cache is ignored')
+                self.assertEqual(len(rt.core_versions(other)), 3, 'a damaged cache is ignored')
                 self.assertEqual(rt.core_versions({'State': {'Running': True}}), {core: '26.11.1' for core in node_runtime.config.CORES})
                 before = len(calls)
                 rt.core_versions({'State': {'Running': True}})
-                self.assertEqual(len(calls), before+4, 'no container identity: never cached')
+                self.assertEqual(len(calls), before+3, 'no container identity: never cached')
 
     def test_metadata_timeouts_do_not_hide_service_status(self):
         rt = node_runtime.Runtime(None, HOST)

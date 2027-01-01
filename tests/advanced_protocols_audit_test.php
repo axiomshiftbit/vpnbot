@@ -35,7 +35,7 @@ class AdvXrayWorld extends Bot
     protected function tryXrayHotApply(array $previous, array $target, string $action = 'apply'): bool { return false; }
     public function syncXrayNginxRoutes(array $config): bool { return true; }
     public function writeCoreMarker(string $core): bool { return true; }
-    public function xrayCoreInventory(): array { return ['origin' => '26.11.9', 'origin2' => '26.10.31', 'origin3' => '26.7.28', 'fork' => '26.11.10']; }
+    public function xrayCoreInventory(): array { return ['origin' => '26.11.9', 'origin3' => '26.7.28', 'fork' => '26.11.10']; }
     public function xrayCoreProbe(bool $fresh = false): array
     {
         return ['ok' => true, 'fork' => true, 'active' => $this->link === 'fork' ? 'fork' : 'origin', 'brutal' => false,
@@ -113,19 +113,19 @@ try {
 $w = $world();
 try {
     $w->launchFails = 2; // новое ядро и повтор прежнего конфига на нём
-    $r = $w->applyXrayCore('origin2');
+    $r = $w->applyXrayCore('origin3');
     advAssert($r['ok'] === false && $r['note'] === ['core start failed', 'previous core restored'], 'K01: причина и восстановление: ' . json_encode($r['note']));
     advAssert(($w->proc['bin'] ?? '') === 'origin' && $w->link === 'origin' && $w->xrayCoreSelection() === 'origin', 'K01: работает прежнее ядро, симлинк и PAC согласованы');
 } finally { $cleanup($w); }
 $w = $world();
 try {
     $w->launchFails = 99;
-    $r = $w->applyXrayCore('origin2');
+    $r = $w->applyXrayCore('origin3');
     advAssert($r['note'][1] === 'rollback failed', 'K01: без процесса «восстановлено» не сообщается');
 } finally { $cleanup($w); }
 $w = $world();
 try {
-    advAssert($w->applyXrayCore('origin2')['ok'] === true && ($w->proc['bin'] ?? '') === 'origin2', 'K01: обычное переключение работает');
+    advAssert($w->applyXrayCore('origin3')['ok'] === true && ($w->proc['bin'] ?? '') === 'origin3', 'K01: обычное переключение работает');
 } finally { $cleanup($w); }
 
 // ── D05: правка серверной маски применяется к свежему PAC под блокировкой ──

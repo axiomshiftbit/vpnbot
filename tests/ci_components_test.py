@@ -234,7 +234,9 @@ class ComponentsTest(unittest.TestCase):
                   releases={'XTLS/Xray-core': [('v99.0.0', False)]})
         rows, blocked = self.run_check(api)
         names = {b[0] for b in blocked if b[2] == 'CVE-SLOT'}
-        self.assertEqual(names, {'Xray (slot 2)', 'Xray (slot 3)'})
+        # The fork has its own numbering: it is affected only while it is older than the main core.
+        older = components.numbers(components.pins()['Xray (fork)'])[:3] < current[:3]
+        self.assertEqual(names, {'Xray (slot 3)'} | ({'Xray (fork)'} if older else set()))
         newer = {row['name'] for row in rows if row['newer']}
         self.assertTrue({'Xray', 'Xray (MASQUE)'} <= newer and not {'Xray (slot 2)', 'Xray (slot 3)'} & newer)
         masque = next(row for row in rows if row['name'] == 'Xray (MASQUE)')
@@ -349,7 +351,7 @@ class ComponentsTest(unittest.TestCase):
     def test_toolchains_report_freshness_without_blocking(self):
         found = components.pins()
         self.assertFalse(any('snolc' in name.lower() for name in found))
-        self.assertEqual(found['Rust (TrustTunnel)'], '1.100.1')
+        self.assertEqual(found['Rust (TrustTunnel)'], '1.101.0')
         api = Api(go=[{'version': 'go1.99.0rc1', 'stable': False}, {'version': 'go1.98.4', 'stable': True}],
                   releases={'rust-lang/rust': [('1.200.0', False)]})
         rows, blocked = self.run_check(api)

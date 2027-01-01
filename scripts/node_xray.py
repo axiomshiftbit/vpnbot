@@ -116,9 +116,9 @@ def settings(value, core, transport):
     if transport in ('grpc', 'xhttp', 'trojan-grpc') and result['fingerprint'] in ('android', '360'):
         raise ValueError('fingerprint has no HTTP/2 for this transport')
     if transport == 'reality':
-        # The original versions bundled as origin/origin2 require hybrid ML-KEM.
+        # The main original version (origin) requires hybrid ML-KEM.
         # origin3 and the fork without requireMlkem accept other TLS 1.3 samples.
-        if result['fingerprint'] in ('android', '360') or ((core in ('origin', 'origin2') or reality['requireMlkem'])
+        if result['fingerprint'] in ('android', '360') or ((core == 'origin' or reality['requireMlkem'])
                 and result['fingerprint'] not in ('chrome', 'firefox', 'safari')):
             raise ValueError('fingerprint incompatible with Reality ML-KEM requirements')
     for field in ('finalmask', 'dpi'):

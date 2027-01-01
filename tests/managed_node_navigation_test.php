@@ -17,7 +17,7 @@ class NodeNavigationFixture extends Bot {
             'domain_aliases'=>['alt.example.org'],'mask'=>'mask.example.org','cover'=>true];
         $this->p = ['xray_core'=>'origin','managed_nodes'=>['aabbccdd'=>['name'=>'Test node','connected'=>true,'job'=>null,
             'status'=>['running'=>true,'warp_egress'=>true,'generation'=>str_repeat('a',32),'options'=>$options,
-                'cores'=>['origin'=>'26.10.31','origin2'=>'26.10.29','origin3'=>'25.9.11','fork'=>'26.10.28-1202'],
+                'cores'=>['origin'=>'26.10.31','origin3'=>'25.9.11','fork'=>'26.10.28-1202'],
                 'certificate'=>['domains'=>['node.example.org','alt.example.org'],'expires'=>1893456000]],]],
             'exits'=>['aabbccdd'=>['name'=>'Test node','link'=>$link,'routes'=>['domain:example.org'=>1]]]];
     }

@@ -289,6 +289,7 @@ trait BotManagedNodeMenus
         if (in_array($transport, ['grpc', 'xhttp', 'trojan-grpc'], true)) return in_array($fingerprint, self::FINGERPRINTS_NO_H2, true);
         if ($transport !== 'reality') return false;
         if (in_array($fingerprint, self::REALITY_NO_TLS13, true)) return true;
+        // Нода со старым кодом ещё может называть удалённый слот origin2.
         $mlkem = in_array($options['core'] ?? 'origin', ['origin', 'origin2'], true) || !empty($options['xray']['reality']['requireMlkem']);
         return $mlkem && !in_array($fingerprint, self::REALITY_FINGERPRINTS, true);
     }

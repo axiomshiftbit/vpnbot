@@ -254,7 +254,7 @@ class NodeHotApply(unittest.TestCase):
             receive(conn)
             live = conn.sock
             g = self.candidate([self.peer])
-            if version not in (b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22'):
+            if version not in (b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22', b'26.12.31'):
                 self.assertFalse(self.runtime.try_hot_apply(g))
             else:
                 self.confirm(g)

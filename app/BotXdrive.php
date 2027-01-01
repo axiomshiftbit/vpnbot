@@ -30,6 +30,10 @@ trait BotXdrive
     // сервер и клиент по разные стороны границы друг друга не видят. S3 работает
     // в любом сочетании.
     public const XDRIVE_NEW_WIRE = '26.12.22';
+    // Ядро слота 3 и форк выпущены раньше 26.12.31: S3 они читают только с отдельным
+    // бакетом, а 26.12.31 — только с полным адресом бакета в endpoint. Судим по
+    // слоту, а не по ответу xr: при обновлении там ещё прежний контейнер.
+    public const XDRIVE_S3_NESTED = ['origin3', 'fork'];
     public const XDRIVE_SERVICES = ['webdav' => 'WebDAV', 's3' => 'S3', 'gdrive' => 'Google Drive', 'template' => 'template'];
     // Имя файла — последняя часть ссылки в ответе PROPFIND; префикс пространства
     // имён у серверов разный (d:, D:, lp1:), сама папка заканчивается на «/».
@@ -223,14 +227,28 @@ trait BotXdrive
         return array_values(array_unique($problems));
     }
 
-    // streamSettings транспорта — одинаковые у сервера и клиента.
-    public static function xdriveStream(array $s): array
+    // xdriveSettings в виде, который загрузит ядро слота. Ядро 26.12.31 не
+    // запускается с прежним именем Google Drive и с S3, где бакет указан
+    // отдельно. Двойник — migrate_xdrive() в scripts/protocol_modules.py.
+    public static function xdriveCoreSettings(array $x, string $core): array
     {
-        // «Google Drive» понимают все ядра с XDRIVE; 26.10.17+ называет его
-        // google-drive и на старое имя только предупреждает в журнале, а
-        // клиенту с ядром до 26.10.17 новое имя незнакомо.
+        if (($x['service'] ?? null) === 'Google Drive') $x['service'] = 'google-drive';
+        $s3 = $x['s3'] ?? null;
+        if (($x['service'] ?? null) !== 's3' || !is_array($s3) || !isset($s3['bucket']) || in_array($core, self::XDRIVE_S3_NESTED, true)) return $x;
+        $base = self::xdriveS3Base(['url' => (string) ($s3['endpoint'] ?? ''), 'bucket' => (string) $s3['bucket'], 'path_style' => $s3['pathStyle'] ?? true]);
+        if ($base === null) return $x;
+        $new = ['endpoint' => rtrim($base, '/')] + $x;
+        $new['s3'] = ['prefix' => (string) ($x['remoteFolder'] ?? '')] + array_intersect_key($s3, ['region' => 1]);
+        unset($new['remoteFolder']);
+        return $new;
+    }
+
+    // streamSettings транспорта — одинаковые у сервера и клиента на одном ядре.
+    public static function xdriveStream(array $s, string $core = 'origin'): array
+    {
         $settings = match ($s['service']) {
-            'gdrive' => ['remoteFolder' => $s['folder'], 'service' => 'Google Drive', 'secrets' => $s['secrets']],
+            // Имя google-drive понимают все ядра с 26.10.17, прежнее 26.12.31 отвергает.
+            'gdrive' => ['remoteFolder' => $s['folder'], 'service' => 'google-drive', 'secrets' => $s['secrets']],
             's3' => ['remoteFolder' => $s['folder'], 'service' => 's3', 'secrets' => $s['secrets'],
                 's3' => ['endpoint' => (string) self::xdriveWebdavUrl($s['url']), 'bucket' => $s['bucket'], 'pathStyle' => !empty($s['path_style'])]
                     + ($s['region'] !== '' ? ['region' => $s['region']] : [])],
@@ -242,7 +260,7 @@ trait BotXdrive
         // Реже опрашивать хранилище в простое: меньше запросов к его API ценой
         // задержки первого ответа. Во время обмена ядро опрашивает чаще само.
         if ((int) $s['poll'] > self::XDRIVE_POLL[0]) $settings['maxPollIntervalMs'] = (int) $s['poll'];
-        return ['method' => 'xdrive', 'xdriveSettings' => $settings];
+        return ['method' => 'xdrive', 'xdriveSettings' => self::xdriveCoreSettings($settings, $core)];
     }
 
     // Знает ли транспорт выбранное ядро. Версии читаются из образа xr, а не из
@@ -289,7 +307,18 @@ trait BotXdrive
             $p['xdrive_wire'] = $wire;
             return $this->setPacConf($p) !== false;
         }, 5, false);
-        if ($saved) $this->notifyAdmins('⚠️ ' . $this->i18n('xdrive reissue') . "\n" . $this->i18n($wire ? 'xdrive clients new' : 'xdrive clients old'));
+        if ($saved) $this->notifyAdmins('⚠️ ' . $this->i18n('xdrive reissue') . "\n" . $this->xdriveClientsText($p));
+    }
+
+    // Какой Xray нужен на устройстве. У S3 решает вид профиля, у остальных обмен.
+    private function xdriveClientsText(array $p): string
+    {
+        $service = $this->xdriveSettings($p)['service'];
+        if ($service === 's3') {
+            return $this->i18n(in_array($this->xrayCoreSelection($p), self::XDRIVE_S3_NESTED, true) ? 'xdrive s3 clients' : 'xdrive s3 clients new');
+        }
+        $new = $this->xdriveNewWire($p);
+        return $this->i18n($new ? 'xdrive clients new' : 'xdrive clients old') . ($new && $service === 'gdrive' ? ' ' . $this->i18n('xdrive gdrive clients') : '');
     }
 
     // Работает ли вход сейчас: включён, настроен, ключи целы, ядро умеет.
@@ -326,7 +355,7 @@ trait BotXdrive
             'port' => 10444,
             'protocol' => 'vless',
             'settings' => ['clients' => $clients, 'decryption' => VlessEncryption::pair($s['enc'])['decryption']],
-            'streamSettings' => self::xdriveStream($s),
+            'streamSettings' => self::xdriveStream($s, $this->xrayCoreSelection($p)),
             'sniffing' => $c['inbounds'][0]['sniffing'] ?? ['enabled' => true, 'destOverride' => ['http', 'tls', 'quic']],
         ];
     }
@@ -366,7 +395,7 @@ trait BotXdrive
                 'tag' => 'proxy',
                 'protocol' => 'vless',
                 'settings' => self::xdriveFront($s) + ['id' => $client['id'], 'encryption' => $pair['encryption']],
-                'streamSettings' => self::xdriveStream($s),
+                'streamSettings' => self::xdriveStream($s, $this->xrayCoreSelection($p)),
             ]],
         ];
         // Все соединения идут одной сессией через хранилище. Ядро 26.12.22+
@@ -596,7 +625,7 @@ trait BotXdrive
         $text[] = $this->i18n('xdrive service') . ': <b>' . self::XDRIVE_SERVICES[$s['service']] . '</b>';
         foreach ($problems as $problem) $text[] = '• ' . $this->i18n($problem);
         if (in_array($s['service'], ['webdav', 's3'], true) && str_starts_with(strtolower($s['url']), 'http://')) $text[] = '⚠️ ' . $this->i18n('xdrive plain http');
-        $text[] = $this->i18n($this->xdriveNewWire($p) ? 'xdrive clients new' : ($s['service'] === 's3' ? 'xdrive s3 clients' : 'xdrive clients old'));
+        $text[] = $this->xdriveClientsText($p);
         $field = static fn(string $label, string $name, string $value) => [['text' => "$label: $value", 'callback_data' => '/xdriveSet ' . $name]];
         $data = [
             [['text' => 'XDRIVE: ' . $this->i18n(!empty($s['enabled']) ? 'on' : 'off'), 'callback_data' => '/xdriveToggle']],

@@ -285,7 +285,7 @@ jobs:
           sh scripts/ci_retry.sh docker pull "$image"
           while read -r key binary; do
             expected=$(sed -n "s/^${key}=//p" .env)
-            if [[ "$key" == XRAY_VERSION_[23] && -z "$expected" ]]; then
+            if [[ "$key" == XRAY_VERSION_3 && -z "$expected" ]]; then
               docker run --rm --network=none --entrypoint sh "$image" -c 'test ! -e "$1"' check "$binary"
               continue
             fi
@@ -300,7 +300,6 @@ jobs:
             fi
           done <<'XRAY_CORES'
           XRAY_VERSION /usr/bin/xray
-          XRAY_VERSION_2 /usr/bin/xray-2
           XRAY_VERSION_3 /usr/bin/xray-3
           XRAY_FORK_VERSION /usr/bin/xray-smux
           XRAY_CORES

@@ -10,7 +10,7 @@ $profile['outbound'] = ['tag' => 'node', 'protocol' => 'wireguard', 'settings' =
         'endpoint' => '1.1.1.1:51820', 'allowedIPs' => ['0.0.0.0/0', '::/0'], 'keepAlive' => 25]],
 ]];
 $count = 0;
-foreach (['origin', 'origin2', 'origin3', 'fork'] as $core) {
+foreach (['origin', 'origin3', 'fork'] as $core) {
     $parsed = ManagedNodeProfile::parse($profile, $core);
     if ($parsed['managed_outbound']['protocol'] !== 'wireguard') throw new RuntimeException('FAIL backup selects WireGuard');
     $count++;

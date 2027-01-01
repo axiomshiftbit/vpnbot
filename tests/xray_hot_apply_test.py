@@ -278,7 +278,7 @@ class HotPlanTest(unittest.TestCase):
     def test_only_verified_atomic_router_versions_are_allowed(self):
         # Правила, пользователи: у форка во время ReloadRules запрос проходил мимо block.
         for version, rules, users in [('26.7.28', False, False), ('26.9.30', True, True), ('26.10.31', True, True), ('26.11.9', True, True),
-                                      ('26.12.22', True, True), ('26.11.10-1249', False, True), ('26.12.23-1733', False, True),
+                                      ('26.12.22', True, True), ('26.12.31', True, True), ('26.11.10-1249', False, True), ('26.12.23-1733', False, True),
                                       ('26.10.28-unknown', False, False), ('27.1.1', False, False)]:
             with self.subTest(version=version), patch.object(hot.subprocess, 'run', return_value=
                     subprocess.CompletedProcess([], 0, stdout=f'Xray {version} (Xray)\n'.encode())):
@@ -298,7 +298,7 @@ class HotPlanTest(unittest.TestCase):
         # применение: каждое добавление пользователя снова рвало бы все сессии.
         # Слот 3 (26.7.28) намеренно вне списка — его ReloadRules не атомарен.
         env = (Path(__file__).resolve().parents[1] / '.env').read_text()
-        for key in ('XRAY_VERSION', 'XRAY_VERSION_2', 'XRAY_FORK_VERSION'):
+        for key in ('XRAY_VERSION', 'XRAY_FORK_VERSION'):
             version = re.search(r'(?m)^' + key + r'=v?(\S+)$', env)[1]
             with self.subTest(key=key), patch.object(hot.subprocess, 'run', return_value=
                     subprocess.CompletedProcess([], 0, stdout=f'Xray {version} (Xray)\n'.encode())):

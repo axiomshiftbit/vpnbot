@@ -151,7 +151,7 @@ fmAssert(
 // ── REALITY: серверный fragment только на форке (аудит 07.12.2026, D01) ──────
 // На ядрах XTLS обёртка fragment не передаёт CloseWrite, и REALITY рвёт
 // подключения; UDP noise и другие транспорты это не затрагивает.
-foreach (['origin' => false, 'origin2' => false, 'origin3' => false, 'fork' => true] as $core => $tcp) {
+foreach (['origin' => false, 'origin3' => false, 'fork' => true] as $core => $tcp) {
     $cr = ['inbounds' => [['streamSettings' => ['network' => 'raw', 'security' => 'reality']]]];
     $cr['inbounds'][0]['streamSettings']['finalmask'] = ['tcp' => [['type' => 'fragment', 'settings' => []]]];
     $bot->ensureFinalmaskInbound($cr, ['xray_core' => $core] + $pacBoth);

@@ -19,7 +19,7 @@ WARP_CORE_PORT = 18443
 WARP_PORTS = {'wireguard': (2408, 500, 1701, 4500), 'masque': (443, 500, 1701, 4500, 4443, 8443, 8095)}
 TRANSPORTS = ('reality', 'ws', 'grpc', 'xhttp', 'trojan-grpc')
 GRPC = ('grpc', 'trojan-grpc')
-CORES = {'origin': '/usr/bin/xray', 'origin2': '/usr/bin/xray-2', 'origin3': '/usr/bin/xray-3', 'fork': '/usr/bin/xray-smux'}
+CORES = {'origin': '/usr/bin/xray', 'origin3': '/usr/bin/xray-3', 'fork': '/usr/bin/xray-smux'}
 PRIVATE4 = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
             '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24',
             '192.88.99.0/24', '192.168.0.0/16', '198.18.0.0/15',
@@ -61,6 +61,9 @@ def settings(value):
     if isinstance(value, dict) and 'adguard' in value:
         # AdGuard Home was removed from nodes; older snapshots and controllers still carry it.
         value = {key: item for key, item in value.items() if key != 'adguard'}
+    if isinstance(value, dict) and value.get('core') == 'origin2':
+        # The second XTLS slot was removed; older snapshots and controllers still name it.
+        value = value | {'core': 'origin'}
     if not isinstance(value, dict) or set(value) - {'connect_family', 'xray', 'cover', 'wireguard', 'amnezia', 'domain_aliases', 'vpn_sources', 'warp_mode', 'warp_port', 'warp_http', 'policy'} != {'transport', 'family', 'core', 'domain', 'mask'}:
         raise ValueError('invalid settings fields')
     if not isinstance(value['transport'], str) or not isinstance(value['core'], str) \

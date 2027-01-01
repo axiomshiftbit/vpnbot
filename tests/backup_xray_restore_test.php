@@ -4,7 +4,7 @@ define('BACKUP_CORE_ROOT', sys_get_temp_dir() . '/vpnbot-backup-core-' . bin2hex
 mkdir(BACKUP_CORE_ROOT, 0700);
 register_shutdown_function(static function () { @unlink(BACKUP_CORE_ROOT . '/xray.json.apply.lock'); @rmdir(BACKUP_CORE_ROOT); });
 class BackupCoreBot extends Bot {
-    public string $desired = 'origin2';
+    public string $desired = 'origin3';
     public string $active = 'origin';
     public string $marker = 'origin';
     public string $stored = '{"previous":true}';
@@ -39,7 +39,7 @@ foreach (array_keys(Bot::XRAY_BINARIES) as $core) {
 }
 // Копия с прежнего ядра: 26.12.22 с settings.servers не запускается, и проверка отклонила бы восстановление.
 foreach (['', 'disabled'] as $mode) {
-    $b=new BackupCoreBot;$b->fail=$mode;
+    $b=new BackupCoreBot;$b->fail=$mode;$b->desired='origin';
     coreBackupCheck($b->restoreBackupXray(['outbounds'=>[['tag'=>'warp','protocol'=>'socks','settings'=>['servers'=>[['address'=>'10.10.0.13','port'=>1080]]]]]]),'Копия прежнего ядра восстановлена');
     $stored=json_decode($b->stored,true);
     coreBackupCheck($stored['outbounds'][0]['settings']===['address'=>'10.10.0.13','port'=>1080] && ($mode!=='' || $b->checked===$stored),'Копия прежнего ядра приведена к новому виду до проверки');
@@ -50,5 +50,5 @@ foreach (['validate','link','restart','start'] as $failure) {
     coreBackupCheck($b->active==='origin' && $b->marker==='origin' && $b->stored==='{"previous":true}',"$failure: прежнее ядро и конфигурация сохранены");
 }
 $b=new BackupCoreBot;$b->fail='disabled';
-coreBackupCheck($b->restoreBackupXray(['restored'=>true]) && !$b->validated && $b->marker==='origin2','Выключенный контейнер: настройки сохранены без запуска');
+coreBackupCheck($b->restoreBackupXray(['restored'=>true]) && !$b->validated && $b->marker==='origin3','Выключенный контейнер: настройки сохранены без запуска');
 echo "backup_xray_restore_test OK\n";

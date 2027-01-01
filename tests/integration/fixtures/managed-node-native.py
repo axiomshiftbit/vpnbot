@@ -218,11 +218,10 @@ try:
             cases.append((core_name, binary, 4, 'xhttp', 'custom-xmux', {'xhttp': {'extra': {
                 'xmux': {'maxConcurrency': '8-16', 'hMaxRequestTimes': '30-60'}, 'noGRPCHeader': True,
                 'xPaddingBytes': '120-240', 'scMinPostsIntervalMs': 40}}}))
-        for core_name in ('origin2', 'origin3'):
-            if (cores/core_name).is_file():
-                for transport in node.TRANSPORTS:
-                    cases.append((core_name, cores/core_name, 4, transport, 'version', {}))
-        for core_name, binary in binaries+[(name, cores/name) for name in ('origin2', 'origin3') if (cores/name).is_file()]:
+        if (cores/'origin3').is_file():
+            for transport in node.TRANSPORTS:
+                cases.append(('origin3', cores/'origin3', 4, transport, 'version', {}))
+        for core_name, binary in binaries+[(name, cores/name) for name in ('origin3',) if (cores/name).is_file()]:
             for field in ('dpi', 'finalmask'):
                 cases.append((core_name, binary, 4, 'ws', field,
                               {field: {'fragment': {'enabled': True, 'packets': '1-3', 'length': '100-200', 'delay': '1-2'}}}))
@@ -234,7 +233,7 @@ try:
                 cases.append((core_name, binary, family, transport, 'base', {}))
     # Explicitly cross the transport family and the internet egress family.
     # Previous native coverage exercised only 4->4 and 6->6 for VLESS.
-    for core_name, binary in binaries+[(name, cores/name) for name in ('origin2', 'origin3') if (cores/name).is_file()]:
+    for core_name, binary in binaries+[(name, cores/name) for name in ('origin3',) if (cores/name).is_file()]:
         for family, connection, transport in itertools.product((4,6),(4,6),node.TRANSPORTS):
             cases.append((core_name,binary,family,transport,'pair'+str(connection)+str(family),{}))
     for core_name, binary, family, transport, variant, advanced in cases:

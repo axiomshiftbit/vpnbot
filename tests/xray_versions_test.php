@@ -9,13 +9,13 @@ function versionAssert(bool $ok, string $message): void
 
 class VersionSwitchBot extends Bot
 {
-    public array $settings = ['xray_core' => 'origin3', 'smux' => ['enabled' => 0]];
+    public array $settings = ['xray_core' => 'origin', 'smux' => ['enabled' => 0]];
     public array $config = ['inbounds' => [['settings' => ['decryption' => 'none']]]];
     public array $commands = [];
     public array $restarts = [];
     public array $locks = [];
-    public array $available = ['origin' => '26.9.9', 'origin2' => '26.9.30', 'origin3' => '26.7.28', 'fork' => '26.9.5-0936'];
-    public string $marker = 'origin3';
+    public array $available = ['origin' => '26.9.9', 'origin3' => '26.7.28', 'fork' => '26.9.5-0936'];
+    public string $marker = 'origin';
     public bool $reachable = true;
     public bool $markerFails = false;
     public bool $saveFails = false;
@@ -63,7 +63,7 @@ class VersionSwitchBot extends Bot
     }
 }
 
-foreach (['origin', 'origin2', 'origin3', 'fork'] as $core) {
+foreach (['origin', 'origin3', 'fork'] as $core) {
     $b = new VersionSwitchBot();
     $r = $b->applyXrayCore($core);
     versionAssert($r['ok'] && $b->settings['xray_core'] === $core && $b->marker === $core, 'выбранный слот сохранён: ' . $core);
@@ -84,19 +84,19 @@ class VersionNodeSmuxBot extends VersionSwitchBot
     public function smuxMenu() {}
     public function xrayCorePqWarnings(): array { return []; }
 }
-foreach ([['smux', 1, 'fork', false], ['mux', 1, 'fork', false], ['smux', 0, 'fork', true], ['streamSettings', 1, 'fork', true], ['smux', 1, 'origin3', true]] as [$field, $enabled, $from, $allowed]) {
+foreach ([['smux', 1, 'fork', false], ['mux', 1, 'fork', false], ['smux', 0, 'fork', true], ['streamSettings', 1, 'fork', true], ['smux', 1, 'origin', true]] as [$field, $enabled, $from, $allowed]) {
     $b = new VersionNodeSmuxBot();
     $b->settings = ['xray_core' => $from, 'exits' => ['aabbccdd' => ['kind' => 'remote', 'enabled' => $enabled, 'managed_profile' => ['outbound' => [$field => ['enabled' => true]]]]]] + $b->settings;
     $b->marker = $from; $old = $b->settings;
-    $b->selectXrayCore('origin2');
-    versionAssert(($b->settings['xray_core'] === 'origin2') === $allowed && ($allowed || ($b->settings === $old && $b->marker === $from && !$b->restarts)), "уход с форка при $field на ноде");
+    $b->selectXrayCore('origin3');
+    versionAssert(($b->settings['xray_core'] === 'origin3') === $allowed && ($allowed || ($b->settings === $old && $b->marker === $from && !$b->restarts)), "уход с форка при $field на ноде");
     versionAssert(str_contains($b->said[0], 'SMUX или Mux.Cool') !== $allowed && mb_strlen($b->said[0]) <= 200, 'причина отказа названа: ' . $b->said[0]);
     if ($allowed) continue;
     $b->switchXrayCore();
     versionAssert(str_contains($b->said[1], 'SMUX или Mux.Cool') && $b->settings === $old, 'та же причина в меню SMUX');
 }
 
-foreach (['unknown', 'origin2; touch /tmp/unsafe', '../fork'] as $core) {
+foreach (['unknown', 'origin3; touch /tmp/unsafe', '../fork'] as $core) {
     $b = new VersionSwitchBot(); $old = $b->settings;
     versionAssert(!$b->applyXrayCore($core)['ok'] && $old === $b->settings && !$b->commands, 'неизвестный выбор отклонён');
 }
@@ -104,44 +104,49 @@ foreach ([[], 5, false, null] as $invalid) {
     $b = new VersionSwitchBot(); $b->settings['xray_core'] = $invalid;
     versionAssert($b->xrayCoreSelection() === 'origin', 'некорректный тип сохранённого слота не ломает меню');
 }
+// Слот 2 удалён: сохранённый выбор и старая кнопка означают основное ядро и отказ.
+$b = new VersionSwitchBot(); $b->settings['xray_core'] = 'origin2'; $old = $b->settings;
+versionAssert($b->xrayCoreSelection() === 'origin' && $b->xrayCore() === 'origin', 'сохранённый слот 2 — основное ядро');
+versionAssert($b->applyXrayCore('origin2') === ['ok' => false, 'note' => ['core missing']] && $b->settings === $old && !$b->commands, 'старая кнопка слота 2 ничего не меняет');
+versionAssert($b->applyXrayCore('origin3')['ok'] && $b->settings['xray_core'] === 'origin3', 'с удалённого слота можно уйти на другое ядро');
 class VersionInventoryFailureBot extends VersionSwitchBot
 {
     public function xrayCoreInventory(): array { $this->sshFailed = true; return []; }
 }
 $b = new VersionInventoryFailureBot(); $old = $b->settings;
-versionAssert($b->applyXrayCore('origin2')['note'] === ['xr unreachable'] && $b->settings === $old,
+versionAssert($b->applyXrayCore('origin3')['note'] === ['xr unreachable'] && $b->settings === $old,
     'сбой SSH при инвентаризации отличается от отсутствующего бинарника');
 foreach (['unavailable', 'unreachable', 'save', 'marker', 'link', 'validation'] as $failure) {
     $b = new VersionSwitchBot(); $old = $b->settings;
-    if ($failure === 'unavailable') unset($b->available['origin2']);
+    if ($failure === 'unavailable') unset($b->available['origin3']);
     if ($failure === 'unreachable') $b->reachable = false;
     if ($failure === 'save') $b->saveFails = true;
     if ($failure === 'marker') $b->markerFails = true;
     if ($failure === 'link') $b->linkFails = true;
     if ($failure === 'validation') $b->configValid = false;
-    versionAssert(!$b->applyXrayCore('origin2')['ok'] && $b->settings === $old && $b->marker === 'origin3', 'сбой сохраняет прежний слот: ' . $failure);
+    versionAssert(!$b->applyXrayCore('origin3')['ok'] && $b->settings === $old && $b->marker === 'origin', 'сбой сохраняет прежний слот: ' . $failure);
     if (in_array($failure, ['unavailable', 'unreachable', 'save', 'marker'], true)) {
         versionAssert(!$b->commands && !$b->restarts, 'до сохранения состояния процесс не меняется');
     }
     if ($failure === 'validation') {
-        versionAssert(count($b->restarts) === 1 && str_contains(end($b->commands), Bot::XRAY_BINARIES['origin3']), 'отказ парсера не перезапускает прежний процесс, симлинк восстановлен');
+        versionAssert(count($b->restarts) === 1 && str_contains(end($b->commands), Bot::XRAY_BINARIES['origin'] . ' '), 'отказ парсера не перезапускает прежний процесс, симлинк восстановлен');
     }
 }
 $b = new VersionSwitchBot(); $old = $b->settings; $b->starts = [false, true];
-$r = $b->applyXrayCore('origin2');
-versionAssert(!$r['ok'] && $old === $b->settings && $b->marker === 'origin3', 'сбой запуска возвращает старый выбор');
+$r = $b->applyXrayCore('origin3');
+versionAssert(!$r['ok'] && $old === $b->settings && $b->marker === 'origin', 'сбой запуска возвращает старый выбор');
 // Прежний процесс жив — его не трогают; повторный restartXray на том же
 // конфиге ответил бы успехом горячим применением и без процесса (K01).
-versionAssert(array_column($b->restarts, 0) === ['origin2'], 'живой прежний процесс не перезапускается');
+versionAssert(array_column($b->restarts, 0) === ['origin3'], 'живой прежний процесс не перезапускается');
 versionAssert(in_array('previous core restored', $r['note'], true), 'откат подтверждён проверкой процесса');
 $b = new VersionSwitchBot(); $b->starts = [false, false, true];
-$r = $b->applyXrayCore('origin2');
+$r = $b->applyXrayCore('origin3');
 $stop = array_keys(array_filter($b->commands, fn($c) => str_contains($c, 'VPNBOT_XRAY_STOPPED')));
-$relink = array_keys(array_filter($b->commands, fn($c) => str_contains($c, 'ln -sf ' . Bot::XRAY_BINARIES['origin3'])));
+$relink = array_keys(array_filter($b->commands, fn($c) => str_contains($c, 'ln -sf ' . Bot::XRAY_BINARIES['origin'] . ' ')));
 versionAssert($r['note'] === ['core start failed', 'previous core restored'] && $stop && $relink && min($stop) > max($relink),
     'остановленный прежний процесс запущен заново после возврата симлинка');
 $b = new VersionSwitchBot(); $b->starts = [false, false];
-versionAssert(in_array('rollback failed', $b->applyXrayCore('origin2')['note'], true), 'неудачный откат сообщается явно');
+versionAssert(in_array('rollback failed', $b->applyXrayCore('origin3')['note'], true), 'неудачный откат сообщается явно');
 
 class VersionWriteFailureBot extends VersionSwitchBot
 {
@@ -161,9 +166,9 @@ class VersionWriteFailureBot extends VersionSwitchBot
     }
 }
 $b = new VersionWriteFailureBot(); $json = $b->json;
-versionAssert(!$b->applyXrayCore('origin2')['ok'] && $b->json === $json, 'обрезанный при записи файл восстановлен до следующего старта');
+versionAssert(!$b->applyXrayCore('origin3')['ok'] && $b->json === $json, 'обрезанный при записи файл восстановлен до следующего старта');
 $b = new VersionWriteFailureBot(); $b->restoreFails = true;
-versionAssert(in_array('rollback failed', $b->applyXrayCore('origin2')['note'], true), 'отказ восстановления файла не выдаётся за успешный откат');
+versionAssert(in_array('rollback failed', $b->applyXrayCore('origin3')['note'], true), 'отказ восстановления файла не выдаётся за успешный откат');
 
 class VersionCronBot extends VersionSwitchBot
 {
@@ -188,11 +193,11 @@ class VersionProbeBot extends Bot
     }
 }
 $b = new VersionProbeBot();
-$b->output = "origin|Xray 26.9.9 (Xray)\norigin2|Xray 26.9.30 (Xray)\norigin3|not found\nfork|Xray 26.9.5-0936 (fork)\nunknown|Xray 1.2.3 (invalid)\n";
-versionAssert($b->xrayCoreInventory() === ['origin' => '26.9.9', 'origin2' => '26.9.30', 'fork' => '26.9.5-0936'], 'инвентаризация исключает отсутствующие и неизвестные бинарники');
-$b->output = '1|/usr/bin/xray-2|cubic|/usr/bin/xray-3|Xray 26.9.30 (Xray)';
+$b->output = "origin|Xray 26.9.9 (Xray)\norigin2|Xray 26.9.30 (Xray)\norigin3|Xray 26.7.28 (Xray)\nfork|Xray 26.9.5-0936 (fork)\nunknown|Xray 1.2.3 (invalid)\n";
+versionAssert($b->xrayCoreInventory() === ['origin' => '26.9.9', 'origin3' => '26.7.28', 'fork' => '26.9.5-0936'], 'инвентаризация исключает удалённый слот и неизвестные бинарники');
+$b->output = '1|/usr/bin/xray|cubic|/usr/bin/xray-3|Xray 26.9.30 (Xray)';
 $probe = $b->xrayCoreProbe(true);
-versionAssert($probe['selection'] === 'origin2' && $probe['running_selection'] === 'origin3'
+versionAssert($probe['selection'] === 'origin' && $probe['running_selection'] === 'origin3'
     && $probe['active'] === 'origin' && $probe['running'] === 'origin', 'разные официальные версии различаются без изменения семейства');
 $b->fail = true;
 versionAssert($b->xrayCoreInventory() === [] && !$b->xrayCoreProbe(true)['ok'], 'недоступный xr не выдаёт старый список версий');
@@ -217,15 +222,15 @@ foreach (['ru', 'en'] as $language) {
     $b = new VersionMenuBot(); $b->language = $language; $b->i18n = $i;
     $b->input = ['chat' => 1, 'message_id' => 1, 'callback_id' => 'test'];
     $b->xrayCoreMenu();
-    versionAssert(count($b->buttons) === 5 && $b->buttons[2][0]['text'] === '✓ XTLS 26.7.28', 'меню показывает четыре реальных версии и выбранный слот');
+    versionAssert(count($b->buttons) === 4 && $b->buttons[0][0]['text'] === '✓ XTLS 26.9.9', 'меню показывает три реальных версии и выбранный слот');
     foreach (array_keys($b->available) as $n => $slot) {
         versionAssert($b->buttons[$n][0]['callback_data'] === '/selectXrayCore ' . $slot, 'кнопка выбирает конкретный слот');
     }
-    unset($b->available['origin2']);
-    $b->selectXrayCore('origin2');
+    unset($b->available['origin3']);
+    $b->selectXrayCore('origin3');
     versionAssert($b->notifications[0] === [$b->i18n('xray version missing'), true], 'устаревшая кнопка сообщает об отсутствующем слоте');
     versionAssert(mb_strlen($b->notifications[0][0]) <= 200, 'уведомление помещается в Telegram alert');
-    versionAssert(count($b->buttons) === 4, 'отсутствующий слот не предлагается');
+    versionAssert(count($b->buttons) === 3, 'отсутствующий слот не предлагается');
 }
 
 echo "xray_versions_test OK\n";

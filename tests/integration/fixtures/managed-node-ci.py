@@ -40,7 +40,7 @@ try:
     with tempfile.TemporaryDirectory(prefix='node-core-', dir=private) as temporary:
         cores = Path(temporary)
         command(['docker', 'create', '--name', container, '--entrypoint', '/bin/true', images['xr']])
-        for name, binary in [('x31', 'xray'), ('origin2', 'xray-2'), ('origin3', 'xray-3'),
+        for name, binary in [('x31', 'xray'), ('origin3', 'xray-3'),
                              ('fork', 'xray-smux'), ('wireproxy', 'wireproxy-node')]:
             command(['docker', 'cp', container+':/usr/bin/'+binary, cores/name])
             (cores/name).chmod(0o755)

@@ -119,7 +119,7 @@ try:
     public_host = dict(public4='11.77.0.4',public6='2606:4700:4700::4',sources=['11.77.0.2'],admins=['11.77.0.2'],
                        routers=[],ssh_ports=[2222],interface='lo',uid=995,gid=995)
     keys = pair() | dict(uuid=str(uuid.uuid4()), short_id=os.urandom(8).hex(), path=os.urandom(16).hex(), wireguard=wg.generate(pair))
-    for core, binary in [('origin', 'x31'), ('fork', 'fork'), ('origin2', 'origin2'), ('origin3', 'origin3')]:
+    for core, binary in [('origin', 'x31'), ('fork', 'fork'), ('origin3', 'origin3')]:
         for family in (4, 6):
             for connection in (4, 6):
                 name = f'{core}-wg{connection}-egress{family}'

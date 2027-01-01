@@ -235,7 +235,8 @@ try {
             xdAssert($bot->xdriveCoreReady(null, 's3'), "бот считает ядро готовым к S3: $serverCore");
             $s3socks = xdPort();
             $s3Server = $server(['poll' => 500, 'folder' => "xd-$serverCore-$clientCore"] + $base + $s3Settings);
-            $profile = $bot->xdriveClientConfig($users[1]);
+            // Вид S3 у ядер разный: профиль — в том, который читает ядро клиента.
+            $profile = $bot->xdriveClientConfig($users[1], ['xray_core' => $clientCore] + $bot->confPac);
             $profile['inbounds'] = [['listen' => '127.0.0.1', 'port' => $s3socks, 'protocol' => 'socks']];
             file_put_contents("$work/s3-server.json", json_encode($s3Server, JSON_UNESCAPED_SLASHES));
             file_put_contents("$work/s3-client.json", json_encode($profile, JSON_UNESCAPED_SLASHES));

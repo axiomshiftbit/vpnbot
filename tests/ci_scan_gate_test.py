@@ -90,13 +90,13 @@ class ScanGateTest(unittest.TestCase):
 
     def test_xray_image_requires_every_pinned_slot_core(self):
         slots = scan.xray_slots()
-        self.assertEqual(slots, {'usr/bin/xray-2', 'usr/bin/xray-3'})
+        self.assertEqual(slots, {'usr/bin/xray-3'})
         go = [{'Name': 'stdlib', 'Version': 'v1.26.0'}, {'Name': 'github.com/xtls/xray-core', 'Relationship': 'root'}]
         data = report()
         with patch.dict('os.environ', {'IMAGE_NAME': 'xr'}):
             for target in sorted(scan.GO_TARGETS['xr']):
                 data['Results'].append({'Class': 'lang-pkgs', 'Type': 'gobinary', 'Target': target, 'Packages': go})
-            with self.assertRaisesRegex(AssertionError, 'usr/bin/xray-2, usr/bin/xray-3'):
+            with self.assertRaisesRegex(AssertionError, 'usr/bin/xray-3'):
                 self.run_gate(data)
             for target in sorted(slots):
                 data['Results'].append({'Class': 'lang-pkgs', 'Type': 'gobinary', 'Target': target, 'Packages': go})

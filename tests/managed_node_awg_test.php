@@ -11,7 +11,7 @@ $profile['amnezia'] = ['endpoint'=>'1.1.1.1', 'port'=>51821, 'private'=>base64_e
         'RekeyAfterTime'=>'110-130','RekeyTimeout'=>'5-10','RejectAfterTime'=>'170-190',
         'KeepaliveTimeout'=>'10-15','MaxHandshakeAttempts'=>'15-25']];
 $count = 0;
-foreach (['origin','origin2','origin3','fork'] as $core) {
+foreach (['origin','origin3','fork'] as $core) {
     $parsed = ManagedNodeProfile::parse($profile, $core);
     if ($parsed['managed_outbound']['protocol'] !== 'vless' || $parsed['managed_amnezia'] !== $profile['amnezia']) throw new RuntimeException('FAIL carrier retains VLESS');
     $count++;

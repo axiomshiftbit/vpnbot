@@ -30,7 +30,7 @@ class XrayStartupTest(unittest.TestCase):
                        'try: c=json.load(open(sys.argv[-1]))\n'
                        'except ValueError: sys.exit(2)\n'
                        'sys.exit(0 if isinstance(c,dict) and c.get("inbounds") else 1)\n')
-            for name in ('xray', 'xray-2', 'xray-3', 'xray-smux'):
+            for name in ('xray', 'xray-3', 'xray-smux'):
                 if name != missing:
                     executable(name, f'#!/bin/sh\nprintf "%s" "{name}" > "{root}/logs/started"\n')
             script = (Path(__file__).resolve().parents[1] / 'scripts/start_xray.sh').read_text()
@@ -55,7 +55,7 @@ class XrayStartupTest(unittest.TestCase):
                     started.read_text() if started.exists() else '', log.read_text() if log.exists() else '')
 
     def test_saved_selection_and_legacy_default(self):
-        for marker, binary in [(None, 'xray'), ('origin', 'xray'), ('origin2', 'xray-2'),
+        for marker, binary in [(None, 'xray'), ('origin', 'xray'), ('origin2', 'xray'),
                                ('origin3', 'xray-3'), ('fork', 'xray-smux'), ('unknown', 'xray')]:
             with self.subTest(marker=marker):
                 link, started, _ = self.start(marker)
@@ -63,7 +63,7 @@ class XrayStartupTest(unittest.TestCase):
                 self.assertEqual(started, binary)
 
     def test_missing_selected_binary_does_not_run_another_version(self):
-        for marker, binary in [('origin2', 'xray-2'), ('origin3', 'xray-3'), ('fork', 'xray-smux')]:
+        for marker, binary in [('origin3', 'xray-3'), ('fork', 'xray-smux')]:
             with self.subTest(marker=marker):
                 _, started, log = self.start(marker, missing=binary)
                 self.assertEqual(started, '')
@@ -72,8 +72,8 @@ class XrayStartupTest(unittest.TestCase):
 
     def test_no_clients_still_starts_service_inbounds(self):
         # Без клиентов ядро держит wg-in (WireGuard/AWG) и api бота.
-        _, started, log = self.start('origin2', clients=False)
-        self.assertEqual(started, 'xray-2')
+        _, started, log = self.start('origin3', clients=False)
+        self.assertEqual(started, 'xray-3')
         self.assertNotIn('NOT started', log)
 
     def test_no_inbounds_or_broken_config_does_not_start(self):

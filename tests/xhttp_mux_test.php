@@ -47,7 +47,7 @@ $bot = new XhttpMuxTestBot();
 
 // ── Когда блок вообще допустим ───────────────────────────────────────────────
 xmAssert($bot->xhttpMuxActive($on), 'форк + xhttp + включено');
-foreach ([['xray_core' => 'origin'], ['xray_core' => 'origin2'], ['transport' => 'Reality'],
+foreach ([['xray_core' => 'origin'], ['xray_core' => 'origin3'], ['transport' => 'Reality'],
     ['transport' => 'Websocket'], ['xhttp_mux' => ['enabled' => 0]], ['xhttp_mux' => null]] as $change) {
     $p = array_merge($on, $change);
     xmAssert(!$bot->xhttpMuxActive($p), 'не активен при ' . json_encode($change));

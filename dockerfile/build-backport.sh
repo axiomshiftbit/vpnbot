@@ -5,9 +5,9 @@ set -eu
 name=$1
 version=$2
 case "$name/$version" in
-    freeunit/1.37.3)
+    freeunit/1.37.4)
         port=community/freeunit
-        checksum=4d2970c5977b10b00d7c57acb54839ee019931173d8aafba79a4840a9738de487b5c664fd6c11780784ae3c53e0d1ea6e560309523decb84f67c122e531826b5
+        checksum=331471b6cbbff602e349d59cb77565a814e0e74fb9fed71327c43192b06b2f26d6edce541f1a2dee4f27f2e31fe33a073e2d655e9519aa9e2bc5a71008ce2c50
         set -- freeunit freeunit-php85 ;;
     xl2tpd/1.3.21)
         port=main/xl2tpd

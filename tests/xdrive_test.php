@@ -78,7 +78,7 @@ class XdBot extends Bot
 {
     public array $confPac = ['transport' => 'Reality', 'xray_core' => 'origin'];
     public array $confXray = [];
-    public array $inventory = ['origin' => '26.9.30', 'origin2' => '26.9.9', 'origin3' => '26.7.28', 'fork' => '26.10.6-2241'];
+    public array $inventory = ['origin' => '26.9.30', 'origin3' => '26.7.28', 'fork' => '26.10.6-2241'];
     public array $resolved = ['webdav.example-disk.net' => ['93.184.216.34'], 'inner.example-disk.net' => ['10.10.0.7'], 'mixed.example-disk.net' => ['93.184.216.34', '192.168.1.5']];
     public bool $valid = true; public bool $restartOk = true; public bool $sshOk = true;
     public int $restarts = 0; public int $keygens = 0; public int $validations = 0;
@@ -223,7 +223,7 @@ foreach (['d', 'D', 'lp1'] as $prefix) {
 preg_match_all('~' . Bot::XDRIVE_WEBDAV_NAMES . '~', '<href>/dav/x/streams~ab~c2s~000000001</href>', $m);
 $check($m[1] === ['streams~ab~c2s~000000001'], 'имена из PROPFIND без префикса пространства имён');
 $check(!isset($stream['xdriveSettings']['maxPollIntervalMs']) && Bot::xdriveStream(['poll' => 3000] + $full)['xdriveSettings']['maxPollIntervalMs'] === 3000, 'интервал опроса пишется только если изменён');
-$check(Bot::xdriveStream($google)['xdriveSettings'] === ['remoteFolder' => '1AbC_dEfGhIjKlMnOpQrStUvWxYz012', 'service' => 'Google Drive',
+$check(Bot::xdriveStream($google)['xdriveSettings'] === ['remoteFolder' => '1AbC_dEfGhIjKlMnOpQrStUvWxYz012', 'service' => 'google-drive',
     'secrets' => ['id.apps.googleusercontent.com', 'GOCSPX-secret', '1//refresh-token']], 'Google Drive: папка и три ключа по порядку');
 $check(Bot::xdriveStream($custom)['xdriveSettings']['template'] === $template, 'свой шаблон передаётся ядру объектом');
 
@@ -252,7 +252,7 @@ $check($bot->keygens === 1 && $bot->applyXdrive(['poll' => 2000] + $bot->confPac
 $check($tag($bot->confXray)[0]['streamSettings']['xdriveSettings']['maxPollIntervalMs'] === 2000, 'новый интервал опроса дошёл до конфига');
 $check($bot->applyXdrive($bot->confPac['xdrive'], true) === '' && $bot->keygens === 2 && VlessEncryption::pair($bot->confPac['xdrive']['enc']) != $pair, '«Новые ключи» меняют ключи');
 // Ядро без транспорта и не-VLESS вход: вход не отдаётся, остальное работает.
-foreach (['origin2', 'origin3'] as $core) {
+foreach (['origin3'] as $core) {
     $c = $bot->confXray;
     $bot->ensureXdriveInbound($c, ['xray_core' => $core] + $bot->confPac);
     $check($tag($c) === [] && count($c['inbounds']) === 2, "ядро $core без XDRIVE: вход убран, чтобы Xray запустился");
@@ -279,7 +279,7 @@ $refusals = [
     'xdrive private url' => static function (XdBot $b, array &$s) { $s['url'] = 'https://inner.example-disk.net'; },
     'xdrive unresolved' => static function (XdBot $b, array &$s) { $s['url'] = 'https://no-such-name.example-disk.net'; },
     'xdrive needs vless' => static function (XdBot $b, array &$s) { $b->confXray['inbounds'][0]['protocol'] = 'trojan'; },
-    'xdrive core old' => static function (XdBot $b, array &$s) { $b->confPac['xray_core'] = 'origin2'; },
+    'xdrive core old' => static function (XdBot $b, array &$s) { $b->confPac['xray_core'] = 'origin3'; },
     'xdrive keys failed' => static function (XdBot $b, array &$s) { $b->sshOk = false; },
     'xdrive check failed' => static function (XdBot $b, array &$s) { $b->valid = false; },
     'xdrive save failed' => static function (XdBot $b, array &$s) { $b->restartOk = false; },
@@ -329,7 +329,7 @@ $json = json_encode($profile);
 $check(!str_contains($json, '22222222-2222') && !str_contains($json, $bot->confPac['xdrive']['enc']['decryption']), 'в профиле нет чужих идентификаторов и серверного ключа');
 $check(!isset($out['settings']['flow']) && !isset($out['streamSettings']['security']), 'без flow и без TLS: их у транспорта нет');
 $check($out['mux'] === ['enabled' => true], 'профиль с Mux.Cool: без него ядра 26.10.17–26.11 клиента не загружают');
-foreach (['origin' => ['26.12.22', false], 'fork' => ['26.12.23-1733', false], 'origin2' => ['26.11.9', true]] as $core => [$version, $mux]) {
+foreach (['origin' => ['26.12.22', false], 'fork' => ['26.12.23-1733', false], 'origin3' => ['26.11.9', true]] as $core => [$version, $mux]) {
     $b = new XdBot(); $b->inventory = [$core => $version]; $b->confPac = ['xray_core' => $core] + $bot->confPac;
     $check(isset($b->xdriveClientConfig($alice)['outbounds'][0]['mux']) === $mux, "профиль для ядра $version: Mux.Cool " . ($mux ? 'нужен' : 'не выдаётся, форк с ним не запускается'));
 }
@@ -338,15 +338,15 @@ $b = new XdBot(); $b->confPac = $bot->confPac; $sent = &$b->notices;
 $b->checkXdriveWire();
 $check($sent === [] && $b->confPac['xdrive_wire'] === 0, 'ядро не менялось: сообщения нет');
 unset($b->confPac['xdrive_wire']);   // настройки прежней версии бота
-$b = $b->renewed(['origin' => '26.12.22', 'origin2' => '26.11.9']); $sent = &$b->notices;
+$b = $b->renewed(['origin' => '26.12.22', 'origin3' => '26.11.9']); $sent = &$b->notices;
 $b->checkXdriveWire(); $b->checkXdriveWire();
 $check(count($sent) === 1 && str_contains($sent[0], 'выдайте профили заново') && str_contains($sent[0], '26.12.22 или новее') && $b->confPac['xdrive_wire'] === 1, 'обновление на 26.12.22: одно сообщение');
-$b->confPac['xray_core'] = 'origin2';
+$b->confPac['xray_core'] = 'origin3';
 $b->checkXdriveWire();
 $check(count($sent) === 2 && str_contains($sent[1], 'от 26.9.30 до 26.11'), 'возврат на прежнее ядро: снова сообщение');
 $b = $b->renewed([]); $b->confPac['xdrive_wire'] = 1; $b->checkXdriveWire();
 $check($b->notices === [] && $b->confPac['xdrive_wire'] === 1, 'контейнер xr не ответил: ничего не решаем');
-$b = $b->renewed(['origin2' => '26.12.22']); $b->confPac['xdrive']['enabled'] = 0; $b->confPac['xdrive_wire'] = 0; $b->checkXdriveWire();
+$b = $b->renewed(['origin3' => '26.12.22']); $b->confPac['xdrive']['enabled'] = 0; $b->confPac['xdrive_wire'] = 0; $b->checkXdriveWire();
 $check($b->notices === [], 'XDRIVE выключен: сообщения нет');
 $check($bot->xdriveClientConfig(['email' => 'no-id']) === null && $bot->xdriveClientConfig($alice, ['xdrive' => ['enabled' => 0] + $bot->confPac['xdrive']]) === null
     && $bot->xdriveClientConfig($alice, ['xdrive' => ['folder' => ''] + $bot->confPac['xdrive']]) === null, 'профиль не выдаётся без идентификатора, при выключенном или неполном XDRIVE');
@@ -551,10 +551,34 @@ $check($problem(['url' => 'https://inner-s3.example-disk.net']) === ['xdrive pri
 $check($problem(['bucket' => 'my.bucket', 'path_style' => 0]) === ['xdrive s3 dotted bucket'] && $problem(['bucket' => 'my.bucket']) === [],
     'S3: бакет с точками в имени узла по https не подходит к сертификату, через путь — подходит');
 $check($problem(['secrets' => ['AKID/1', 'x']]) === ['xdrive need s3 keys'] && $problem(['secrets' => ['AKID']]) === ['xdrive need s3 keys'], 'S3: нужны ключ доступа без разделителей и секрет');
-$stream = Bot::xdriveStream($b->xdriveSettings(['xdrive' => $s3]))['xdriveSettings'];
-$check($stream === ['remoteFolder' => 'vpnbot-xdrive', 'service' => 's3', 'secrets' => ['AKIDVPNBOT', 'secret/key+1'],
-    's3' => ['endpoint' => 'https://s3.example-disk.net', 'bucket' => 'vpnbot-bucket', 'pathStyle' => true, 'region' => 'ru-central1']], 'S3: блок xdriveSettings для ядра');
-$check(!isset(Bot::xdriveStream($b->xdriveSettings(['xdrive' => ['region' => ''] + $s3]))['xdriveSettings']['s3']['region']), 'S3: пустой регион не передаётся (ядро возьмёт us-east-1)');
+// Ядро 26.12.31 с отдельным бакетом не запускается, прежние ядра не знают нового вида.
+$secrets = ['AKIDVPNBOT', 'secret/key+1'];
+$nested = ['remoteFolder' => 'vpnbot-xdrive', 'service' => 's3', 'secrets' => $secrets,
+    's3' => ['endpoint' => 'https://s3.example-disk.net', 'bucket' => 'vpnbot-bucket', 'pathStyle' => true, 'region' => 'ru-central1']];
+$flat = ['endpoint' => 'https://s3.example-disk.net/vpnbot-bucket', 'service' => 's3', 'secrets' => $secrets, 's3' => ['prefix' => 'vpnbot-xdrive', 'region' => 'ru-central1']];
+$stream = static fn(string $core, array $over = []) => Bot::xdriveStream($b->xdriveSettings(['xdrive' => $over + $s3]), $core)['xdriveSettings'];
+$check($stream('origin') === $flat, 'S3: блок xdriveSettings для основного ядра');
+$check($stream('origin', ['path_style' => 0, 'url' => 'https://s3.example-disk.net:9443'])['endpoint'] === 'https://vpnbot-bucket.s3.example-disk.net:9443', 'S3: бакет в имени узла');
+foreach (['origin3', 'fork'] as $core) $check($stream($core) === $nested, "S3: прежний блок для слота $core");
+// Ядро слота 3 и форк выпущены раньше 26.12.31: когда закреплённая версия дойдёт до неё, уберите слот из XDRIVE_S3_NESTED.
+$pins = (string) file_get_contents(__DIR__ . '/../.env');
+foreach (['VERSION_3' => 'origin3', 'FORK_VERSION' => 'fork', 'VERSION' => 'origin'] as $pin => $core) {
+    preg_match("~^XRAY_$pin=v([0-9.]+)~m", $pins, $m);
+    $check(version_compare($m[1] ?? '', '26.12.31', '<') === in_array($core, Bot::XDRIVE_S3_NESTED, true), "вид S3 соответствует закреплённому ядру слота $core");
+}
+// Сохранённый xray.json переводит и бот, и подготовка запуска; повтор ничего не меняет.
+foreach ([$nested, ['s3' => ['pathStyle' => false] + $nested['s3']] + $nested, ['s3' => ['endpoint' => 'http://[2606:4700:4700::1111]:9000/base/'] + $nested['s3']] + $nested, $flat,
+    ['s3' => array_diff_key($nested['s3'], ['region' => 1, 'pathStyle' => 1])] + $nested, ['service' => 'Google Drive', 'remoteFolder' => 'x', 'secrets' => $secrets], ['service' => 'template', 'remoteFolder' => 'x']] as $n => $stored) {
+    foreach (['origin', 'origin2', 'origin3', 'fork'] as $core) {
+        $moved = Bot::xdriveCoreSettings($stored, $core);
+        $python = json_decode((string) shell_exec('python3 -c ' . escapeshellarg('import json,sys; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+import protocol_modules as m; x = json.loads(sys.argv[2]); m.migrate_xdrive(x, sys.argv[3]); again = json.loads(json.dumps(x)); print(json.dumps([x, m.migrate_xdrive(again, sys.argv[3])]))')
+            . ' ' . escapeshellarg(__DIR__ . '/../scripts') . ' ' . escapeshellarg(json_encode($stored)) . ' ' . $core), true);
+        $check(is_array($python) && $moved == $python[0] && $python[1] === false && Bot::xdriveCoreSettings($moved, $core) === $moved, "перевод сохранённого XDRIVE №$n для $core: бот и запуск одинаково");
+    }
+}
+$check(Bot::xdriveCoreSettings($nested, 'origin') === $flat && Bot::xdriveCoreSettings($nested, 'fork') === $nested, 'S3 из прежнего xray.json: новый вид только для основного ядра');
+$check(!isset(Bot::xdriveStream($b->xdriveSettings(['xdrive' => ['region' => ''] + $s3]), 'origin')['xdriveSettings']['s3']['region']), 'S3: пустой регион не передаётся (ядро возьмёт us-east-1)');
 
 // Версии ядер бот запоминает на минуту: старое и новое ядро — разные боты.
 $old = new XdBot();
@@ -580,7 +604,15 @@ $check($front([]) === 's3.example-disk.net 443' && $front(['path_style' => 0]) =
 $check($front(['url' => 'http://s3.example-disk.net:9000']) === 's3.example-disk.net 9000' && $front(['url' => 'http://s3.example-disk.net']) === 's3.example-disk.net 80'
     && $front(['url' => 'https://[2606:4700:4700::1111]:9443']) === '2606:4700:4700::1111 9443', 'S3: свой порт, http без порта и адрес IPv6 без скобок');
 $check($front(['service' => 'gdrive', 'folder' => '1AbC_dEfGhIjKlMnOpQrStUvWxYz012', 'secrets' => ['id.apps.googleusercontent.com', 'GOCSPX-x', '1//refresh']]) === 'www.googleapis.com 443', 'Google Drive: клиент подключается к www.googleapis.com');
-$check(($profile['outbounds'][0]['streamSettings']['xdriveSettings']['s3']['bucket'] ?? '') === 'vpnbot-bucket' && ($profile['outbounds'][0]['mux']['enabled'] ?? false), 'S3: профиль клиента с бакетом и Mux.Cool');
+$check($profile['outbounds'][0]['streamSettings']['xdriveSettings'] === $flat && ($profile['outbounds'][0]['mux']['enabled'] ?? false), 'S3: профиль клиента с бакетом и Mux.Cool');
+$check($b->xdriveClientConfig($user, ['xray_core' => 'fork'] + $b->confPac)['outbounds'][0]['streamSettings']['xdriveSettings'] === $nested, 'S3: профиль для форка в прежнем виде');
+// Меню называет Xray для устройства по виду выданного профиля.
+$text = static function (string $core, string $service) use ($b): string {
+    $menu = new XdBot(); $menu->inventory = ['origin' => '26.12.31', 'fork' => '26.12.23-1733'];
+    return (new ReflectionMethod(Bot::class, 'xdriveClientsText'))->invoke($menu, ['xray_core' => $core, 'xdrive' => ['service' => $service] + $b->confPac['xdrive']]);
+};
+$check(str_contains($text('origin', 's3'), '26.12.31 или новее') && str_contains($text('fork', 's3'), 'до 26.12.22') && str_contains($text('origin', 'gdrive'), 'Google Drive')
+    && !str_contains($text('origin', 'webdav'), 'Google Drive'), 'меню: какой Xray нужен для S3, Google Drive и WebDAV');
 
 $b->storage = new XdS3Storage();
 $check($b->xdriveProbe($b->xdriveSettings()) === '' && $b->storage->files === [], 'S3: проверка проходит и убирает за собой');

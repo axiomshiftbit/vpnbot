@@ -35,8 +35,14 @@ def encryption(auth):
 
 class NodeXray(unittest.TestCase):
     def test_all_bundled_core_choices(self):
-        for core in ('origin', 'origin2', 'origin3', 'fork'):
+        for core in ('origin', 'origin3', 'fork'):
             self.assertEqual(config.settings(OPTIONS | {'core': core})['core'], core)
+        # The removed second slot: snapshots, backups and older controllers still send it.
+        old = OPTIONS | {'core': 'origin2'}
+        self.assertEqual(config.settings(old), config.settings(OPTIONS | {'core': 'origin'}))
+        self.assertEqual(old['core'], 'origin2')
+        with self.assertRaises(ValueError):
+            config.settings(OPTIONS | {'core': 'origin4'})
 
     def test_every_encryption_mode_paired_on_server_link_and_json(self):
         from urllib.parse import parse_qs, urlsplit

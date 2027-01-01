@@ -676,7 +676,7 @@ def prompt():
     cover = ask('Заглушка с паролем на своём домене: да / нет', 'нет').lower() == 'да'
     domain = ask('Собственный домен, A/AAAA должны указывать на ноду') if cover or transport != 'reality' else ''
     mask = domain if cover else ask('Домен сайта для REALITY', 'www.microsoft.com')
-    options = dict(transport=transport, core=ask('Ядро origin / origin2 / origin3 / fork', 'origin'),
+    options = dict(transport=transport, core=ask('Ядро origin / origin3 / fork', 'origin'),
                    family=int(ask('Семейство выхода в интернет: 4 / 6', '4')),
                    connect_family=int(ask('Семейство подключения к ноде: 4 / 6', '4')),
                    domain=domain, mask=mask, cover=cover)

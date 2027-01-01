@@ -4,7 +4,7 @@ require_once __DIR__ . '/../app/bot.php';
 class NoiseSettingsBot extends Bot
 {
     public array $conf = [], $config = ['inbounds' => [['streamSettings' => []]]], $messages = [], $restarts = [];
-    public array $versions = ['origin' => '26.9.9', 'origin2' => '26.9.30', 'origin3' => '26.7.28', 'fork' => '26.9.5'];
+    public array $versions = ['origin' => '26.9.9', 'origin3' => '26.9.30', 'fork' => '26.9.5'];
     public bool $failStart = false, $failSave = false, $throwStart = false;
     public function __construct() { $this->admin = true; $this->language = 'ru'; $this->input = ['callback_id' => 'test']; }
     public function getPacConf() { return $this->conf; }
@@ -44,10 +44,10 @@ $bot = new NoiseSettingsBot(); $settings = Bot::finalmaskDefaults();
 $settings['enabled'] = $settings['noise']['enabled'] = 1; $settings['noise']['list'] = XrayNoise::dynamicPackets();
 $before = $bot->conf;
 $check(!$bot->applyFinalmaskSettings($settings) && $bot->conf === $before && !$bot->restarts, 'Старое ядро не меняет PAC/процесс');
-$bot->conf = ['xray_core' => 'origin2', 'unrelated' => 'keep'];
+$bot->conf = ['xray_core' => 'origin3', 'unrelated' => 'keep'];
 $check($bot->applyFinalmaskSettings($settings), 'Совместимое ядро принимает выражения');
 $check($bot->conf['unrelated'] === 'keep' && $bot->config['inbounds'][0]['streamSettings']['finalmask']['udp'][0]['settings']['noise'][0]['type'] === 'exp', 'Валидная маска и прочие настройки сохранены');
-foreach (['origin', 'origin3', 'fork'] as $slot) $check(!$bot->finalmaskCoreCompatible($bot->conf, $slot), 'Переход на старое ядро запрещён при активном exp');
+foreach (['origin', 'fork'] as $slot) $check(!$bot->finalmaskCoreCompatible($bot->conf, $slot), 'Переход на старое ядро запрещён при активном exp');
 $before = $bot->conf; $bad = $settings; $bad['noise']['list'][0]['packet'] = '<r 65535>';
 $check(!$bot->applyFinalmaskSettings($bad) && $bot->conf === $before, 'Ошибка выражения сохраняет PAC');
 $bot->failSave = true; $bad = $settings; $bad['noise']['reset'] = '100'; $count = count($bot->restarts);

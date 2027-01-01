@@ -22,7 +22,7 @@ class PqCompatBot extends Bot
     public array $p;
     public array $x = [];
     public bool $mlkem = false;
-    public array $versions = ['origin' => '26.11.9', 'origin2' => '26.10.31', 'origin3' => '26.7.28', 'fork' => '26.11.10'];
+    public array $versions = ['origin' => '26.11.9', 'origin3' => '26.7.28', 'fork' => '26.11.10'];
     public array $probeOut = [];
     public array $answers = [];
     public function __construct()

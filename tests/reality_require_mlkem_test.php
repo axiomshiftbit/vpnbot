@@ -52,7 +52,7 @@ $bot = new RequireMlkemTestBot();
 
 // ── Когда флаг действует ─────────────────────────────────────────────────────
 rmAssert($bot->realityRequireMlkemActive($on), 'форк + флаг');
-foreach ([['xray_core' => 'origin'], ['xray_core' => 'origin2'], ['reality' => ['requireMlkem' => 0]], ['reality' => []]] as $change) {
+foreach ([['xray_core' => 'origin'], ['xray_core' => 'origin3'], ['reality' => ['requireMlkem' => 0]], ['reality' => []]] as $change) {
     rmAssert(!$bot->realityRequireMlkemActive(array_merge($on, $change)), 'не действует при ' . json_encode($change));
 }
 

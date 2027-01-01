@@ -136,8 +136,8 @@ $own = [['tag' => 'direct', 'protocol' => 'freedom'],
 // null — выходы не меняются: VLESS и Trojan без TLS на внешний адрес 26.7.28 (слот 3) принимает
 // только в прежнем виде, после преобразования ядро не запускалось. Ответ контейнера xr не важен:
 // во время обновления он ещё не поднят или работает прошлый выпуск, а форк 26.12.23 с mux не запускается.
-$released = ['origin' => '26.11.9', 'origin2' => '26.10.31', 'origin3' => '26.7.28', 'fork' => '26.11.10-1249'];
-foreach ([['origin', true], ['origin2', true], ['origin3', null], ['fork', false]] as [$core, $mux]) foreach ([[], $released] as $versions) {
+$released = ['origin' => '26.11.9', 'origin3' => '26.7.28', 'fork' => '26.11.10-1249'];
+foreach ([['origin', true], ['origin3', null], ['fork', false]] as [$core, $mux]) foreach ([[], $released] as $versions) {
     $bot = new XrayOutboundBot(); $bot->versions = $versions;
     $c = ['outbounds' => $own, 'dns' => ['queryStrategy' => 'UseIPv4']];
     $bot->ensureCoreFormat($c, ['xray_core' => $core]);

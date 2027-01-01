@@ -244,5 +244,7 @@ c40356e2e277c6536cff0cf59bf3bdc97f45130105409191e08f96d22399591f  literal:caddys
 e6c948c76af78a5c7f7a214a4b26411e2b98b9746f0f9600985839ac614c72cb  literal:caddyserver/caddy
 # Текст диагностики TrustTunnel 1.3.1, включая имя параметра.
 22da4700058d02d91732224b9cd27bd9defbc37ddd77f8068c1e09e32c1869d0  literal:TrustTunnel/TrustTunnel
+# То же место в сборке Rust 1.101.0: изменились только соседние байты.
+0d458dd3e18e5946994c11cca311e24bb4cc0a7389226ef3e5878eec2659f46d  literal:TrustTunnel/TrustTunnel
 # URL из Caddy 2.11.9, совпали адрес и шесть байтов с каждой стороны.
 3a5938b7f5f8177f860b09de26e216d15b2cf44dd41bfe92e7e53a222c62a489  literal:caddyserver/caddy

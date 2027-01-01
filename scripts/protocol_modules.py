@@ -212,12 +212,36 @@ def prepare_upstream(root, filename='upstream.conf'):
 XRAY_NESTED = {'vless': 'vnext', 'vmess': 'vnext', 'trojan': 'servers', 'shadowsocks': 'servers', 'socks': 'servers', 'http': 'servers'}
 
 
-def migrate_xray(config, fork=False):
+XDRIVE_S3_NESTED = ('origin3', 'fork')
+
+
+def migrate_xdrive(settings, core):
+    """Двойник Bot::xdriveCoreSettings: 26.12.31 не запускается с прежним именем
+    Google Drive и с S3, где бакет указан отдельно от адреса."""
+    before = dict(settings)
+    if settings.get('service') == 'Google Drive': settings['service'] = 'google-drive'
+    s3 = settings.get('s3')
+    if settings.get('service') == 's3' and core not in XDRIVE_S3_NESTED and isinstance(s3, dict) and s3.get('bucket') is not None:
+        scheme, _, rest = str(s3.get('endpoint', '')).rstrip('/').partition('://')
+        bucket = str(s3['bucket'])
+        if scheme.lower() in ('http', 'https') and rest and bucket:
+            address = f'{rest}/{bucket}' if s3.get('pathStyle', True) else f'{bucket}.{rest}'
+            settings['endpoint'] = f'{scheme}://{address}'
+            settings['s3'] = {'prefix': str(settings.pop('remoteFolder', ''))} | {k: s3[k] for k in ('region',) if k in s3}
+    return settings != before
+
+
+def migrate_xray(config, core='origin'):
     """Двойник Bot::ensureCoreFormat для сохранённого xray.json. Ядро стартует раньше
     бота, а 26.12.22 с settings.vnext и settings.servers не запускается и с блоком
     dns без servers не разрешает имена; форк 26.12.23 не запускается и с включённым
     mux: переносим его в settings.multiplex. Меняет config; True — есть что записать."""
-    changed = False
+    changed, fork = False, core == 'fork'
+    for side in ('inbounds', 'outbounds'):
+        for handler in config[side] if isinstance(config.get(side), list) else []:
+            stream = handler.get('streamSettings') if isinstance(handler, dict) else None
+            settings = stream.get('xdriveSettings') if isinstance(stream, dict) else None
+            if isinstance(settings, dict) and migrate_xdrive(settings, core): changed = True
     outbounds = config.get('outbounds')
     for outbound in outbounds if isinstance(outbounds, list) else []:
         if not isinstance(outbound, dict): continue
@@ -259,7 +283,7 @@ def prepare_xray(root):
         before = stream.read()
         try:
             config = json.loads(before)
-            if not isinstance(config, dict) or not migrate_xray(config, selected == 'fork'): return
+            if not isinstance(config, dict) or not migrate_xray(config, selected): return
         except (ValueError, TypeError): return  # Испорченный файл запуск остальных служб не держит.
         def write(text):
             stream.seek(0); stream.write(text); stream.truncate(); stream.flush(); os.fsync(stream.fileno())

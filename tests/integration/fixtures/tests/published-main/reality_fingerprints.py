@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Отпечатки REALITY на всех ядрах образа xr: основном, двух запасных слотах и
+"""Отпечатки REALITY на всех ядрах образа xr: основном, запасном 26.7.28 и
 форке. Бот отдаёт в ссылки и подписки только Bot::REALITY_FINGERPRINTS — здесь
 каждый из них проходит настоящее рукопожатие с сервером каждого ядра. С
 Xray 26.9.8 сервер отвергает ClientHello без X25519MLKEM768, и клиент с
@@ -8,7 +8,7 @@ Xray 26.9.8 сервер отвергает ClientHello без X25519MLKEM768, �
 одноразовом контейнере без сети."""
 import json,os,pathlib,re,shutil,subprocess,time
 os.umask(0o077);ROOT=pathlib.Path('/opt/vpnbot-hosted-ci');R=ROOT/'stand';O=R/'results/reality-fingerprints';O.mkdir(mode=0o700,exist_ok=True);results=[]
-NAME='vpnbot-ci-retain-reality';CORES={'main':'xray','slot2':'xray-2','slot3':'xray-3','fork':'xray-smux'}
+NAME='vpnbot-ci-retain-reality';CORES={'main':'xray','slot3':'xray-3','fork':'xray-smux'}
 def run(*a,timeout=60):return subprocess.run(list(map(str,a)),capture_output=True,text=True,timeout=timeout)
 def check(n,v):results.append({'name':n,'passed':bool(v)});(O/'results.json').write_text(json.dumps(results,indent=2));print(('PASS ' if v else 'FAIL ')+n,flush=True)
 # Настоящий код бота в php-audit: правило «ядро требует ML-KEM» и поле requireMlkem.

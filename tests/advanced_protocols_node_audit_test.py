@@ -20,7 +20,7 @@ class RealityServerFragment(unittest.TestCase):
         return node.core_config(options, HOST, KEYS)['inbounds'][0]['streamSettings']
 
     def test_xtls_cores_drop_tcp_fragment_on_reality(self):
-        for core in ('origin', 'origin2', 'origin3'):
+        for core in ('origin', 'origin3'):
             with self.subTest(core=core):
                 mask = self.stream('reality', core).get('finalmask', {})
                 self.assertNotIn('tcp', mask)

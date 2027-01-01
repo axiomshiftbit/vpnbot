@@ -762,8 +762,16 @@ $i = [
         'ru' => 'Секретный ключ',
     ],
     'xdrive s3 clients' => [
-        'en' => 'S3 client profiles need Xray 26.10.29+ on the device.',
-        'ru' => 'Профилям для S3 нужен Xray 26.10.29+ на устройстве.',
+        'en' => 'S3 profiles issued on this core need Xray from 26.10.29 to 26.12.22 on the device: 26.12.31 and newer do not load them.',
+        'ru' => 'Профилям S3, выданным на этом ядре, нужен Xray от 26.10.29 до 26.12.22 на устройстве: 26.12.31 и новее их не загрузят.',
+    ],
+    'xdrive s3 clients new' => [
+        'en' => 'S3 profiles issued on this core need Xray 26.12.31 or newer on the device. Profiles issued earlier keep working with Xray before 26.12.31; once the app is updated, issue the profile again.',
+        'ru' => 'Профилям S3, выданным на этом ядре, нужен Xray 26.12.31 или новее на устройстве. Выданные раньше профили работают с Xray до 26.12.31; после обновления приложения выдайте профиль заново.',
+    ],
+    'xdrive gdrive clients' => [
+        'en' => 'Google Drive profiles issued before this bot update are not loaded by Xray 26.12.31 and newer: issue them again when the app is updated.',
+        'ru' => 'Профили Google Drive, выданные до этого обновления бота, Xray 26.12.31 и новее не загрузит: после обновления приложения выдайте их заново.',
     ],
     'xdrive clients new' => [
         'en' => 'Clients need Xray 26.12.22 or newer on the device: older apps do not see this core. Profiles issued on an older core must be issued again.',

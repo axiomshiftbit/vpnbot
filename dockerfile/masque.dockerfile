@@ -1,7 +1,7 @@
 ARG MASQUE_GO_VERSION=1.27.5
 FROM golang:${MASQUE_GO_VERSION}-alpine AS build
-ARG MASQUE_XRAY_VERSION=v26.12.22
-ARG MASQUE_SOURCE_SHA256=afc60fed6a42fe60e9206ebf29a3137a84367ab7df68c9e99dee5acbd8e9152f
+ARG MASQUE_XRAY_VERSION=v26.12.31
+ARG MASQUE_SOURCE_SHA256=f6f3d5d896a5f7bd393b7ef6883232d16b44cc3a52fbc4432809c5952119d3a9
 RUN apk add --no-cache ca-certificates curl tar patch
 WORKDIR /build
 COPY download-file.sh /build-tools/download-file.sh
@@ -19,8 +19,8 @@ RUN patch -p1 --fuzz=0 < /masque-isolation.patch \
        -ldflags '-s -w -X github.com/xtls/xray-core/core.build=vpnbot-masque.1' -o /xray ./main
 
 FROM alpine:3.25
-ARG MASQUE_XRAY_VERSION=v26.12.22
-ARG MASQUE_SOURCE_SHA256=afc60fed6a42fe60e9206ebf29a3137a84367ab7df68c9e99dee5acbd8e9152f
+ARG MASQUE_XRAY_VERSION=v26.12.31
+ARG MASQUE_SOURCE_SHA256=f6f3d5d896a5f7bd393b7ef6883232d16b44cc3a52fbc4432809c5952119d3a9
 LABEL io.vpnbot.masque.version=$MASQUE_XRAY_VERSION io.vpnbot.masque.source-sha256=$MASQUE_SOURCE_SHA256
 RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates python3 openssl

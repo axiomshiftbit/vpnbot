@@ -236,7 +236,7 @@ def online(email):
 
 
 # Explicitly exercised cores; unknown ones use a full restart.
-ATOMIC_ROUTERS = (b'26.9.30', b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22')
+ATOMIC_ROUTERS = (b'26.9.30', b'26.10.29', b'26.10.31', b'26.11.9', b'26.12.22', b'26.12.31')
 # The fork swaps its domain index apart from the rules: while ReloadRules runs, a
 # request can miss a block rule (measured under load on both last releases).
 # New users and outbounds are still applied without a restart.

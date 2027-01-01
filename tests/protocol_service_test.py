@@ -93,6 +93,15 @@ class ProtocolTests(unittest.TestCase):
                     (root/'logs/core/xray_core').write_text(core + '\n'); path.write_text(text)
                     modules.prepare_xray(root)
                     self.assertEqual(path.read_text() == text, kept)
+            # S3 у XDRIVE: 26.12.31 не запускается с отдельным бакетом, прежние ядра не знают нового вида.
+            nested = {'remoteFolder': 'xd', 'service': 's3', 'secrets': ['a', 'b'], 's3': {'endpoint': 'https://s3.test', 'bucket': 'bkt', 'pathStyle': True, 'region': 'r1'}}
+            flat = {'endpoint': 'https://s3.test/bkt', 'service': 's3', 'secrets': ['a', 'b'], 's3': {'prefix': 'xd', 'region': 'r1'}}
+            stored = lambda x: {'inbounds': [{'tag': 'xdrive', 'streamSettings': {'method': 'xdrive', 'xdriveSettings': x}}], 'outbounds': []}
+            for core, wanted in (('origin', flat), ('', flat), ('origin2', flat), ('fork', nested)):
+                with self.subTest(xdrive=core):
+                    (root/'logs/core/xray_core').write_text(core + '\n'); path.write_text(json.dumps(stored(nested)))
+                    modules.prepare_xray(root)
+                    self.assertEqual(json.loads(path.read_text()), stored(wanted))
             # Ядро 26.12.22 и новее в слоте 3: уберите исключение здесь, в prepare_xray и в Bot::ensureCoreFormat.
             pin = re.search(r'^XRAY_VERSION_3=v(\d+)\.(\d+)\.(\d+)', (ROOT/'.env').read_text(), re.M)
             self.assertLess(tuple(map(int, pin.groups())), (26, 12, 22))

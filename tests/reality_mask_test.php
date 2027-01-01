@@ -225,14 +225,13 @@ try {
     $bot->checkFakeDomain();
     rmkAssert(end($bot->answers) === 'fake domain: ? (ssh)', 'кнопка: контейнер не ответил');
     // Маска без ALPN на ядре, которое её принимает: какие установленные ядра подходят.
-    $inv = "origin|Xray 26.10.21 (Xray, Penetrates Everything.)\norigin2|Xray 26.9.30 (Xray, Penetrates Everything.)\norigin3|Xray 26.7.28 (Xray, Penetrates Everything.)\nfork|Xray 26.10.13-2347 (Xray, Penetrates Everything.)\n";
+    $inv = "origin|Xray 26.10.21 (Xray, Penetrates Everything.)\norigin3|Xray 26.7.28 (Xray, Penetrates Everything.)\nfork|Xray 26.10.13-2347 (Xray, Penetrates Everything.)\n";
     $rule = static fn(string $v, string $r) => "Xray $v (Xray, Penetrates Everything.)\nREALITY_BUILD=$r";
-    $acks = [$rule('26.10.21', 'v0.0.0-20261014101318-83f621788ca8'), $rule('26.9.30', 'v0.0.0-20260908062103-8cdf7bf9c7f0'),
-             $rule('26.7.28', ''), $rule('26.10.13-2347', 'v0.0.0-20260908062103-8cdf7bf9c7f0')];
+    $acks = [$rule('26.10.21', 'v0.0.0-20261014101318-83f621788ca8'), $rule('26.7.28', ''), $rule('26.10.13-2347', 'v0.0.0-20260908062103-8cdf7bf9c7f0')];
     $bot->outputs = array_merge([$out['empty'], $inv], $acks);
     $bot->checkFakeDomain();
-    rmkAssert(end($bot->answers) === '⚠ reality mask fits cores 26.9.30, 26.7.28, форк 26.10.13-2347 | 26.10.21', 'кнопка: подходит старым ядрам и форку, не подходит 26.10.21');
-    $bot->outputs = array_merge([$out['empty'], "origin2|Xray 26.9.30 (x)\nfork|Xray 26.10.13-2347 (x)\n"], [$acks[1], $acks[3]]);
+    rmkAssert(end($bot->answers) === '⚠ reality mask fits cores 26.7.28, форк 26.10.13-2347 | 26.10.21', 'кнопка: подходит старым ядрам и форку, не подходит 26.10.21');
+    $bot->outputs = array_merge([$out['empty'], "origin3|Xray 26.7.28 (x)\nfork|Xray 26.10.13-2347 (x)\n"], [$acks[1], $acks[2]]);
     $bot->checkFakeDomain();
     rmkAssert(end($bot->answers) === '✅ TLS 1.3, reality mask no alpn — reality mask fits all', 'кнопка: ALPN не требует ни одно установленное ядро');
     $bot->outputs = [$out['empty'], $inv, $acks[0]];
@@ -264,7 +263,7 @@ try {
     $bot->outputs = [$new];
     rmkAssert($bot->xrayCoreAcksServerName('origin') === true && str_starts_with($bot->commands[0][0], '/usr/bin/xray version'), 'проба основного слота');
     $bot->outputs = [$old];
-    rmkAssert($bot->xrayCoreAcksServerName('origin2') === false && str_contains($bot->commands[1][0], '/usr/bin/xray-2 version'), 'проба второго слота — его бинарником');
+    rmkAssert($bot->xrayCoreAcksServerName('origin3') === false && str_contains($bot->commands[1][0], '/usr/bin/xray-3 version'), 'проба запасного слота — его бинарником');
     $bot->outputs = [];
     rmkAssert($bot->xrayCoreAcksServerName('origin3') === null, 'xr не ответил — правило неизвестно');
     rmkAssert($bot->xrayCoreAcksServerName('nope') === null, 'неизвестный слот');
@@ -281,8 +280,8 @@ try {
     rmkAssert($bot->applied === ['origin'], 'маска с ALPN: переключаем');
     $bot->applied = []; $bot->commands = [];
     $bot->outputs = [$old];
-    $bot->selectXrayCore('origin2');
-    rmkAssert($bot->applied === ['origin2'] && count($bot->commands) === 1, 'старое ядро: маску не проверяем, переключаем');
+    $bot->selectXrayCore('origin3');
+    rmkAssert($bot->applied === ['origin3'] && count($bot->commands) === 1, 'старое ядро: маску не проверяем, переключаем');
     $bot->applied = []; $bot->commands = [];
     $bot->p = ['transport' => 'ws'];
     $bot->selectXrayCore('origin');

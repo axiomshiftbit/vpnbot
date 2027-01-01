@@ -203,7 +203,7 @@ try:
     keys = dict(uuid=str(uuid.uuid4()), private='A'*43, public='B'*43,
                 short_id='a1b2c3d4a1b2c3d4', path='0123456789abcdef'*2)
     rules = json.loads(Path(os.environ['FREEDOM_RULES']).read_text())
-    for core, binary in [('origin','x31'), ('fork','fork'), ('origin2','origin2'), ('origin3','origin3')]:
+    for core, binary in [('origin','x31'), ('fork','fork'), ('origin3','origin3')]:
         for mode, family in [('node',4), ('node',6), ('main',4), ('main',6)]+([('legacy-control',4)] if core == 'origin' else []):
             label = f'{core}-{mode}-ipv{family}'
             options = dict(transport='reality', core=core, family=family, domain='', mask='mask.example.test')

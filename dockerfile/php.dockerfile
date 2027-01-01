@@ -21,7 +21,7 @@ RUN sh /build-tools/go-source.sh MetaCubeX/mihomo "$MIHOMO_VERSION" /mihomo "$MI
        -ldflags "-s -w -X github.com/metacubex/mihomo/constant.Version=$MIHOMO_VERSION" -o /out/mihomo .
 
 FROM $image AS freeunit_apk
-ARG FREEUNIT_VERSION=1.37.3
+ARG FREEUNIT_VERSION=1.37.4
 COPY dockerfile/download-file.sh dockerfile/build-backport.sh /build-tools/
 RUN --mount=type=tmpfs,target=/home/build sh /build-tools/build-backport.sh freeunit "$FREEUNIT_VERSION"
 

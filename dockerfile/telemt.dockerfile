@@ -10,12 +10,12 @@
 # и поднимает `telemt run`. Entrypoint восстанавливает процесс после сбоя,
 # учитывая сохранённый выключатель сервиса и общую с ботом блокировку.
 ARG image=alpine:3.25
-ARG TELEMT_VERSION=3.5.17
-ARG RUST_VERSION=1.100.1
+ARG TELEMT_VERSION=3.5.18
+ARG RUST_VERSION=1.101.0
 ARG CARGO_AUDITABLE_VERSION=0.7.8
 
 FROM rust:${RUST_VERSION}-alpine AS telemt_build
-ARG TELEMT_VERSION=3.5.17
+ARG TELEMT_VERSION=3.5.18
 ARG RUST_VERSION
 ARG CARGO_AUDITABLE_VERSION
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION} CARGO_NET_RETRY=5 CARGO_BUILD_JOBS=2 \
@@ -42,7 +42,7 @@ RUN ref=$(awk -v key="telemt-commit/${TELEMT_VERSION}" '$2 == key {print $1}' /s
        done
 
 FROM $image
-ARG TELEMT_VERSION=3.5.17
+ARG TELEMT_VERSION=3.5.18
 COPY --from=telemt_build /out/telemt /usr/local/bin/telemt
 COPY --from=telemt_build /rust-source/Cargo.lock /usr/local/share/telemt/Cargo.lock
 # У бинаря telemt нет команды версии (неизвестный флаг уходит в Run), поэтому
