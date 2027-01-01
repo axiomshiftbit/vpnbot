@@ -1,0 +1,46 @@
+SOCKS5 UDP ASSOCIATE открывает сокет на случайном порту (порт 0). Ядро ставит
+на него SO_REUSEPORT, и Linux выдаёт один и тот же порт нескольким сокетам:
+пакеты одного сеанса попадают в другой и теряются до конца сеанса. На стенде
+при 1000 сеансах — 0,8 % сеансов, при 3000 — 4,7 %. Касается фильтра списка
+блокировки, прокси WARP и входа WireGuard.
+
+--- a/transport/internet/system_listener.go
++++ b/transport/internet/system_listener.go
+@@ -98,7 +98,9 @@
+ 				}
+ 			}
+ 
+-			setReusePort(fd)
++			if !strings.HasSuffix(address, ":0") {
++				setReusePort(fd)
++			}
+ 		})
+ 	}
+ }
+--- /dev/null
++++ b/transport/internet/vpnbot_ephemeral_udp_test.go
+@@ -0,0 +1,24 @@
++package internet
++
++import (
++	"context"
++	"net"
++	"testing"
++)
++
++func TestVPNBotEphemeralUDPPortsAreNotShared(t *testing.T) {
++	config := net.ListenConfig{Control: getControlFunc(context.Background(), nil, nil)}
++	seen := make(map[string]bool)
++	for range 900 {
++		conn, err := config.ListenPacket(context.Background(), "udp", "127.0.0.1:0")
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer conn.Close()
++		if address := conn.LocalAddr().String(); seen[address] {
++			t.Fatal("two sockets share the port", address)
++		} else {
++			seen[address] = true
++		}
++	}
++}

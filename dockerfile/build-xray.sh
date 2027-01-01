@@ -35,8 +35,14 @@ if [ "$repo" = XTLS/Xray-core ] && [ -f "$patch" ]; then
         echo "Ядро $repo/$version: common/buf/writer.go изменился, перенос #6723 не нужен или требует проверки" >&2
     fi
 fi
+# Случайный UDP-порт SOCKS не делим между сеансами: описание в самом патче.
+if grep -qF 'setReusePort(fd)' transport/internet/system_listener.go; then
+    git apply /build-tools/xray-ephemeral-udp.patch
+fi
 if [ -f /build-tools/node-payload.sh ]; then sh /build-tools/node-payload.sh; fi
 sh /build-tools/go-security.sh
+[ ! -f transport/internet/vpnbot_ephemeral_udp_test.go ] \
+    || CGO_ENABLED=0 sh /build-tools/go-retry.sh go test -count=1 -run '^TestVPNBot' ./transport/internet
 # Два теста splithttp форка сравнивают скорость своего управления потоком
 # HTTP/2 с обычным (не ниже 85 %); автор сам помечает их timing-sensitive. На
 # загруженном сборщике (2 vCPU, четыре сборки рядом) шум замера больше
