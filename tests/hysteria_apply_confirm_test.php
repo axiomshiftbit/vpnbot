@@ -49,6 +49,7 @@ class HyApplyBot extends Bot
     }
     public function menu($type = false, $arg = false, $return = false) { $this->menus[] = $type; }
     public function hyMasqMenu() { $this->menus[] = 'hyMasq'; }
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->menus[] = $text; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->sent[] = $text; return []; }
     public function answer($callback_id, $textNotify = false, $notify = false) { if ($textNotify) $this->sent[] = $textNotify; }
     public function yaml(): array { return yaml_parse_file($this->hysteriaConf); }
@@ -78,10 +79,21 @@ try {
     $check(($b->yaml()['auth']['password'] ?? null) === 'old-shared', 'YAML возвращён к прежнему паролю');
     $check($b->sent === ['Hysteria не приняла новый пароль: действует прежний.'], 'пользователь узнаёт, что действует прежний пароль');
 
+    // Отключение общего пароля, которое служба отвергла: сервер его всё ещё принимает.
+    $b->sent = [];
+    $b->hyUserCommand('legacy-confirm');
+    $check(($b->conf['hysteria_pass'] ?? null) === 'old-shared' && $b->yaml()['auth']['password'] === 'old-shared',
+        'отвергнутое отключение общего пароля не показывается как выполненное');
+    $check(count($b->sent) === 1, 'пользователь узнаёт, что общий пароль продолжает действовать');
+
     $b->worker = 'accept'; $b->sent = [];
     $b->chhypass('new-shared');
     $check(($b->conf['hysteria_pass'] ?? null) === 'new-shared' && $b->yaml()['auth']['password'] === 'new-shared', 'принятый пароль сохраняется');
     $check(!$b->sent, 'успешная смена пароля без сообщений об ошибке');
+
+    $b->hyUserCommand('legacy-confirm');
+    $check(!isset($b->conf['hysteria_pass']) && $b->yaml()['auth']['password'] === '' && !$b->sent, 'принятое отключение общего пароля сохраняется');
+    $b->chhypass('new-shared');
 
     // Служба из прежнего образа не сообщает config_sha256: прежнее поведение.
     $b->worker = 'legacy';

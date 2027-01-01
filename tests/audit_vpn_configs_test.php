@@ -58,6 +58,18 @@ vcAssert(Bot::hysteriaGuard($hyGuard) === $hyGuard, 'повторный restart 
 $externalAcl = ['acl' => ['file' => '/config/custom-acl.txt'], 'auth' => ['type' => 'password']];
 vcAssert(Bot::hysteriaGuard($externalAcl) === $externalAcl,
     'ручной ACL-файл не смешивается с inline: Hysteria отвергает такую конфигурацию');
+$externalRules = ['acl' => ['rulesFile' => '/config/acl.yaml']];
+vcAssert(Bot::hysteriaGuard($externalRules) === $externalRules, 'файл правил 2.14 тоже не смешивается с inline');
+// Правила администратора в формате 2.14: защита в том же списке, ключа inline нет.
+$own = [['match' => 'dst.host == "blocked.test"', 'outbound' => 'reject'], ['outbound' => 'direct']];
+$ruled = Bot::hysteriaGuard(['acl' => ['rules' => $own]]);
+vcAssert(!isset($ruled['acl']['inline']), 'вместе с acl.rules ключ inline не пишется: ядро отвергло бы файл');
+vcAssert(array_column($ruled['acl']['rules'], 'legacy') === array_slice($rules, 0, -1), 'acl.rules начинается с той же защиты');
+vcAssert(array_slice($ruled['acl']['rules'], -2) === $own, 'правила администратора остаются после защиты');
+vcAssert(Bot::hysteriaGuard($ruled) === $ruled, 'повторный restart не размножает acl.rules');
+$mixed = Bot::hysteriaGuard(['acl' => ['inline' => array_merge($rules, ['reject(all, udp/443)']), 'rules' => $own]]);
+vcAssert(!isset($mixed['acl']['inline']) && in_array(['legacy' => 'reject(all, udp/443)'], $mixed['acl']['rules'], true),
+    'файл с обоими ключами, записанный прежней версией, исправляется без потери правил');
 
 $ag = $text('config/AdGuardHome.yaml');
 vcAssert(substr_count($ag, 'tls://') >= 2, 'апстримы AdGuard идут по DoT, а не открытым UDP/53');

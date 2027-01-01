@@ -6310,9 +6310,9 @@ PYTHON;
 
     public static function hysteriaGuard(array $conf): array
     {
-        // Внешний ACL — ручная политика администратора. Не смешиваем file и
-        // inline: Hysteria запрещает одновременно использовать оба формата.
-        if (!empty($conf['acl']['file'])) return $conf;
+        // Внешний ACL — ручная политика администратора. Ядро принимает только
+        // один ключ из file, inline, rules и rulesFile, поэтому не смешиваем их.
+        if (!empty($conf['acl']['file']) || !empty($conf['acl']['rulesFile'])) return $conf;
         $guard = [
             'direct(10.10.0.5, */53)',
             'reject(0.0.0.0/8)', 'reject(10.0.0.0/8)', 'reject(127.0.0.0/8)',
@@ -6320,7 +6320,16 @@ PYTHON;
             'reject(100.64.0.0/10)', 'reject(::/128)', 'reject(::1/128)',
             'reject(fc00::/7)', 'reject(fe80::/10)',
         ];
-        $conf['acl']['inline'] = array_values(array_unique(array_merge($guard, $conf['acl']['inline'] ?? [])));
+        $inline = array_values(array_unique(array_merge($guard, $conf['acl']['inline'] ?? [])));
+        if (empty($conf['acl']['rules'])) {
+            $conf['acl']['inline'] = $inline;
+            return $conf;
+        }
+        // Правила нового формата (2.14): защита стоит в том же списке первой.
+        $legacy = array_map(static fn($rule) => ['legacy' => $rule], $inline);
+        $conf['acl']['rules'] = array_merge($legacy,
+            array_values(array_filter($conf['acl']['rules'], static fn($rule) => !in_array($rule, $legacy, true))));
+        unset($conf['acl']['inline']);
         return $conf;
     }
 

@@ -100,10 +100,7 @@ trait BotHysteria
                 return;
             }
             if ($id === 'legacy-confirm') {
-                $this->withLock('hysteria', function () {
-                    $this->pacConfUpdate(static function (&$pac) { unset($pac['hysteria_pass']); });
-                });
-                $this->restartHysteria();
+                $this->commitHysteriaSettings(['hysteria_pass'], static function (&$pac) { unset($pac['hysteria_pass']); });
                 $this->hyUsers();
                 return;
             }
