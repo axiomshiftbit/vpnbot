@@ -19,4 +19,5 @@ if ($proxy = getenv('TELEGRAM_PROXY')) {
     curl_setopt($ch, CURLOPT_PROXY, $proxy);
 }
 $res = curl_exec($ch);
-die(var_dump($res));
+// Адрес вебхука содержит ключ бота (?k=…): вывод копируют в чат и issue.
+die(var_dump(is_string($res) ? preg_replace('~k=[^"&\\\\]+~', 'k=***', $res) : $res));

@@ -46,5 +46,16 @@ try {
     try { $bot->adguardSync(); } catch (RuntimeException $e) {}
     adLifecycleCheck(file_get_contents($path) === $before, 'Config changed before a confirmed shutdown');
     adLifecycleCheck(count($bot->calls) === 1 && str_ends_with($bot->calls[0][0], ' -- stop'), 'Failed shutdown attempted a second start');
+
+    // Справка WHOIS при запуске держала порт 53 закрытым; остальные источники не трогаем.
+    $bot->fail = false; $bot->protocolCertRoot = sys_get_temp_dir() . '/no-such-certs';
+    $sources = ['arp' => true, 'rdns' => false, 'whois' => true];
+    yaml_emit_file($path, ['users' => [], 'clients' => ['runtime_sources' => $sources, 'persistent' => []]]);
+    $bot->adguardSync();
+    adLifecycleCheck(yaml_parse_file($path)['clients']['runtime_sources'] == ['whois' => false] + $sources, 'Client WHOIS lookups must be disabled');
+    // До первого запуска AdGuard раздела ещё нет: схему выбирает он сам.
+    file_put_contents($path, "users: []\n");
+    $bot->adguardSync();
+    adLifecycleCheck(!isset(yaml_parse_file($path)['clients']), 'Client settings invented before the first start');
 } finally { unlink($path); }
 echo "adguard_lifecycle_test OK\n";

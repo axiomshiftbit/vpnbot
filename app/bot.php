@@ -14144,6 +14144,10 @@ NFT;
             if (!$this->adguardWrite($c)) {
                 throw new RuntimeException($this->t('Не удалось сохранить настройки DNS', 'Could not save DNS settings'));
             }
+        // Справка WHOIS о клиентах: пока AdGuard ждёт её при запуске, порт 53 закрыт.
+        // После загрузки сервера первый запрос теряется, и имена не открывались
+        // 10 секунд. К тому же адреса клиентов уходили на чужие серверы открыто.
+        if (!empty($c['clients']['runtime_sources']['whois'])) $c['clients']['runtime_sources']['whois'] = false;
         } finally {
             $status = $this->startAd();
         }
