@@ -99,7 +99,7 @@ def tcp(address):
         print('DIAGNOSTIC TCP curl code '+str(r.returncode),flush=True)
     return r.returncode == 0 and r.stdout == b'wg-pass'
 
-def wait_listening(port, limit=10):
+def wait_listening(port, limit=10, quiet=False):
     # The supervisor has started the restricted helper; on a slow runner its
     # TCP tunnel may not listen yet when the first request arrives (refused).
     deadline = time.monotonic()+limit
@@ -109,7 +109,7 @@ def wait_listening(port, limit=10):
             return True
         except OSError:
             time.sleep(.1)
-    print('DIAGNOSTIC carrier tunnel not listening after '+str(limit)+' s', flush=True)
+    if not quiet: print('DIAGNOSTIC carrier tunnel not listening after '+str(limit)+' s', flush=True)
     return False
 
 def udp(address):
@@ -198,16 +198,37 @@ try:
     original_popen=subprocess.Popen
     def diagnostic_popen(args, **kwargs):
         if args[0]==supervisor.BINARY:
-            with (root/'supervisor.stderr').open('ab') as output:
-                kwargs['stderr']=output
-                try:
-                    return original_popen(args, **kwargs)
-                except (OSError, subprocess.SubprocessError) as error:
-                    print('DIAGNOSTIC helper spawn '+type(error).__name__+' errno '+str(getattr(error,'errno',None)),flush=True)
-                    raise
+            # The helper has RLIMIT_FSIZE 0: it can write to a pipe, not to a file.
+            kwargs['stderr']=subprocess.PIPE
+            try:
+                process=original_popen(args, **kwargs)
+            except (OSError, subprocess.SubprocessError) as error:
+                print('DIAGNOSTIC helper spawn '+type(error).__name__+' errno '+str(getattr(error,'errno',None)),flush=True)
+                raise
+            def keep(stream=process.stderr):
+                with stream, (root/'supervisor.stderr').open('ab', buffering=0) as output:
+                    for line in stream: output.write(line)
+            threading.Thread(target=keep,daemon=True).start()
+            return process
         return original_popen(args, **kwargs)
     subprocess.Popen=diagnostic_popen
     carriers=supervisor.Carriers()
+    def settle(row, limit=20):
+        # The product supervisor calls sync every half a second and starts a dead
+        # helper again. One sync and a fixed pause failed once on a slow start.
+        started=time.monotonic();process=None
+        while True:
+            carriers.sync({0:row})
+            current=carriers.active.get(0,(None,None))[1]
+            if process is not None and current is not process:
+                print('DIAGNOSTIC carrier helper restarted, exit code '+str(process.poll()),flush=True)
+            process=current
+            if wait_listening(10920,.5,quiet=True):
+                break
+            if time.monotonic()-started>limit:
+                return
+        if time.monotonic()-started>1:
+            print('DIAGNOSTIC carrier helper ready after '+str(round(time.monotonic()-started,1))+' s',flush=True)
     for core,binary in [('origin','x31'),('fork','fork'),('origin3','origin3')]:
         for transport in ('reality','ws','grpc','xhttp','trojan-grpc'):
             for family in (4,6):
@@ -283,16 +304,13 @@ try:
                     if core=='origin' and transport=='ws' and family==4 and connection==4:
                         process=carriers.active[0][1]
                         process.kill();process.wait(timeout=10)
-                        carriers.sync({0:row})
-                        time.sleep(5)
-                        carriers.sync({0:row})
-                        time.sleep(.4)
+                        settle(row)
                         check('supervisor restores crashed helper',tcp(target))
                         bad=copy.deepcopy(row)
                         bad['client']['psk']=base64.b64encode(os.urandom(32)).decode()
-                        carriers.retry.clear();carriers.sync({0:bad});time.sleep(.4)
+                        carriers.retry.clear();settle(bad)
                         check('wrong Amnezia key fails closed',not tcp(target))
-                        carriers.retry.clear();carriers.sync({0:row});time.sleep(.4)
+                        carriers.retry.clear();settle(row)
                         check('old Amnezia profile restores traffic',tcp(target))
                     stop(client)
                     carriers.sync({})
@@ -305,7 +323,7 @@ except Exception:
             continue
         data=path.read_text(errors='replace').lower()
         print('DIAGNOSTIC '+path.name+' bytes '+str(len(data)),flush=True)
-        categories=('permission denied','not permitted','certificate','failed to dial','invalid connection',
+        categories=('in use','landlock','panic','fatal error','permission denied','not permitted','certificate','failed to dial','invalid connection',
                     'handshake','broken pipe','timeout','refused','invalid header','too many open files',
                     'unexpected eof','failed to listen','parse','invalid','no such file','network is unreachable',
                     'received request','tunneling request','dialing tcp','accepted','reality','xtls','padding','read','write','error','connection ends')
