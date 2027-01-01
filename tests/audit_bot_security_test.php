@@ -151,8 +151,8 @@ foreach (['setRelayAddress', 'setRelayAwgAddress', 'setRelayHyAddress', 'setRela
 // перезапускалось, а setUpstreamDomain() молча делал return — reality лежал,
 // бот рапортовал об успехе.
 $fake = substr($src, strpos($src, 'private function setFakeDomainLocked('), 4000);
-secAssert(str_contains($fake, 'isHostname($domain)'), 'setFakeDomain() проверяет домен');
-secAssert(strpos($fake, 'isHostname($domain)') < strpos($fake, 'getXray()'),
+secAssert(str_contains($fake, 'isSiteName($domain)'), 'setFakeDomain() проверяет домен');
+secAssert(strpos($fake, 'isSiteName($domain)') < strpos($fake, 'getXray()'),
     'проверка домена стоит до записи конфигов');
 
 // Malformed IDs must never collapse onto another device's storage key.

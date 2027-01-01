@@ -116,6 +116,9 @@ try {
     // ── маскировка ──────────────────────────────────────────────────────────
     $check(str_contains($b->hysteriaMenu()['text'], 'masq (decoy): <code>' . $b->getDomain() . '</code>') && $b->yaml()['masquerade']['proxy']['url'] === 'https://' . Bot::FULL_DNS_NGINX,
         'свой сайт в меню назван доменом, а не внутренним адресом');
+    $b->conf['domain_aliases'] = ['second.example']; $b->conf['hysteria_sni'] = 'second.example';
+    $check(str_contains($b->hysteriaMenu()['text'], 'masq (decoy): <code>second.example</code>'), 'выбранный второй домен сервера виден в меню');
+    unset($b->conf['domain_aliases'], $b->conf['hysteria_sni']);
 
     // ── sniff ───────────────────────────────────────────────────────────────
     $b->click('/hyTune sniff');

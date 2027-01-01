@@ -62,13 +62,22 @@ $oldMap = <<<'NGINX'
 NGINX;
 $strictMap = <<<'NGINX'
         ~^10443\|10\.10\.0\.9\|/dns-query[0-9a-zA-Z]*(/|$) 0;
-        ~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;
+        ~^10443\|10\.10\.0\.(17|22|25)\|/(override/.*)?$ 0;
+        ~^10443\|10\.10\.0\.(17|22|25)\| 2;
 NGINX;
 isolationCheck(str_contains($prepared, $strictMap), 'Only DNS from Xray, cover page from AnyTLS, ShadowTLS and Hysteria');
 $previous = str_replace($strictMap, $oldMap, $prepared);
 isolationCheck($previous !== $prepared && Bot::nginxInternalGuard($previous) === $prepared, 'Upgrade the previous internal map');
-$previous = str_replace('(17|22|25)', '(22|25)', $prepared);
-isolationCheck($previous !== $prepared && Bot::nginxInternalGuard($previous) === $prepared, 'Upgrade the map without Hysteria');
+$cover = '        if ($vpnbot_internal_denied = 2) { rewrite ^ /decoy$uri last; }'."\n";
+$closed = '        if ($vpnbot_internal_denied) { return 403; }'."\n";
+isolationCheck(str_contains($prepared, $cover.$closed), 'A cover-site visitor is answered as on the public entry, then everything else is closed');
+foreach (['(22|25)', '(17|22|25)'] as $sources) {
+    $previous = str_replace([$strictMap, $cover], [str_replace("/(override/.*)?$ 0;\n        ~^10443\|10\.10\.0\.(17|22|25)\| 2;", '/$ 0;', $strictMap), ''], $prepared);
+    $previous = str_replace('(17|22|25)', $sources, $previous);
+    isolationCheck(!str_contains($previous, 'override') && !str_contains($previous, 'decoy') && Bot::nginxInternalGuard($previous) === $prepared, 'Upgrade the map for '.$sources);
+}
+$custom = str_replace($closed, '', str_replace($cover, "        # own note\n", $prepared));
+isolationCheck(!str_contains($custom, 'return 403') && str_contains(Bot::nginxInternalGuard($custom), $cover.$closed), 'A comment after the key does not skip the guard');
 foreach (['nginx.conf', 'nginx_default.conf'] as $file) {
     $text = file_get_contents(__DIR__.'/../config/'.$file);
     isolationCheck(str_contains($text, $strictMap), $file.' internal sources');

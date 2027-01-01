@@ -6394,7 +6394,7 @@ PYTHON;
         if (!empty($sni)) {
             // Свой сайт берём у nginx по внутренней сети: к внешнему адресу
             // сервера контейнерам доступ закрыт, и зонд не получал ответа.
-            $own = strcasecmp($sni, (string) $this->getDomain()) === 0;
+            $own = strcasecmp($sni, (string) $this->getDomain()) === 0 || $this->realitySelfDest("$sni:443", $pac, 0) !== "$sni:443";
             $c['masquerade']['type']                 = 'proxy';
             $c['masquerade']['proxy']['url']         = 'https://' . ($own ? self::FULL_DNS_NGINX : $sni);
             $c['masquerade']['proxy']['rewriteHost'] = !$own;
@@ -6669,7 +6669,7 @@ PYTHON;
     public function chHySNI($name)
     {
         $name = trim($name);
-        if ($name !== '' && $name !== '0' && !filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+        if ($name !== '' && $name !== '0' && (!$this->isSiteName($name) || !filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME))) {
             $this->send($this->input['chat'], $this->t('Нужно имя сайта без https://, например www.bing.com. Маскировка не изменена.', 'Enter a site name without https://, for example www.bing.com. The masquerade is unchanged.'));
             return $this->menu('hy');
         }
@@ -30614,7 +30614,7 @@ DNS-over-HTTPS with IP:
         $version = $this->hysteriaVersion();
         $hy     = @yaml_parse_file($this->hysteriaConf) ?: [];
         $masq   = $hy['masquerade']['proxy']['url'] ?? '';
-        $sni    = $masq === 'https://' . self::FULL_DNS_NGINX ? $domain : (parse_url($masq, PHP_URL_HOST) ?: $domain);
+        $sni    = $masq === 'https://' . self::FULL_DNS_NGINX ? ($pac['hysteria_sni'] ?? $domain) : (parse_url($masq, PHP_URL_HOST) ?: $domain);
         $pass   = $pac['hysteria_pass'] ?? '';
         $obfsOn = !empty($pac['hysteria_obfs']);
         $obfs   = $pac['hysteria_obfs'] ?? '';
@@ -39073,6 +39073,13 @@ DNS-over-HTTPS with IP:
         return (bool) preg_match('~^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$~', (string) $d);
     }
 
+    // Имя сайта для маски REALITY и маскировки Hysteria. IP и имена без точки не
+    // годятся: 10.10.0.5 или ad отдали бы постороннему службу внутренней сети.
+    public function isSiteName($d): bool
+    {
+        return $this->isHostname($d) && (bool) preg_match('~\.[a-zA-Z][a-zA-Z0-9-]*$~D', (string) $d);
+    }
+
     // Хостнейм или IP — то, что допустимо положить в адрес relay: значение
     // уходит и в клиентские ссылки, и в tcpProbe(), и в разметку меню.
     public function isHostOrIp($v): bool
@@ -42003,7 +42010,7 @@ DNS-over-HTTPS with IP:
         // то есть upstream.conf остаётся на прежнем домене. Снаружи это
         // выглядит как «reality лёг целиком, а бот отрапортовал об успехе».
         $domain = trim((string) $domain);
-        if (!$this->isHostname($domain)) {
+        if (!$this->isSiteName($domain)) {
             $this->send(
                 $this->input['chat'],
                 self::esc($domain) . $this->t(': неверный формат домена', ' - wrong domain format'),

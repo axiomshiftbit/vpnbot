@@ -462,16 +462,18 @@ NGINX;
         default 0;
         ~^10443\|10\.10\.0\.(7|15)\| 0;
         ~^10443\|10\.10\.0\.9\|/dns-query[0-9a-zA-Z]*(/|$) 0;
-        ~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;
+        ~^10443\|10\.10\.0\.(17|22|25)\|/(override/.*)?$ 0;
+        ~^10443\|10\.10\.0\.(17|22|25)\| 2;
         ~^10443\| 1;
     }
 
 NGINX;
         if (str_contains($text, '$vpnbot_internal_denied {')) {
             // Only migrate the entries written by earlier versions. Keep custom rules.
+            $site = '~^10443\|10\.10\.0\.(17|22|25)\|/(override/.*)?$ 0;' . "\n" . '        ~^10443\|10\.10\.0\.(17|22|25)\| 2;';
             $text = str_replace(
-                ['~^10443\|[^|]+\|/dns-query', '~^10443\|[^|]+\|/$ 0;', '~^10443\|10\.10\.0\.(22|25)\|/$ 0;'],
-                ['~^10443\|10\.10\.0\.9\|/dns-query', '~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;', '~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;'],
+                ['~^10443\|[^|]+\|/dns-query', '~^10443\|[^|]+\|/$ 0;', '~^10443\|10\.10\.0\.(22|25)\|/$ 0;', '~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;'],
+                ['~^10443\|10\.10\.0\.9\|/dns-query', $site, $site, $site],
                 $text
             );
         } else {
@@ -485,7 +487,10 @@ NGINX;
         $text = (string) preg_replace_callback('~^([ \t#]*location / \{[ \t]*\r?\n)([ \t#]*)(proxy_pass http://telemt_web;)~m',
             static fn($m) => $m[1] . $m[2] . 'if ($server_port = 10443) { return 403; }' . "\n" . $m[2] . $m[3], $text);
         // Restrict the TLS server as a whole. The map leaves public ports unchanged.
-        return (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)ssl_certificate_key [^;\r\n]*;[ \t]*\r?\n(?![ \t#]*if \(\$vpnbot_internal_denied\))~m',
+        $text = (string) preg_replace_callback('~^([ \t]*(?:\#[ \t]*)?)ssl_certificate_key [^;\r\n]*;[ \t]*\r?\n(?![ \t#]*if \(\$vpnbot_internal_denied)~m',
             static fn($m) => $m[0] . $m[1] . 'if ($vpnbot_internal_denied) { return 403; }' . "\n", $text);
+        // A cover-site visitor (2) gets the site's own answer for a service path instead of a 403 the public entry never gives.
+        return (string) preg_replace_callback('~^(?<!= 2\) \{ rewrite \^ /decoy\$uri last; \}\n)([ \t]*(?:\#[ \t]*)?)if \(\$vpnbot_internal_denied\) \{ return 403; \}~m',
+            static fn($m) => $m[1] . 'if ($vpnbot_internal_denied = 2) { rewrite ^ /decoy$uri last; }' . "\n" . $m[0], $text);
     }
 }

@@ -81,10 +81,14 @@ try {
     copy(__DIR__ . '/../config/hysteria.yaml', $b->hysteriaConf);
     $b->chHySNI('mask.example');
     $check($b->yaml()['masquerade']['proxy'] === ['url' => 'https://mask.example', 'rewriteHost' => true, 'insecure' => false], 'сторонний сайт маскировки проверяется по сертификату');
-    foreach (['-', 'a b', 'http://x.example', '.example'] as $bad) {
+    foreach (['-', 'a b', 'http://x.example', '.example', '10.10.0.5', 'ad', 'localhost', '8.8.8.8'] as $bad) {
         $b->sent = []; $b->chHySNI($bad);
         $check($b->conf['hysteria_sni'] === 'mask.example' && count($b->sent) === 1, "неверное имя сайта отвергается с сообщением: $bad");
     }
+    $b->conf['domain_aliases'] = ['second.example'];
+    $b->chHySNI('Second.example');
+    $check($b->yaml()['masquerade']['proxy'] === $own, 'второй домен сервера — тот же свой сайт у nginx');
+    unset($b->conf['domain_aliases']);
     $b->chHySNI('0');
     $check(!isset($b->conf['hysteria_sni']) && $b->yaml()['masquerade']['proxy']['url'] === $own['url'], 'сброс возвращает свой сайт');
 
