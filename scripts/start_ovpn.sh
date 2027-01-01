@@ -256,4 +256,9 @@ if [ -f "$PKI/ca.crt" ] && [ -f "$PKI/issued/server.crt" ] \
     openvpn --config "$SRV" >/dev/null 2>&1 &
 fi
 
-tail -f /dev/null
+# Остановка контейнера (обновление, перезагрузка сервера). Без этого OpenVPN
+# погибал, не предупредив клиентов (explicit-exit-notify), и они ещё минуту
+# считали туннель рабочим.
+trap 'pkill -x openvpn; while pgrep -x openvpn >/dev/null; do sleep 0.2; done; exit 0' TERM
+tail -f /dev/null &
+wait $!

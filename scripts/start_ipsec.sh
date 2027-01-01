@@ -440,4 +440,8 @@ chmod +x /etc/run_ipsec_daemons.sh
 
 sh /etc/run_ipsec_daemons.sh
 
-tail -f /dev/null
+# Остановка контейнера (обновление, перезагрузка сервера). Без этого клиентам
+# не уходило сообщение о закрытии, и телефон держал мёртвый туннель.
+trap 'pkill -x xl2tpd; sleep 0.3; pkill -x charon; while pgrep -x charon >/dev/null; do sleep 0.2; done; exit 0' TERM
+tail -f /dev/null &
+wait $!
