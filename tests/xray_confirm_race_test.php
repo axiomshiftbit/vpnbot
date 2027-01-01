@@ -35,4 +35,22 @@ foreach (['rotateSub', 'regenIdXr'] as $action) {
         throw new RuntimeException("$action: ротация затронула другого клиента после переиндексации");
     }
 }
-echo "xray_confirm_race_test OK (2)\n";
+
+// Удаление: первое нажатие только спрашивает, второе удаляет именно показанного клиента.
+$b = new class extends ConfirmRaceBot {
+    public array $deleted = [], $asked = [];
+    public function getXray() { return ['inbounds' => [['settings' => ['clients' => $this->fixtureClients]]]]; }
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->asked = [$text, $button]; }
+    public function send(...$args) {}
+    public function delxr($i, $menu = true, ?string $expectedSource = null) { $this->deleted[] = [$i, $this->locked]; return true; }
+};
+$b->input = ['chat' => 1, 'message_id' => 1, 'message' => '', 'callback' => $b->xrayIdentityKeyboard([[['callback_data' => '/delxr 1']]])[0][0]['callback_data']];
+$b->action();
+if ($b->deleted || !str_contains($b->asked[0] ?? '', 'bob')) throw new RuntimeException('delxr: удаление без подтверждения');
+$confirm = $b->input['callback'] = $b->asked[1][0][0]['callback_data'];
+$b->action();
+if ($b->deleted !== [[1, true]]) throw new RuntimeException('delxr: подтверждённое удаление не выполнено под lock');
+array_shift($b->fixtureClients); $b->deleted = []; $b->input['callback'] = $confirm;
+$b->action();
+if ($b->deleted) throw new RuntimeException('delxr: устаревшее подтверждение удалило другого клиента');
+echo "xray_confirm_race_test OK (5)\n";

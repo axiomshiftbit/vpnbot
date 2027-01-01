@@ -170,6 +170,10 @@ $i = [
         'ru' => '🔑 <b>Новые pbk+sid</b>: ключи REALITY меняются у <b>всех</b> пользователей. Ранее выданные ссылки <code>vless://</code>, QR-коды и скачанные конфиги перестанут работать; clientID пользователей прежние. Ссылки подписок не меняются: приложения получат новые ключи при обновлении подписки. Xray перезапустится, все соединения переподключатся.',
         'en' => '🔑 <b>New pbk+sid</b>: REALITY keys change for <b>all</b> users. Previously issued <code>vless://</code> links, QR codes and downloaded configs stop working; user clientIDs stay the same. Subscription links stay the same: apps get the new keys on their next subscription update. Xray restarts and all connections reconnect.',
     ],
+    'confirm delxr' => [
+        'en' => '🗑 <b>The user will be deleted</b>: links, subscription and every protocol stop working, and the quota, expiry and statistics are removed.',
+        'ru' => '🗑 <b>Пользователь будет удалён</b>: ссылки, подписка и все протоколы перестанут работать, лимит, срок и статистика удалятся.',
+    ],
     'confirm regenIdXr' => [
         'ru' => '🆔 <b>Новый clientID</b> только для этого пользователя. Его прежние ссылки <code>vless://</code>, QR-коды и скачанные конфиги перестанут работать, подключённые устройства отключатся. Ссылка подписки не меняется: после обновления подписки приложение получит новый ID.',
         'en' => '🆔 <b>New clientID</b> for this user only. Their previous <code>vless://</code> links, QR codes and downloaded configs stop working and connected devices disconnect. The subscription link stays the same: the app gets the new ID after a subscription update.',

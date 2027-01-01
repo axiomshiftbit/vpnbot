@@ -9,7 +9,7 @@ set_error_handler(static function ($level, $message, $file, $line) { if (error_r
 
 class OcStaleBot extends Bot
 {
-    public array $sent = [], $disconnected = [], $online = [];
+    public array $asked = [], $sent = [], $disconnected = [], $online = [];
     public bool $occtlFails = false;
     public function __construct(public string $root) {
         $this->pac = "$root/pac.json"; $this->language = 'ru';
@@ -35,6 +35,7 @@ class OcStaleBot extends Bot
         return '';
     }
     public function menu($type = false, $arg = false, $return = false) {}
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->asked = [$text, $button]; }
     public function answer($callback_id, $textNotify = false, $notify = false) { if ($textNotify) $this->sent[] = $textNotify; }
     public function send($chat, $text, ?int $to = 0, $button = false, $reply = false, $mode = 'HTML', $disable_notification = false) { $this->sent[] = $text; return []; }
 }
@@ -58,6 +59,16 @@ try {
     $check(in_array('carol', $b->getClientsOc(), true) && !in_array('carol', $b->disconnected, true), 'устаревшая кнопка не удаляет и не отключает carol');
     $b->deloc(0, $tokenBob);                             // свежая кнопка bob
     $check($b->getClientsOc() === ['carol'] && in_array('bob', $b->disconnected, true), 'свежая кнопка удаляет и отключает bob');
+
+    // Кнопка меню только спрашивает, удаляет вторая — с той же меткой.
+    $b = $seed(); $b->input = ['chat' => 1, 'message_id' => 1, 'message' => '', 'callback' => '/deloc 1_' . $token($b, 'bob')];
+    $b->action();
+    $check($b->getClientsOc() === ['alice', 'bob', 'carol'] && str_contains((string) ($b->asked[0] ?? ''), 'bob'), 'первое нажатие спрашивает подтверждение');
+    $b->input['callback'] = $b->asked[1][0][0]['callback_data'] ?? '';
+    $b->action();
+    $check($b->getClientsOc() === ['alice', 'carol'], 'подтверждение удаляет именно bob');
+    $b->action();
+    $check($b->getClientsOc() === ['alice', 'carol'], 'повторное подтверждение никого не удаляет');
 
     // C-04: сессия удалённого пользователя не завершилась — администратор узнаёт об этом.
     $b = $seed(); $b->online = ['bob']; $b->occtlFails = true; $b->sent = [];

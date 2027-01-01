@@ -2404,8 +2404,8 @@ class Bot
             case preg_match('~^/addCloakUser$~', $this->input['callback'], $m):
                 $this->addCloakUser();
                 break;
-            case preg_match('~^/delCloakUser ([a-f0-9]{12})$~', $this->input['callback'], $m):
-                $this->delCloakUser($m[1]);
+            case preg_match('~^/delCloakUser ([a-f0-9]{12})( yes)?$~', $this->input['callback'], $m):
+                isset($m[2]) ? $this->delCloakUser($m[1]) : $this->askDelCloakUser($m[1]);
                 break;
             case preg_match('~^/qrCloakUser ([a-f0-9]{12})$~', $this->input['callback'], $m):
                 $this->qrCloakUser($m[1]);
@@ -2473,8 +2473,8 @@ class Bot
             case preg_match('~^/dw ([0-9]+) (uri|s|si|cl|clj)$~D', $this->input['callback'], $m):
                 $this->xrayExportAction((int) $m[1], fn() => $this->dw($m[1], $m[2]));
                 break;
-            case preg_match('~^/deloc (\d+)_([a-f0-9]{8})$~', $this->input['callback'], $m):
-                $this->deloc($m[1], $m[2]);
+            case preg_match('~^/deloc (\d+)_([a-f0-9]{8})( yes)?$~', $this->input['callback'], $m):
+                isset($m[3]) ? $this->deloc($m[1], $m[2]) : $this->askDeloc((int) $m[1], $m[2]);
                 break;
             // Кнопка до обновления — только номер строки: после перенумерации
             // она удалила бы соседа. Такие кнопки не удаляют никого.
@@ -2536,8 +2536,8 @@ class Bot
             case preg_match('~^/switchXr (\d+)$~', $this->input['callback'], $m):
                 $this->switchXr($m[1]);
                 break;
-            case preg_match('~^/delxr (\d+)$~', $this->input['callback'], $m):
-                $this->delxr($m[1]);
+            case preg_match('~^/delxr (\d+)(?: ([a-f0-9]{8}))?$~', $this->input['callback'], $m):
+                $this->xrConfirmClient('delxr', (int) $m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/listXr (\d+)$~', $this->input['callback'], $m):
                 $this->listXr($m[1]);
@@ -8064,6 +8064,13 @@ NFT;
         return $this->withShadowsocksLock(fn() => $this->delCloakUserLocked($hash));
     }
 
+    private function askDelCloakUser(string $hash): void
+    {
+        $u = $this->findCloakUserByHash($hash);
+        if (!$u) { $this->menuCkUsers(); return; }
+        $this->confirmForever('ShadowSocks -> ' . $this->i18n('cloak users'), (string) ($u['name'] ?? '?'), "/delCloakUser $hash", "/ckUser $hash");
+    }
+
     private function delCloakUserLocked($hash)
     {
         $u = $this->findCloakUserByHash($hash);
@@ -10673,6 +10680,8 @@ NFT;
             $this->refreshViewSettings();
             if (empty($file) && $ok) {
                 sleep(3);
+                // В кэше — состояние посреди восстановления: работающие службы стояли бы с 🔴.
+                $this->serviceStatuses(true);
                 $this->menu();
             }
             return $ok;
@@ -10680,8 +10689,6 @@ NFT;
     }
 
     public function dw($u, $t)
-                // В кэше — состояние посреди восстановления: работающие службы стояли бы с 🔴.
-                $this->serviceStatuses(true);
     {
         $pac = $this->getPacConf();
         $c   = $this->getXray()['inbounds'][0]['settings']['clients'][$u] ?? null;
@@ -14137,6 +14144,10 @@ NFT;
             if (!$cert) $c['tls']['enabled'] = false;
             elseif (!empty($pac['domain'])) $c['tls'] = ['enabled' => true, 'server_name' => $pac['domain']] + ($c['tls'] ?? []);
         }
+        // Справка WHOIS о клиентах: пока AdGuard ждёт её при запуске, порт 53 закрыт.
+        // После загрузки сервера первый запрос теряется, и имена не открывались
+        // 10 секунд. К тому же адреса клиентов уходили на чужие серверы открыто.
+        if (!empty($c['clients']['runtime_sources']['whois'])) $c['clients']['runtime_sources']['whois'] = false;
         $this->adguardSaveAndStart($c);
     }
 
@@ -14146,10 +14157,6 @@ NFT;
             if (!$this->adguardWrite($c)) {
                 throw new RuntimeException($this->t('Не удалось сохранить настройки DNS', 'Could not save DNS settings'));
             }
-        // Справка WHOIS о клиентах: пока AdGuard ждёт её при запуске, порт 53 закрыт.
-        // После загрузки сервера первый запрос теряется, и имена не открывались
-        // 10 секунд. К тому же адреса клиентов уходили на чужие серверы открыто.
-        if (!empty($c['clients']['runtime_sources']['whois'])) $c['clients']['runtime_sources']['whois'] = false;
         } finally {
             $status = $this->startAd();
         }
@@ -29857,7 +29864,11 @@ DNS-over-HTTPS with IP:
                 $client === null ? $this->xray() : $this->userXrLocked($i);
                 return;
             }
-            $action === 'regenIdXr' ? $this->regenIdXrLocked($i) : $this->rotateSubTokenLocked($i);
+            match ($action) {
+                'regenIdXr' => $this->regenIdXrLocked($i),
+                'delxr'     => $this->delxr($i),
+                default     => $this->rotateSubTokenLocked($i),
+            };
         });
     }
 
@@ -31034,6 +31045,22 @@ DNS-over-HTTPS with IP:
     public function ocClientToken(string $name): string
     {
         return substr(hash('sha256', 'oc-user|' . $name), 0, 8);
+    }
+
+    private function confirmForever(string $menu, string $user, string $delete, string $back): void
+    {
+        $this->update($this->input['chat'], $this->input['message_id'], "Menu -> $menu -> <code>" . self::esc($user) . "</code>\n"
+            . '⚠ ' . $this->i18n('confirm delete user'), [
+            [['text' => '❌ ' . $this->i18n('delete forever'), 'callback_data' => "$delete yes"]],
+            [['text' => $this->i18n('cancel'), 'callback_data' => $back]],
+        ]);
+    }
+
+    private function askDeloc(int $i, string $token): void
+    {
+        $user = (string) ($this->getClientsOc()[$i] ?? '');
+        if ($user === '' || !hash_equals($this->ocClientToken($user), $token)) { $this->deloc($i, $token); return; }
+        $this->confirmForever('OpenConnect', $user, "/deloc {$i}_$token", '/ocUser ' . $this->ocAccountId($user));
     }
 
     public function deloc($i, ?string $token = null)
