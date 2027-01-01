@@ -16,7 +16,7 @@ for slot,days,serial in [('old',10,101),('new',90,202),('newer',90,303)]:
     cmd(['openssl','req','-x509','-newkey','rsa:2048','-noenc','-keyout',str(d/'key.pem'),'-out',str(d/'cert.pem'),'-days',str(days),'-set_serial',str(serial),'-subj','/CN=tls.audit.test','-addext','subjectAltName=DNS:tls.audit.test'])
 shutil.copy2('/work/pki/old/key.pem','/certs/cert_private'); shutil.copy2('/work/pki/old/cert.pem','/certs/cert_public')
 pathlib.Path('/config/pac.json').write_text(json.dumps({'language':'ru','hashbot':'synthetic','domain':'tls.audit.test','letsencrypt':'letsencrypt','adpswd':'synthetic-only','telemt_web':False}))
-pathlib.Path('/config/protocol-services.json').write_text(json.dumps({'tt':False,'telemt':False}))
+pathlib.Path('/config/protocol-services.json').write_text(json.dumps({'tt':False,'telemt':False,'oc':False}))
 pathlib.Path('/config/telegram_api').write_text('https://127.0.0.1:1\n')
 template='''pid /tmp/nginx.pid;
 error_log /dev/stderr warn;
