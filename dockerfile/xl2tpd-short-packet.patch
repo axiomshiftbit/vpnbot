@@ -1,0 +1,33 @@
+xl2tpd 1.3.21 проверяет длину пакета раньше ошибки чтения и не переходит к
+следующему туннелю. Клиент пропал (ECONNREFUSED) или прислал короткий пакет —
+служба уходит в бесконечный цикл: вход по L2TP невозможен, журнал растёт на
+гигабайт в минуту. https://github.com/xelerance/xl2tpd/issues/302
+--- a/network.c
++++ b/network.c
+@@ -562,12 +562,6 @@
+ 	    /* Receive one packet. */
+ 	    recvsize = recvmsg(*currentfd, &msgh, 0);
+ 
+-            if (recvsize < required_hdr_len(buf->start))
+-            {
+-                l2tp_log(LOG_WARNING, "%s: packet too short for declared header\n", __FUNCTION__);
+-                continue;
+-            }
+-
+             if (recvsize < MIN_PAYLOAD_HDR_LEN)
+             {
+                 if (recvsize < 0)
+@@ -593,6 +587,13 @@
+ 		continue;
+             }
+ 
++            if (recvsize < required_hdr_len(buf->start))
++            {
++                l2tp_log(LOG_WARNING, "%s: packet too short for declared header\n", __FUNCTION__);
++                if (st) st=st->next;
++                continue;
++            }
++
+ 
+         refme=refhim=0;
+ 

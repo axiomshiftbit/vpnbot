@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build Alpine's stable port with its original patches, package layout and checks.
-# Only the upstream release and its verified archive checksum change.
+# Only the upstream release and its verified archive checksum change
+# (xl2tpd also gets one fix that upstream has not released yet).
 set -eu
 name=$1
 version=$2
@@ -33,6 +34,14 @@ if [ "$name" = freeunit ]; then
     sed -i -e '/^\s*\.\/configure php --module=php\$_phpver[34] /d' \
         -e 's/php\$_phpver[34]-\(dev\|embed\|opcache\)//g' \
         -e 's/php\$_phpver3 php\$_phpver4 //g' APKBUILD
+fi
+if [ "$name" = xl2tpd ]; then
+    cp /build-tools/xl2tpd-short-packet.patch .
+    cat >> APKBUILD <<EOF
+source="\$source xl2tpd-short-packet.patch"
+sha512sums="\$sha512sums
+$(sha512sum xl2tpd-short-packet.patch)"
+EOF
 fi
 adduser -D -G abuild build
 chown -R build:abuild /work /home/build

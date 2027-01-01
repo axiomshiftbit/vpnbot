@@ -1,7 +1,7 @@
 ARG image=alpine:3.25
 FROM $image AS xl2tpd_apk
 ARG XL2TPD_VERSION=1.3.21
-COPY dockerfile/download-file.sh dockerfile/build-backport.sh /build-tools/
+COPY dockerfile/download-file.sh dockerfile/build-backport.sh dockerfile/xl2tpd-short-packet.patch /build-tools/
 RUN --mount=type=tmpfs,target=/home/build sh /build-tools/build-backport.sh xl2tpd "$XL2TPD_VERSION"
 
 FROM $image

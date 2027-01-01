@@ -109,6 +109,13 @@ try:
  exe('ip','rule','del','priority','200');exe('ip','route','flush','table','200')
  stop_ppp();check('disabled-login-rejected',connect_ppp('disabled'),False)
  stop_ppp();bot('l2-enable');check('enabled-login-reconnects',connect_ppp('enabled'))
+ # Клиент пропал, не закрыв сеанс, и с его порта пришёл обрывок: сервер уходил в
+ # бесконечный цикл — вход закрыт всем, журнал растёт на гигабайт в минуту.
+ exe('pkill','-9','-x','xl2tpd');exe('pkill','-9','-x','pppd');time.sleep(.5)
+ r=exe('sh','-c','printf x | timeout 2 nc -u -w1 -p 1701 10.10.0.21 1701');save('stray-packet',r);time.sleep(2)
+ check('stray-packet-does-not-loop',(ROOT/'bot/logs/l2tp.log').read_bytes()[-1000000:].count(b'too short')<5)
+ exe('rm','-f','/var/run/xl2tpd.pid');run('docker','exec','-d',C,'sh','-c','xl2tpd -D >/tmp/l2-xl2tpd-2.log 2>&1').check_returncode();time.sleep(.5)
+ check('login-works-after-lost-client',connect_ppp('lost-client'))
  stop_ppp();exe('swanctl','--terminate','--ike','auditl2','--timeout','5')
  check('unencrypted-l2tp-rejected',connect_ppp('plaintext'),False)
 finally:
