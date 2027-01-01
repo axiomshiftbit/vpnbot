@@ -81,14 +81,19 @@ try:
            's.send_header("Content-Length",str(len(b))); s.end_headers(); s.wfile.write(b)\n def log_message(s,*a): pass\n'
            'http.server.HTTPServer(("0.0.0.0",80),H).serve_forever()')
     # Резолвер для проверки ACL: имя open.test ведёт на тестовый сервер, любое
-    # другое — на адрес контейнера сборки, как сделал бы чужой домен.
+    # другое — на адрес контейнера сборки, как сделал бы чужой домен. Бот спрашивает по TCP.
     docker('exec', '-d', TARGET, 'python3', '-c',
-           'import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("0.0.0.0",53))\n'
-           'while True:\n d,a=s.recvfrom(512); q=d[12:]; n=q.index(0)+5; name=q[:n-4]\n'
-           ' ip=bytes([198,18,77,9]) if name.startswith(b"\\x04open") else bytes([10,10,0,7])\n'
-           ' t=q[n-4:n-2]\n'
-           ' ans=b"\\xc0\\x0c\\x00\\x01\\x00\\x01\\x00\\x00\\x00\\x05\\x00\\x04"+ip if t==b"\\x00\\x01" else b""\n'
-           ' s.sendto(d[:2]+b"\\x81\\x80\\x00\\x01"+(b"\\x00\\x01" if ans else b"\\x00\\x00")+b"\\x00\\x00\\x00\\x00"+q[:n]+ans,a)')
+           'import socketserver\nclass H(socketserver.StreamRequestHandler):\n def handle(s):\n'
+           '  while True:\n'
+           '   h=s.rfile.read(2)\n'
+           '   if len(h)<2: return\n'
+           '   d=s.rfile.read(int.from_bytes(h,"big")); q=d[12:]; n=q.index(0)+5; name=q[:n-4]\n'
+           '   ip=bytes([198,18,77,9]) if name.startswith(b"\\x04open") else bytes([10,10,0,7])\n'
+           '   t=q[n-4:n-2]\n'
+           '   ans=b"\\xc0\\x0c\\x00\\x01\\x00\\x01\\x00\\x00\\x00\\x05\\x00\\x04"+ip if t==b"\\x00\\x01" else b""\n'
+           '   r=d[:2]+b"\\x81\\x80\\x00\\x01"+(b"\\x00\\x01" if ans else b"\\x00\\x00")+b"\\x00\\x00\\x00\\x00"+q[:n]+ans\n'
+           '   s.wfile.write(len(r).to_bytes(2,"big")+r); s.wfile.flush()\n'
+           'socketserver.ThreadingTCPServer(("0.0.0.0",53),H).serve_forever()')
     for name, variant in variants.items():
         if not variant:
             continue
