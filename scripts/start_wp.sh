@@ -66,6 +66,8 @@ rm -f /run/warp-mode
 # идёт через первую, лишний ACCEPT ничего не ослабляет.
 XRAY_IPS=$(getent hosts xr 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
 SOCKS_ALLOW="${WARP_SOCKS_ALLOW:-${XRAY_IPS:-10.10.0.9}}"
+# Адреса одного xr: только к его соединениям применяется список блокировки.
+BLOCK_SOURCES="$SOCKS_ALLOW"
 if [ "$(jq -r '.settings.egress // empty' /config/protocols/anytls/desired.json 2>/dev/null)" = warp ]; then
     SOCKS_ALLOW="$SOCKS_ALLOW 10.10.0.22"
 fi
@@ -263,6 +265,90 @@ cat > /run/warp-socks.json <<EOF
 EOF
 chmod 644 /run/warp-socks.json
 
+# Список блокировки бота для «полного WARP». Клиент в этом режиме сам открывает
+# SOCKS к этому контейнеру через VLESS: xr видит только адрес прокси, поэтому его
+# правила block на такие сайты не действовали. Берём их из того же xray.json.
+# Правила с условиями (пользователь, вход, порт) сюда не относятся. Остальные
+# идут в исходном порядке: «напрямую» раньше «block» остаётся исключением и здесь.
+XRAY_CONFIG="${XRAY_CONFIG:-/config/xray.json}"
+GEODATA="${GEODATA:-/logs/geodata}"
+export XRAY_LOCATION_ASSET=/run/warp-geodata
+BLOCK_RULES=/run/warp-block.json
+BLOCK_SEEN=""
+BLOCK_USED=""
+block_rules() {
+    jq -c --arg sources "$BLOCK_SOURCES" '
+        [.routing.rules[]? | (
+            if .outboundTag == "block" and .protocol == ["bittorrent"] and (has("domain") or has("ip") | not) then {protocol}
+            elif (has("domain") or has("ip")) and (keys - ["type", "ruleTag", "outboundTag", "balancerTag", "domain", "ip"]) == []
+            then with_entries(select(.key == "domain" or .key == "ip"))
+            else empty end
+        ) + {type: "field", source: ($sources | split(" ") | map(select(length > 0))),
+             outboundTag: (if .outboundTag == "block" then "block" else "pass" end)}]
+        | .[:((map(.outboundTag) | rindex("block")) // -1) + 1]' "$XRAY_CONFIG"
+}
+# Перечитать правила, если файл или .dat сменились. Код 0 — для прокси есть новые.
+block_changed() {
+    seen=$(stat -c '%n %Y %s' "$XRAY_CONFIG" "$GEODATA"/*.dat 2>/dev/null)
+    [ "$seen" != "$BLOCK_SEEN" ] || return 1
+    # Бот пишет файл на месте: недописанный jq не прочтёт, повторим через 2 с.
+    rules=$(block_rules 2>/dev/null) || return 1
+    [ -n "$rules" ] || return 1
+    BLOCK_SEEN=$seen
+    used=$rules
+    case "$rules" in *'"geosite:'*|*'"geoip:'*|*'"ext:'*) used="$rules $(stat -c '%n %Y %s' "$GEODATA"/*.dat 2>/dev/null)" ;; esac
+    [ "$used" != "$BLOCK_USED" ] || return 1
+    BLOCK_USED=$used
+    printf '%s\n' "$rules" > "$BLOCK_RULES"
+    # Прокси работает без root, а каталог .dat закрыт: копируем нужные файлы.
+    rm -rf "$XRAY_LOCATION_ASSET"
+    mkdir -p "$XRAY_LOCATION_ASSET"
+    for dat in $(jq -r '[.[] | (.domain, .ip)[]? | if startswith("geosite:") then "geosite.dat" elif startswith("geoip:") then "geoip.dat"
+            elif startswith("ext:") then split(":")[1] else empty end] | unique[] | select(contains("/") | not)' "$BLOCK_RULES"); do
+        install -m 644 "$GEODATA/$dat" "$XRAY_LOCATION_ASSET/$dat" || true
+    done
+}
+# Конфиг прокси с правилами блокировки; печатает путь. Без правил конфиг прежний.
+# Если ядро не принимает записи .dat (файла нет), остаются обычные записи.
+block_config() {
+    if [ ! -s "$BLOCK_RULES" ] || [ "$(cat "$BLOCK_RULES")" = '[]' ]; then echo "$1"; return 0; fi
+    blocked="${1%.json}-block.json"
+    for assets in true false; do
+        (umask 077; jq --slurpfile rules "$BLOCK_RULES" --argjson assets "$assets" '
+            ($rules[0] | if $assets then . else map(
+                (if .domain then .domain |= map(select(test("^(geosite|ext):") | not)) else . end)
+                | (if .ip then .ip |= map(select(test("^(geoip|ext):") | not)) else . end)
+                | select(.domain != [] and .ip != [])) end) as $rules
+            | .outbounds |= sort_by(.tag != "resolve")
+            | .outbounds[0].tag //= "warp"
+            | .outbounds[0].tag as $exit
+            | .outbounds += [{tag: "block", protocol: "blackhole"}]
+            | .inbounds[0] += {tag: "clients", sniffing: {enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true}}
+            | .routing = {
+                domainStrategy: (if any($rules[]; has("ip")) then "IPIfNonMatch" else "AsIs" end),
+                rules: (($rules | map(.inboundTag = ["clients"] | if .outboundTag == "pass" then .outboundTag = $exit else . end))
+                    + [.routing.rules[]? | select(.outboundTag != "resolve")])
+            }' "$1" > "$blocked") || break
+        # В режиме MASQUE здесь закрытый ключ устройства: читает его только прокси.
+        chown root:warp-proxy "$blocked" && chmod 640 "$blocked" || break
+        if su -s /bin/sh -c "exec warp-socks run -test -config $blocked" warp-proxy >/dev/null 2>&1; then
+            echo "$blocked"
+            return 0
+        fi
+        echo "[warp] WARNING: the core rejected the block list (.dat entries: $assets)" >&2
+    done
+    echo "[warp] WARNING: the block list is NOT applied to full WARP clients" >&2
+    rm -f "$blocked"
+    echo "$1"
+}
+block_sync() {
+    block_changed || return 0
+    if socks_running; then
+        socks_stop 'block list changed'
+        socks_start || echo "[warp] SOCKS did not start after the block list change"
+    fi
+}
+
 tunnel_up() {
     WGCF_CONF="$WGCF_CONF" sh "${WARP_FIXUP:-/warp_fixup.sh}" ready
 }
@@ -370,7 +456,7 @@ link_up() {
 link_down() {
     MASQUE_READY=0
     # Конфиг с закрытым ключом устройства не оставляем после выхода из режима.
-    rm -f /run/warp-socks-masque.json /run/warp-socks-masque.new.json
+    rm -f /run/warp-socks-masque.json /run/warp-socks-masque.new.json /run/warp-socks-masque-block.json
     WGCF_CONF="$WGCF_CONF" sh "${WARP_FIXUP:-/warp_fixup.sh}" down "$@" 2>/dev/null
 }
 # Отметка «прокси работает в таком-то режиме»: по ней бот узнаёт, что сторож
@@ -420,6 +506,8 @@ socks_start() {
         mode_mark
         return 0
     fi
+    block_changed || true
+    socks_config=$(block_config "$socks_config")
     echo "[warp] Starting Xray SOCKS5 TCP:$SOCKS_PORT UDP:$SOCKS_UDP_PORTS ($MODE)..."
     su -s /bin/sh -c "exec warp-socks run -config $socks_config" warp-proxy &
     MS_PID=$!
@@ -428,7 +516,7 @@ socks_start() {
 socks_stop() {
     rm -f /run/warp-mode
     socks_running || return 0
-    echo "[warp] Stopping SOCKS: туннеля нет, выпускать трафик мимо WARP нельзя"
+    echo "[warp] Stopping SOCKS: ${1:-туннеля нет, выпускать трафик мимо WARP нельзя}"
     pkill -x warp-socks 2>/dev/null || true
     wait "$MS_PID" 2>/dev/null || true
     MS_PID=""
@@ -546,6 +634,7 @@ wait_tick() {
             rm -f /run/warp-kick
             return 0
         fi
+        block_sync
         sleep 2
         waited=$((waited + 2))
     done

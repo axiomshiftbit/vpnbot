@@ -239,14 +239,6 @@
         "strategy": "prefer_ipv4"
       },
       {
-        "clash_mode": "GLOBAL",
-        "outbound": "~outbound~"
-      },
-      {
-        "clash_mode": "WARP",
-        "outbound": "warpSOCKS5"
-      },
-      {
         "addruleset": true,
         "createruleset": [
           {
@@ -260,6 +252,14 @@
           }
         ],
         "action": "reject"
+      },
+      {
+        "clash_mode": "GLOBAL",
+        "outbound": "~outbound~"
+      },
+      {
+        "clash_mode": "WARP",
+        "outbound": "warpSOCKS5"
       },
       {
         "addruleset": true,

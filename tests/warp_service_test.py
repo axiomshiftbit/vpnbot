@@ -436,10 +436,98 @@ link_down; echo "after-down ready=$MASQUE_READY"
         failed = loop[loop.index('if ! link_ready; then'):loop.index('if ! socks_running; then')]
         self.assertLess(failed.index('[ "$MASQUE_WAITING" = 1 ]; then\n                continue'), failed.index('BOUNCES=$((BOUNCES + 1))'))
 
+    def blocking(self):
+        return ('BLOCK_SOURCES="10.10.0.9 10.10.1.9"; XRAY_CONFIG=%s/xray.json; GEODATA=%s/geodata\n' % (self.dir, self.dir)
+                + self.piece('XRAY_CONFIG="${XRAY_CONFIG', '\ntunnel_up() {'))
+
+    def blocked(self, rules, base, fail=''):
+        """Конфиг прокси, собранный start_wp.sh из правил xray.json; None — осталась основа без правил."""
+        self.log.write_text('')
+        (self.dir / 'xray.json').write_text(json.dumps({'routing': {'rules': rules}}))
+        path = self.dir / 'run/base.json'
+        path.write_text(json.dumps(base))
+        result = self.shell('chown() { :; }\nsu() { case "$FAIL:$(cat "${4##* }")" in dat:*ext:*|all:*) return 1;; esac; }\n' + self.blocking()
+                            + 'block_changed; block_config %s\n' % path, FAIL=fail)
+        name = result.stdout.strip()
+        return (None if name == str(path) else json.loads(Path(name).read_text())), result.stderr
+
+    def test_block_list_reaches_the_proxy_of_full_warp_clients(self):
+        plain = {'inbounds': [{'protocol': 'socks', 'port': 1080}], 'outbounds': [{'protocol': 'freedom'}]}
+        domain = {'type': 'field', 'outboundTag': 'block', 'ruleTag': 'vpnbot:routes:block:domain', 'domain': ['domain:blocked.test', 'ext:ads.dat:ads']}
+        rules = [
+            {'type': 'field', 'outboundTag': 'block', 'inboundTag': ['vless'], 'ip': ['10.10.0.0/16']},
+            {'type': 'field', 'outboundTag': 'block', 'inboundTag': ['vless'], 'protocol': ['bittorrent']},
+            {'type': 'field', 'outboundTag': 'direct', 'domain': ['full:ok.blocked.test']},
+            domain,
+            {'type': 'field', 'outboundTag': 'block', 'user': ['one'], 'ip': ['0.0.0.0/0']},
+            {'type': 'field', 'outboundTag': 'block', 'ip': ['203.0.113.0/24']},
+            {'type': 'field', 'outboundTag': 'warp', 'domain': ['domain:warp.test']},
+        ]
+        conf, _ = self.blocked(rules, plain)
+        common = {'type': 'field', 'source': ['10.10.0.9', '10.10.1.9'], 'inboundTag': ['clients']}
+        self.assertEqual(conf['routing'], {'domainStrategy': 'IPIfNonMatch', 'rules': [
+            common | {'protocol': ['bittorrent'], 'outboundTag': 'block'},
+            common | {'domain': ['full:ok.blocked.test'], 'outboundTag': 'warp'},
+            common | {'domain': domain['domain'], 'outboundTag': 'block'},
+            common | {'ip': ['203.0.113.0/24'], 'outboundTag': 'block'},
+        ]}, 'порядок прежний, правила с условиями и хвост после последнего block не нужны')
+        self.assertEqual([(out['tag'], out['protocol']) for out in conf['outbounds']], [('warp', 'freedom'), ('block', 'blackhole')])
+        self.assertEqual(conf['inbounds'][0]['tag'], 'clients')
+        self.assertTrue(conf['inbounds'][0]['sniffing']['routeOnly'], 'имя сайта нужно только правилам, адрес назначения не меняется')
+        self.assertIsNone(self.blocked(rules[6:], plain)[0], 'без правил block конфиг прокси прежний')
+        (self.dir / 'geodata').mkdir(mode=0o700)
+        for name in ('ads.dat', 'other.dat'):
+            (self.dir / 'geodata' / name).write_text(name)
+        self.assertEqual(self.blocked([domain], plain)[0]['routing']['rules'][0]['domain'], domain['domain'])
+        self.assertEqual([(path.name, path.stat().st_mode & 0o777) for path in (self.dir / 'run/warp-geodata').iterdir()], [('ads.dat', 0o644)],
+                         'прокси без root получает копию только нужного .dat')
+        conf, err = self.blocked([domain], plain, fail='dat')
+        self.assertEqual(conf['routing']['rules'][0]['domain'], ['domain:blocked.test'], 'без .dat действуют остальные записи')
+        self.assertIn('WARNING', err)
+        conf, err = self.blocked([domain], plain, fail='all')
+        self.assertIsNone(conf)
+        self.assertIn('NOT applied', err)
+
+    def test_block_list_keeps_the_masque_guards(self):
+        guards = [{'type': 'field', 'inboundTag': ['resolved'], 'ip': ['10.0.0.0/8'], 'outboundTag': 'deny'},
+                  {'type': 'field', 'inboundTag': ['resolved'], 'ip': ['0.0.0.0/0'], 'outboundTag': 'warp'},
+                  {'type': 'field', 'inboundTag': ['resolved'], 'outboundTag': 'deny'}]
+        masque = {'inbounds': [{'protocol': 'socks'}],
+                  'outbounds': [{'tag': 'warp', 'protocol': 'masque'}, {'tag': 'deny', 'protocol': 'blackhole'}, {'tag': 'resolve', 'protocol': 'loopback'}],
+                  'routing': {'rules': guards + [{'type': 'field', 'network': 'tcp,udp', 'outboundTag': 'resolve'}]}}
+        conf, _ = self.blocked([{'type': 'field', 'outboundTag': 'block', 'ip': ['203.0.113.0/24']}], masque)
+        self.assertEqual(conf['outbounds'][0]['tag'], 'resolve', 'без совпадений трафик идёт через разрешение имени и запреты адресов')
+        self.assertEqual(conf['routing']['rules'][1:], guards)
+        self.assertEqual(conf['routing']['rules'][0]['inboundTag'], ['clients'])
+
+    def test_block_list_is_reread_only_when_it_changes(self):
+        self.log.write_text('')
+        conf = self.dir / 'xray.json'
+        rule = {'type': 'field', 'outboundTag': 'block', 'domain': ['domain:one.test']}
+        conf.write_text(json.dumps({'inbounds': [], 'routing': {'rules': [rule]}}))
+        two = self.dir / 'two.json'
+        two.write_text(json.dumps({'inbounds': [1], 'routing': {'rules': [rule]}}))
+        three = self.dir / 'three.json'
+        three.write_text(json.dumps({'routing': {'rules': [rule | {'domain': ['domain:another.test']}]}}))
+        script = '''
+socks_running() { return 0; }
+socks_stop() { echo "stop $1"; }
+socks_start() { echo start; }
+''' + self.blocking() + '''
+step() { echo "== $1"; block_sync; }
+step first; step same
+cat "%s/two.json" > "$XRAY_CONFIG"; step users-changed
+printf '{"routing":{"rules":[' > "$XRAY_CONFIG"; step half-written
+cat "%s/three.json" > "$XRAY_CONFIG"; step block-changed
+''' % (self.dir, self.dir)
+        result = self.shell(script)
+        self.assertEqual(result.stdout.splitlines(), ['== first', 'stop block list changed', 'start', '== same', '== users-changed',
+                                                      '== half-written', '== block-changed', 'stop block list changed', 'start'], result.stderr)
+
     def socks_start(self, mode, ready):
         self.log.write_text('')
         (self.dir / 'run/warp-mode').unlink(missing_ok=True)
-        functions = self.piece('mode_name() {', '# Отпечаток аккаунта MASQUE') + self.piece('socks_running() {', 'socks_stop() {')
+        functions = self.blocking() + self.piece('mode_name() {', '# Отпечаток аккаунта MASQUE') + self.piece('socks_running() {', 'socks_stop() {')
         script = '''
 MODE=%s; ALPN=h3; MASQUE_READY=%s; MS_PID=""; PROXY_FIREWALL_READY=1
 warp_disabled() { return 1; }

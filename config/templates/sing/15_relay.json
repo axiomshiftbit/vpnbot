@@ -241,6 +241,21 @@
         "outbound": "~outbound~"
       },
       {
+        "addruleset": true,
+        "createruleset": [
+          {
+            "name": "block",
+            "interval": "30s",
+            "rules": [
+              {
+                "domain_suffix": "~block~"
+              }
+            ]
+          }
+        ],
+        "action": "reject"
+      },
+      {
         "clash_mode": "WARP",
         "network": "udp",
         "port": 443,
@@ -259,21 +274,6 @@
         "action": "resolve",
         "server": "dns_direct",
         "strategy": "prefer_ipv4"
-      },
-      {
-        "addruleset": true,
-        "createruleset": [
-          {
-            "name": "block",
-            "interval": "30s",
-            "rules": [
-              {
-                "domain_suffix": "~block~"
-              }
-            ]
-          }
-        ],
-        "action": "reject"
       },
       {
         "addruleset": true,

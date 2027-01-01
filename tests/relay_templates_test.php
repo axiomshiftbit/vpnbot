@@ -136,6 +136,9 @@ try {
             }
             $conf = json_decode($result, true, 512, JSON_THROW_ON_ERROR);
             rtCheck(is_array($conf) && !str_contains($result, '~relay_'), basename($file) . ': полная выдача без SSH и нераскрытых relay');
+            $order = array_filter($bot->tpl['route']['rules'] ?? [], static fn($rule) => isset($rule['clash_mode']));
+            $block = array_filter($bot->tpl['route']['rules'] ?? [], static fn($rule) => in_array('block', array_column($rule['createruleset'] ?? [], 'name'), true));
+            rtCheck(!$order || array_key_last($block) < array_key_first($order), basename($file) . ': block действует и в режимах WARP и GLOBAL');
             foreach ($conf['route']['rules'] ?? [] as $rule) {
                 rtCheck($rule !== ['outbound' => 'proxy'], 'Нет безусловного proxy из пустого списка relay');
             }

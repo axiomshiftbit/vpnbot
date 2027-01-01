@@ -537,7 +537,7 @@ Two entries <code>domain:example.com</code> and <code>full:login.example.net</co
 <b>The order of actions is set by the profile</b>
 Routing rules use the first matching action. The position of an entry on the bot's page and the order it was added in do not set its priority.
 
-In the standard profiles blocking comes before the TUN lists and routing through the VPN. On the server block rules are also checked before WARP.
+In the standard profiles blocking comes before the TUN lists and routing through the VPN. On the server block rules are also checked before WARP, including when the app itself sends all traffic through the server WARP (<code>warpSOCKS5</code>). The server cannot affect a personal WARP profile: there only the profile in the app blocks.
 
 <b>An overlap example</b>
 In domains: <code>domain:example.com</code>.
