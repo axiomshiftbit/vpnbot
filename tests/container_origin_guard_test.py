@@ -91,6 +91,7 @@ class OriginTest(unittest.TestCase):
         line = next(x for x in peers if 'tcp dport { 10443 }' in x and '10.10.0.9' in x)
         self.assertIn('10.10.0.22', line)
         self.assertIn('10.10.0.25', line)
+        self.assertIn('10.10.0.17', line)
         self.assertNotIn('10.10.0.27', line)
 
     def test_wg_udp_requires_matching_socks_exchange(self):

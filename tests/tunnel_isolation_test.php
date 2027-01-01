@@ -62,11 +62,13 @@ $oldMap = <<<'NGINX'
 NGINX;
 $strictMap = <<<'NGINX'
         ~^10443\|10\.10\.0\.9\|/dns-query[0-9a-zA-Z]*(/|$) 0;
-        ~^10443\|10\.10\.0\.(22|25)\|/$ 0;
+        ~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;
 NGINX;
-isolationCheck(str_contains($prepared, $strictMap), 'Only DNS from Xray, cover page from AnyTLS and ShadowTLS');
+isolationCheck(str_contains($prepared, $strictMap), 'Only DNS from Xray, cover page from AnyTLS, ShadowTLS and Hysteria');
 $previous = str_replace($strictMap, $oldMap, $prepared);
 isolationCheck($previous !== $prepared && Bot::nginxInternalGuard($previous) === $prepared, 'Upgrade the previous internal map');
+$previous = str_replace('(17|22|25)', '(22|25)', $prepared);
+isolationCheck($previous !== $prepared && Bot::nginxInternalGuard($previous) === $prepared, 'Upgrade the map without Hysteria');
 foreach (['nginx.conf', 'nginx_default.conf'] as $file) {
     $text = file_get_contents(__DIR__.'/../config/'.$file);
     isolationCheck(str_contains($text, $strictMap), $file.' internal sources');

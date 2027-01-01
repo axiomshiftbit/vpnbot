@@ -462,16 +462,16 @@ NGINX;
         default 0;
         ~^10443\|10\.10\.0\.(7|15)\| 0;
         ~^10443\|10\.10\.0\.9\|/dns-query[0-9a-zA-Z]*(/|$) 0;
-        ~^10443\|10\.10\.0\.(22|25)\|/$ 0;
+        ~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;
         ~^10443\| 1;
     }
 
 NGINX;
         if (str_contains($text, '$vpnbot_internal_denied {')) {
-            // Only migrate the two old wildcard entries. Keep custom rules.
+            // Only migrate the entries written by earlier versions. Keep custom rules.
             $text = str_replace(
-                ['~^10443\|[^|]+\|/dns-query', '~^10443\|[^|]+\|/$ 0;'],
-                ['~^10443\|10\.10\.0\.9\|/dns-query', '~^10443\|10\.10\.0\.(22|25)\|/$ 0;'],
+                ['~^10443\|[^|]+\|/dns-query', '~^10443\|[^|]+\|/$ 0;', '~^10443\|10\.10\.0\.(22|25)\|/$ 0;'],
+                ['~^10443\|10\.10\.0\.9\|/dns-query', '~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;', '~^10443\|10\.10\.0\.(17|22|25)\|/$ 0;'],
                 $text
             );
         } else {

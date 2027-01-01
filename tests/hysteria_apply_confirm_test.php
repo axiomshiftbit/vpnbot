@@ -64,6 +64,29 @@ try {
     $b = new HyApplyBot($root, $i);
     copy(__DIR__ . '/../config/hysteria.yaml', $b->hysteriaConf);
     $check($b->restartHysteria() === true, 'принятая службой конфигурация подтверждается');
+    $check($b->yaml()['resolver']['type'] === 'tcp' && $b->yaml()['resolver']['tcp']['addr'] === '10.10.0.5:53', 'DNS ядра идёт к AdGuard по TCP');
+    $own = ['url' => 'https://' . Bot::FULL_DNS_NGINX, 'rewriteHost' => false, 'insecure' => true];
+    $check($b->yaml()['masquerade']['proxy'] === $own, 'свой сайт берётся у nginx по внутренней сети');
+
+    // Файл прежней установки: DNS по UDP и внешний адрес своего сайта.
+    $old = $b->yaml();
+    $old['resolver'] = ['type' => 'udp', 'udp' => ['addr' => '10.10.0.5:53', 'timeout' => '10s']];
+    $old['masquerade']['proxy'] = ['url' => 'https://vpn.example', 'rewriteHost' => true];
+    file_put_contents($b->hysteriaConf, yaml_emit($old));
+    $check($b->restartHysteria() && $b->yaml()['resolver'] === ['type' => 'tcp', 'tcp' => ['addr' => '10.10.0.5:53', 'timeout' => '10s']]
+        && $b->yaml()['masquerade']['proxy'] === $own, 'настройки прежней установки переводятся на новые пути');
+    $resolver = ['type' => 'udp', 'udp' => ['addr' => '192.0.2.53:53', 'timeout' => '4s']];
+    file_put_contents($b->hysteriaConf, yaml_emit(['resolver' => $resolver] + $b->yaml()));
+    $check($b->restartHysteria() && $b->yaml()['resolver'] === $resolver, 'резолвер администратора не меняется');
+    copy(__DIR__ . '/../config/hysteria.yaml', $b->hysteriaConf);
+    $b->chHySNI('mask.example');
+    $check($b->yaml()['masquerade']['proxy'] === ['url' => 'https://mask.example', 'rewriteHost' => true, 'insecure' => false], 'сторонний сайт маскировки проверяется по сертификату');
+    foreach (['-', 'a b', 'http://x.example', '.example'] as $bad) {
+        $b->sent = []; $b->chHySNI($bad);
+        $check($b->conf['hysteria_sni'] === 'mask.example' && count($b->sent) === 1, "неверное имя сайта отвергается с сообщением: $bad");
+    }
+    $b->chHySNI('0');
+    $check(!isset($b->conf['hysteria_sni']) && $b->yaml()['masquerade']['proxy']['url'] === $own['url'], 'сброс возвращает свой сайт');
 
     $b->worker = 'reject';
     $b->conf['hysteria_sni'] = 'decoy.example';   // другой YAML, который служба отвергнет

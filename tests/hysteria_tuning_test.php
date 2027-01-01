@@ -113,9 +113,13 @@ try {
     $b->click('/hyTune ignorebw');
     $check(!isset($b->yaml()['ignoreClientBandwidth']), 'и снова учитывается');
 
+    // ── маскировка ──────────────────────────────────────────────────────────
+    $check(str_contains($b->hysteriaMenu()['text'], 'masq (decoy): <code>' . $b->getDomain() . '</code>') && $b->yaml()['masquerade']['proxy']['url'] === 'https://' . Bot::FULL_DNS_NGINX,
+        'свой сайт в меню назван доменом, а не внутренним адресом');
+
     // ── sniff ───────────────────────────────────────────────────────────────
     $b->click('/hyTune sniff');
-    $check($b->yaml()['sniff'] === ['enable' => true, 'timeout' => '2s'] && $b->yaml()['resolver']['udp']['addr'] === '10.10.0.5:53', 'sniff включён, резолвер — AdGuard');
+    $check($b->yaml()['sniff'] === ['enable' => true, 'timeout' => '2s'] && $b->yaml()['resolver']['tcp']['addr'] === '10.10.0.5:53', 'sniff включён, резолвер — AdGuard');
     $b->click('/hyTune sniff');
     $check(!isset($b->yaml()['sniff']), 'sniff выключен');
 

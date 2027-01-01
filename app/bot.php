@@ -6374,6 +6374,11 @@ PYTHON;
         }
         $c = self::hysteriaGuard($c);
         $c['auth']['password'] = $pac['hysteria_pass'] ?? '';
+        // Прежний файл спрашивал AdGuard по UDP, где у того предел 20 ответов в
+        // секунду на подсеть: залп соединений оставался без адресов.
+        if (($c['resolver']['type'] ?? '') === 'udp' && ($c['resolver']['udp']['addr'] ?? '') === '10.10.0.5:53') {
+            $c['resolver'] = ['type' => 'tcp', 'tcp' => $c['resolver']['udp']];
+        }
 
         // obfs — обфускация QUIC-пакетов общим секретом, ломает QUIC-фингерпринтинг
         // и активные пробы. Пароль и тип ОБЯЗАНЫ совпадать у всех клиентов (идут в
@@ -6387,9 +6392,13 @@ PYTHON;
         // chHySNI()/setHyMasq(). Это НЕ клиентский TLS SNI (тот = домен).
         $sni = !empty($pac['hysteria_sni']) ? $pac['hysteria_sni'] : $this->getDomain();
         if (!empty($sni)) {
+            // Свой сайт берём у nginx по внутренней сети: к внешнему адресу
+            // сервера контейнерам доступ закрыт, и зонд не получал ответа.
+            $own = strcasecmp($sni, (string) $this->getDomain()) === 0;
             $c['masquerade']['type']                 = 'proxy';
-            $c['masquerade']['proxy']['url']         = "https://$sni";
-            $c['masquerade']['proxy']['rewriteHost'] = true;
+            $c['masquerade']['proxy']['url']         = 'https://' . ($own ? self::FULL_DNS_NGINX : $sni);
+            $c['masquerade']['proxy']['rewriteHost'] = !$own;
+            $c['masquerade']['proxy']['insecure']    = $own;
         }
         $yaml = yaml_emit($c);
         if (!is_string($yaml) || !$this->writePrivateKey($this->hysteriaConf, $yaml)) return false;
@@ -6660,7 +6669,10 @@ PYTHON;
     public function chHySNI($name)
     {
         $name = trim($name);
-        if ($name !== '' && $name !== '0' && !preg_match('~^[A-Za-z0-9.-]+$~D', $name)) return $this->menu('hy');
+        if ($name !== '' && $name !== '0' && !filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+            $this->send($this->input['chat'], $this->t('Нужно имя сайта без https://, например www.bing.com. Маскировка не изменена.', 'Enter a site name without https://, for example www.bing.com. The masquerade is unchanged.'));
+            return $this->menu('hy');
+        }
         $this->commitHysteriaSettings(['hysteria_sni'], function (&$pac) use ($name) {
             if ($name === '' || $name === '0') unset($pac['hysteria_sni']);
             else $pac['hysteria_sni'] = $name;
@@ -30601,7 +30613,8 @@ DNS-over-HTTPS with IP:
         $domain = $this->getDomain();
         $version = $this->hysteriaVersion();
         $hy     = @yaml_parse_file($this->hysteriaConf) ?: [];
-        $sni    = parse_url($hy['masquerade']['proxy']['url'] ?? '', PHP_URL_HOST) ?: $domain;
+        $masq   = $hy['masquerade']['proxy']['url'] ?? '';
+        $sni    = $masq === 'https://' . self::FULL_DNS_NGINX ? $domain : (parse_url($masq, PHP_URL_HOST) ?: $domain);
         $pass   = $pac['hysteria_pass'] ?? '';
         $obfsOn = !empty($pac['hysteria_obfs']);
         $obfs   = $pac['hysteria_obfs'] ?? '';

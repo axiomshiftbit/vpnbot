@@ -189,8 +189,8 @@ def service_policy(bridges, endpoints):
         allow('up', 'tt', '8443', proto)
         allow('up', 'ovpn', '1194', proto)
     allow('xr', 'ng', '443')
-    # Внутренний TLS nginx: DoH Xray и сайт прикрытия AnyTLS/ShadowTLS. MASQUE туда не ходит.
-    allow('xr shadowtls anytls', 'ng', '10443')
+    # Внутренний TLS nginx: DoH Xray и сайт прикрытия AnyTLS/ShadowTLS/Hysteria. MASQUE туда не ходит.
+    allow('xr shadowtls anytls hy', 'ng', '10443')
     allow('wg wg1', 'xr', '10808')
     # SOCKS5 UDP ASSOCIATE: Xray назначает отдельный UDP-порт. Запоминаем
     # только подтверждённые пары WG/Xray, без открытия диапазона. На мосту
