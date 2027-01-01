@@ -167,6 +167,7 @@ def collect(interactive):
         return sorted(set(result))
 
     hint = client_address()
+    print('SSH открыт адресам, которые вы укажете ниже, и адресам из списка ASN (' + str(LISTS / 'asn_nft') + ').')
     allowed = ask('Адреса, с которых разрешён SSH (через пробел)', hint if ':' not in hint else '', admins,
                   'VPNBOT_NFT_ADMINS', interactive)
     return dict(interface=wan, public4=ip4, public6=ip6, routers=found.get('routers', []) if found['interface'] == wan else [],

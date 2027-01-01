@@ -500,12 +500,18 @@ try:
     for label,target,hop,denied in [('valid',local6,255,False),('forged-target','fe80::1234',255,True),('invalid-hop',local6,64,True)]:
         check('main-origin-ndp-'+label,bad,local6,'ff02::1',proto='icmp6',type=136,hop=hop,nd_target=target,dmac=good['mac'],origin_drop=denied)
     check('main-origin-router-advert-block',bad,local6,'ff02::1',proto='icmp6',type=134,hop=255,dmac=good['mac'],origin_drop=True)
+    # One DNAT line must be enough for ASN/own sources and must not open the port to others.
+    hop = r'^#(?=(?:define HYSTERIA_HOP_RANGE| +ip daddr .*?(?:\$DNSTT_|\$DOT_|\$HYSTERIA_HOP_RANGE)))'
+    nft(re.sub(hop,'',text,flags=re.M)); witness()
+    extra = [('dnstt',53,'tcp'),('dnstt',53,'udp'),('adguard-dot',853,'tcp'),('hysteria',30123,'udp')]
+    for name,port,proto in extra:
+        for tag,src,allow in [('asn','11.77.0.2',True),('own','11.77.0.3',True),('alien','11.77.0.200',False),('blacklist','11.77.0.4',False)]:
+            check(f'main-dnat-only-{name}-{proto}-{port}-{tag}',wan,src,'11.77.0.10',port,proto,allow)
     # Enable the documented optional services only in this disposable namespace.
     optional = text
     optional = re.sub(r'^#(?=(?:define HYSTERIA_HOP_RANGE| +(?:ip daddr|iifname).*?(?:\$DNSTT_|\$DOT_|\$HYSTERIA_HOP_RANGE)))','',optional,flags=re.M)
     optional = re.sub(r'^#(?= +meta mark \$ASN (?:tcp dport \{ 21115|udp dport 21116))','',optional,flags=re.M)
     nft(optional); witness()
-    extra = [('dnstt',53,'tcp'),('dnstt',53,'udp'),('adguard-dot',853,'tcp'),('hysteria',30123,'udp')]
     check_published_ports('main-all-optional-dnat-ports-covered', ports+turn+[(port,proto) for _,port,proto in extra])
     for name,port,proto in extra:
         check(f'main-optional-{name}-{proto}-{port}',wan,'11.77.0.2','11.77.0.10',port,proto,True)
