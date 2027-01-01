@@ -511,9 +511,10 @@ trait BotAcme
             $nginx = $this->cloakNginx();
             $trusttunnel = $this->restartTt();
             $this->telemtWebSync();
+            $services = $this->reloadCertificateServices();
             // Валидная пара уже записана и остаётся для повторного применения.
             // Отказ потребителя нельзя выдавать за полностью применённый SSL.
-            return $nginx !== false && $trusttunnel !== false;
+            return $nginx !== false && $trusttunnel !== false && $services;
         }, $this->acmeInstallLockWait);
     }
 }

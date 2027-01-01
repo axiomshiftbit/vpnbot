@@ -6142,6 +6142,20 @@ PYTHON;
         }, 20, false);
     }
 
+    // Эти службы читают сертификат только при запуске и после продления отдавали бы прежний
+    // до истечения. У ocserv есть reload: подключённых он не трогает. Не ответил — значит,
+    // не запущен: без сертификата ocserv не стартует.
+    protected function reloadCertificateServices(): bool
+    {
+        $ok = !self::naiveReady($this->getPacConf()) || $this->restartNaive() !== false;
+        if ($this->protocolModuleEnabled('ss') && !empty($this->getStlsConfig()['Enabled'])) {
+            $ok = $this->controlContainerService('ss', 'simple-tls', 'restart') && $ok;
+        }
+        if (!$this->protocolModuleEnabled('oc')) return $ok;
+        $this->ssh('occtl reload >/dev/null 2>&1; exit $?', 'oc');
+        return (!$this->sshFailed || $this->restartOcserv(@file_get_contents('/config/ocserv.conf'), false)) && $ok;
+    }
+
     private function restartOcservLocked($conf, bool $syncCamouflage = true)
     {
         if ($syncCamouflage) {

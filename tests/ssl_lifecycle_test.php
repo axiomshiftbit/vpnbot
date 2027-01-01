@@ -29,7 +29,7 @@ class SslLifecycleBot extends Bot {
     }
     public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') { $this->messages[] = $text; }
     public function menu($type = false, $arg = false, $return = false) {}
-    public function adguardSync() {} public bool $reload = true; public function cloakNginx() {return $this->reload;} public function restartTt() {} public function telemtWebSync(): void {}
+    public function adguardSync() {} public bool $reload = true; public function cloakNginx() {return $this->reload;} public function restartTt() {} protected function reloadCertificateServices(): bool {return true;} public function telemtWebSync(): void {}
 }
 $root = sys_get_temp_dir() . '/ssl-lifecycle-' . bin2hex(random_bytes(6));
 mkdir("$root/certs", 0700, true);

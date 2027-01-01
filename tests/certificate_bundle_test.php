@@ -31,6 +31,19 @@ class CertificateBundleBot extends Bot
     public function adguardSync() { $this->reloads++; }
     public function cloakNginx() { return $this->nginxOk; }
     public function restartTt() { return $this->ttOk; }
+    public bool $ocOk = true;
+    public bool $ocserv = true;
+    public int $ocStarts = 0;
+    public bool $naiveOk = true;
+    public bool $stlsOk = true;
+    public array $restarted = [];
+    public function protocolModuleEnabled(string $module): bool { return in_array($module, ['oc', 'ss'], true); }
+    public function restartNaive() { $this->restarted[] = 'naive'; return $this->naiveOk; }
+    public function getStlsConfig() { return ['Enabled' => 1]; }
+    public function controlContainerService(string $container, string $service, string $action): bool { $this->restarted[] = "$container/$service/$action"; return $this->stlsOk; }
+    public int $ocReloads = 0;
+    public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { $this->sshFailed = !$this->ocserv; $this->ocReloads += $cmd === 'occtl reload >/dev/null 2>&1; exit $?' && $service === 'oc'; return ''; }
+    public function restartOcserv($conf, bool $syncCamouflage = true) { $this->ocStarts++; return $this->ocOk; }
     public function telemtWebSync(): void {}
 }
 
@@ -123,18 +136,30 @@ foreach ([$key . $certificate, $key . $certificate . $oldCertificate] as $bundle
     }
     $checks++;
 }
-foreach (['nginxOk', 'ttOk'] as $consumer) {
+// Работающий ocserv перечитывает сертификат по reload, без перезапуска; не запущенный (не было сертификата) бот поднимает.
+if ($bot->ocStarts !== 0 || $bot->ocReloads < 1) throw new RuntimeException('Работающий ocserv должен перечитать сертификат без перезапуска');
+$bot->ocserv = false;
+if (!$bot->applyCertificateBundle($key . $certificate, ['letsencrypt' => 'self']) || $bot->ocStarts !== 1) throw new RuntimeException('ocserv не поднят после выпуска сертификата');
+// Naive и simple-tls читают сертификат только при запуске; ненастроенный Naive не трогаем.
+if (array_unique($bot->restarted) !== ['ss/simple-tls/restart']) throw new RuntimeException('simple-tls должен перечитать сертификат, выключенный Naive — нет');
+$naive = ['domain' => 'example.org', 'naive' => ['user' => 'synthetic', 'pass' => 'synthetic-pass']];
+$bot->conf = $naive + $bot->conf; $bot->restarted = [];
+if (!$bot->applyCertificateBundle($key . $certificate, ['letsencrypt' => 'self'] + $naive) || $bot->restarted !== ['naive', 'ss/simple-tls/restart']) throw new RuntimeException('Naive должен перечитать сертификат');
+$checks += 4;
+foreach (['nginxOk', 'ttOk', 'ocOk', 'naiveOk', 'stlsOk'] as $consumer) {
+    $bot->ocserv = false;
     $bot->$consumer = false;
-    if ($bot->applyCertificateBundle($key . $certificate, ['letsencrypt' => 'self']) !== false
+    if ($bot->applyCertificateBundle($key . $certificate, ['letsencrypt' => 'self'] + $naive) !== false
         || !openssl_x509_check_private_key(file_get_contents("$root/cert_public"), file_get_contents("$root/cert_private"))) {
         throw new RuntimeException('Отказ потребителя SSL должен сообщаться, сохраняя новую валидную пару');
     }
     $bot->$consumer = true;
-    if (!$bot->applyCertificateBundle($key . $certificate, ['letsencrypt' => 'self'])) {
+    if (!$bot->applyCertificateBundle($key . $certificate, ['letsencrypt' => 'self'] + $naive)) {
         throw new RuntimeException('Повторное применение той же пары должно восстанавливаться');
     }
     $checks++;
 }
+$bot->conf = array_diff_key($bot->conf, $naive);
 $receiptBot = new class($root) extends CertificateBundleBot {
     public int $installs = 0;
     public string $next = '';
