@@ -475,6 +475,8 @@ class WorkflowRetryTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r'^\s*sh "\$retry" "\$work/trivy" image ', scan, re.M)), 2)
         self.assertEqual(len(re.findall(r'^\s*sh "\$retry" "\$work/trivy" sbom ', scan, re.M)), 1)
         self.assertIn('/../dockerfile/download-file.sh" https://github.com/aquasecurity/trivy/', scan)
+        self.assertEqual(len(re.findall(r'^\s*sh "\$retry" "\$work/grype" db update ', scan, re.M)), 1)
+        self.assertIn('/../dockerfile/download-file.sh" https://github.com/anchore/grype/', scan)
 
 
 if __name__ == '__main__':

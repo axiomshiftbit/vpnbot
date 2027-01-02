@@ -124,6 +124,7 @@ COMPONENTS = [
     dict(name='cargo-auditable (TeleMT)', pin='dockerfile/telemt.dockerfile:CARGO_AUDITABLE_VERSION', release='rust-secure-code/cargo-auditable'),
     dict(name='cargo-auditable (shadowsocks)', pin='dockerfile/shadowsocks.dockerfile:CARGO_AUDITABLE_VERSION', release='rust-secure-code/cargo-auditable'),
     dict(name='Trivy', pin='scripts/ci_scan_image.sh:TRIVY', pattern=r'/trivy/releases/download/v([0-9.]+)/', release='aquasecurity/trivy'),
+    dict(name='Grype', pin='scripts/ci_scan_image.sh:GRYPE', pattern=r'/grype/releases/download/v([0-9.]+)/', release='anchore/grype'),
     dict(name='DNSTT', pin='dockerfile/dnstt.dockerfile:DNSTT_REF', git='https://www.bamsoftware.com/git/dnstt.git'),
     dict(name='Alpine', pin='IMAGE', alpine=True),
 ]
