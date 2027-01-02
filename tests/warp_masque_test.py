@@ -12,9 +12,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -309,9 +312,80 @@ class WarpMasqueScriptTest(unittest.TestCase):
         self.assertEqual(warp['address'], ['172.16.0.2/32'], 'внутри туннеля только IPv4, как и в режиме WireGuard')
         self.assertEqual(stream['masqueSettings']['headers'], {'User-Agent': ''}, 'без User-Agent, как официальный клиент WARP')
         rules = config['routing']['rules']
-        self.assertEqual([r['outboundTag'] for r in rules], ['deny', 'warp', 'deny', 'resolve'])
-        self.assertTrue({'192.0.2.7', '2001:db8::7', '10.0.0.0/8'} <= set(rules[0]['ip']))
+        self.assertEqual([r['outboundTag'] for r in rules], ['warp', 'deny', 'warp', 'deny', 'resolve'])
+        self.assertTrue({'192.0.2.7', '2001:db8::7', '10.0.0.0/8'} <= set(rules[1]['ip']))
         self.assertEqual(config['outbounds'][2]['targetStrategy'], 'ForceIPv4')
+        self.assertEqual((rules[0]['inboundTag'], config['dns']['queryStrategy']), ([config['dns']['tag']], 'UseIPv4'))
+
+    @unittest.skipUnless(os.environ.get('VLESS_TEST_XRAY'), 'нужно VLESS_TEST_XRAY')
+    def test_names_are_resolved_inside_the_tunnel(self):
+        """Настоящее ядро: вместо узла Cloudflare — выход на локальные DNS и HTTP. Системный DNS прокси закрыт."""
+        self.run_script('register')
+        tcp = socket.create_server(('127.0.0.1', 0))
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(tcp.close)
+        self.addCleanup(udp.close)
+        port = tcp.getsockname()[1]
+        udp.bind(('127.0.0.1', port))
+        with socket.create_server(('127.0.0.1', 0)) as free:
+            listen = free.getsockname()[1]
+        names = []
+        answers = {b'site': bytes((198, 51, 100, 9)), b'inner': bytes((10, 0, 0, 1))}
+
+        def dns():
+            while True:
+                try:
+                    query, peer = udp.recvfrom(2048)
+                except OSError:
+                    return
+                label = query[13:13 + query[12]]
+                names.append(label.decode())
+                udp.sendto(query[:2] + b'\x81\x80\0\1\0\1\0\0\0\0' + query[12:query.index(b'\0', 12) + 5]
+                           + b'\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4' + answers[label], peer)
+
+        def http():
+            while True:
+                try:
+                    client = tcp.accept()[0]
+                except OSError:
+                    return
+                with client:
+                    client.recv(2048)
+                    client.sendall(b'HTTP/1.0 200 OK\r\n\r\ntunnel')
+        for target in (dns, http):
+            threading.Thread(target=target, daemon=True).start()
+        config = self.config(str(listen), 'h3', '', '127.0.0.1')
+        config['outbounds'][0] = {'tag': 'warp', 'protocol': 'freedom', 'settings': {
+            'redirect': f'127.0.0.1:{port}', 'finalRules': [{'action': 'allow'}]}}
+        path = self.root / 'names.json'
+        path.write_text(json.dumps(config))
+        core = subprocess.Popen([os.environ['VLESS_TEST_XRAY'], 'run', '-config', str(path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(core.stdout.close)
+        self.addCleanup(core.wait)
+        self.addCleanup(core.kill)
+
+        def get(name):
+            """SOCKS5 с именем: ответ сайта либо пусто."""
+            for _ in range(50):
+                try:
+                    client = socket.create_connection(('127.0.0.1', listen), 1)
+                    break
+                except OSError:
+                    time.sleep(.1)
+            with client:
+                client.settimeout(8)
+                client.sendall(b'\5\1\0')
+                client.recv(2)
+                client.sendall(b'\5\1\0\3' + bytes([len(name)]) + name.encode() + b'\0\x50')
+                try:
+                    client.recv(10)
+                    client.sendall(b'GET / HTTP/1.0\r\n\r\n')
+                    return client.recv(2048)
+                except OSError:
+                    return b''
+        self.assertIn(b'tunnel', get('site.vpnbot.invalid'))
+        self.assertEqual(get('inner.vpnbot.invalid'), b'', 'имя, указывающее на внутренний адрес, закрыто')
+        self.assertEqual(sorted(set(names)), ['inner', 'site'])
 
     def test_http2_transport_fwmark_and_listen_address(self):
         self.run_script('register')

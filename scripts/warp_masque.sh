@@ -139,6 +139,9 @@ config() {
         --arg local4 "$local4" --arg alpn "$alpn" --arg mark "$mark" --arg sni "$SNI" --argjson remote "$remote" '
         {
             log: {loglevel: "warning", access: "none"},
+            # Имена разрешаются внутри туннеля: мимо него UID-фильтр (start_wp.sh)
+            # выпускает прокси только к узлу Cloudflare, системный DNS ему закрыт.
+            dns: {servers: ["1.1.1.1", "1.0.0.1"], queryStrategy: "UseIPv4", tag: "warp-internal-dns"},
             inbounds: [{
                 listen: $listen, port: $port, protocol: "socks",
                 settings: {auth: "noauth", udp: true}
@@ -158,6 +161,7 @@ config() {
             }, {tag:"deny", protocol:"blackhole"},
                {tag:"resolve", protocol:"loopback", targetStrategy:"ForceIPv4", settings:{inboundTag:"resolved"}}],
             routing:{rules:[
+                {type:"field", inboundTag:["warp-internal-dns"], outboundTag:"warp"},
                 {type:"field", inboundTag:["resolved"], ip:(
                     ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16",
                      "172.16.0.0/12","192.168.0.0/16","198.18.0.0/15","224.0.0.0/3","::/0"]
