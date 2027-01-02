@@ -108,6 +108,9 @@ try {
     if (!str_contains($body, "modes: ['tree', 'code']") || !str_contains($body, "setDefaultValue('session', 'useWorker', false)")) {
         throw new RuntimeException('Редактор шаблонов: режим code без worker из blob:, которого CSP страницы не пускает');
     }
+    if (str_contains($body, 'MainButton.setText(r.message') || substr_count($body, 'showAlert(r.message.slice(0, 256)') !== 2) {
+        throw new RuntimeException('Редактор шаблонов: причина отказа и предупреждения — в окне, на кнопке Telegram только 64 символа');
+    }
     [$head, $body] = $get('t=.');
     if (!str_contains($head, ' 404 ') || $body !== '') throw new RuntimeException('Каталог вместо списка PAC: пустой 404 без предупреждений');
 } finally {

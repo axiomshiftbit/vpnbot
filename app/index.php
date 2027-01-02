@@ -361,11 +361,17 @@ switch (true) {
                                         }).always(() => { valid = null; }).done(function (r) {
                                             if (r.status == true) {
                                                 tg.MainButton.setText('{$bot->i18n('success')}')
+                                                if (r.message) {
+                                                    tg.showAlert(r.message.slice(0, 256), () => tg.close());
+                                                    return;
+                                                }
                                                 setTimeout(() => {
                                                     tg.close();
                                                 }, 500);
                                             } else {
-                                                tg.MainButton.setText(r.message);
+                                                // На кнопку Telegram помещается 64 символа, в окно — 256: длиннее — исключение.
+                                                tg.MainButton.setText('{$bot->i18n('error')}');
+                                                tg.showAlert(r.message.slice(0, 256));
                                             }
                                         }).fail(function (r) {
                                             tg.MainButton.setText('{$bot->i18n('error')}')
