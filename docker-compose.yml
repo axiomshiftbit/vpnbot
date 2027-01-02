@@ -1181,7 +1181,7 @@ services:
             args:
                 image: ${IMAGE:-alpine:3.25}
                 PROTOCOL_GO_VERSION: ${PROTOCOL_GO_VERSION:-1.27.5}
-                HYSTERIA_VERSION: ${HYSTERIA_VERSION:-v2.14.1}
+                HYSTERIA_VERSION: ${HYSTERIA_VERSION:-v2.14.2}
         volumes:
             - ./config/.profile:/root/.ashrc:ro
             - ./ssh/pub:/ssh:ro

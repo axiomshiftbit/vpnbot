@@ -134,6 +134,25 @@ try:
                                ('server_rejects_wrong_password', plain, plain['link'].replace('shared-pass', 'wrong-pass'))]:
         up, connected = start(server['yaml'], client_yaml(link))
         check(name, up and not connected and fetch('http://' + TARGET_IP + '/', 4) != ['target-ok'])
+
+    # Остановленный сервер сразу закрывает соединения клиентов. Иначе клиент ждёт 30 секунд
+    # простоя QUIC после каждой смены настроек; до 2.14.2 об этом заботилась наша заплатка.
+    up, connected = start(plain['yaml'], client_yaml(plain['link']))
+    held = subprocess.Popen(['docker', 'exec', CLIENT, 'python3', '-c',
+                             'import socket,struct\ns=socket.create_connection(("127.0.0.1",1080),5)\n'
+                             's.sendall(b"\\x05\\x01\\x00"); s.recv(2)\n'
+                             's.sendall(b"\\x05\\x01\\x00\\x01"+socket.inet_aton("%s")+struct.pack(">H",80))\n'
+                             'print(s.recv(10)[1],flush=True); s.settimeout(60)\n'
+                             'try: s.recv(1)\nexcept OSError: pass' % TARGET_IP], stdout=subprocess.PIPE, text=True)
+    opened = held.stdout.readline().strip() == '0'
+    docker('stop', '-t', '5', SERVER)
+    try:
+        held.wait(timeout=5)
+        closed = True
+    except subprocess.TimeoutExpired:
+        held.kill()
+        closed = False
+    check('stopped_server_notifies_clients', up and connected and opened and closed, opened=opened)
 except Exception as error:  # noqa: BLE001 — итог сценария обязан попасть в results.json
     code = 1
     print('ERROR', type(error).__name__, str(error)[:400], flush=True)
