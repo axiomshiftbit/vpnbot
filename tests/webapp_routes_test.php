@@ -105,6 +105,13 @@ try {
         || substr_count($body, '<script nonce="' . $m[1] . '"') !== 4 || str_contains($body, '<!--<script>')) {
         throw new RuntimeException('Редактор шаблонов: CSP, no-store, nonce у каждого скрипта, имя шаблона не открывает тег');
     }
+    preg_match_all('~<(?:script|link)[^>]+(?:src|href)="([^"]+)"~', $body . file_get_contents(__DIR__ . '/../app/webapp/index.html'), $files);
+    foreach ($files[1] as $file) {
+        if (!is_file(__DIR__ . '/../app/webapp/' . preg_replace('~^/webappfixture/~', '', $file))) {
+            throw new RuntimeException('Веб-окна бота: скрипты и стили только свои, там, где telegram.org закрыт, страница была пустой: ' . $file);
+        }
+    }
+    if (count($files[1]) !== 6) throw new RuntimeException('Веб-окна бота: не все скрипты найдены');
     if (!str_contains($body, "modes: ['tree', 'code']") || !str_contains($body, "setDefaultValue('session', 'useWorker', false)")) {
         throw new RuntimeException('Редактор шаблонов: режим code без worker из blob:, которого CSP страницы не пускает');
     }

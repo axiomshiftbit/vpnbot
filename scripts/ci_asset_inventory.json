@@ -78,5 +78,14 @@
         }
       ]
     }
+  ],
+  "unversioned": [
+    {
+      "path": "app/webapp/telegram-web-app.js",
+      "source_url": "https://telegram.org/js/telegram-web-app.js",
+      "source_date": "2026-11-09",
+      "source_sha256": "baa788a6f686f4238db1b82ce8e76470930af7411b18b521ebb95a2c1480a267",
+      "renamed": [["biometricToken", "biometricTok"]]
+    }
   ]
 }

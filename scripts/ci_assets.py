@@ -22,9 +22,17 @@ def inventory(root):
             raise ValueError('browser asset digest mismatch')
         versions[asset['name']] = asset['version']
         packages += [('npm', p['name'], p['version']) for p in [asset] + asset['dependencies']]
+    # У скрипта Telegram нет выпусков и записи в npm, в SBOM он не идёт. Он равен оригиналу
+    # с точностью до имени переменной, которое поиск секретов принимал за ключ.
+    for asset in manifest['unversioned']:
+        data = (root / asset['path']).read_bytes()
+        for original, local in asset['renamed']:
+            data = data.replace(local.encode(), original.encode())
+        if digest(data) != asset['source_sha256']:
+            raise ValueError('browser asset digest mismatch')
     # Новая сторонняя JS библиотека требует явного включения в inventory.
     actual_js = {str(p.relative_to(root)) for p in (root / 'app/webapp').glob('*.js')}
-    if actual_js != {a['path'] for a in manifest['browser']}:
+    if actual_js != {a['path'] for a in manifest['browser'] + manifest['unversioned']}:
         raise ValueError('browser asset inventory incomplete')
     components = []
     for kind, name, version in sorted(set(packages)):

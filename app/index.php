@@ -258,6 +258,8 @@ switch (true) {
                 $jsName = json_encode($name, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
                 $jsType = json_encode($ty, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
                 $jsTe   = json_encode($te, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+                // telegram-web-app.js — своя копия: окно Telegram ходит в сеть мимо прокси мессенджера,
+                // и там, где telegram.org закрыт, страница оставалась пустой.
                 // @media: на телефоне поиск закрывал переключатель Tree/Code, его строка — ниже.
                 echo <<<HTML
                         <!DOCTYPE HTML>
@@ -270,7 +272,7 @@ switch (true) {
                             <link href="/webapp$hash/jsoneditor.min.css" rel="stylesheet" type="text/css">
                             <script nonce="$nonce" src="/webapp$hash/jsoneditor.min.js"></script>
                             <script nonce="$nonce" src="/webapp$hash/jquery-4.1.0.min.js"></script>
-                            <script nonce="$nonce" src="https://telegram.org/js/telegram-web-app.js"></script>
+                            <script nonce="$nonce" src="/webapp$hash/telegram-web-app.js"></script>
                             <style>
                                 .jsoneditor-dragarea { touch-action: none; }
                                 @media (max-width: 480px) {
