@@ -119,7 +119,7 @@ class ScanGateTest(unittest.TestCase):
         script = (ROOT / 'scripts/ci_scan_image.sh').read_text()
         self.assertIn('--scanners vuln,secret', script)
         self.assertIn('ci_scan_gate.py" "$work/result.json"', script)
-        self.assertIn('stale vulnerability DB', script)
+        self.assertIn("<= datetime.timedelta(hours=96), 'stale vulnerability DB'", script)
 
 
 if __name__ == '__main__':

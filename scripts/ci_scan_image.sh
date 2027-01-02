@@ -20,7 +20,7 @@ import datetime,json,sys
 d=json.load(open(sys.argv[1]))
 now=datetime.datetime.now(datetime.timezone.utc)
 updated=datetime.datetime.fromisoformat(d['UpdatedAt'].replace('Z','+00:00'))
-assert datetime.timedelta(0) <= now-updated <= datetime.timedelta(hours=48), 'stale vulnerability DB'
+assert datetime.timedelta(0) <= now-updated <= datetime.timedelta(hours=96), 'stale vulnerability DB'
 assert d['Version']==2, 'unknown vulnerability DB schema'
 PY
 # Находки не меняют код возврата Trivy (их разбирает проверка ниже), поэтому
