@@ -12,7 +12,9 @@ export
 # в конец, не меняя порядок уже заданного PATH.
 export PATH := $(PATH):/usr/local/sbin:/usr/sbin:/sbin
 
-IP := $(or $(IP),$(shell sh scripts/host_ip.sh))
+# override: пустой IP= мог прийти аргументом — от вложенного make или из MAKEFLAGS
+# цикла update.sh, запущенного до появления сети. Без него он побеждал бы эту строку.
+override IP := $(or $(IP),$(shell sh scripts/host_ip.sh))
 # VER идёт в имена контейнеров (container_name: php-${VER} и т.д.). Если в клоне
 # нет тегов (теги не запушены в форк / не подтянуты), `git describe --tags`
 # отдаёт ПУСТО → имена схлопываются в "php-"/"telemt-"/… → конфликт имён при
@@ -40,7 +42,8 @@ versions: # закреплённые версии: уязвимости и но�
 preup:
 	# Own session, no terminal: started from an SSH login, the loop died with
 	# it (SIGHUP) and module apply, restore and the update button stopped until reboot.
-	setsid bash ./update/update.sh >/dev/null 2>&1 </dev/null &
+	# Без MAKEFLAGS: иначе адрес, найденный при загрузке, достался бы и всем обновлениям.
+	setsid env -u MAKEFLAGS -u MAKEOVERRIDES bash ./update/update.sh >/dev/null 2>&1 </dev/null &
 pull: # обновление образов из ghcr.io/axiomshiftbit
 	touch ./override.env
 	# Проверенный комплект выбирается целиком. Ошибка допуска/сети не разрешает

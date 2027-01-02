@@ -30,6 +30,8 @@ class RelayTemplatesBot extends Bot {
     public function ssh($cmd, $service = 'wg', $wait = true, $log = '/dev/null') { throw new RuntimeException('Unexpected SSH'); }
     public function getXray() { return $this->xr; }
     public function getXrayStats() { return []; }
+    public function subRateLimit($sid, $scope = '') {}
+    public function processHwidRequest(array $client, bool $htmlPreview = false) { return true; }
     public function getHashBot($notset = false) { return 'fixture'; }
     public function subDomain(array $pac): string { return 'vpn.example.test'; }
     public function nginxGetTypeCert() { return 'letsencrypt'; }
@@ -145,6 +147,16 @@ try {
             $bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full'] = 'aabbccdd';
             $_GET = ['s' => $client['subtoken'], 't' => $format];
             $strict = json_decode($bot->subscription(true), true, 512, JSON_THROW_ON_ERROR);
+            // Контейнер создан без адреса сервера (перезагрузка раньше сети): профиль без строгого DNS не выдаём.
+            $bot->ip = '';
+            $missing = $bot->subscription(true);
+            ob_start();
+            $bot->subscription();
+            $body = ob_get_clean();
+            rtCheck($missing === '' && http_response_code() === 503 && str_starts_with($body, 'Строгий DNS не собран')
+                && !str_contains($body, $client['id']) && !str_contains($body, 'fixture'), basename($file) . ': без адреса сервера — 503 с причиной, без профиля');
+            http_response_code(200);
+            $bot->ip = '192.0.2.1';
             unset($bot->xr['inbounds'][0]['settings']['clients'][0]['exit_full']);
             if ($format === 'clj') {
                 $dns = $strict['dns'];

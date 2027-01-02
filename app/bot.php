@@ -38074,8 +38074,9 @@ DNS-over-HTTPS with IP:
         }
         if ($strictDns && !$this->applyFullDns($c, $type, $pac, $uid, $hash, (int) $index, self::fullDnsTunnel($pac, $relayCfg !== null) && self::fullDnsServerActive($xr))) {
             if ($return) return '';
-            $this->subSecurityHeaders();
-            http_response_code(503);
+            $this->subscriptionTransportUnavailable($this->t(
+                'Строгий DNS не собран: бот не знает адрес своего сервера или домен задан неверно. Сообщите администратору.',
+                'Strict DNS is unavailable: the bot does not know its server address, or the domain is invalid. Tell the administrator.'));
             return;
         }
         if (!self::subscriptionDownloadsUseTls($c)) {
