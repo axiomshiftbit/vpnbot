@@ -258,6 +258,7 @@ switch (true) {
                 $jsName = json_encode($name, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
                 $jsType = json_encode($ty, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
                 $jsTe   = json_encode($te, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+                // @media: на телефоне поиск закрывал переключатель Tree/Code, его строка — ниже.
                 echo <<<HTML
                         <!DOCTYPE HTML>
                         <html lang="en" style="height:100%">
@@ -270,6 +271,14 @@ switch (true) {
                             <script nonce="$nonce" src="/webapp$hash/jsoneditor.min.js"></script>
                             <script nonce="$nonce" src="/webapp$hash/jquery-4.1.0.min.js"></script>
                             <script nonce="$nonce" src="https://telegram.org/js/telegram-web-app.js"></script>
+                            <style>
+                                .jsoneditor-dragarea { touch-action: none; }
+                                @media (max-width: 480px) {
+                                    .jsoneditor-search { top: 36px; }
+                                    .jsoneditor-treepath { margin-right: 195px; }
+                                    .jsoneditor-results { color: #808080; }
+                                }
+                            </style>
                         </head>
                         <body style="height:100%">
                             <div id="jsoneditor" style="height:100%"></div>
@@ -279,9 +288,47 @@ switch (true) {
                                     var tg = window.Telegram.WebApp;
                                     // create the editor
                                     const container = document.getElementById("jsoneditor")
-                                    const options = {}
+                                    // Проверку JSON редактор делает и сам, а worker редактора Ace
+                                    // запускается из blob: — его не пускает CSP этой страницы.
+                                    JSONEditor.ace.config.setDefaultValue('session', 'useWorker', false);
+                                    let mode = null;
+                                    try { mode = localStorage.getItem('vpnbot_editor_mode'); } catch (e) {}
+                                    // null — надпись кнопки задал ответ сервера: после правки её надо вернуть.
+                                    let valid = true;
+                                    const options = {
+                                        modes: ['tree', 'code'],
+                                        mode: mode === 'code' ? 'code' : 'tree',
+                                        onModeChange: m => { try { localStorage.setItem('vpnbot_editor_mode', m); } catch (e) {} },
+                                        // Перейти из code в tree с ошибкой в тексте нельзя: редактор остаётся в code.
+                                        onError: () => tg.showAlert('{$bot->i18n('invalid json')}'),
+                                        onChange: () => {
+                                            let ok = true;
+                                            try { JSON.parse(editor.getText()); } catch (e) { ok = false; }
+                                            if (ok === valid) return;
+                                            valid = ok;
+                                            tg.MainButton.setParams({ text: ok ? '{$bot->i18n('save')}' : '{$bot->i18n('invalid json')}', is_active: ok });
+                                        }
+                                    }
                                     const editor = new JSONEditor(container, options)
                                     editor.set({})
+                                    // JSONEditor двигает узлы только мышью: касание ручки переводим в события мыши.
+                                    let drag = null;
+                                    const onTouch = e => {
+                                        const start = e.type === 'touchstart';
+                                        if (start ? drag !== null || !e.target.closest('.jsoneditor-dragarea') : drag === null) return;
+                                        const t = [...e.changedTouches].find(t => start || t.identifier === drag);
+                                        if (!t) return;
+                                        e.preventDefault();
+                                        const move = e.type === 'touchmove';
+                                        drag = start || move ? t.identifier : null;
+                                        (start ? e.target : window).dispatchEvent(new MouseEvent(start ? 'mousedown' : move ? 'mousemove' : 'mouseup',
+                                            { bubbles: true, cancelable: true, view: window, clientX: t.clientX, clientY: t.clientY }));
+                                    };
+                                    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+                                        container.addEventListener(type, onTouch, { passive: false });
+                                    }
+                                    // Иначе Telegram примет движение вниз за жест закрытия окна.
+                                    tg.disableVerticalSwipes();
                                     // Данные приходят отдельным запросом, подписанным initData.
                                     $.ajax({
                                         url: '/webapp$hash/load?' + tg.initData,
@@ -311,7 +358,7 @@ switch (true) {
                                                 json: editor.getText()
                                             },
                                             dataType: 'json'
-                                        }).done(function (r) {
+                                        }).always(() => { valid = null; }).done(function (r) {
                                             if (r.status == true) {
                                                 tg.MainButton.setText('{$bot->i18n('success')}')
                                                 setTimeout(() => {

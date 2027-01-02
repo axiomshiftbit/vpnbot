@@ -105,6 +105,9 @@ try {
         || substr_count($body, '<script nonce="' . $m[1] . '"') !== 4 || str_contains($body, '<!--<script>')) {
         throw new RuntimeException('Редактор шаблонов: CSP, no-store, nonce у каждого скрипта, имя шаблона не открывает тег');
     }
+    if (!str_contains($body, "modes: ['tree', 'code']") || !str_contains($body, "setDefaultValue('session', 'useWorker', false)")) {
+        throw new RuntimeException('Редактор шаблонов: режим code без worker из blob:, которого CSP страницы не пускает');
+    }
     [$head, $body] = $get('t=.');
     if (!str_contains($head, ' 404 ') || $body !== '') throw new RuntimeException('Каталог вместо списка PAC: пустой 404 без предупреждений');
 } finally {

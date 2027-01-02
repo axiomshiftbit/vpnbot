@@ -2025,6 +2025,10 @@ $i = [
         'en' => 'save',
         'ru' => 'сохранить',
     ],
+    'invalid json'  => [
+        'en' => 'invalid JSON',
+        'ru' => 'ошибка в JSON',
+    ],
     'copy'  => [
         'en' => 'copy',
         'ru' => 'копировать',
